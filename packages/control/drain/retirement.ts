@@ -94,15 +94,15 @@ type Phase =
   | { kind: "inspect" }
   | { kind: "pause-readback"; disposition: "requested"; issued: Issued; timeoutMinutes: number }
   | { kind: "drain"; pause: OwnedPause }
-  | { kind: "release"; pause: OwnedPause; reason: DeferralReason; verifyBy: number }
-  | { kind: "resume-readback"; issued: Issued; reason: DeferralReason; pause: OwnedPause }
+  | { kind: "release"; pause: OwnedPause; reason: DeferralReason; verifyBy: number; observeAfter?: number }
+  | { kind: "resume-readback"; issued: Issued; reason: DeferralReason; pause: OwnedPause; releaseVerifyBy?: number }
   | { kind: "delete-readback"; issued: Issued; pause: OwnedPause }
   | { kind: "done" }
   | { kind: "deferred"; reason: DeferralReason; pause: "none" | "pre-existing" | "released" }
   | { kind: "needs-attention"; unresolved: "pause"; disposition: "uncertain"; issued: Issued; timeoutMinutes: number }
   | { kind: "needs-attention"; unresolved: "resume"; issued: Issued; pause: OwnedPause; reason: DeferralReason }
   | { kind: "needs-attention"; unresolved: "delete"; issued: Issued; pause: OwnedPause }
-  | { kind: "needs-attention"; unresolved: "owned-pause"; pause: OwnedPause; reason: DeferralReason };
+  | { kind: "needs-attention"; unresolved: "owned-pause"; pause: OwnedPause; reason: DeferralReason; observeAfter?: number };
 
 export type RetirementState = { plan: RetirementPlan; phase: Phase };
 
@@ -260,8 +260,17 @@ export function recordUnsentDispatch(state: RetirementState, now: number): Retir
   if (phase.kind === "pause-readback") {
     return { plan, phase: { kind: "deferred", reason: "dispatch-skipped", pause: "none" } };
   }
-  const reason = phase.kind === "resume-readback" ? phase.reason : "dispatch-skipped";
-  return { plan, phase: { kind: "release", pause: phase.pause, reason, verifyBy: now + verifyWindow } };
+  if (phase.kind === "delete-readback") {
+    return { plan, phase: { kind: "release", pause: phase.pause, reason: "dispatch-skipped", verifyBy: now + verifyWindow } };
+  }
+  // Older resume records omitted the release deadline. Escalate on a proven
+  // skip if the original cleanup window cannot be recovered.
+  const verifyBy = phase.releaseVerifyBy ?? phase.issued.proposedAt;
+  const cleanup = { pause: phase.pause, reason: phase.reason, observeAfter: now };
+  if (now >= verifyBy) {
+    return { plan, phase: { kind: "needs-attention", unresolved: "owned-pause", ...cleanup } };
+  }
+  return { plan, phase: { kind: "release", verifyBy, ...cleanup } };
 }
 
 function afterCommand(
@@ -322,7 +331,10 @@ function releasePause(
   observation?: DrainObservation,
 ): RetirementDecision {
   const { plan } = state;
-  const evidence = observation && observation.observedAt >= phase.pause.confirmedAt ? observation : undefined;
+  const evidence = observation && observation.observedAt >= phase.pause.confirmedAt
+    && (phase.observeAfter === undefined || observation.observedAt > phase.observeAfter)
+    ? observation
+    : undefined;
   const agent = matchingRegistration(plan, evidence);
   if (removed(plan, evidence)) return transition(state, { kind: "deferred", reason: phase.reason, pause: "released" });
 
@@ -333,6 +345,11 @@ function releasePause(
   if (canAttribute && agent?.pause.state === "paused" && agent.pause.note !== null && agent.pause.note !== pauseNote(plan)) {
     return transition(state, { kind: "deferred", reason: phase.reason, pause: "pre-existing" });
   }
+  if (state.phase.kind === "release" && input.now >= phase.verifyBy) {
+    return transition(state, {
+      kind: "needs-attention", unresolved: "owned-pause", pause: phase.pause, reason: phase.reason, observeAfter: phase.observeAfter,
+    });
+  }
   const knownActivity = agent && (agent.activity === "idle" || agent.activity === "assigned"
     || agent.activity === "running" || agent.activity === "cleaning-up");
   if (evidence && agent && knownActivity
@@ -341,6 +358,7 @@ function releasePause(
     if (sendBefore > input.now) {
       return proposal(state, {
         kind: "resume-readback", reason: phase.reason, issued: issuedFor(input.now, sendBefore), pause: phase.pause,
+        releaseVerifyBy: phase.verifyBy,
       }, {
         kind: "resume-agent", agentId: plan.agentId, expectedNote: pauseNote(plan), expectedExpiresAt: phase.pause.expiresAt,
       }, evidence, sendBefore);
@@ -348,11 +366,6 @@ function releasePause(
   }
   if (state.phase.kind === "needs-attention") {
     return { kind: "wait", reason: "observation", nextAt: input.now + verifyWindow };
-  }
-  if (input.now >= phase.verifyBy) {
-    return transition(state, {
-      kind: "needs-attention", unresolved: "owned-pause", pause: phase.pause, reason: phase.reason,
-    });
   }
   return wait(input.now, phase.verifyBy, "observation");
 }

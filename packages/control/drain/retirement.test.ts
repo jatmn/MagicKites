@@ -294,6 +294,37 @@ test("keeps uncertain pause and delete effects fenced instead of retrying or res
   expect(transition(step(uncertainDelete, offline)).phase).toEqual({ kind: "done" });
 });
 
+test("keeps skipped resumes within the original cleanup window and requires fresh evidence", () => {
+  const { state, pause } = paused();
+  const first = evidence(plan.deadline, { agent: { pause } });
+  let release = transition(step(state, first));
+  const verifyBy = plan.deadline + 60_000;
+
+  for (const offset of [0, 15_000, 35_000]) {
+    const observed = evidence(plan.deadline + offset, { agent: { pause } });
+    const resume = mutation(step(release, observed), "resume-agent");
+    release = JSON.parse(JSON.stringify(recordUnsentDispatch(resume.state, resume.sendBefore))) as RetirementState;
+    expect(step(release, observed, { now: resume.sendBefore })).toMatchObject({ kind: "wait", reason: "observation" });
+    expect(release.phase).toMatchObject({ kind: "release", verifyBy });
+  }
+
+  const last = evidence(verifyBy - 2_000, { agent: { pause } });
+  const attentionAtDeadline = transition(step(release, evidence(verifyBy, { agent: { pause } })));
+  expect(attentionAtDeadline.phase).toMatchObject({ kind: "needs-attention", unresolved: "owned-pause" });
+
+  const pending = mutation(step(release, last), "resume-agent");
+  const skipped = recordUnsentDispatch(pending.state, Math.max(verifyBy, pending.sendBefore));
+  expect(skipped.phase).toMatchObject({ kind: "needs-attention", unresolved: "owned-pause", pause: { expiresAt: pause.expiresAt } });
+  expect(step(skipped, last, { now: pending.sendBefore })).toMatchObject({ kind: "wait", reason: "observation" });
+
+  const fresh = evidence(verifyBy + 10_000, { agent: { pause } });
+  const recovery = mutation(step(skipped, fresh), "resume-agent");
+  const skippedRecovery = recordUnsentDispatch(recovery.state, recovery.sendBefore);
+  expect(skippedRecovery.phase).toMatchObject({ kind: "needs-attention", unresolved: "owned-pause" });
+  expect(transition(step(skippedRecovery, evidence(verifyBy + 20_000))).phase)
+    .toEqual({ kind: "deferred", reason: "deadline", pause: "released" });
+});
+
 test("defers a deadline, releases only verified ownership, and protects a shutdown's pause", () => {
   const { state, pause, observation } = paused();
   const expired = evidence(plan.deadline, { agent: { pause } });
