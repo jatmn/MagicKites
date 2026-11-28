@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   insertOperationArgs,
+  migrations,
   insertOperationSql,
   submissionStateArgs,
   submissionStateSql,
@@ -118,7 +119,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }]);
   });
 });
 
@@ -132,7 +133,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }]);
   });
 });
 
@@ -438,5 +439,72 @@ test("an older manager accepts a schema a newer one extended and rejects a diver
     observe.run("DELETE FROM schema_migrations");
     observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (7, 1000)");
     expect(() => first.applyMigrations(lease)).toThrow("migration history is incompatible");
+  });
+});
+
+test("upgrades a version 1 store in place and keeps its rows", () => {
+  return withStore(({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    // Reproduce a store that a manager from before migration 2 created.
+    observe.run(migrations[0]!.sql);
+    observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (1, 500)");
+    seedPools(observe);
+    addRunner(observe, "existing", "pool-a", 1, "app-a");
+
+    expect(first.applyMigrations(lease)).toBe(true);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }]);
+    expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
+      .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
+    for (const table of ["pool_activity", "runner_activity", "capacity_policy", "capacity_reservations", "pods", "pod_registrations"]) {
+      expect(tableExists(observe, table)).toBe(true);
+    }
+  });
+});
+
+test("control tables enforce their scope, ownership and uniqueness rules", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    seedPools(observe);
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    addRunner(observe, "two", "pool-a", 2, "app-b");
+    const rejects = (sql: string) => expect(() => observe.run(sql)).toThrow();
+
+    const digest = "x'" + "ab".repeat(32) + "'";
+    observe.run(`UPDATE runners SET telemetry_token_hash = ${digest} WHERE runner_id = 'one'`);
+    rejects(`UPDATE runners SET telemetry_token_hash = ${digest} WHERE runner_id = 'two'`);
+    rejects("UPDATE runners SET telemetry_token_hash = x'ab' WHERE runner_id = 'two'");
+
+    const policy = (columns: string) => `
+      INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
+        operating_maximum, scaling_json, actor_type, actor_id, changed_at) VALUES (${columns}, 'github', '1234', 1)`;
+    observe.run(policy("'fleet', '*', 1, 20, 10, NULL, NULL"));
+    observe.run(policy("'pool', 'pool-a', 1, NULL, 6, 4, '{\"mode\":\"fixed\"}'"));
+    rejects(policy("'pool', 'pool-a', 1, NULL, 6, 4, NULL"));
+    rejects(policy("'fleet', 'pool-a', 2, 20, 10, NULL, NULL"));
+    rejects(policy("'fleet', '*', 2, 20, 10, 4, NULL"));
+    rejects(policy("'pool', 'pool-a', 2, 5, 6, 4, NULL"));
+    rejects(policy("'pool', 'pool-a', 2, NULL, 4, 6, NULL"));
+    rejects(policy("'pool', 'pool-a', 2, NULL, 6, 4, 'not json'"));
+
+    observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
+      VALUES ('pool-a', 0, 'idle', 10, 5, '{}')`);
+    rejects(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
+      VALUES ('pool-b', 0, 'active', 10, 5, '{}')`);
+    rejects(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
+      VALUES ('missing', 0, 'idle', 10, 5, '{}')`);
+
+    observe.run(`INSERT INTO runner_activity (runner_id, generation, last_job_id, last_finished_at,
+      refreshed_generation, observed_at) VALUES ('one', 3, 'job', 9, 3, 10)`);
+    rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, last_finished_at,
+      refreshed_generation, observed_at) VALUES ('two', 3, 'job', 9, 4, 10)`);
+    rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, observed_at) VALUES ('two', 0, 'job', 10)`);
+
+    rejects(`INSERT INTO capacity_reservations (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until)
+      VALUES ('missing-operation', 'pool', 'pool-a', 1, 10, 20)`);
+
+    observe.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-1', 'one', 'app-a', 'DE', 1, 2)");
+    rejects("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-2', 'missing', 'app-a', 'DE', 1, 2)");
+    observe.run("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 1, 2)");
+    rejects("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 3, 2)");
   });
 });

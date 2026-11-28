@@ -2,11 +2,12 @@
 import { Buffer } from "node:buffer";
 // A text import keeps the SQL inside a bundled manager.
 import migration001 from "../migrations/001.sql" with { type: "text" };
+import migration002 from "../migrations/002.sql" with { type: "text" };
 
-export const migrations = [{
-  version: 1,
-  sql: migration001,
-}];
+export const migrations = [
+  { version: 1, sql: migration001 },
+  { version: 2, sql: migration002 },
+];
 
 // The lease must exist before a manager can fence the application migrations.
 export const bootstrap = `

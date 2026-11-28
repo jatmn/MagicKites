@@ -1,6 +1,6 @@
 # Control store
 
-This package implements the manager lease, the core database migration, the
+This package implements the manager lease, the database migrations, the
 operation submission transaction, persistent GitHub sessions, and the pool and
 runner listing behind the manager's fleet routes. Callers
 authorize every submission and compute the request hash from the validated
@@ -11,6 +11,13 @@ and requires foreign-key enforcement on every transaction stream.
 omitted by the caller and defaults to a five-second timeout per request.
 Session operations pass the caller's abort signal to the SDK when one is
 provided.
+
+Migration 1 holds pools, runners, operations, pauses, operation events and
+sessions. Migration 2 adds the control loop's state: a digest column for each
+runner's telemetry token, the latest pool and runner activity, every revision
+of the fleet and pool capacity policy, capacity reservations per operation and
+scope, and pod and registration history. The metric, cost, budget and job
+tables arrive with the code that writes them.
 
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image
