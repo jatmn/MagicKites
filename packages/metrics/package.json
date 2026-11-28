@@ -1,0 +1,11 @@
+{
+  "name": "@buildkite-magic-containers/metrics",
+  "private": true,
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "check": "bun check --no-script"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  }
+}
