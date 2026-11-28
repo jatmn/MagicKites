@@ -29,7 +29,7 @@ Deliver the remaining code in this order, one pull request per step. Each step s
 
 1. **Manager server.** `apps/manager/server` runs `Bun.serve` with sign-in, the durable session store, the fleet routes and the built UI on one origin. It parses the manager environment, claims the lease, applies migrations and serves the read-only fleet from provider reads. Add the manager image and extend the CodeQL Bun models to its entry.
 2. **Provider writes.** Add runner creation and deletion, and agent pause and resume, to the adapters. Retry a mutation only after reading back its effect.
-3. **Schema.** Add migration `002.sql` with activity, policies, pods, job resources, metric buckets, cost snapshots, budget periods, capacity reservations and runner telemetry token hashes.
+3. **Schema.** Add migration `002.sql` with pool and runner activity, capacity policy revisions, capacity reservations, pod history and runner telemetry token digests. Steps 7 to 9 add the metric, cost, budget and job tables with the code that writes them.
 4. **Operation engine.** Implement `advance(operationId)` through the inspect, drain, apply, verify and release phases with the fenced dispatcher. Add `POST /v1/pools`, `POST /v1/pools/{id}/operations` and `GET /v1/operations/{id}`.
 5. **Control loop.** Run the 60-second pass over schedules, activity, capacity admission with reservations, and idle refresh, and record its heartbeat.
 6. **Policy editors.** Add the schedule, operating-limit, scaling-policy and Admin policy routes, and the Pools and Admin screens.
