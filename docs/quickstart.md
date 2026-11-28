@@ -15,6 +15,8 @@ docker run --rm bk-bunny:dev --version
 docker run --rm bk-bunny:dev start
 ```
 
+The root Bun checks cover the worker. Managed packages run their checks from their own directories.
+
 The version command succeeds without credentials. The last command exits nonzero and identifies the required token and queue variables by name.
 
 For the pilot, choose a new version tag and an image repository in your private registry. Log in to the registry using your operator credentials, then build and push the versioned image. Replace the example values with yours.
