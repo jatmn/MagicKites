@@ -2,10 +2,11 @@ import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import type { GitHubGrants, GrantSummary } from "./grants.ts";
 
-const transactionCookie = "__Host-bk-bunny-oauth";
+const transactionCookiePrefix = "__Host-bk-bunny-oauth-";
 const sessionCookie = "__Host-bk-bunny-session";
 const transactionSeconds = 5 * 60;
 const sessionSeconds = 60 * 60;
+const sessionStoreTimeoutMs = 5_000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const text = new TextEncoder();
 const authorizeUrl = "https://github.com/login/oauth/authorize";
@@ -22,10 +23,11 @@ export interface SessionRecord {
   revokedAt: number | null;
 }
 
+/** Durable stores must reclaim expired records, including revoked records, as sessions are added. */
 export interface SessionStore {
-  create(record: SessionRecord): Promise<void>;
-  find(tokenHash: string): Promise<SessionRecord | null>;
-  revoke(tokenHash: string, revokedAt: number): Promise<void>;
+  create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
+  find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
+  revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
 }
 
 interface GitHubAuthOptions {
@@ -120,6 +122,21 @@ async function providerJson(response: Response): Promise<Record<string, unknown>
   const data: unknown = await response.json();
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid GitHub response");
   return data as Record<string, unknown>;
+}
+
+async function withStoreDeadline<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const deadline = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    const error = new Error("Session store operation timed out");
+    deadline.reject(error);
+    controller.abort(error);
+  }, sessionStoreTimeoutMs);
+  try {
+    return await Promise.race([operation(controller.signal), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class GitHubAuth {
@@ -223,7 +240,8 @@ export class GitHubAuth {
     }).toString();
 
     const headers = noStoreHeaders();
-    headers.append("Set-Cookie", cookiesFor(transactionCookie, cookieValue, transactionSeconds));
+    const cookieName = `${transactionCookiePrefix}${transaction.state}`;
+    headers.append("Set-Cookie", cookiesFor(cookieName, cookieValue, transactionSeconds));
     return redirect(url.href, headers);
   }
 
@@ -263,17 +281,19 @@ export class GitHubAuth {
     const headers = noStoreHeaders();
     const params = new URL(request.url).searchParams;
     const state = params.get("state");
-    const cookie = readCookie(request, transactionCookie);
-    if (!cookie || !state || !tokenPattern.test(state) || params.getAll("state").length !== 1) {
+    if (!state || !tokenPattern.test(state) || params.getAll("state").length !== 1) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
+    const cookieName = `${transactionCookiePrefix}${state}`;
+    const cookie = readCookie(request, cookieName);
+    if (!cookie) return fail(400, "invalid-oauth-transaction", headers);
     const transaction = await this.#openTransaction(cookie);
     if (!transaction || !equalToken(transaction.state, state)) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
-    headers.append("Set-Cookie", cookiesFor(transactionCookie, "", 0));
+    headers.append("Set-Cookie", cookiesFor(cookieName, "", 0));
     const code = params.get("code");
     if (!code || !/^[\x21-\x7e]{1,512}$/.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
       return fail(400, "invalid-oauth-transaction", headers);
@@ -289,14 +309,15 @@ export class GitHubAuth {
 
     try {
       const sessionToken = randomToken();
-      await this.#config.sessions.create({
+      const record: SessionRecord = {
         tokenHash: await digest(sessionToken),
         githubUserId: identity.id,
         login: identity.login,
         csrfVerifier: await digest(await csrfFor(sessionToken)),
         expiresAt: this.#now() + sessionSeconds * 1000,
         revokedAt: null,
-      });
+      };
+      await withStoreDeadline((signal) => this.#config.sessions.create(record, signal));
       headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, sessionSeconds));
       return redirect("/", headers);
     } catch {
@@ -349,7 +370,7 @@ export class GitHubAuth {
     const token = readCookie(request, sessionCookie);
     if (!token || !tokenPattern.test(token)) return null;
     const key = await digest(token);
-    const record = await this.#config.sessions.find(key);
+    const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal));
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
         !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
 
@@ -376,7 +397,7 @@ export class GitHubAuth {
     if (!session) return fail(401, "authentication-required");
     if (!equalToken(await digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
 
-    await this.#config.sessions.revoke(session.record.tokenHash, this.#now());
+    await withStoreDeadline((signal) => this.#config.sessions.revoke(session.record.tokenHash, this.#now(), signal));
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", cookiesFor(sessionCookie, "", 0));
     return new Response(null, { status: 204, headers });
