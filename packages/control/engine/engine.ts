@@ -16,7 +16,16 @@ import {
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
 import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
-import { freeSlot, runnerName } from "./names.ts";
+import {
+  advanceRetirement,
+  beginRetirement,
+  recordUnsentDispatch,
+  type DrainGates,
+  type DrainObservation,
+  type FinalUsageReceipt,
+  type RetirementState,
+} from "../drain/retirement.ts";
+import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
 const second = 1_000;
 const minute = 60 * second;
@@ -42,9 +51,9 @@ export interface EngineDependencies {
   store: BatchRunner;
   /** The current lease. Steps commit only under it. */
   lease(): LeaseIdentity | null;
-  bunny: Pick<BunnyClient, "listApps">;
-  bunnyWrite: Pick<BunnyWriteClient, "createRunnerApp">;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus">;
+  bunny: Pick<BunnyClient, "listApps" | "getApp" | "getOverview">;
+  bunnyWrite: Pick<BunnyWriteClient, "createRunnerApp" | "deleteApp">;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
   buildkiteWrite: Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAgent">;
   /** Decrypt a pool's agent token for a runner's environment. */
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
@@ -52,15 +61,41 @@ export interface EngineDependencies {
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
   authorized(operation: EngineOperation): boolean;
+  /** Pilot checks the operator recorded in BK_BUNNY_VERIFIED. Retirement needs all of them. */
+  verified: ReadonlySet<PilotGate>;
   terminationGracePeriodSeconds: number;
   now(): number;
   newId(): string;
 }
 
+/** Operator-recorded pilot checks that retirement depends on. */
+export const pilotGates = [
+  "registration-mapping",
+  "per-agent-pause-barrier",
+  "pause-note-and-expiry",
+  "resume",
+  "scoped-delete",
+] as const;
+export type PilotGate = (typeof pilotGates)[number];
+
+export function missingPilotGates(verified: ReadonlySet<PilotGate>): PilotGate[] {
+  return pilotGates.filter((gate) => !verified.has(gate));
+}
+
+type RetireProgress = {
+  step: "retire";
+  runnerId: string;
+  retirement: RetirementState;
+  usage?: FinalUsageReceipt;
+  /** For a replacement, the pool size to restore once the old runner is gone. */
+  restoreTo?: number;
+};
+
 type ScaleProgress =
-  | { step?: undefined }
-  | { step: "create"; runnerId: string; sentAt: number }
-  | { step: "verify"; runnerId: string; since: number };
+  | { step?: undefined; restoreTo?: number }
+  | { step: "create"; runnerId: string; sentAt: number; restoreTo?: number }
+  | { step: "verify"; runnerId: string; since: number; restoreTo?: number }
+  | RetireProgress;
 
 type AgentProgress =
   | { step?: undefined }
@@ -98,6 +133,9 @@ export async function advance(deps: EngineDependencies, operationId: string): Pr
     switch (state.operation.kind) {
       case "scale":
         return await scale(step);
+      case "retire-runner":
+      case "replace-runner":
+        return await retireOne(step);
       case "pause-agent":
       case "resume-agent":
         return await agentPause(step);
@@ -177,10 +215,10 @@ class Stepper {
   async finish(
     phase: "done" | "deferred" | "needs_attention",
     errorCode: string | null,
-    extra: Partial<Pick<OperationStep, "updateRunner" | "uncertain">> = {},
+    extra: Partial<Pick<OperationStep, "updateRunner" | "uncertain" | "progress">> = {},
   ): Promise<AdvanceResult> {
     // An unresolved effect keeps its progress, which the readback needs.
-    const progress = extra.uncertain ? this.state.operation.progress : {};
+    const progress = extra.progress ?? (extra.uncertain ? this.state.operation.progress : {});
     const nextAt = extra.uncertain ? this.now + reconcileMs : this.now;
     await this.commit({ phase, progress, nextAt, finished: true, errorCode, ...extra });
     return { nextAt: extra.uncertain ? nextAt : null, outcome: errorCode ?? phase };
@@ -202,20 +240,21 @@ function occupying(runner: EngineRunner): boolean {
   return (occupyingStates as readonly string[]).includes(runner.state);
 }
 
-async function scale(step: Stepper): Promise<AdvanceResult> {
+async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const { pool } = state;
-  const target = (state.operation.target as { runners?: unknown }).runners;
+  const progress = state.operation.progress as ScaleProgress;
+  const target = restoreTo ?? progress.restoreTo ?? (state.operation.target as { runners?: unknown }).runners;
   if (typeof target !== "number" || !Number.isSafeInteger(target) || target < 0) {
     return step.finish("needs_attention", "invalid-target");
   }
-  const progress = state.operation.progress as ScaleProgress;
+  if (progress.step === "retire") return continueRetirement(step, progress);
 
   if (progress.step === "create") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
     if (!runner) return step.finish("needs_attention", "runner-missing");
     if (runner.appId) {
-      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now }, now, "app-recorded");
+      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, restoreTo: progress.restoreTo }, now, "app-recorded");
     }
     // The create may or may not have reached Bunny. Look for the planned name.
     if (now < progress.sentAt + readbackDelayMs) return step.later(progress.sentAt + readbackDelayMs, "readback-pending");
@@ -228,7 +267,8 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
     if (apps.length === 1) {
       const adopted = await step.adopt(runner, apps[0]!.id, {
-        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: now }, nextAt: now, outcome: "app-found",
+        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: now, restoreTo: progress.restoreTo },
+        nextAt: now, outcome: "app-found",
       });
       // An app with the planned name that another runner holds can't be this create's result.
       if (!adopted) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
@@ -239,7 +279,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
     }
     // Nothing appeared, so the create never took effect. Free the slot and start again.
     await step.commit({
-      phase: "inspect", progress: {}, nextAt: now, outcome: "create-absent",
+      phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "create-absent",
       updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
     });
     return { nextAt: now, outcome: "create-absent" };
@@ -261,7 +301,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
       registration.runnerRelease === pool.desiredVersion && registration.connectionState === "connected");
     if (registered) {
       await step.commit({
-        phase: "inspect", progress: {}, nextAt: now, outcome: "registered",
+        phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "registered",
         updateRunner: { runnerId: runner.runnerId, state: "ready" },
       });
       return { nextAt: now, outcome: "registered" };
@@ -272,12 +312,12 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   const live = state.runners.filter(occupying);
   const unverified = live.find(({ state: runnerState }) => runnerState === "starting");
   if (unverified) {
-    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now }, now, "verify-existing");
+    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, restoreTo: progress.restoreTo }, now, "verify-existing");
   }
   if (live.some(({ state: runnerState }) => runnerState === "creating")) {
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
-  if (live.length > target) return step.finish("deferred", "retirement-unavailable");
+  if (live.length > target) return chooseRetirement(step, live);
   if (live.length === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
       ? step.finish("done", null)
@@ -334,7 +374,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   try {
     await step.commit({
       phase: "apply",
-      progress: { step: "create", runnerId, sentAt: intentAt },
+      progress: { step: "create", runnerId, sentAt: intentAt, restoreTo: progress.restoreTo },
       nextAt: intentAt + readbackDelayMs,
       uncertain: true,
       outcome: "create-intent",
@@ -355,7 +395,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (dispatch === "late") {
     await step.commit({
-      phase: "inspect", progress: {}, nextAt: deps.now(), outcome: "dispatch-late",
+      phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: deps.now(), outcome: "dispatch-late",
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
     });
     return { nextAt: deps.now(), outcome: "dispatch-late" };
@@ -398,13 +438,14 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
         return step.finish("needs_attention", `create-${error.kind}`, released);
     }
   }
-  await step.commit({
+  const recorded = await step.adopt({ runnerId } as EngineRunner, appId, {
     phase: "verify",
-    progress: { step: "verify", runnerId, since: now },
+    progress: { step: "verify", runnerId, since: now, restoreTo: progress.restoreTo },
     nextAt: now + pollMs,
     outcome: "created",
-    updateRunner: { runnerId, state: "starting", appId },
   });
+  // Bunny returned an ID another runner already holds. Keep the intent fenced for an operator.
+  if (!recorded) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
   return { nextAt: now + pollMs, outcome: "created" };
 }
 
@@ -421,6 +462,10 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   // An unsent pause or resume past its deadline never goes out, even during an outage.
   if (progress.step !== "sent" && now >= state.operation.deadline) return step.finish("deferred", "deadline");
   if (!runner?.appId || !occupying(runner)) return step.finish("deferred", "runner-missing");
+  // A runner being retired carries the drain's own pause, which the drain may later release.
+  if (progress.step !== "sent" && (runner.state === "draining" || runner.state === "deleting")) {
+    return step.finish("deferred", "runner-retiring");
+  }
 
   let registrations: BuildkiteRegistration[];
   try {
@@ -485,6 +530,10 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
 async function reconcile(step: Stepper): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const { operation } = state;
+  // A retirement that needed attention keeps reading back until it settles.
+  if ((operation.progress as { step?: string }).step === "retire") {
+    return continueRetirement(step, operation.progress as RetireProgress);
+  }
   if (operation.kind === "scale") {
     const pending = state.runners.find((runner) => runner.state === "creating" && runner.appId === null);
     if (!pending) return step.reconciled(false, "resolved");
@@ -529,4 +578,384 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
     return step.reconciled(true, "readback-pending");
   }
   return step.reconciled(false, "resolved");
+}
+
+const retirementWindowMs = 6 * 60 * minute;
+/**
+ * The drain's pause expires on its own shortly after the retirement's
+ * deadline. Once it surely has, an effect the readback could never confirm no
+ * longer matters, and the fence is lifted.
+ */
+const pauseExpiryMarginMs = 15 * minute;
+
+function drainGates(deps: EngineDependencies, operation: EngineOperation): DrainGates {
+  const authorized = deps.authorized(operation);
+  return {
+    writesEnabled: deps.writesEnabled,
+    registrationMappingVerified: deps.verified.has("registration-mapping"),
+    perAgentPauseBarrierVerified: deps.verified.has("per-agent-pause-barrier"),
+    pauseNoteAndExpiryVerified: deps.verified.has("pause-note-and-expiry"),
+    resumeVerified: deps.verified.has("resume"),
+    scopedDeleteVerified: deps.verified.has("scoped-delete"),
+    retireAuthorized: authorized,
+    cleanupAuthorized: authorized,
+    // Shutdown intents arrive with the budget step.
+    retainPauseForShutdown: false,
+  };
+}
+
+/** The image repository without a tag or digest, as an app's container reports it. */
+export function repositoryOf(image: string): string {
+  const withoutDigest = image.split("@", 1)[0]!;
+  const colon = withoutDigest.indexOf(":", withoutDigest.lastIndexOf("/") + 1);
+  return colon === -1 ? withoutDigest : withoutDigest.slice(0, colon);
+}
+
+/** The runner state that matches a retirement phase. */
+function runnerStateFor(retirement: RetirementState): string {
+  const { phase } = retirement;
+  if (phase.kind === "done") return "deleted";
+  if (phase.kind === "deferred") return "ready";
+  if (phase.kind === "delete-readback" || (phase.kind === "needs-attention" && phase.unresolved === "delete")) {
+    return "deleting";
+  }
+  return "draining";
+}
+
+/** Phases in which the drain may hold a pause or have a mutation in flight. */
+function holdsEffect(retirement: RetirementState): boolean {
+  return !["inspect", "done", "deferred"].includes(retirement.phase.kind);
+}
+
+/**
+ * One fresh observation of a retiring runner, from Bunny and Buildkite. It is
+ * stamped with the time before the first read, the oldest of them. A read
+ * that fails leaves its part unknown, which the drain decisions treat as a
+ * reason to wait, never to act. Only Bunny's own 404 for the app, or
+ * Buildkite's for the registration, counts as absence.
+ */
+async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
+  const { plan } = retirement;
+  const observedAt = deps.now();
+  let app: DrainObservation["app"] = { state: "unknown", appId: plan.appId };
+  try {
+    const found = await deps.bunny.getApp(plan.appId);
+    const container = found.containers.length === 1 ? found.containers[0]! : null;
+    if (container) {
+      try {
+        const overview = await deps.bunny.getOverview(plan.appId);
+        app = {
+          state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
+          digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+        };
+      } catch {
+        // The app exists; without its pods it stays unknown.
+      }
+    }
+  } catch (error) {
+    if (error instanceof ProviderError && error.kind === "not-found") app = { state: "absent", appId: plan.appId };
+  }
+
+  let agent: DrainObservation["agent"] = { state: "unknown", agentId: plan.agentId };
+  let membership: DrainObservation["membership"] = { complete: false, matchingAgentIds: [] };
+  try {
+    const registrations = await deps.buildkite.listAgents(state.pool.queueId);
+    membership = {
+      complete: true,
+      matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
+    };
+    const listed = registrations.find(({ id }) => id === plan.agentId);
+    if (listed && listed.connectionState === "connected") {
+      const status = await deps.buildkite.getAgentStatus(listed);
+      agent = {
+        state: "connected",
+        agentId: listed.id,
+        queueId: listed.queue ?? "",
+        appTag: listed.bunnyAppId ?? "",
+        podTag: listed.bunnyPodId ?? "",
+        releaseTag: listed.runnerRelease ?? "",
+        activity: status.activity.kind === "busy" ? "running" : status.activity.kind === "idle" ? "idle" : "unknown",
+        pause: status.paused
+          ? {
+            state: "paused",
+            note: status.pausedNote,
+            expiresAt: status.pausedAt && status.pausedTimeoutInMinutes !== null
+              ? Date.parse(status.pausedAt) + status.pausedTimeoutInMinutes * minute
+              : null,
+          }
+          : { state: "unpaused" },
+      };
+    } else {
+      // The queue list omits disconnected agents. Read the registration itself.
+      try {
+        const direct = await deps.buildkite.getAgent(plan.agentId);
+        const connection = direct.connectionState;
+        agent = connection === "disconnected" || connection === "lost" || connection === "stopped"
+          ? { state: connection, agentId: plan.agentId }
+          : { state: "unknown", agentId: plan.agentId };
+      } catch (error) {
+        // A registration Buildkite no longer has can't take a job.
+        if (error instanceof ProviderError && error.kind === "not-found") agent = { state: "stopped", agentId: plan.agentId };
+      }
+    }
+  } catch {
+    membership = { complete: false, matchingAgentIds: [] };
+  }
+
+  const activityState = agent.state === "connected"
+    ? agent.activity === "idle" ? "idle" : agent.activity === "unknown" ? "unknown" : "active"
+    : "idle";
+  // The runner's activity generation as the control loop last recorded it.
+  const runner = state.runners.find(({ runnerId }) => runnerId === plan.runnerId);
+  return {
+    observedAt,
+    app,
+    agent,
+    membership,
+    activity: {
+      scope: "runner", scopeId: plan.runnerId, generation: runner?.activityGeneration ?? plan.activityGeneration, state: activityState,
+    },
+  };
+}
+
+/** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
+async function chooseRetirement(step: Stepper, live: readonly EngineRunner[]): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const missing = missingPilotGates(deps.verified);
+  if (missing.length) return step.finish("deferred", "retirement-not-verified");
+  if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
+  if (!deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
+  let registrations: BuildkiteRegistration[];
+  try {
+    registrations = await deps.buildkite.listAgents(state.pool.queueId);
+  } catch {
+    return step.later(now + pollMs, "registration-unknown");
+  }
+  const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
+  for (const runner of live) {
+    if (runner.state !== "ready" || !runner.appId) continue;
+    const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
+    // A drain binds to the registration's release tag, so one without it can't be retired safely.
+    if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
+    // A busy or paused runner is never chosen.
+    const status = await deps.buildkite.getAgentStatus(matches[0]!).catch(() => null);
+    if (status?.activity.kind === "idle" && !status.paused) candidates.push({ runner, registration: matches[0]! });
+  }
+  if (!candidates.length) return step.later(now + pollMs, "no-idle-runner");
+  const outdated = (candidate: { registration: BuildkiteRegistration }) =>
+    candidate.registration.runnerRelease === state.pool.desiredVersion ? 1 : 0;
+  const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
+    candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
+  candidates.sort((a, b) => outdated(a) - outdated(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
+  return startRetirement(step, candidates[0]!.runner, (state.operation.progress as ScaleProgress).restoreTo);
+}
+
+/** `retire-runner` and `replace-runner` act on the runner named in the operation. */
+async function retireOne(step: Stepper): Promise<AdvanceResult> {
+  const { state, now } = step;
+  const progress = state.operation.progress as ScaleProgress;
+  if (progress.step === "retire") return continueRetirement(step, progress);
+  if (progress.restoreTo !== undefined || progress.step === "create" || progress.step === "verify") {
+    // The old runner is gone. A replacement grows the pool back to its size.
+    return scale(step, progress.restoreTo);
+  }
+  if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
+  const runnerId = (state.operation.target as { runnerId?: unknown }).runnerId;
+  const runner = state.runners.find((candidate) => candidate.runnerId === runnerId);
+  if (!runner || !runner.appId || runner.state !== "ready") return step.finish("deferred", "runner-not-ready");
+  const missing = missingPilotGates(step.deps.verified);
+  if (missing.length) return step.finish("deferred", "retirement-not-verified");
+  if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
+  if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  // A replacement retires first, then creates: capacity dips by one meanwhile.
+  const restoreTo = state.operation.kind === "replace-runner" ? state.runners.filter(occupying).length : undefined;
+  return startRetirement(step, runner, restoreTo);
+}
+
+async function startRetirement(step: Stepper, runner: EngineRunner, restoreTo: number | undefined): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const appId = runner.appId!;
+  // Until the identity can be read, wait; at the deadline, give up without having touched anything.
+  const waitOrDefer = (outcome: string) => now >= state.operation.deadline
+    ? step.finish("deferred", outcome)
+    : step.later(now + pollMs, outcome);
+  let identity: { repository: string; digest: string | null; pods: string[] };
+  let registrations: BuildkiteRegistration[];
+  try {
+    const app = await deps.bunny.getApp(appId);
+    const overview = await deps.bunny.getOverview(appId);
+    if (app.containers.length !== 1) return step.finish("needs_attention", "retirement-identity-invalid");
+    identity = {
+      repository: repositoryOf(app.containers[0]!.image),
+      digest: app.containers[0]!.imageDigest,
+      pods: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+    };
+    registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === appId);
+  } catch {
+    return waitOrDefer("retirement-identity-unknown");
+  }
+  // The drain binds to exactly one pod and one registration with a release tag.
+  if (identity.pods.length !== 1 || registrations.length !== 1 || identity.digest !== runner.releaseDigest ||
+      !registrations[0]!.runnerRelease) {
+    return waitOrDefer("retirement-identity-unknown");
+  }
+  const registration = registrations[0]!;
+  let retirement: RetirementState;
+  try {
+    retirement = beginRetirement({
+      operationId: state.operation.id,
+      runnerId: runner.runnerId,
+      poolId: state.pool.poolId,
+      appId,
+      appName: runner.plannedName,
+      appNamePrefix: namePrefix(state.pool.namePattern),
+      imageRepository: identity.repository,
+      imageDigest: runner.releaseDigest,
+      release: registration.runnerRelease!,
+      podId: identity.pods[0]!,
+      agentId: registration.id,
+      queueId: state.pool.queueKey,
+      activityScope: "runner",
+      activityGeneration: runner.activityGeneration,
+      earliestAt: now,
+      deadline: Math.min(state.operation.deadline, now + retirementWindowMs),
+    });
+  } catch {
+    return step.finish("needs_attention", "retirement-identity-invalid");
+  }
+  await step.commit({
+    phase: "drain", progress: { step: "retire", runnerId: runner.runnerId, retirement, restoreTo }, nextAt: now,
+    outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining" },
+  });
+  return { nextAt: now, outcome: "retirement-started" };
+}
+
+/** Advance a runner's retirement by one drain decision. */
+async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
+  const { deps, state } = step;
+  const finished = state.operation.finishedAt !== null;
+  const runnerChange = (retirement: RetirementState, at: number) => {
+    const runnerState = runnerStateFor(retirement);
+    return { runnerId: progress.runnerId, state: runnerState, ...(runnerState === "deleted" ? { deletedAt: at } : {}) };
+  };
+  // Keep the operation's own phase while it runs, or its finished record while it reads back.
+  // A finished retirement stays fenced until it settles.
+  const record = (retirement: RetirementState, extra: { nextAt: number; outcome: string; usage?: FinalUsageReceipt; at: number }) =>
+    step.commit({
+      phase: finished ? state.operation.phase : retirement.phase.kind === "delete-readback" ? "verify" : "drain",
+      progress: { ...progress, retirement, usage: extra.usage ?? progress.usage },
+      nextAt: extra.nextAt,
+      uncertain: finished || holdsEffect(retirement),
+      outcome: extra.outcome,
+      updateRunner: runnerChange(retirement, extra.at),
+      ...(finished ? { finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode } : {}),
+    });
+
+  const observation = await observeDrain(deps, state, progress.retirement);
+  // Decide after observing, so the observation is never newer than the decision.
+  const now = deps.now();
+  const input = (current: DrainObservation, usage = progress.usage) => ({
+    now: deps.now(), gates: drainGates(deps, state.operation), observation: current, usage,
+  });
+
+  // A retirement left unresolved past its pause's lifetime: the pause has
+  // expired by now, so settle on what Bunny shows and lift the fence.
+  if (finished && now >= progress.retirement.plan.deadline + pauseExpiryMarginMs) {
+    if (observation.app.state === "unknown") return step.later(now + reconcileMs, "readback-unavailable");
+    const gone = observation.app.state === "absent";
+    return step.reconciled(false, gone ? "retired" : "retirement-expired", {
+      updateRunner: { runnerId: progress.runnerId, state: gone ? "deleted" : "ready", ...(gone ? { deletedAt: now } : {}) },
+    });
+  }
+
+  const decision = advanceRetirement(progress.retirement, { ...input(observation), now });
+  switch (decision.kind) {
+    case "wait":
+      return step.later(decision.nextAt, `drain-${decision.reason}`);
+    case "collect-final-usage": {
+      // Final usage is a reading taken after the pause. Cost snapshots arrive with the usage step.
+      try {
+        await deps.bunny.getOverview(decision.appId);
+      } catch {
+        return step.later(now + pollMs, "final-usage-unavailable");
+      }
+      const usage: FinalUsageReceipt = {
+        appId: decision.appId, podId: decision.podId, agentId: decision.agentId,
+        activityGeneration: decision.activityGeneration, collectedAt: deps.now(), finalized: true,
+      };
+      // A newer observation than the receipt is needed before deletion.
+      await record(progress.retirement, { nextAt: now + second, outcome: "final-usage-collected", usage, at: now });
+      return { nextAt: now + second, outcome: "final-usage-collected" };
+    }
+    case "mutate": {
+      // Persist the proposal under the fence before sending, so a restart reads it back.
+      await record(decision.state, { nextAt: now + readbackDelayMs, outcome: `${decision.command.kind}-proposed`, at: now });
+      const skip = async (outcome: string) => {
+        // Proven unsent, or refused outright: record it so the proposal can never be sent later.
+        const skipped = recordUnsentDispatch(decision.state, deps.now());
+        progress = { ...progress, retirement: decision.state };
+        await record(skipped, { nextAt: deps.now(), outcome, at: deps.now() });
+        return { nextAt: deps.now(), outcome };
+      };
+      // A new lease holder reads the persisted proposal back; this manager must not also send it.
+      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      // Re-read the providers just before sending: the same decision must still follow.
+      const fresh = await observeDrain(deps, state, progress.retirement);
+      const recheck = advanceRetirement(progress.retirement, input(fresh));
+      if (recheck.kind !== "mutate" || recheck.command.kind !== decision.command.kind) return skip("dispatch-rechecked");
+      if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
+      const { command } = decision;
+      try {
+        if (command.kind === "pause-agent") {
+          await deps.buildkiteWrite.pauseAgent(command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });
+        } else if (command.kind === "resume-agent") {
+          await deps.buildkiteWrite.resumeAgent(command.agentId);
+        } else {
+          await deps.bunnyWrite.deleteApp(command.appId);
+        }
+      } catch (error) {
+        // A definite refusal had no effect, so the proposal counts as unsent.
+        // Anything else is read back from the providers on the next step.
+        if (error instanceof ProviderWriteError && !error.details.uncertain && error.kind !== "not-found") {
+          return skip(`${command.kind}-refused`);
+        }
+      }
+      return { nextAt: now + readbackDelayMs, outcome: `${command.kind}-sent` };
+    }
+    case "transition": {
+      const next = decision.state;
+      if (next.phase.kind === "needs-attention" && !finished) {
+        // Show the operation as needing attention and keep reading back, fenced, until it settles.
+        await step.commit({
+          phase: "needs_attention", progress: { ...progress, retirement: next }, nextAt: now + reconcileMs,
+          finished: true, errorCode: `retirement-${next.phase.unresolved}-unresolved`, uncertain: true,
+          outcome: "retirement-needs-attention", updateRunner: runnerChange(next, now),
+        });
+        return { nextAt: now + reconcileMs, outcome: "retirement-needs-attention" };
+      }
+      await record(next, { nextAt: now, outcome: `drain-${next.phase.kind}`, at: now });
+      return { nextAt: now, outcome: `drain-${next.phase.kind}` };
+    }
+    case "settled": {
+      const { phase } = decision.state;
+      if (finished) {
+        // The unresolved effect is resolved: record the runner and lift the fence.
+        return step.reconciled(false, phase.kind === "done" ? "retired" : "retirement-released", { updateRunner: runnerChange(decision.state, now) });
+      }
+      if (phase.kind === "done") {
+        if (state.operation.kind === "retire-runner") {
+          return step.finish("done", null, { updateRunner: runnerChange(decision.state, now) });
+        }
+        // Scale and replacement continue from the new pool size.
+        await step.commit({
+          phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "retired",
+          updateRunner: runnerChange(decision.state, now),
+        });
+        return { nextAt: now, outcome: "retired" };
+      }
+      const reason = phase.kind === "deferred" ? phase.reason : "unknown";
+      return step.finish("deferred", `retirement-${reason}`, { updateRunner: runnerChange(decision.state, now) });
+    }
+  }
 }

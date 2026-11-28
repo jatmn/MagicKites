@@ -22,7 +22,18 @@ The operation keeps its terminal phase, error code and finish time.
 3. **Reads back an uncertain create.** It looks for the planned name in the account. A found app is recorded unless another runner already holds its ID, which needs attention. If nothing appears within two minutes, the slot is freed and the next step creates it again. A certain refusal frees the slot at once. Bunny's quota refusal also records a system revision of the fleet policy with a quota of zero, so nothing more is admitted, however the app count changes, until an Admin enters the quota again. Any other refusal needs attention.
 4. **Verifies the registration.** The runner is ready when a connected registration on the pool's queue carries its app ID and the pool's release tag. Without one after 15 minutes, including while Buildkite can't be read, the operation needs attention.
 
-The API refuses a target below the current count before it becomes an operation, and the engine defers one that arrives anyway with `retirement-unavailable`. Runner retirement through the [drain decisions](../drain/README.md) is the next step of the roadmap.
+A target below the current count retires runners one at a time, as described below. Runner retirement through the [drain decisions](../drain/README.md) is the next step of the roadmap.
+
+## Retire and replace
+
+Scale-down, `retire-runner` and `replace-runner` retire one runner at a time through the [drain decisions](../drain/README.md). Retirement deletes apps, so it runs only when the operator has recorded every pilot check in `BK_BUNNY_VERIFIED` (`registration-mapping`, `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume` and `scoped-delete`); otherwise the API refuses it and the engine defers it with `retirement-not-verified`.
+
+1. **Choose.** Scale-down takes a ready runner whose single registration is connected, idle and unpaused, preferring one on an older release, then the one idle longest. A busy or paused runner is never chosen; the operation waits for an idle one until its deadline. `retire-runner` names its runner.
+2. **Bind.** The drain binds to the runner's app ID, name, image repository and digest, its single pod and its single registration on the pool's queue.
+3. **Drain.** Each step takes a fresh observation from Bunny and Buildkite, stamped before its first read, and then lets `advanceRetirement` decide. Only Bunny's 404 for the app, or Buildkite's for the registration, counts as absence. The engine commits each proposed pause, resume or delete under the fence, checks that it still holds the lease, re-reads the providers and confirms the same decision follows, and only then sends inside the drain's window. A proposal it didn't send, or one the provider refused outright, is recorded as unsent. Other outcomes are read back from the next observation. Final usage is taken after the pause and before deletion. A job that arrives meanwhile, including one the control loop recorded between reads, releases the drain's own pause and keeps the runner. An operator's pause stops the retirement and stays in place, and an operator can't pause a runner that is being retired.
+4. **Finish.** A runner is deleted once its app is gone and its registration disconnected. A retirement whose effect stays unresolved finishes as needing attention and keeps reading back, with its pool fenced, until it settles. If it never settles, the fence lifts once the drain's finite pause has surely expired, 15 minutes after the retirement's deadline: the runner is recorded as deleted if Bunny no longer has its app, and as ready otherwise. A retirement that can't read the runner's identity gives up at its deadline without touching it.
+
+`replace-runner` retires the named runner first and then grows the pool back to its earlier size, so capacity dips by one meanwhile.
 
 ## Pause and resume
 

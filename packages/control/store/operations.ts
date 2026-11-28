@@ -28,6 +28,8 @@ export interface EngineRunner {
   appId: string | null;
   releaseDigest: string;
   state: string;
+  /** The control loop's activity generation for the runner, or 0 before it observed one. */
+  activityGeneration: number;
 }
 
 export interface EngineOperation {
@@ -135,9 +137,10 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       args,
     },
     {
-      sql: `SELECT runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
-          release_digest AS releaseDigest, state
-        FROM runners WHERE deleted_at IS NULL
+      sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
+          release_digest AS releaseDigest, state, coalesce(runner_activity.generation, 0) AS activityGeneration
+        FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
+        WHERE deleted_at IS NULL
           AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
         ORDER BY slot`,
       args,
@@ -181,6 +184,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       appId: optionalText(runner.appId),
       releaseDigest: text(runner.releaseDigest),
       state: text(runner.state),
+      activityGeneration: integer(runner.activityGeneration),
     })),
     limits: {
       applicationQuota: optionalInteger(limit.applicationQuota),
