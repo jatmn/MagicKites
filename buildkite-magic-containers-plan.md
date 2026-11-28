@@ -27,11 +27,11 @@ Status of `main` on November 28, 2026. Each merged pull request implements and t
 
 Deliver the remaining code in this order, one pull request per step. Each step ships with local tests. Provider mutations stay behind `BK_BUNNY_WRITES=off` until their pilot passes.
 
-1. **Manager server.** `apps/manager/server` runs `Bun.serve` with sign-in, the durable session store, the fleet routes and the built UI on one origin. It parses the manager environment, claims the lease, applies migrations, records the heartbeat and serves the read-only fleet from provider reads. Add the manager image and extend the CodeQL Bun models to its entry.
+1. **Manager server.** `apps/manager/server` runs `Bun.serve` with sign-in, the durable session store, the fleet routes and the built UI on one origin. It parses the manager environment, claims the lease, applies migrations and serves the read-only fleet from provider reads. Add the manager image and extend the CodeQL Bun models to its entry.
 2. **Provider writes.** Add runner creation and deletion, and agent pause and resume, to the adapters. Retry a mutation only after reading back its effect.
 3. **Schema.** Add migration `002.sql` with activity, policies, pods, job resources, metric buckets, cost snapshots, budget periods, capacity reservations and runner telemetry token hashes.
 4. **Operation engine.** Implement `advance(operationId)` through the inspect, drain, apply, verify and release phases with the fenced dispatcher. Add `POST /v1/pools`, `POST /v1/pools/{id}/operations` and `GET /v1/operations/{id}`.
-5. **Control loop.** Run the 60-second pass over schedules, activity, budgets, admission with reservations, and idle refresh.
+5. **Control loop.** Run the 60-second pass over schedules, activity, budgets, admission with reservations, and idle refresh, and record its heartbeat.
 6. **Policy editors.** Add the schedule, operating-limit, scaling-policy and Admin policy routes, and the Pools and Admin screens.
 7. **Metrics.** Ingest charts into the retention tiers and prune them. Add `GET /v1/metrics`, `GET /v1/stream` and dashboard charts.
 8. **Usage.** Record cost snapshots, estimate cost from the rate card, and add `GET /v1/usage` and the Usage screen.
