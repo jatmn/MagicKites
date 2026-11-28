@@ -4,7 +4,8 @@ import {
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
 
-type Session = { login: string; role: "read-only" | "manager" | "admin" };
+type FleetAccess = FleetResponse["access"];
+type Session = FleetAccess & { login: string; role: "read-only" | "manager" | "admin" };
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
@@ -64,6 +65,15 @@ let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
+let displayedAccess: FleetAccess | null = null;
+
+function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
+  if (!first || first.githubUserId !== second.githubUserId) return false;
+  if (first.pools === "*" || second.pools === "*") return first.pools === second.pools;
+  const firstPools = new Set(first.pools);
+  const secondPools = new Set(second.pools);
+  return firstPools.size === secondPools.size && [...secondPools].every((id) => firstPools.has(id));
+}
 
 function renderNotice(message = "", tone?: "warning") {
   if (notice.textContent !== message) notice.textContent = message;
@@ -72,6 +82,10 @@ function renderNotice(message = "", tone?: "warning") {
 }
 
 function clearFleet() {
+  displayedAccess = null;
+  identity.hidden = true;
+  accountName.replaceChildren();
+  accountRole.replaceChildren();
   if (detail.open) detail.close();
   detailKey = null;
   detailHeading.textContent = "Runner container";
@@ -90,9 +104,6 @@ function showSignedOut() {
   signedOut = true;
   clearFleet();
   search.value = "";
-  identity.hidden = true;
-  accountName.replaceChildren();
-  accountRole.replaceChildren();
   refresh.hidden = true;
   signIn.hidden = false;
   renderNotice();
@@ -192,7 +203,7 @@ function jobLabel(job: Job): Node {
 
 function jobInTable(row: ContainerRow): HTMLTableCellElement {
   const cell = node("td");
-  const agent = row.pod.agent;
+  const { agent } = row;
   if (agent?.job) {
     cell.append(jobLabel(agent.job));
   } else {
@@ -268,8 +279,7 @@ function detailSection(title: string, entries: Array<[string, string | Node]>): 
 
 function renderDetail(row: ContainerRow) {
   detailHeading.textContent = row.worker;
-  const { pool, runner, pod, container } = row;
-  const agent = pod.agent;
+  const { pool, runner, pod, agent, container } = row;
   const currentJob = agent?.job;
   const restoreJobFocus = document.activeElement?.classList.contains("job-link");
 
@@ -356,11 +366,13 @@ async function poll() {
     if (!sessionResponse.ok) throw new Error("session-unavailable");
     const session = await sessionResponse.json() as Session;
     if (controller.signal.aborted) return;
-    accountName.textContent = session.login;
-    accountRole.textContent = roleLabels[session.role];
-    identity.hidden = false;
     signIn.hidden = true;
     accountLoaded = true;
+    if (!sameAccess(displayedAccess, session)) {
+      clearFleet();
+      search.value = "";
+      renderNotice("Loading fleet observations…");
+    }
 
     const response = await fetch("/v1/fleet", init);
     if (response.status === 401 || response.status === 403) {
@@ -371,18 +383,21 @@ async function poll() {
     if (!response.ok) throw new Error("fleet-unavailable");
     const data = await response.json() as FleetResponse;
     if (controller.signal.aborted) return;
+    if (!sameAccess(session, data.access)) {
+      search.value = "";
+      throw new Error("fleet-access-changed");
+    }
     renderFleet(data);
+    displayedAccess = data.access;
+    accountName.textContent = session.login;
+    accountRole.textContent = roleLabels[session.role];
+    identity.hidden = false;
     if (data.totals.observedPools < data.totals.totalPools) {
       renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
     } else renderNotice();
   } catch {
     if (controller.signal.aborted) return;
     clearFleet();
-    if (!accountLoaded) {
-      identity.hidden = true;
-      accountName.replaceChildren();
-      accountRole.replaceChildren();
-    }
     renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable." : "The session is temporarily unavailable.", "warning");
   } finally {
     inFlight = null;

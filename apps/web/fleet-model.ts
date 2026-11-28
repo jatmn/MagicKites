@@ -6,7 +6,8 @@ export type Pool = FleetResponse["pools"][number];
 type Runner = NonNullable<Pool["runners"]>[number];
 type Pod = Runner["pods"][number];
 type Container = Pod["containers"][number];
-export type Job = NonNullable<NonNullable<Pod["agent"]>["job"]>;
+type Agent = Exclude<Pod["agent"], "unknown" | null>;
+export type Job = NonNullable<Agent["job"]>;
 
 export type RunnerState = "Busy" | "Idle" | "Connected" | "Paused" | "Draining" | "Offline" | "Not registered" | "Unknown";
 
@@ -16,13 +17,15 @@ export interface ContainerRow {
   pool: Pool;
   runner: Runner;
   pod: Pod;
+  agent: Agent | null;
   container: Container;
   state: RunnerState;
 }
 
 function runnerState(runner: Runner, pod: Pod): RunnerState {
-  if (runner.state === "draining") return "Draining";
   const agent = pod.agent;
+  if (agent === "unknown") return "Unknown";
+  if (runner.state === "draining") return "Draining";
   if (!agent) return "Not registered";
   if (agent.connection === "offline") return "Offline";
   if (agent.connection === "unknown") return "Unknown";
@@ -35,14 +38,15 @@ function runnerState(runner: Runner, pod: Pod): RunnerState {
 }
 
 export function containerRows(pools: readonly Pool[]): ContainerRow[] {
-  return pools.flatMap((pool) => (pool.runners ?? []).flatMap((runner) => runner.pods.flatMap((pod) =>
-    pod.containers.map((container) => ({
+  return pools.flatMap((pool) => (pool.runners ?? []).flatMap((runner) => runner.pods.flatMap((pod) => {
+    const agent = pod.agent === "unknown" ? null : pod.agent;
+    return pod.containers.map((container) => ({
       key: JSON.stringify([pool.id, runner.id, pod.id, container.id]),
-      worker: pod.agent?.name ?? runner.name,
+      worker: agent?.name ?? runner.name,
       state: runnerState(runner, pod),
-      pool, runner, pod, container,
-    })),
-  )));
+      pool, runner, pod, agent, container,
+    }));
+  })));
 }
 
 export interface Filters {
@@ -115,7 +119,8 @@ export function safeJobUrl(value: string | null): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    return url.origin === "https://buildkite.com" && !url.username && !url.password ? url.href : null;
+    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
+      ? url.href : null;
   } catch {
     return null;
   }

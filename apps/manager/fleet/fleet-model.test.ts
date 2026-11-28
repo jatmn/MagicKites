@@ -70,11 +70,22 @@ test("sorts actual zero values numerically and keeps missing values last in both
   expect([count(null), cores(null), bytes(null)]).toEqual(["Unknown", "Unknown", "Unknown"]);
 });
 
+test("shows unknown registration while retaining the runner name and pod measurements", () => {
+  const [pool] = samplePools();
+  const [runner] = pool!.runners!;
+  const [pod] = runner!.pods;
+  const rows = containerRows([{
+    ...pool!, runners: [{ ...runner!, pods: [{ ...pod!, agent: "unknown", cpuCores: 0 }] }],
+  }]);
+  expect(rows[0]).toMatchObject({ worker: "ci-1", state: "Unknown", pod: { cpuCores: 0 } });
+});
+
 test("links jobs only to the credential-free HTTPS Buildkite origin", () => {
   const buildUrl = "https://buildkite.com/acme/example/builds/1#job";
   expect(safeJobUrl(buildUrl)).toBe(buildUrl);
   for (const value of [
     null, "https://buildkite.com@outside.invalid/builds/1", "https://user@buildkite.com/acme/build",
-    "http://buildkite.com/acme/build", "https://buildkite.com.outside.invalid/acme/build", "javascript:alert(1)", "/relative",
+    "http://buildkite.com/acme/build", "https://buildkite.com.outside.invalid/acme/build",
+    "blob:https://buildkite.com/fixture", "javascript:alert(1)", "/relative",
   ]) expect(safeJobUrl(value)).toBeNull();
 });

@@ -1,5 +1,10 @@
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
 
+interface FleetAccess {
+  readonly githubUserId: number;
+  readonly pools: "*" | readonly string[];
+}
+
 interface JobSnapshot {
   readonly id: string;
   readonly label: string;
@@ -30,7 +35,8 @@ interface PodSnapshot {
   readonly firstSeenAt: number | null;
   readonly status: string;
   readonly containers: readonly ContainerSnapshot[];
-  readonly agent: AgentSnapshot | null;
+  /** Null means the lookup confirmed that the pod has no registration. */
+  readonly agent: AgentSnapshot | "unknown" | null;
   readonly cpuCores: number | null;
   readonly cpuLimitCores: number | null;
   readonly ramBytes: number | null;
@@ -61,7 +67,7 @@ export interface PoolSnapshot {
 
 interface FleetRoutesOptions {
   /** Resolve grants after validating the canonical origin and the current session. */
-  authorize(request: Request): Promise<PoolScope | null>;
+  authorize(request: Request): Promise<FleetAccess | null>;
   /** Restrict the lookup to this server-resolved scope before reading providers. */
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
 }
@@ -87,7 +93,8 @@ function buildkiteLink(value: string | null): string | null {
   if (!value) return null;
   try {
     const url = new URL(value);
-    return url.origin === "https://buildkite.com" && !url.username && !url.password ? url.href : null;
+    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
+      ? url.href : null;
   } catch {
     return null;
   }
@@ -95,14 +102,14 @@ function buildkiteLink(value: string | null): string | null {
 
 function projectPod(pod: PodSnapshot) {
   const agent = pod.agent;
-  const job = agent?.job;
+  const job = agent && agent !== "unknown" ? agent.job : null;
   return {
     id: pod.id,
     region: pod.region,
     firstSeenAt: pod.firstSeenAt,
     status: pod.status,
     containers: pod.containers.map(({ id, name, ready, restarts, exitCode }) => ({ id, name, ready, restarts, exitCode })),
-    agent: agent && {
+    agent: agent === null || agent === "unknown" ? agent : {
       id: agent.id,
       name: agent.name,
       connection: agent.connection,
@@ -145,17 +152,19 @@ function sumKnown(values: readonly (number | null)[]): number | null {
   return sum;
 }
 
-function makeFleet(pools: readonly PoolSnapshot[]) {
+function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[]) {
   const runners = pools.flatMap((pool) => (pool.current?.runners ?? []).map((runner) => ({ pool, runner })));
   const pods = runners.flatMap(({ runner }) => runner.pods);
   const complete = pools.every((pool) => pool.current !== null);
-  const containsUnknownConnection = pods.some((pod) => pod.agent?.connection === "unknown");
-  const connected = pods.flatMap(({ agent }) => agent?.connection === "connected" ? [agent] : []);
-  const reliablyConnected = complete && !containsUnknownConnection;
+  const registrationKnown = complete && pods.every(({ agent }) => agent !== "unknown");
+  const agents = pods.flatMap(({ agent }) => agent && agent !== "unknown" ? [agent] : []);
+  const connected = agents.filter((agent) => agent.connection === "connected");
+  const reliablyConnected = registrationKnown && agents.every((agent) => agent.connection !== "unknown");
   const reliablyActive = reliablyConnected && connected.every((agent) => agent.activity !== "unknown");
   const reliablyPaused = reliablyConnected && connected.every((agent) => agent.paused !== null);
 
   return {
+    access,
     totals: {
       desiredRunners: pools.reduce((total, pool) => total + pool.desired, 0),
       observedRunners: complete ? runners.length : null,
@@ -167,7 +176,7 @@ function makeFleet(pools: readonly PoolSnapshot[]) {
       idleAgents: reliablyActive ? connected.filter((agent) => agent.activity === "idle").length : null,
       pausedAgents: reliablyPaused ? connected.filter((agent) => agent.paused).length : null,
       drainingRunners: complete ? runners.filter(({ runner }) => runner.state === "draining").length : null,
-      unregisteredPods: complete ? pods.filter(({ agent }) => agent === null).length : null,
+      unregisteredPods: registrationKnown ? pods.filter(({ agent }) => agent === null).length : null,
       cpuCores: complete ? sumKnown(pods.map(({ cpuCores }) => cpuCores)) : null,
       cpuLimitCores: complete ? sumKnown(pods.map(({ cpuLimitCores }) => cpuLimitCores)) : null,
       ramBytes: complete ? sumKnown(pods.map(({ ramBytes }) => ramBytes)) : null,
@@ -189,8 +198,10 @@ export function createFleetRoutes({ authorize, readPools }: FleetRoutesOptions) 
     if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
 
     try {
-      const scope = await authorize(request);
-      if (!scope) return reply({ error: "authentication-required" }, 401);
+      const authorized = await authorize(request);
+      if (!authorized) return reply({ error: "authentication-required" }, 401);
+      const access = { githubUserId: authorized.githubUserId, pools: authorized.pools };
+      const scope: PoolScope = access.pools === "*" ? { allPools: true } : { poolIds: access.pools };
       const id = detail ? parsePoolId(detail[1]!) : null;
       if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
       const query = id ? { poolIds: [id] } : scope;
@@ -202,7 +213,7 @@ export function createFleetRoutes({ authorize, readPools }: FleetRoutesOptions) 
         const pool = pools.find((pool) => pool.id === id);
         return pool ? reply({ pool: projectPool(pool) }) : reply({ error: "not-found" }, 404);
       }
-      if (pathname === "/v1/fleet") return reply(makeFleet(pools));
+      if (pathname === "/v1/fleet") return reply(makeFleet(access, pools));
       return reply({ pools: pools.map(projectPool) });
     } catch {
       return reply({ error: "fleet-unavailable" }, 503);
