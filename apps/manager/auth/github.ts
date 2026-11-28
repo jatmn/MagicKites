@@ -1,0 +1,380 @@
+import { Buffer } from "node:buffer";
+import { timingSafeEqual } from "node:crypto";
+import type { GitHubGrants, GrantSummary } from "./grants.ts";
+
+const transactionCookie = "__Host-bk-bunny-oauth";
+const sessionCookie = "__Host-bk-bunny-session";
+const transactionSeconds = 5 * 60;
+const sessionSeconds = 60 * 60;
+const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const text = new TextEncoder();
+const authorizeUrl = "https://github.com/login/oauth/authorize";
+const tokenUrl = "https://github.com/login/oauth/access_token";
+const userUrl = "https://api.github.com/user";
+
+export interface SessionRecord {
+  tokenHash: string;
+  githubUserId: number;
+  login: string;
+  csrfVerifier: string;
+  /** Unix epoch milliseconds. */
+  expiresAt: number;
+  revokedAt: number | null;
+}
+
+export interface SessionStore {
+  create(record: SessionRecord): Promise<void>;
+  find(tokenHash: string): Promise<SessionRecord | null>;
+  revoke(tokenHash: string, revokedAt: number): Promise<void>;
+}
+
+interface GitHubAuthOptions {
+  publicUrl: string;
+  clientId: string;
+  clientSecret: string;
+  /** SESSION_KEY, a base64url-encoded random 32-byte key. */
+  sessionKey: string;
+  grants: GitHubGrants;
+  sessions: SessionStore;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  now?: () => number;
+}
+
+interface Transaction {
+  state: string;
+  verifier: string;
+  callback: string;
+  expiresAt: number;
+}
+
+export interface AuthenticatedPrincipal {
+  githubUserId: number;
+  login: string;
+  role: GrantSummary["role"];
+}
+
+function originFrom(value: string): URL {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("Invalid PUBLIC_URL");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("Invalid PUBLIC_URL");
+  }
+  return url;
+}
+
+function encode(value: ArrayBuffer | Uint8Array): string {
+  return Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value).toString("base64url");
+}
+
+function randomToken(): string {
+  return encode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function digest(value: string): Promise<string> {
+  return encode(await crypto.subtle.digest("SHA-256", text.encode(value)));
+}
+
+async function csrfFor(sessionToken: string): Promise<string> {
+  return digest(`csrf-token:${sessionToken}`);
+}
+
+function equalToken(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function cookiesFor(name: string, value: string, maxAge: number): string {
+  return `${name}=${value}; Path=/; Max-Age=${maxAge}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+function readCookie(request: Request, name: string): string | null {
+  const matches = (request.headers.get("Cookie") ?? "").split(";")
+    .map((cookie) => cookie.trim())
+    .filter((cookie) => cookie.startsWith(`${name}=`));
+  return matches.length === 1 ? matches[0]!.slice(name.length + 1) : null;
+}
+
+function noStoreHeaders(): Headers {
+  return new Headers({ "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
+}
+
+function fail(status: number, error: string, headers = noStoreHeaders()): Response {
+  return Response.json({ error }, { status, headers });
+}
+
+function redirect(location: string, headers: Headers): Response {
+  headers.set("Location", location);
+  return new Response(null, { status: 302, headers });
+}
+
+async function providerJson(response: Response): Promise<Record<string, unknown>> {
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("GitHub request failed");
+  }
+  const data: unknown = await response.json();
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid GitHub response");
+  return data as Record<string, unknown>;
+}
+
+export class GitHubAuth {
+  readonly #origin: URL;
+  readonly #callbackUrl: string;
+  readonly #key: Promise<CryptoKey>;
+  readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now">;
+  readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
+  readonly #now: () => number;
+
+  constructor({ publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now, ...config }: GitHubAuthOptions) {
+    this.#origin = originFrom(publicUrl);
+    this.#callbackUrl = new URL("/auth/github/callback", this.#origin).href;
+    if (!tokenPattern.test(sessionKey)) throw new Error("Invalid SESSION_KEY");
+    const key = Uint8Array.from(Buffer.from(sessionKey, "base64url"));
+    if (key.byteLength !== 32 || encode(key) !== sessionKey) throw new Error("Invalid SESSION_KEY");
+    if (!config.clientId.trim() || !config.clientSecret.trim()) throw new Error("Missing GitHub OAuth credentials");
+    this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
+    this.#config = config;
+    this.#fetch = fetch;
+    this.#now = now;
+  }
+
+  #isCanonical(request: Request): boolean {
+    const host = request.headers.get("Host");
+    return new URL(request.url).origin === this.#origin.origin &&
+      (host === null || host.toLowerCase() === this.#origin.host);
+  }
+
+  async handle(request: Request): Promise<Response> {
+    if (!this.#isCanonical(request)) return fail(400, "invalid-host");
+
+    try {
+      // Session reads and browser mutations share the same canonical origin.
+      switch (new URL(request.url).pathname) {
+        case "/auth/github/start":
+          if (request.method === "GET") return await this.#start();
+          break;
+        case "/auth/github/callback":
+          if (request.method === "GET") return await this.#callback(request);
+          break;
+        case "/v1/session":
+          if (request.method === "GET") return await this.#session(request);
+          break;
+        case "/auth/logout":
+          if (request.method === "POST") return await this.#logout(request);
+          break;
+        default:
+          return fail(404, "not-found");
+      }
+    } catch {
+      return fail(503, "authentication-unavailable");
+    }
+    return fail(405, "method-not-allowed");
+  }
+
+  /** Resolve current grants, with Origin and CSRF checks for unsafe methods. */
+  async readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null> {
+    if (!this.#isCanonical(request)) return null;
+    const safeMethod = request.method === "GET" || request.method === "HEAD";
+    const csrf = safeMethod ? null : this.#csrfHeader(request);
+    if (!safeMethod && csrf === null) return null;
+    const session = await this.#readSession(request);
+    if (!session || (csrf !== null && !equalToken(await digest(csrf), session.record.csrfVerifier))) {
+      return null;
+    }
+    const { githubUserId, login } = session.record;
+    return { githubUserId, login, role: session.grant.role };
+  }
+
+  #csrfHeader(request: Request): string | null {
+    const csrf = request.headers.get("X-CSRF-Token");
+    return csrf && tokenPattern.test(csrf) && request.headers.get("Origin") === this.#origin.origin
+      ? csrf
+      : null;
+  }
+
+  async #start(): Promise<Response> {
+    const transaction = {
+      state: randomToken(),
+      verifier: randomToken(),
+      callback: this.#callbackUrl,
+      expiresAt: this.#now() + transactionSeconds * 1000,
+    };
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: text.encode(this.#callbackUrl) },
+      await this.#key,
+      text.encode(JSON.stringify(transaction)),
+    );
+    const cookieValue = Buffer.concat([iv, new Uint8Array(sealed)]).toString("base64url");
+
+    const url = new URL(authorizeUrl);
+    url.search = new URLSearchParams({
+      client_id: this.#config.clientId,
+      redirect_uri: this.#callbackUrl,
+      state: transaction.state,
+      code_challenge: await digest(transaction.verifier),
+      code_challenge_method: "S256",
+    }).toString();
+
+    const headers = noStoreHeaders();
+    headers.append("Set-Cookie", cookiesFor(transactionCookie, cookieValue, transactionSeconds));
+    return redirect(url.href, headers);
+  }
+
+  async #openTransaction(value: string): Promise<Transaction | null> {
+    if (!/^[A-Za-z0-9_-]{39,1024}$/.test(value)) return null;
+    const bytes = Uint8Array.from(Buffer.from(value, "base64url"));
+    if (encode(bytes) !== value) return null;
+    try {
+      const opened = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: text.encode(this.#callbackUrl) },
+        await this.#key,
+        bytes.slice(12),
+      );
+      const parsed = JSON.parse(new TextDecoder().decode(opened)) as Partial<Transaction> | null;
+      if (
+        !parsed ||
+        typeof parsed.state !== "string" || !tokenPattern.test(parsed.state) ||
+        typeof parsed.verifier !== "string" || !tokenPattern.test(parsed.verifier) ||
+        parsed.callback !== this.#callbackUrl ||
+        typeof parsed.expiresAt !== "number" ||
+        !Number.isSafeInteger(parsed.expiresAt) ||
+        parsed.expiresAt <= this.#now()
+      ) return null;
+
+      return {
+        state: parsed.state,
+        verifier: parsed.verifier,
+        callback: parsed.callback,
+        expiresAt: parsed.expiresAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async #callback(request: Request): Promise<Response> {
+    const headers = noStoreHeaders();
+    headers.append("Set-Cookie", cookiesFor(transactionCookie, "", 0));
+    const params = new URL(request.url).searchParams;
+    const state = params.get("state");
+    const code = params.get("code");
+    const cookie = readCookie(request, transactionCookie);
+    if (
+      !cookie || !state || !tokenPattern.test(state) || !code || !/^[\x21-\x7e]{1,512}$/.test(code) ||
+      params.getAll("state").length !== 1 || params.getAll("code").length !== 1 || params.has("error")
+    ) return fail(400, "invalid-oauth-transaction", headers);
+
+    const transaction = await this.#openTransaction(cookie);
+    if (!transaction || !equalToken(transaction.state, state)) {
+      return fail(400, "invalid-oauth-transaction", headers);
+    }
+
+    let identity: { id: number; login: string };
+    try {
+      identity = await this.#lookupIdentity(code, transaction.verifier);
+    } catch {
+      return fail(502, "github-authentication-failed", headers);
+    }
+    if (!this.#config.grants.roleFor(identity.id)) return fail(403, "access-denied", headers);
+
+    try {
+      const sessionToken = randomToken();
+      await this.#config.sessions.create({
+        tokenHash: await digest(sessionToken),
+        githubUserId: identity.id,
+        login: identity.login,
+        csrfVerifier: await digest(await csrfFor(sessionToken)),
+        expiresAt: this.#now() + sessionSeconds * 1000,
+        revokedAt: null,
+      });
+      headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, sessionSeconds));
+      return redirect("/", headers);
+    } catch {
+      return fail(503, "authentication-unavailable", headers);
+    }
+  }
+
+  async #lookupIdentity(code: string, verifier: string): Promise<{ id: number; login: string }> {
+    const tokenResponse = await providerJson(await this.#fetch(tokenUrl, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: this.#config.clientId,
+        client_secret: this.#config.clientSecret,
+        redirect_uri: this.#callbackUrl,
+        code,
+        code_verifier: verifier,
+      }),
+    }));
+    const token = tokenResponse.access_token;
+    if (typeof token !== "string" || !/^[\x21-\x7e]{1,2048}$/.test(token) || tokenResponse.token_type !== "bearer") {
+      throw new Error("Invalid GitHub OAuth response");
+    }
+    // A reused OAuth app can receive scopes from an earlier authorization.
+    if (tokenResponse.scope !== undefined && tokenResponse.scope !== "") {
+      throw new Error("GitHub OAuth token has unexpected scopes");
+    }
+
+    const { id, login } = await providerJson(await this.#fetch(userUrl, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "User-Agent": "buildkite-magic-containers",
+        "X-GitHub-Api-Version": "2026-03-10",
+      },
+    }));
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 ||
+        typeof login !== "string" || !login || login.length > 128) {
+      throw new Error("Invalid GitHub identity");
+    }
+    return { id, login };
+  }
+
+  async #readSession(request: Request) {
+    const token = readCookie(request, sessionCookie);
+    if (!token || !tokenPattern.test(token)) return null;
+    const key = await digest(token);
+    const record = await this.#config.sessions.find(key);
+    if (!record || record.tokenHash !== key || record.revokedAt !== null ||
+        !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
+
+    const grant = this.#config.grants.summarize(record.githubUserId);
+    if (!grant) return null;
+    return { record, grant, token };
+  }
+
+  async #session(request: Request): Promise<Response> {
+    const session = await this.#readSession(request);
+    if (!session) return fail(401, "authentication-required");
+    const { githubUserId, login, expiresAt } = session.record;
+
+    return Response.json(
+      { githubUserId, login, expiresAt, ...session.grant, csrfToken: await csrfFor(session.token) },
+      { headers: noStoreHeaders() },
+    );
+  }
+
+  async #logout(request: Request): Promise<Response> {
+    const csrf = this.#csrfHeader(request);
+    if (!csrf) return fail(403, "invalid-csrf");
+    const session = await this.#readSession(request);
+    if (!session) return fail(401, "authentication-required");
+    if (!equalToken(await digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
+
+    await this.#config.sessions.revoke(session.record.tokenHash, this.#now());
+    const headers = noStoreHeaders();
+    headers.append("Set-Cookie", cookiesFor(sessionCookie, "", 0));
+    return new Response(null, { status: 204, headers });
+  }
+}
