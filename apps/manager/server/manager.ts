@@ -17,6 +17,8 @@ export interface ManagerParts {
   githubFetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
   fleetResponseBudgetMs?: number;
+  /** The whole fleet request's budget. Seven seconds by default. */
+  fleetBudgetMs?: number;
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
@@ -46,9 +48,24 @@ export function createManager(parts: ManagerParts) {
       responseBudgetMs: parts.fleetResponseBudgetMs,
     }),
   });
-  // The dashboard gives each request nine seconds. Answer within seven,
-  // however long the session lookup took.
-  const fleet = (request: Request) => withFleetDeadline(now() + 7_000, () => fleetRoutes(request));
+  // The dashboard gives each request nine seconds. Answer within seven:
+  // provider waits shrink to what the session lookup and pool read left, and
+  // if those two use it all, answer 503 so the dashboard retries. Shared
+  // observations keep running for the next request.
+  const fleetBudgetMs = parts.fleetBudgetMs ?? 7_000;
+  const fleet = async (request: Request): Promise<Response> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Response>((resolve) => {
+      timer = setTimeout(() => resolve(Response.json({ error: "fleet-unavailable" }, {
+        status: 503, headers: { "Retry-After": "5" },
+      })), fleetBudgetMs);
+    });
+    try {
+      return await Promise.race([withFleetDeadline(now() + fleetBudgetMs, () => fleetRoutes(request)), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
   const app = createManagerApp({
     publicUrl: config.publicUrl,

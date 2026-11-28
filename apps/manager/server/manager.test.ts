@@ -394,6 +394,35 @@ test("a slow session lookup shrinks the provider wait so the fleet request still
   expect((await response.json()).pools[0]).toMatchObject({ status: "unknown" });
 });
 
+test("slow session and pool reads end in a 503 within the request budget", async () => {
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+  const slow = createManager({
+    ...f.parts,
+    fleetBudgetMs: 300,
+    store: {
+      ...f.parts.store,
+      find: (tokenHash: string) => Bun.sleep(200).then(() => f.store.find(tokenHash)),
+      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(200).then(() => f.store.listPools(selection)),
+    },
+  });
+  await f.lease.stop();
+  await slow.lease.step();
+  expect(slow.lease.schemaReady).toBe(true);
+  const started = performance.now();
+  const response = await slow.app(new Request("http://10.0.0.5:3000/v1/fleet", {
+    headers: { Host: "ci-admin.example.test", Cookie: session },
+  }), "203.0.113.1");
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+  expect(response.headers.get("Retry-After")).toBe("5");
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(performance.now() - started).toBeLessThan(380);
+  await slow.lease.stop();
+});
+
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
   const { send, lease, observe, providers } = await fixture();
   await lease.step();
