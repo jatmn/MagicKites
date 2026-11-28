@@ -45,6 +45,17 @@ The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/sw
 
 Registrations can move between REST pages as agents connect or disconnect during a scan. Use `reconcileAgents(queueId, knownAgentIds)` to check known UUIDs missing from the list. The result keeps queue observations and direct registration checks separate. A direct lookup can report a registration in any connection state, and a 404 is recorded as null. When a rate-limited read returns a `ProviderError` with `retryAfterMs`, the polling caller can use that delay before its next read. [REST rate limits](https://buildkite.com/docs/apis/rest-api/rate-limits) · [GraphQL rate limits](https://buildkite.com/docs/apis/graphql/graphql-resource-limits)
 
+## Write adapters
+
+`BunnyWriteClient` and `BuildkiteWriteClient` in `packages/providers` send runner mutations. They are separate from the read clients so a component that only observes can't mutate. Each call sends exactly one request with a 10-second deadline and never retries. A failed write is a `ProviderWriteError`. Its `details.uncertain` is true when the request may have taken effect: the connection failed or timed out, the provider returned a server error or `408`, or a success response couldn't be read. After an uncertain failure, read the resource back before sending the write again. Error bodies are read only to keep validation field names and an app ID, never messages, which can echo submitted values.
+
+| Call | Request | Outcome handling | Pending check |
+| --- | --- | --- | --- |
+| `createRunnerApp` | `POST /apps` with the planned name, `runtimeType: "shared"`, `autoScaling` `{"min":1,"max":1}`, the pool's region as the only required and allowed region, the termination grace period, `deploy: true`, and one `runner` container with the image namespace, name, tag, digest, registry ID and environment. No endpoints or volumes. The schema's `201` body is `{ "id" }`. | `409`, the documented application count limit, is `quota`. `400` and `422` are `invalid-request` with field names. An error body's `id`, which the schema documents for partial saves, is kept as `details.appId`. A digest is required, so a floating tag can't be submitted. | Exercise with the manager's Create key. Record the quota response, registration latency, and whether the namespace and name split matches the dashboard's registry image. |
+| `deleteApp` | `DELETE /apps/{appId}`. The schema answers `200` and deletes asynchronously. | `404` is `not-found`: the app is already gone. Read the app until it returns `404` before treating the deletion as complete. | Exercise with the Delete grant. Measure how long the app stays readable and whether statistics remain available afterwards. |
+| `pauseAgent` | `PUT /v2/organizations/{org}/agents/{id}/pause` with `note` and `timeout_in_minutes` between 1 and 10,080. | `204` succeeds. `422` is `conflict`: read the agent's pause and connection state and classify it before acting again. | The per-agent pause barrier listed under Buildkite agent state. |
+| `resumeAgent` | `PUT /v2/organizations/{org}/agents/{id}/resume`. | `204` succeeds. `422` is `conflict` (not paused). | Confirm that only operation-owned pauses are resumed. |
+
 ## Independent deployment checks
 
 | Capability | Published contract | Pending check and fallback |

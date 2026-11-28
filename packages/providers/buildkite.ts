@@ -1,4 +1,4 @@
-import { ProviderError, readProviderJson, readProviderResponse, type ProviderFetch } from "./http.ts";
+import { ProviderError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
 const graphQLEndpoint = "https://graphql.buildkite.com/v1";
@@ -337,5 +337,62 @@ export class BuildkiteReadClient {
       pausedNote,
       pausedTimeoutInMinutes,
     };
+  }
+}
+
+export interface PauseRequest {
+  /** Identifies the owning operation so a later read can attribute the pause. */
+  note: string;
+  /** Buildkite accepts 1 to 10,080 minutes and defaults to 5. Always send one. */
+  timeoutInMinutes: number;
+}
+
+/**
+ * Per-registration pause and resume. Each call sends one request and returns
+ * on 204. A `conflict` (HTTP 422) means the agent was already paused or not
+ * connected on pause, or not paused on resume: read the agent's status and
+ * classify it before acting again. Never pause a whole queue.
+ */
+export class BuildkiteWriteClient {
+  readonly #agentsUrl: URL;
+  readonly #fetch: ProviderFetch;
+  readonly #headers: Headers;
+
+  constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
+    if (
+      typeof organization !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
+      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
+    ) {
+      throw new ProviderError("invalid-request");
+    }
+    this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
+    this.#fetch = fetch;
+    this.#headers = new Headers({ Authorization: `Bearer ${token}` });
+  }
+
+  async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {
+    if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
+    await sendProviderWrite({
+      url: new URL(`${this.#agentsUrl.href}/${agentId}/${action}`),
+      method: "PUT",
+      fetch: this.#fetch,
+      headers: this.#headers,
+      body,
+      classify: (status) => status === 422 ? "conflict" : undefined,
+    });
+  }
+
+  async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
+    if (
+      typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
+      !Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080
+    ) {
+      throw new ProviderError("invalid-request");
+    }
+    await this.#send(agentId, "pause", { note, timeout_in_minutes: timeoutInMinutes });
+  }
+
+  async resumeAgent(agentId: string): Promise<void> {
+    await this.#send(agentId, "resume");
   }
 }

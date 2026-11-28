@@ -1,4 +1,4 @@
-import { ProviderError, readProviderJson, type ProviderFetch } from "./http.ts";
+import { ProviderError, ProviderWriteError, readProviderJson, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const apiRoot = "https://api.bunny.net/mc/";
 const pageSize = 100;
@@ -339,5 +339,130 @@ export class BunnyClient {
   async getSummary(appId: string) {
     const summary = record(await this.#read(`${appPath(appId)}/summary`));
     return { monthlyCost: quantity(summary.monthlyCost) };
+  }
+}
+
+export interface RunnerAppRequest {
+  /** The planned runner name, recorded before the request is sent. */
+  name: string;
+  /** Region code from Bunny's dashboard. */
+  region: string;
+  /** Registry ID from Bunny's dashboard. The manager's key can't list registries. */
+  registryId: string;
+  image: { namespace: string; name: string; tag: string; digest: string };
+  environment: Readonly<Record<string, string>>;
+  terminationGracePeriodSeconds: number;
+}
+
+const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const imagePartPattern = /^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/;
+const digestPattern = /^sha256:[0-9a-f]{64}$/;
+const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
+
+function validateRunnerApp(request: RunnerAppRequest): void {
+  const { image, environment } = request;
+  const valid =
+    appNamePattern.test(request.name) &&
+    /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
+    /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
+    imagePartPattern.test(image.namespace) && imagePartPattern.test(image.name) &&
+    /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(image.tag) && digestPattern.test(image.digest) &&
+    Number.isSafeInteger(request.terminationGracePeriodSeconds) &&
+    request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 3_600 &&
+    Object.entries(environment).every(([name, value]) =>
+      environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"));
+  if (!valid) throw new ProviderError("invalid-request");
+}
+
+function inspectBunnyError(body: unknown) {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return {};
+  const error = body as Record<string, unknown>;
+  // Keep validation field names and an app ID. Messages can echo submitted values.
+  const fields = Array.isArray(error.errors)
+    ? error.errors.flatMap((item) => {
+      const field = typeof item === "object" && item !== null ? (item as Record<string, unknown>).field : null;
+      return typeof field === "string" && fieldPattern.test(field) ? [field] : [];
+    })
+    : [];
+  const appId = typeof error.id === "string" && /^[a-z0-9_-]{1,128}$/i.test(error.id) ? error.id : undefined;
+  return { ...(fields.length ? { fields } : {}), ...(appId ? { appId } : {}) };
+}
+
+/**
+ * Runner creation and deletion. Every call sends exactly one request. After a
+ * failure marked uncertain, find the app by name with BunnyClient.listApps, or
+ * read it with getApp, before deciding to send again.
+ */
+export class BunnyWriteClient {
+  #accessKey: string;
+  #fetch: ProviderFetch;
+
+  constructor(options: BunnyClientOptions) {
+    if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
+      throw new ProviderError("invalid-request");
+    }
+    this.#accessKey = options.accessKey;
+    this.#fetch = options.fetch ?? globalThis.fetch;
+  }
+
+  /** Create one single-replica runner app with no endpoints or volumes, and deploy it. */
+  async createRunnerApp(request: RunnerAppRequest): Promise<{ id: string }> {
+    validateRunnerApp(request);
+    const { image } = request;
+    const { data } = await sendProviderWrite({
+      url: new URL("apps", apiRoot),
+      method: "POST",
+      fetch: this.#fetch,
+      headers: { AccessKey: this.#accessKey },
+      body: {
+        name: request.name,
+        runtimeType: "shared",
+        autoScaling: { min: 1, max: 1 },
+        regionSettings: {
+          requiredRegionIds: [request.region],
+          allowedRegionIds: [request.region],
+          maxAllowedRegions: 1,
+        },
+        terminationGracePeriodSeconds: request.terminationGracePeriodSeconds,
+        deploy: true,
+        containerTemplates: [{
+          name: "runner",
+          imageNamespace: image.namespace,
+          imageName: image.name,
+          imageTag: image.tag,
+          imageDigest: image.digest,
+          imageRegistryId: request.registryId,
+          imagePullPolicy: "ifNotPresent",
+          environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
+          endpoints: [],
+          volumeMounts: [],
+        }],
+        volumes: [],
+      },
+      // Bunny documents 409 for a reached application count limit.
+      classify: (status) => status === 409 ? "quota" : status === 422 ? "invalid-request" : undefined,
+      inspectError: inspectBunnyError,
+    });
+    const id = typeof data === "object" && data !== null ? (data as Record<string, unknown>).id : undefined;
+    if (typeof id !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(id)) {
+      // Bunny accepted the request, so the app may exist without a usable ID.
+      throw new ProviderWriteError("invalid-response", 201, { uncertain: true });
+    }
+    return { id };
+  }
+
+  /**
+   * Request deletion of one app. Bunny accepts it and deletes asynchronously,
+   * so read the app until it returns not-found. A not-found here means the app
+   * was already gone.
+   */
+  async deleteApp(appId: string): Promise<void> {
+    await sendProviderWrite({
+      url: new URL(appPath(appId), apiRoot),
+      method: "DELETE",
+      fetch: this.#fetch,
+      headers: { AccessKey: this.#accessKey },
+    });
   }
 }

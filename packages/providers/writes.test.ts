@@ -1,0 +1,220 @@
+import { afterEach, expect, test } from "bun:test";
+import { BuildkiteWriteClient } from "./buildkite.ts";
+import { BunnyWriteClient, type RunnerAppRequest } from "./bunny.ts";
+import { ProviderError, ProviderWriteError, type ProviderFetch } from "./http.ts";
+
+interface Seen {
+  method: string;
+  url: string;
+  headers: Headers;
+  body: unknown;
+}
+
+let server: ReturnType<typeof Bun.serve> | undefined;
+
+afterEach(async () => {
+  await server?.stop(true);
+  server = undefined;
+});
+
+function fixture(respond: (seen: Seen) => Response | Promise<Response>) {
+  const seen: Seen[] = [];
+  server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const text = await request.text();
+      const entry = {
+        method: request.method,
+        url: request.headers.get("X-Original-Url")!,
+        headers: request.headers,
+        body: text ? JSON.parse(text) : undefined,
+      };
+      seen.push(entry);
+      return respond(entry);
+    },
+  });
+  const local = server;
+  // Send the fixed provider URL to the local fixture and keep the original for assertions.
+  const fetch: ProviderFetch = (url, init) => {
+    const headers = new Headers(init.headers);
+    headers.set("X-Original-Url", url.href);
+    return globalThis.fetch(new URL(url.pathname + url.search, local.url), { ...init, headers });
+  };
+  return { seen, fetch };
+}
+
+const digest = `sha256:${"a".repeat(64)}`;
+const runner: RunnerAppRequest = {
+  name: "ci-linux-03",
+  region: "DE",
+  registryId: "4821",
+  image: { namespace: "jatmn", name: "buildkite-magic-containers", tag: "0.2.0", digest },
+  environment: {
+    BUILDKITE_AGENT_TOKEN: "fixture-private-agent-token",
+    BUILDKITE_AGENT_QUEUE: "ci-linux",
+    BUILDKITE_AGENT_NAME: "ci-linux-03",
+  },
+  terminationGracePeriodSeconds: 60,
+};
+
+async function writeFailure(promise: Promise<unknown>): Promise<ProviderWriteError> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof ProviderWriteError) return error;
+    throw error;
+  }
+  throw new Error("Expected the write to fail");
+}
+
+test("creates one single-replica runner app with only the requested settings", async () => {
+  const { seen, fetch } = fixture(() => Response.json({ id: "app-123" }, { status: 201 }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  expect(await client.createRunnerApp(runner)).toEqual({ id: "app-123" });
+  expect(seen).toHaveLength(1);
+  const [request] = seen;
+  expect(request!.method).toBe("POST");
+  expect(request!.url).toBe("https://api.bunny.net/mc/apps");
+  expect(request!.headers.get("AccessKey")).toBe("fixture-access-key");
+  expect(request!.body).toEqual({
+    name: "ci-linux-03",
+    runtimeType: "shared",
+    autoScaling: { min: 1, max: 1 },
+    regionSettings: { requiredRegionIds: ["DE"], allowedRegionIds: ["DE"], maxAllowedRegions: 1 },
+    terminationGracePeriodSeconds: 60,
+    deploy: true,
+    containerTemplates: [{
+      name: "runner",
+      imageNamespace: "jatmn",
+      imageName: "buildkite-magic-containers",
+      imageTag: "0.2.0",
+      imageDigest: digest,
+      imageRegistryId: "4821",
+      imagePullPolicy: "ifNotPresent",
+      environmentVariables: [
+        { name: "BUILDKITE_AGENT_TOKEN", value: "fixture-private-agent-token" },
+        { name: "BUILDKITE_AGENT_QUEUE", value: "ci-linux" },
+        { name: "BUILDKITE_AGENT_NAME", value: "ci-linux-03" },
+      ],
+      endpoints: [],
+      volumeMounts: [],
+    }],
+    volumes: [],
+  });
+});
+
+test("classifies creation failures without retrying or keeping provider text", async () => {
+  let response = () => Response.json({ title: "Application count limit is reached." }, { status: 409 });
+  const { seen, fetch } = fixture(() => response());
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+
+  const quota = await writeFailure(client.createRunnerApp(runner));
+  expect(quota).toMatchObject({ kind: "quota", status: 409, details: { uncertain: false } });
+  expect(quota.message).toBe("Provider write failed (quota)");
+
+  response = () => Response.json({
+    title: "Invalid input.",
+    errors: [
+      { field: "containerTemplates[0].imageRegistryId", message: "Registry 4821 fixture-private-agent-token" },
+      { field: "bad field\nwith newline", message: "ignored" },
+    ],
+  }, { status: 400 });
+  const invalid = await writeFailure(client.createRunnerApp(runner));
+  expect(invalid).toMatchObject({
+    kind: "invalid-request", status: 400,
+    details: { uncertain: false, fields: ["containerTemplates[0].imageRegistryId"] },
+  });
+  expect(JSON.stringify(invalid)).not.toContain("fixture-private-agent-token");
+
+  response = () => Response.json({ title: "Unexpected server error.", id: "app-partial" }, { status: 500 });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "unavailable", status: 500, details: { uncertain: true, appId: "app-partial" },
+  });
+
+  response = () => new Response(JSON.stringify({ errors: [{ field: "name", message: "x".repeat(20_000) }] }), {
+    status: 422, headers: { "Content-Type": "application/json" },
+  });
+  // An oversized error body is dropped unread rather than parsed for fields.
+  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({ uncertain: false });
+
+  response = () => new Response("not json", { status: 201 });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "invalid-response", details: { uncertain: true },
+  });
+  // One request per call, whatever the outcome.
+  expect(seen).toHaveLength(5);
+});
+
+test("reports a lost connection as an uncertain write", async () => {
+  const client = new BunnyWriteClient({
+    accessKey: "fixture-access-key",
+    fetch: async () => { throw new TypeError("socket closed"); },
+  });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "unavailable", status: undefined, details: { uncertain: true },
+  });
+});
+
+test.each([
+  ["a floating image", { image: { ...runner.image, digest: "" } }],
+  ["an uppercase repository", { image: { ...runner.image, name: "Runner" } }],
+  ["a name with a dot", { name: "ci.linux" }],
+  ["an invalid variable name", { environment: { "BAD-NAME": "x" } }],
+  ["a zero grace period", { terminationGracePeriodSeconds: 0 }],
+])("rejects %s before sending anything", async (_label, change) => {
+  const { seen, fetch } = fixture(() => Response.json({ id: "never" }, { status: 201 }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  await expect(client.createRunnerApp({ ...runner, ...change } as RunnerAppRequest))
+    .rejects.toMatchObject({ kind: "invalid-request" });
+  expect(seen).toEqual([]);
+});
+
+test("deletes one app by ID and reports an app that is already gone", async () => {
+  let status = 200;
+  const { seen, fetch } = fixture(() => new Response(null, { status }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  await client.deleteApp("app-123");
+  expect(seen.map(({ method, url }) => [method, url])).toEqual([["DELETE", "https://api.bunny.net/mc/apps/app-123"]]);
+  status = 404;
+  expect(await writeFailure(client.deleteApp("app-123"))).toMatchObject({ kind: "not-found", details: { uncertain: false } });
+  await expect(client.deleteApp("../limits")).rejects.toBeInstanceOf(ProviderError);
+  expect(seen).toHaveLength(2);
+});
+
+const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+
+test("pauses and resumes one registration with a finite timeout", async () => {
+  let status = 204;
+  const { seen, fetch } = fixture(() => new Response(null, { status }));
+  const client = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
+  await client.pauseAgent(agentId, { note: "magickites operation op-1", timeoutInMinutes: 90 });
+  await client.resumeAgent(agentId);
+  expect(seen.map(({ method, url, body }) => [method, url, body])).toEqual([
+    ["PUT", `https://api.buildkite.com/v2/organizations/example-org/agents/${agentId}/pause`,
+      { note: "magickites operation op-1", timeout_in_minutes: 90 }],
+    ["PUT", `https://api.buildkite.com/v2/organizations/example-org/agents/${agentId}/resume`, undefined],
+  ]);
+  expect(seen[0]!.headers.get("Authorization")).toBe("Bearer fixture-token");
+
+  status = 422;
+  expect(await writeFailure(client.pauseAgent(agentId, { note: "op", timeoutInMinutes: 5 })))
+    .toMatchObject({ kind: "conflict", status: 422, details: { uncertain: false } });
+  status = 503;
+  expect(await writeFailure(client.resumeAgent(agentId)))
+    .toMatchObject({ kind: "unavailable", details: { uncertain: true } });
+  expect(seen).toHaveLength(4);
+});
+
+test.each([
+  [agentId, { note: "", timeoutInMinutes: 5 }],
+  [agentId, { note: "op", timeoutInMinutes: 0 }],
+  [agentId, { note: "op", timeoutInMinutes: 10_081 }],
+  [agentId, { note: "line\nbreak", timeoutInMinutes: 5 }],
+  ["not-a-uuid", { note: "op", timeoutInMinutes: 5 }],
+])("rejects pause %s %o before sending anything", async (id, request) => {
+  const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
+  const client = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
+  await expect(client.pauseAgent(id, request)).rejects.toMatchObject({ kind: "invalid-request" });
+  expect(seen).toEqual([]);
+});
