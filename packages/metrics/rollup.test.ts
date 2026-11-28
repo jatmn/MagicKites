@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MINUTE_MS as minute } from "./ranges";
+import { MAX_SERIES_POINTS, MINUTE_MS as minute, MINUTE_RETENTION_MS } from "./ranges";
 import {
   cpuPercentToCores, rollupMinuteSeries,
   type MinuteRollupRequest, type PodHistory, type PodMinute,
@@ -202,4 +202,36 @@ test("keeps custom edge minutes visible as gaps and totals only the whole select
     expect.objectContaining({ bucketStart: base + minute, expectedPodMinutes: 1, reportedPodMinutes: 1, average: 20, total: 20 }),
     expect.objectContaining({ bucketStart: base + 2 * minute, expectedPodMinutes: 1, reportedPodMinutes: 0, average: null, total: null }),
   ]);
+});
+
+test("bounds elapsed minute history separately from displayed edge minutes", () => {
+  const from = base + 30_000;
+  const to = from + MINUTE_RETENTION_MS;
+  const request = query({
+    pods: [first],
+    samples: [sample(first, 1, 8), sample(first, 2, 9)],
+    bucketMilliseconds: 5 * minute,
+    from,
+    to,
+    now: to + minute,
+  });
+  const { points } = rollupMinuteSeries(request);
+  expect(points).toHaveLength(MINUTE_RETENTION_MS / request.bucketMilliseconds + 1);
+  expect(points[0]).toMatchObject({ bucketStart: base, expectedPodMinutes: 5, reportedPodMinutes: 2 });
+  expect(points.at(-1)).toMatchObject({
+    bucketStart: base + MINUTE_RETENTION_MS, expectedPodMinutes: 1, completeMinutes: 0, average: null,
+  });
+  expect(() => rollupMinuteSeries({ ...request, to: to + 1 })).toThrow("coarser metrics");
+  expect(() => rollupMinuteSeries({
+    ...request, to: from + MAX_SERIES_POINTS * minute, bucketMilliseconds: minute,
+  })).toThrow("coarser metrics");
+
+  const pod = { ...first, activeFrom: from, activeUntil: to };
+  expect(rollupMinuteSeries({
+    ...request,
+    scope: { kind: "pod", podId: pod.podId },
+    pods: [pod],
+    from: from - minute,
+    to: to + minute,
+  }).points).toEqual(points);
 });

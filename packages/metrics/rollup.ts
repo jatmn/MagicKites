@@ -177,8 +177,10 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
   if (request.scope.kind === "pod" && !selectedPod) return { pods: [], points: [] };
   const visibleFrom = selectedPod?.first ?? first;
   const visibleUntil = selectedPod?.until ?? until;
+  const elapsedFrom = Math.max(from, selectedPod?.pod.activeFrom ?? from);
+  const elapsedUntil = Math.min(observedUntil, selectedPod?.pod.activeUntil ?? observedUntil);
   const visibleStartBucket = bucketStart(visibleFrom, bucketMilliseconds);
-  if (visibleUntil - visibleFrom > MINUTE_RETENTION_MS
+  if (elapsedUntil - elapsedFrom > MINUTE_RETENTION_MS
     || Math.ceil((visibleUntil - visibleStartBucket) / bucketMilliseconds) > MAX_SERIES_POINTS) {
     throw new RangeError("minute roll-up requires a smaller window or stored coarser metrics");
   }
