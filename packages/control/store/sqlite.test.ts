@@ -334,7 +334,7 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
       githubUserId: 42,
       login: "display-name",
       csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
-      expiresAt: 1_795_882_123_457,
+      expiresAt: 4_102_444_800_457,
       revokedAt: null,
     };
     await first.create(session);
@@ -355,5 +355,23 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
     await second.revoke(session.tokenHash, revokedAt);
     await first.revoke(session.tokenHash, revokedAt + 1);
     expect(await first.find(session.tokenHash)).toEqual({ ...session, revokedAt });
+
+    const active = { ...session, tokenHash: Buffer.alloc(32, 10).toString("base64url") };
+    const expired = { ...session, tokenHash: Buffer.alloc(32, 11).toString("base64url"), expiresAt: 2 };
+    await first.create(active);
+    await first.create(expired);
+    observe.run("UPDATE web_sessions SET expires_at = 2, revoked_at = 1 WHERE revoked_at IS NOT NULL");
+
+    await expect(first.create(active)).rejects.toThrow("UNIQUE constraint failed");
+    expect(await second.find(expired.tokenHash)).toEqual(expired);
+    expect((await second.find(session.tokenHash))?.revokedAt).toBe(1);
+
+    const latest = { ...session, tokenHash: Buffer.alloc(32, 12).toString("base64url") };
+    await second.create(latest);
+    expect(await first.find(expired.tokenHash)).toBeNull();
+    expect(await first.find(session.tokenHash)).toBeNull();
+    expect(await first.find(active.tokenHash)).toEqual(active);
+    expect(await first.find(latest.tokenHash)).toEqual(latest);
+    expect(observe.query("SELECT COUNT(*) AS total FROM web_sessions").get()).toEqual({ total: 2 });
   });
 });

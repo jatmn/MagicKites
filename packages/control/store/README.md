@@ -8,6 +8,9 @@ enforcement on every transaction stream.
 
 Session methods accept SHA-256 digests and use integer Unix milliseconds for
 expiry and revocation. The OAuth layer still checks expiry and current grants.
+Each successful session creation prunes prior rows whose expiry has passed
+according to the database clock. This includes revoked sessions after their
+original expiry. The deletion and insertion commit together.
 
 Run the local gates from this directory with the Bun version in `package.json`.
 

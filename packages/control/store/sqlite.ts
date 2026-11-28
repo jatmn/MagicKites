@@ -10,6 +10,7 @@ import {
   insertSessionArgs,
   insertSessionSql,
   migrations,
+  pruneExpiredSessionsSql,
   readSession,
   revokeSessionArgs,
   revokeSessionSql,
@@ -160,7 +161,10 @@ export class SqliteControlStore implements SessionStore {
 
   async create(record: SessionRecord): Promise<void> {
     const args = insertSessionArgs(record);
-    immediate(this.#db, () => this.#db.query(insertSessionSql).run(...args));
+    immediate(this.#db, () => {
+      this.#db.query(pruneExpiredSessionsSql).run();
+      this.#db.query(insertSessionSql).run(...args);
+    });
   }
 
   async find(tokenHash: string): Promise<SessionRecord | null> {

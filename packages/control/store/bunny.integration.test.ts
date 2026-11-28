@@ -146,7 +146,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     githubUserId: 42,
     login: "display-name",
     csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
-    expiresAt: 1_795_882_123_457,
+    expiresAt: 4_102_444_800_457,
     revokedAt: null,
   };
   await first.create(session);
@@ -166,5 +166,23 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await second.revoke(session.tokenHash, revokedAt);
   await first.revoke(session.tokenHash, revokedAt + 1);
   expect(await first.find(session.tokenHash)).toEqual({ ...session, revokedAt });
+
+  const active = { ...session, tokenHash: Buffer.alloc(32, 10).toString("base64url") };
+  const expired = { ...session, tokenHash: Buffer.alloc(32, 11).toString("base64url"), expiresAt: 2 };
+  await first.create(active);
+  await first.create(expired);
+  await observer.prepare("UPDATE web_sessions SET expires_at = 2, revoked_at = 1 WHERE revoked_at IS NOT NULL").run();
+
+  await expect(first.create(active)).rejects.toMatchObject({ kind: "constraint" });
+  expect(await second.find(expired.tokenHash)).toEqual(expired);
+  expect((await second.find(session.tokenHash))?.revokedAt).toBe(1);
+
+  const latest = { ...session, tokenHash: Buffer.alloc(32, 12).toString("base64url") };
+  await second.create(latest);
+  expect(await first.find(expired.tokenHash)).toBeNull();
+  expect(await first.find(session.tokenHash)).toBeNull();
+  expect(await first.find(active.tokenHash)).toEqual(active);
+  expect(await first.find(latest.tokenHash)).toEqual(latest);
+  expect(await observer.prepare("SELECT COUNT(*) AS total FROM web_sessions").first()).toEqual({ total: 2 });
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

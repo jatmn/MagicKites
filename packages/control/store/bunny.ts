@@ -16,6 +16,7 @@ import {
   insertSessionArgs,
   insertSessionSql,
   migrations,
+  pruneExpiredSessionsSql,
   readSession,
   revokeSessionArgs,
   revokeSessionSql,
@@ -186,7 +187,10 @@ export class BunnyControlStore implements SessionStore {
   }
 
   async create(record: SessionRecord): Promise<void> {
-    await this.#immediate(this.database.prepare(insertSessionSql).bind(...insertSessionArgs(record)));
+    await this.#immediate(
+      this.database.prepare(pruneExpiredSessionsSql),
+      this.database.prepare(insertSessionSql).bind(...insertSessionArgs(record)),
+    );
   }
 
   async find(tokenHash: string): Promise<SessionRecord | null> {

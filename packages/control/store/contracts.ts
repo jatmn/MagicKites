@@ -147,6 +147,9 @@ export class ControlStoreBusyError extends Error {
 }
 
 export const databaseTime = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+export const pruneExpiredSessionsSql = `
+  DELETE FROM web_sessions WHERE expires_at <= ${databaseTime}
+`;
 
 export interface SubmissionState {
   revision: number;
