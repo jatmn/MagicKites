@@ -43,7 +43,7 @@ The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/sw
 
 [REST agent reference](https://buildkite.com/docs/apis/rest-api/agents) · [REST pagination](https://buildkite.com/docs/apis/rest-api#pagination) · [GraphQL Agent fields](https://buildkite.com/docs/apis/graphql/schemas/object/agent) · [Pause behavior](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming)
 
-Registrations can move between REST pages as agents connect or disconnect during a scan. Use the direct UUID lookup for known registrations that are missing from the list. When a rate-limited read returns a `ProviderError` with `retryAfterMs`, the polling caller can use that delay before its next read. [REST rate limits](https://buildkite.com/docs/apis/rest-api/rate-limits) · [GraphQL rate limits](https://buildkite.com/docs/apis/graphql/graphql-resource-limits)
+Registrations can move between REST pages as agents connect or disconnect during a scan. Use `reconcileAgents(queueId, knownAgentIds)` to check known UUIDs missing from the list. The result keeps queue observations and direct registration checks separate. A direct lookup can report a registration in any connection state, and a 404 is recorded as null. When a rate-limited read returns a `ProviderError` with `retryAfterMs`, the polling caller can use that delay before its next read. [REST rate limits](https://buildkite.com/docs/apis/rest-api/rate-limits) · [GraphQL rate limits](https://buildkite.com/docs/apis/graphql/graphql-resource-limits)
 
 ## Independent deployment checks
 

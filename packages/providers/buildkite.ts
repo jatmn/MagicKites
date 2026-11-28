@@ -61,7 +61,7 @@ export interface BuildkiteAgentStatus {
   pausedAt: string | null;
   /** Provider note for pause ownership checks. Keep it out of logs and public status. */
   pausedNote: string | null;
-  pausedTimeoutInMinutes: number;
+  pausedTimeoutInMinutes: number | null;
 }
 
 interface BuildkiteReadOptions {
@@ -231,6 +231,7 @@ export class BuildkiteReadClient {
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
   }
 
+  /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
   async listAgents(queueId: string): Promise<BuildkiteRegistration[]> {
     if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(this.#agentsUrl);
@@ -268,6 +269,29 @@ export class BuildkiteReadClient {
     return agent;
   }
 
+  /**
+   * Read missing known IDs directly. Direct reads establish registration state.
+   * The lookup can return agents outside the queue, and null means HTTP 404.
+   */
+  async reconcileAgents(queueId: string, knownAgentIds: readonly string[]): Promise<{
+    listed: BuildkiteRegistration[];
+    directlyChecked: ReadonlyMap<string, BuildkiteRegistration | null>;
+  }> {
+    const listed = await this.listAgents(queueId);
+    const listedIds = new Set(listed.map(({ id }) => id));
+    const directlyChecked = new Map<string, BuildkiteRegistration | null>();
+    for (const id of new Set(knownAgentIds)) {
+      if (listedIds.has(id)) continue;
+      try {
+        directlyChecked.set(id, await this.getAgent(id));
+      } catch (error) {
+        if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
+        directlyChecked.set(id, null);
+      }
+    }
+    return { listed, directlyChecked };
+  }
+
   async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) {
       throw new ProviderError("invalid-request");
@@ -288,11 +312,17 @@ export class BuildkiteReadClient {
     if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) {
       throw new ProviderError("invalid-response");
     }
-    const state = connectionState(agent.connectionState);
-    const { paused, pausedNote, pausedTimeoutInMinutes } = agent;
+    const { paused, pausedNote, pausedTimeoutInMinutes, connectionState: rawState } = agent;
+    const state = connectionState(typeof rawState === "string" ? rawState.toLowerCase() : rawState);
     if (
       typeof paused !== "boolean" ||
-      (pausedNote !== null && typeof pausedNote !== "string") ||
+      (pausedNote !== null && typeof pausedNote !== "string")
+    ) {
+      throw new ProviderError("invalid-response");
+    }
+    if (pausedTimeoutInMinutes === null) {
+      if (paused) throw new ProviderError("invalid-response");
+    } else if (
       typeof pausedTimeoutInMinutes !== "number" ||
       !Number.isSafeInteger(pausedTimeoutInMinutes) ||
       pausedTimeoutInMinutes < 0

@@ -170,6 +170,54 @@ test("loads an offline agent directly by its immutable ID", async () => {
   expect(requestedPaths).toEqual([`${agentsPath}/${firstId}`]);
 });
 
+test("reconciles known IDs skipped when a registration disappears between pages", async () => {
+  const tailId = "00000000-0000-4000-8000-000000000005";
+  const missingId = "00000000-0000-4000-8000-000000000006";
+  const known = { ...firstRegistration(), id: secondId };
+  const firstPage = [
+    firstRegistration(),
+    ...Array.from({ length: 99 }, (_, index) => ({
+      ...firstRegistration(),
+      id: `00000000-0000-4000-8000-${String(index + 100).padStart(12, "0")}`,
+    })),
+  ];
+  let registrations = [...firstPage, known, { ...firstRegistration(), id: tailId }];
+  const idReads: string[] = [];
+
+  await withFixture((request) => {
+    const url = new URL(request.url);
+    if (url.pathname !== agentsPath) {
+      const id = url.pathname.slice(agentsPath.length + 1);
+      idReads.push(id);
+      return id === secondId ? Response.json(known) : new Response(null, { status: 404 });
+    }
+
+    const page = Number(url.searchParams.get("page"));
+    const perPage = Number(url.searchParams.get("per_page"));
+    const items = registrations.slice((page - 1) * perPage, page * perPage);
+    if (page === 1) {
+      registrations = registrations.slice(1);
+      const next = `<${restOrigin}${agentsPath}?page=2>; rel="next"`;
+      return Response.json(items, { headers: { Link: next } });
+    }
+    return Response.json(items);
+  }, async (client) => {
+    const { listed, directlyChecked } = await client.reconcileAgents(queueId, [firstId, secondId, secondId, missingId]);
+    expect(listed.map(({ id }) => id)).toEqual([...firstPage.map(({ id }) => id), tailId]);
+    expect(directlyChecked.get(secondId)).toMatchObject({ id: secondId, connectionState: "connected" });
+    expect(directlyChecked.get(missingId)).toBeNull();
+  });
+  expect(idReads).toEqual([secondId, missingId]);
+});
+
+test("propagates a failed direct read during agent reconciliation", async () => {
+  await withFixture((request) => new URL(request.url).pathname === agentsPath
+    ? Response.json([])
+    : new Response(null, { status: 403 }), async (client) => {
+    await expect(client.reconcileAgents(queueId, [secondId])).rejects.toMatchObject({ kind: "forbidden" });
+  });
+});
+
 function graphqlAgent() {
   return {
     id: graphqlId,
@@ -188,9 +236,10 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
   const activitySamples = [
     { isRunningJob: true },
     { isRunningJob: true, job: { uuid: jobId } },
-    {},
-    { connectionState: "stopped" },
+    { connectionState: "CONNECTED" },
+    { connectionState: "STOPPED" },
     { connectionState: "stopping" },
+    { connectionState: "UNRECOGNIZED" },
     { job: { uuid: jobId } },
   ];
   const graphRequests: (string | null)[][] = [];
@@ -218,6 +267,7 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
       { kind: "offline" },
       { kind: "unknown" },
       { kind: "unknown" },
+      { kind: "unknown" },
     ]);
     expect(statuses[0]).toMatchObject({
       connectionState: "connected",
@@ -238,6 +288,24 @@ test("uses a scoped GraphQL read to keep a restricted busy agent distinct from i
       variables: { slug: `${organization}/${firstId}` },
     });
   }
+});
+
+test("accepts a null pause timeout only when the GraphQL agent is unpaused", async () => {
+  let paused = false;
+  await withFixture((request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const agent = { ...graphqlAgent(), paused, pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null };
+    return Response.json({ data: { agent } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    expect(await client.getAgentStatus(registration)).toMatchObject({
+      activity: { kind: "idle" },
+      paused: false,
+      pausedTimeoutInMinutes: null,
+    });
+    paused = true;
+    await expect(client.getAgentStatus(registration)).rejects.toMatchObject({ kind: "invalid-response" });
+  });
 });
 
 test("rejects mismatched and partial GraphQL results without returning error payloads", async () => {
