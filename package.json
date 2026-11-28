@@ -5,7 +5,7 @@
   "packageManager": "bun@1.4.4",
   "scripts": {
     "check": "bun check --no-script",
-    "image:build": "docker buildx build --platform linux/amd64 --load --build-arg \"RUNNER_RELEASE=${RUNNER_RELEASE:-dev}\" --tag \"${RUNNER_IMAGE:-bk-bunny:dev}\" ./runner"
+    "image:build": "docker buildx build --platform linux/amd64 --load --build-arg \"RUNNER_RELEASE=${RUNNER_RELEASE:-dev}\" --tag \"${RUNNER_IMAGE:-bk-bunny:dev}\" --build-context project=. ./runner"
   },
   "devDependencies": {
     "@types/bun": "1.4.5"
