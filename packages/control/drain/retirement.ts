@@ -88,7 +88,7 @@ export type DrainInput = {
 
 type Issued = { proposedAt: number; readAfter: number; verifyBy: number };
 type OwnedPause = { disposition: "acknowledged"; confirmedAt: number; expiresAt: number };
-type DeferralReason = "capability-or-authority" | "deadline" | "activity-changed" | "pre-existing-pause" | "pause-changed";
+type DeferralReason = "capability-or-authority" | "deadline" | "activity-changed" | "pre-existing-pause" | "pause-changed" | "dispatch-skipped";
 
 type Phase =
   | { kind: "inspect" }
@@ -159,18 +159,28 @@ function freshObservation(input: DrainInput): DrainObservation | undefined {
   }
 }
 
-function matchingAgent(plan: RetirementPlan, observation?: DrainObservation): ConnectedAgent | undefined {
+function matchingRegistration(plan: RetirementPlan, observation?: DrainObservation): ConnectedAgent | undefined {
   if (!observation) return;
   const { app, agent, membership } = observation;
   if (app.state !== "present" || app.appId !== plan.appId || app.name !== plan.appName
     || app.repository !== plan.imageRepository || app.digest !== plan.imageDigest
-    || !Array.isArray(app.podIds) || app.podIds.length !== 1 || app.podIds[0] !== plan.podId
+    || !Array.isArray(app.podIds) || !app.podIds.includes(plan.podId)
     || agent.state !== "connected" || agent.agentId !== plan.agentId || agent.queueId !== plan.queueId
     || agent.appTag !== plan.appId || agent.podTag !== plan.podId || agent.releaseTag !== plan.release
-    || membership.complete !== true || !Array.isArray(membership.matchingAgentIds) || membership.matchingAgentIds.length !== 1 || membership.matchingAgentIds[0] !== plan.agentId) {
+    || membership.complete !== true || !Array.isArray(membership.matchingAgentIds) || !membership.matchingAgentIds.includes(plan.agentId)) {
     return;
   }
   return agent;
+}
+
+function exclusiveRegistration(plan: RetirementPlan, observation?: DrainObservation): ConnectedAgent | undefined {
+  if (!observation || observation.app.state !== "present") return;
+  const { app, membership } = observation;
+  if (!Array.isArray(app.podIds) || app.podIds.length !== 1
+    || !Array.isArray(membership.matchingAgentIds) || membership.matchingAgentIds.length !== 1) {
+    return;
+  }
+  return matchingRegistration(plan, observation);
 }
 
 function removed(plan: RetirementPlan, observation?: DrainObservation): boolean {
@@ -237,6 +247,23 @@ function exactUsage(plan: RetirementPlan, pause: OwnedPause, now: number, usage?
     && now - usage.collectedAt < observationMaxAge;
 }
 
+// Call only while committing a fenced update of this exact persisted proposal,
+// after proving it was never sent and preventing any later send of it.
+export function recordUnsentDispatch(state: RetirementState, now: number): RetirementState {
+  const { plan, phase } = state;
+  if (phase.kind !== "pause-readback" && phase.kind !== "resume-readback" && phase.kind !== "delete-readback") {
+    throw new RangeError("expected the current dispatch readback phase");
+  }
+  if (!Number.isSafeInteger(now) || now < phase.issued.proposedAt) {
+    throw new RangeError("invalid dispatch skip time");
+  }
+  if (phase.kind === "pause-readback") {
+    return { plan, phase: { kind: "deferred", reason: "dispatch-skipped", pause: "none" } };
+  }
+  const reason = phase.kind === "resume-readback" ? phase.reason : "dispatch-skipped";
+  return { plan, phase: { kind: "release", pause: phase.pause, reason, verifyBy: now + verifyWindow } };
+}
+
 function afterCommand(
   state: RetirementState,
   phase: Extract<Phase, { kind: "pause-readback" | "resume-readback" | "delete-readback" }>,
@@ -249,7 +276,7 @@ function afterCommand(
     return transition(state, { kind: "done" });
   }
 
-  const agent = matchingAgent(plan, evidence);
+  const agent = matchingRegistration(plan, evidence);
   if (phase.kind === "pause-readback" && evidence && agent?.pause.state === "paused"
     && canAttributePause(input.gates) && agent.pause.note === pauseNote(plan)) {
     const expiry = agent.pause.expiresAt;
@@ -296,7 +323,7 @@ function releasePause(
 ): RetirementDecision {
   const { plan } = state;
   const evidence = observation && observation.observedAt >= phase.pause.confirmedAt ? observation : undefined;
-  const agent = matchingAgent(plan, evidence);
+  const agent = matchingRegistration(plan, evidence);
   if (removed(plan, evidence)) return transition(state, { kind: "deferred", reason: phase.reason, pause: "released" });
 
   const canAttribute = canAttributePause(input.gates);
@@ -367,7 +394,7 @@ export function advanceRetirement(state: RetirementState, input: DrainInput): Re
   if (!canRetire(input.gates)) return defer(state, input, "capability-or-authority");
   if (now >= plan.deadline) return defer(state, input, "deadline");
 
-  const agent = matchingAgent(plan, retirementEvidence);
+  const agent = exclusiveRegistration(plan, retirementEvidence);
   if (!agent || !retirementEvidence) return wait(now, plan.deadline, "observation");
   const activity = retirementEvidence.activity;
   const activityId = plan.activityScope === "pool" ? plan.poolId : plan.runnerId;

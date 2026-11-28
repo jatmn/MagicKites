@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  advanceRetirement, beginRetirement,
+  advanceRetirement, beginRetirement, recordUnsentDispatch,
   type DrainGates, type DrainInput, type DrainObservation, type FinalUsageReceipt,
   type RetirementDecision, type RetirementPlan, type RetirementState,
 } from "./retirement";
@@ -62,9 +62,9 @@ function mutation(decision: RetirementDecision, expected: "pause-agent" | "delet
 function proposePause() {
   const decision = mutation(step(beginRetirement(plan), evidence(start)), "pause-agent");
   if (decision.command.kind !== "pause-agent") throw new Error("expected a pause proposal");
-  const pause: ConnectedAgent["pause"] = {
+  const pause = {
     state: "paused", note: decision.command.note, expiresAt: start + decision.command.timeoutMinutes * 60_000,
-  };
+  } satisfies ConnectedAgent["pause"];
   return { decision, pause };
 }
 
@@ -179,6 +179,35 @@ test("keeps busy cleanup and a completion discovered between polls ahead of a du
   }
 });
 
+test("releases the original registration after the app gains another pod and agent", () => {
+  const { state, pause } = paused();
+  const expanded = {
+    app: { podIds: [plan.podId, "pod-2"] },
+    membership: { complete: true, matchingAgentIds: [plan.agentId, "agent-2"] },
+  };
+  const observed = evidence(start + 30_000, { ...expanded, agent: { pause } });
+  expect(step(state, observed, { usage: finalUsage() })).toMatchObject({ kind: "wait", reason: "observation" });
+
+  const running = evidence(plan.deadline, { ...expanded, agent: { pause, activity: "running" } });
+  const release = transition(step(state, running));
+  expect(step(release, running, { gates: { ...verified, retainPauseForShutdown: true } }))
+    .toMatchObject({ kind: "wait", reason: "observation" });
+  expect(step(release, { ...running, agent: { ...running.agent, agentId: "agent-2" } }))
+    .toMatchObject({ kind: "wait", reason: "observation" });
+  expect(step(release, { ...running, membership: { complete: true, matchingAgentIds: ["agent-2"] } }))
+    .toMatchObject({ kind: "wait", reason: "observation" });
+  const resume = mutation(step(release, running), "resume-agent");
+  expect(resume.command).toMatchObject({ agentId: plan.agentId, expectedNote: pause.note, expectedExpiresAt: pause.expiresAt });
+
+  const unpaused = evidence(plan.deadline + 20_000, expanded);
+  for (const pending of [release, resume.state]) {
+    expect(transition(step(pending, unpaused)).phase)
+      .toEqual({ kind: "deferred", reason: "deadline", pause: "released" });
+  }
+
+  expect(transition(step(proposePause().decision.state, observed)).phase).toMatchObject({ kind: "drain" });
+});
+
 test("collects final usage for the exact runner and requires newer evidence before deleting", () => {
   const { state, pause, observation } = paused();
   const settled = evidence(start + 30_000, { agent: { pause } });
@@ -218,6 +247,34 @@ test("reads back a lost delete response after restart and blocks replay until bo
   const done = transition(step(restored, disconnected));
   expect(done.phase.kind).toBe("done");
   expect(step(done, disconnected)).toMatchObject({ kind: "settled" });
+});
+
+test("recovers persisted unsent commands without inferring a skip from provider readback", () => {
+  const { decision: pauseRequest } = proposePause();
+  const skippedPause = recordUnsentDispatch(pauseRequest.state, pauseRequest.sendBefore);
+  expect(skippedPause.phase).toEqual({ kind: "deferred", reason: "dispatch-skipped", pause: "none" });
+  expect(step(skippedPause, evidence(pauseRequest.sendBefore))).toMatchObject({ kind: "settled" });
+
+  const { state, pause } = paused();
+  const deletion = mutation(step(state, evidence(start + 30_000, { agent: { pause } }), { usage: finalUsage() }), "delete-app");
+  const skippedDelete = recordUnsentDispatch(deletion.state, deletion.sendBefore);
+  const restored = JSON.parse(JSON.stringify(skippedDelete)) as RetirementState;
+  const running = evidence(start + 40_000, {
+    agent: { pause, activity: "running" }, scope: { generation: 2, state: "active" },
+  });
+  expect(step(deletion.state, running)).toMatchObject({ kind: "wait", reason: "mutation-readback" });
+  const resume = mutation(step(restored, running), "resume-agent");
+  expect(resume.command).toMatchObject({ agentId: plan.agentId, expectedNote: pause.note, expectedExpiresAt: pause.expiresAt });
+
+  const skippedResume = recordUnsentDispatch(resume.state, resume.sendBefore);
+  const unpaused = evidence(pause.expiresAt + 1);
+  const deferred = transition(step(skippedResume, unpaused));
+  expect(deferred.phase).toEqual({ kind: "deferred", reason: "dispatch-skipped", pause: "released" });
+  expect(step(deferred, unpaused)).toMatchObject({ kind: "settled" });
+
+  const uncertain = transition(step(deletion.state, unpaused));
+  expect(uncertain.phase).toMatchObject({ kind: "needs-attention", unresolved: "delete" });
+  expect(() => recordUnsentDispatch(uncertain, unpaused.observedAt)).toThrow("current dispatch readback phase");
 });
 
 test("keeps uncertain pause and delete effects fenced instead of retrying or resuming", () => {
