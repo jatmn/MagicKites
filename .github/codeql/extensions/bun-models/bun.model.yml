@@ -1,0 +1,20 @@
+# CodeQL's JavaScript library models Node's http module but not Bun's server
+# or database APIs. Without these rows its taint queries see no request input.
+extensions:
+  - addsTo:
+      pack: codeql/javascript-all
+      extensible: sourceModel
+    data:
+      # The Request passed to a Bun.serve fetch handler, and every handler it
+      # calls with that request.
+      - ["global", "Member[Bun].Member[serve].Argument[0].Member[fetch].Parameter[0]", "remote"]
+  - addsTo:
+      pack: codeql/javascript-all
+      extensible: sinkModel
+    data:
+      # Reported under CodeQL's "Client-side URL redirect" rule, the query that
+      # reads url-redirection sinks.
+      - ["global", "Member[Response].Member[redirect].Argument[0]", "url-redirection"]
+      - ["bun:sqlite", "Member[Database].Instance.Member[query,prepare,run,exec].Argument[0]", "sql-injection"]
+      # Quoted because the package name contains a dot.
+      - ["'@bunny.net/database-client'", "Member[Database].Instance.Member[prepare,exec].Argument[0]", "sql-injection"]
