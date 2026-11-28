@@ -1,0 +1,37 @@
+# Control store
+
+This package implements the manager lease, the core database migration, the
+operation submission transaction, and persistent GitHub sessions. Callers
+authorize every submission and compute the request hash from the validated
+action before passing it to the store. The Bunny adapter uses the database clock
+and requires foreign-key enforcement on every transaction stream.
+`BunnyControlStore.open` takes optional Bunny SDK connection options. It reads
+`BUNNY_DATABASE_URL` and `BUNNY_DATABASE_AUTH_TOKEN` at startup for settings
+omitted by the caller and defaults to a five-second timeout per request.
+Session operations pass the caller's abort signal to the SDK when one is
+provided.
+
+Session methods accept SHA-256 digests and use integer Unix milliseconds for
+expiry and revocation. The OAuth layer still checks expiry and current grants.
+Each successful session creation prunes prior rows whose expiry has passed
+according to the database clock. This includes revoked sessions after their
+original expiry. The deletion and insertion commit together.
+
+Run the local gates from this directory with the Bun version in `package.json`.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun test
+```
+
+For the HTTP integration test, run the official
+[`libsql-server-v0.24.32` release](https://github.com/tursodatabase/libsql/releases/tag/libsql-server-v0.24.32)
+with an empty disposable database and a loopback listener. Then run
+`CONTROL_STORE_REFERENCE_URL=http://127.0.0.1:8080 bun test`, substituting the
+listener port you chose. The test writes fixture data and requires a fresh
+database each time.
+
+The reference test covers the pinned SDK and the libSQL wire protocol. A
+disposable Bunny Database pilot still needs to confirm the hosted database
+settings and behavior during failover before managed writes are enabled.

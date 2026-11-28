@@ -1,0 +1,257 @@
+import { Buffer } from "node:buffer";
+import { readFileSync } from "node:fs";
+
+export const migrations = [{
+  version: 1,
+  sql: readFileSync(new URL("../migrations/001.sql", import.meta.url), "utf8"),
+}];
+
+// The lease must exist before a manager can fence the application migrations.
+export const bootstrap = `
+  CREATE TABLE IF NOT EXISTS schema_migrations (
+    version INTEGER NOT NULL PRIMARY KEY CHECK (version > 0),
+    applied_at INTEGER NOT NULL CHECK (applied_at >= 0)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS manager_lease (
+    id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+    holder_id TEXT CHECK (length(holder_id) > 0),
+    lease_until INTEGER CHECK (lease_until >= 0),
+    fence INTEGER NOT NULL CHECK (fence >= 0),
+    last_heartbeat_at INTEGER CHECK (last_heartbeat_at >= 0),
+    CHECK ((holder_id IS NULL) = (lease_until IS NULL))
+  ) STRICT;
+  INSERT INTO manager_lease (id, fence) VALUES (1, 0) ON CONFLICT (id) DO NOTHING;
+`;
+
+export interface ManagerLease {
+  readonly holderId: string;
+  readonly fence: number;
+  readonly leaseUntil: number;
+}
+
+export type LeaseIdentity = Pick<ManagerLease, "holderId" | "fence">;
+
+export interface SessionRecord {
+  tokenHash: string;
+  githubUserId: number;
+  login: string;
+  csrfVerifier: string;
+  expiresAt: number;
+  revokedAt: number | null;
+}
+
+export interface SessionStore {
+  create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
+  find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
+  revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
+}
+
+export type SessionRow = Omit<SessionRecord, "tokenHash" | "csrfVerifier"> & {
+  tokenHash: Uint8Array;
+  csrfVerifier: Uint8Array;
+};
+
+export const insertSessionSql = `
+  INSERT INTO web_sessions (token_hash, github_user_id, github_login, csrf_verifier, expires_at, revoked_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+`;
+
+export const findSessionSql = `
+  SELECT token_hash AS tokenHash, github_user_id AS githubUserId, github_login AS login,
+    csrf_verifier AS csrfVerifier, expires_at AS expiresAt, revoked_at AS revokedAt
+  FROM web_sessions WHERE token_hash = ?
+`;
+
+export const revokeSessionSql = `
+  UPDATE web_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL
+`;
+
+function sessionTime(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("Invalid session timestamp");
+  }
+  return value;
+}
+
+export function sessionDigest(value: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new RangeError("Invalid session digest");
+  const bytes = Buffer.from(value, "base64url");
+  if (bytes.toString("base64url") !== value) throw new RangeError("Invalid session digest");
+  return bytes;
+}
+
+export function insertSessionArgs(record: SessionRecord) {
+  if (!Number.isSafeInteger(record.githubUserId) || record.githubUserId < 1 || !record.login.trim()) {
+    throw new RangeError("Invalid GitHub session identity");
+  }
+  return [
+    sessionDigest(record.tokenHash),
+    record.githubUserId,
+    record.login,
+    sessionDigest(record.csrfVerifier),
+    sessionTime(record.expiresAt),
+    record.revokedAt === null ? null : sessionTime(record.revokedAt),
+  ] as const;
+}
+
+export function revokeSessionArgs(tokenHash: string, revokedAt: number) {
+  return [sessionTime(revokedAt), sessionDigest(tokenHash)] as const;
+}
+
+export function readSession(row: SessionRow | undefined | null): SessionRecord | null {
+  if (!row) return null;
+  if (row.tokenHash.byteLength !== 32 || row.csrfVerifier.byteLength !== 32) {
+    throw new Error("Invalid stored session digest");
+  }
+  return {
+    tokenHash: Buffer.from(row.tokenHash).toString("base64url"),
+    githubUserId: row.githubUserId,
+    login: row.login,
+    csrfVerifier: Buffer.from(row.csrfVerifier).toString("base64url"),
+    expiresAt: sessionTime(row.expiresAt),
+    revokedAt: row.revokedAt === null ? null : sessionTime(row.revokedAt),
+  };
+}
+
+export interface OperationSubmission {
+  poolId: string;
+  runnerId?: string;
+  requestKey: string;
+  requestHash: string;
+  expectedRevision: number;
+  kind: string;
+  affectsCapacity: boolean;
+  targetJson: string;
+  previousImage?: string;
+  initiatorType: string;
+  initiatorId: string;
+  reason: string;
+  intentId?: string;
+  retryOf?: string;
+  policyRevision: number;
+  deadline: number;
+}
+
+export type OperationSubmissionResult =
+  | { status: "accepted"; operationId: string; replayed: boolean }
+  | { status: "conflict"; reason: "request_key" | "revision"; currentRevision: number }
+  | { status: "conflict"; reason: "active_operation"; currentRevision: number; activeOperationId: string }
+  | { status: "not_found"; resource: "pool" | "runner" };
+
+export class ControlStoreBusyError extends Error {
+  constructor() {
+    super("The control store is busy");
+    this.name = "ControlStoreBusyError";
+  }
+}
+
+export const databaseTime = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+export const pruneExpiredSessionsSql = `
+  DELETE FROM web_sessions WHERE expires_at <= ${databaseTime}
+`;
+
+export interface SubmissionState {
+  revision: number;
+  priorId: string | null;
+  priorHash: string | null;
+  runnerExists: 0 | 1;
+  activeId: string | null;
+}
+
+export const submissionStateSql = `
+  SELECT pools.revision, prior.id AS priorId, prior.request_hash AS priorHash,
+    ($runnerId IS NULL OR EXISTS(
+      SELECT 1 FROM runners WHERE pool_id = $poolId AND runner_id = $runnerId
+    )) AS runnerExists,
+    coalesce(
+      (SELECT id FROM operations
+       WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
+         AND (finished_at IS NULL OR provider_effect_uncertain = 1)),
+      (SELECT id FROM operations
+       WHERE pool_id = $poolId AND runner_id = $runnerId
+         AND (finished_at IS NULL OR provider_effect_uncertain = 1))
+    ) AS activeId
+  FROM pools LEFT JOIN operations AS prior
+    ON prior.pool_id = pools.pool_id AND prior.request_key = $requestKey
+  WHERE pools.pool_id = $poolId
+`;
+
+export function submissionStateArgs(command: OperationSubmission) {
+  return {
+    $poolId: command.poolId,
+    $runnerId: command.runnerId ?? null,
+    $requestKey: command.requestKey,
+    $affectsCapacity: Number(command.affectsCapacity),
+  };
+}
+
+export function alreadyDecided(
+  command: OperationSubmission,
+  state: SubmissionState | undefined,
+): OperationSubmissionResult | null {
+  if (!state) return { status: "not_found", resource: "pool" };
+  const { revision: currentRevision, priorId, priorHash, runnerExists, activeId } = state;
+  if (!Number.isSafeInteger(currentRevision)) throw new Error("Invalid pool revision");
+  if (priorId !== null) {
+    if (priorHash !== command.requestHash) {
+      return { status: "conflict", reason: "request_key", currentRevision };
+    }
+    return { status: "accepted", operationId: priorId, replayed: true };
+  }
+  if (currentRevision !== command.expectedRevision) {
+    return { status: "conflict", reason: "revision", currentRevision };
+  }
+  if (!runnerExists) return { status: "not_found", resource: "runner" };
+  if (activeId !== null) {
+    return { status: "conflict", reason: "active_operation", currentRevision, activeOperationId: activeId };
+  }
+  if (!Number.isSafeInteger(currentRevision + 1)) throw new Error("The pool revision cannot advance");
+  return null;
+}
+
+export const insertOperationSql = `
+  INSERT INTO operations (
+    id, pool_id, runner_id, request_key, request_hash, expected_revision, kind,
+    affects_capacity, target_json, previous_image, initiator_type, initiator_id,
+    reason, intent_id, retry_of, policy_revision, phase, next_at, deadline
+  )
+  SELECT $id, $poolId, $runnerId, $requestKey, $requestHash, $expectedRevision, $kind,
+    $affectsCapacity, $targetJson, $previousImage, $initiatorType, $initiatorId,
+    $reason, $intentId, $retryOf, $policyRevision, 'inspect',
+    coalesce($nextAt, ${databaseTime}), $deadline
+  WHERE EXISTS (
+    SELECT 1 FROM (${submissionStateSql}) AS state
+    WHERE state.priorId IS NULL AND state.revision = $expectedRevision
+      AND state.revision < ${Number.MAX_SAFE_INTEGER}
+      AND state.runnerExists = 1 AND state.activeId IS NULL
+  )
+`;
+
+export function insertOperationArgs(command: OperationSubmission, id: string, nextAt: number | null) {
+  return {
+    ...submissionStateArgs(command),
+    $id: id,
+    $requestHash: command.requestHash,
+    $expectedRevision: command.expectedRevision,
+    $kind: command.kind,
+    $targetJson: command.targetJson,
+    $previousImage: command.previousImage ?? null,
+    $initiatorType: command.initiatorType,
+    $initiatorId: command.initiatorId,
+    $reason: command.reason,
+    $intentId: command.intentId ?? null,
+    $retryOf: command.retryOf ?? null,
+    $policyRevision: command.policyRevision,
+    $nextAt: nextAt,
+    $deadline: command.deadline,
+  };
+}
+
+// This must follow the guarded INSERT on the same SQLite connection.
+// A missing revision match attempts NULL and aborts the transaction.
+export const advanceRevisionSql = `
+  UPDATE pools
+  SET revision = CASE WHEN revision = $expectedRevision THEN revision + 1 ELSE NULL END
+  WHERE pool_id = $poolId AND changes() = 1
+`;

@@ -1,0 +1,203 @@
+import { Database, SQLiteError } from "bun:sqlite";
+import {
+  advanceRevisionSql,
+  alreadyDecided,
+  bootstrap,
+  ControlStoreBusyError,
+  findSessionSql,
+  insertOperationArgs,
+  insertOperationSql,
+  insertSessionArgs,
+  insertSessionSql,
+  migrations,
+  pruneExpiredSessionsSql,
+  readSession,
+  revokeSessionArgs,
+  revokeSessionSql,
+  sessionDigest,
+  submissionStateArgs,
+  submissionStateSql,
+  type LeaseIdentity,
+  type ManagerLease,
+  type OperationSubmission,
+  type OperationSubmissionResult,
+  type SessionRecord,
+  type SessionRow,
+  type SessionStore,
+  type SubmissionState,
+} from "./contracts";
+
+export {
+  ControlStoreBusyError,
+  type ManagerLease,
+  type OperationSubmission,
+  type OperationSubmissionResult,
+} from "./contracts";
+
+function immediate<Result>(database: Database, work: () => Result): Result {
+  try {
+    return database.transaction(work).immediate();
+  } catch (error) {
+    if (error instanceof SQLiteError && error.code?.startsWith("SQLITE_BUSY")) {
+      throw new ControlStoreBusyError();
+    }
+    throw error;
+  }
+}
+
+function validateHolder(holderId: string): void {
+  if (!holderId.trim()) throw new RangeError("The lease holder ID must be nonempty");
+}
+
+function validateIdentity(lease: LeaseIdentity): void {
+  validateHolder(lease.holderId);
+  if (!Number.isSafeInteger(lease.fence) || lease.fence < 1) {
+    throw new RangeError("The lease fence must be a positive safe integer");
+  }
+}
+
+function expiry(now: number, ttlMs: number): number {
+  const until = now + ttlMs;
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(until)) {
+    throw new RangeError("The lease TTL must produce a valid future timestamp");
+  }
+  return until;
+}
+
+export class SqliteControlStore implements SessionStore {
+  readonly #db: Database;
+  readonly #clock: () => number;
+
+  constructor(filename: string, clock: () => number = Date.now) {
+    this.#clock = clock;
+    this.#db = new Database(filename);
+    try {
+      this.#db.run("PRAGMA foreign_keys = ON");
+      this.#db.run("PRAGMA busy_timeout = 250");
+      immediate(this.#db, () => this.#db.exec(bootstrap));
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #now(): number {
+    const time = this.#clock();
+    if (!Number.isSafeInteger(time) || time < 0) {
+      throw new RangeError("The clock must return UTC Unix milliseconds");
+    }
+    return time;
+  }
+
+  claimLease(holderId: string, ttlMs: number): ManagerLease | null {
+    validateHolder(holderId);
+    return immediate(this.#db, () => {
+      const now = this.#now();
+      return this.#db.query<ManagerLease, [string, number, number]>(`
+        UPDATE manager_lease
+        SET holder_id = ?, lease_until = ?, fence = fence + 1, last_heartbeat_at = NULL
+        WHERE id = 1 AND (lease_until IS NULL OR lease_until <= ?)
+        RETURNING holder_id AS holderId, fence, lease_until AS leaseUntil
+      `).get(holderId, expiry(now, ttlMs), now);
+    });
+  }
+
+  renewLease(lease: LeaseIdentity, ttlMs: number): ManagerLease | null {
+    validateIdentity(lease);
+    return immediate(this.#db, () => {
+      const now = this.#now();
+      return this.#db.query<ManagerLease, [number, string, number, number]>(`
+        UPDATE manager_lease
+        SET lease_until = max(lease_until, ?)
+        WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
+        RETURNING holder_id AS holderId, fence, lease_until AS leaseUntil
+      `).get(expiry(now, ttlMs), lease.holderId, lease.fence, now);
+    });
+  }
+
+  releaseLease(lease: LeaseIdentity): boolean {
+    validateIdentity(lease);
+    return immediate(this.#db, () => this.#db.query<unknown, [string, number, number]>(`
+      UPDATE manager_lease
+      SET holder_id = NULL, lease_until = NULL
+      WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
+    `).run(lease.holderId, lease.fence, this.#now()).changes === 1);
+  }
+
+  #hasLeaseAt(lease: LeaseIdentity, now: number): boolean {
+    return this.#db.query<unknown, [string, number, number]>(`
+      SELECT id FROM manager_lease
+      WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
+    `).get(lease.holderId, lease.fence, now) !== null;
+  }
+
+  applyMigrations(lease: LeaseIdentity): boolean {
+    validateIdentity(lease);
+    return immediate(this.#db, () => {
+      const now = this.#now();
+      if (!this.#hasLeaseAt(lease, now)) return false;
+
+      const applied = this.#db.query<{ version: number }, []>(`
+        SELECT version FROM schema_migrations ORDER BY version
+      `).all();
+      if (applied.some(({ version }, index) => migrations[index]?.version !== version)) {
+        throw new Error("The control store migration history is incompatible");
+      }
+
+      const record = this.#db.query<unknown, [number, number]>(`
+        INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)
+      `);
+      for (const migration of migrations.slice(applied.length)) {
+        this.#db.exec(migration.sql);
+        record.run(migration.version, now);
+      }
+      return true;
+    });
+  }
+
+  async create(record: SessionRecord): Promise<void> {
+    const args = insertSessionArgs(record);
+    immediate(this.#db, () => {
+      this.#db.query(pruneExpiredSessionsSql).run();
+      this.#db.query(insertSessionSql).run(...args);
+    });
+  }
+
+  async find(tokenHash: string): Promise<SessionRecord | null> {
+    const row = this.#db.query<SessionRow, [Uint8Array]>(findSessionSql).get(sessionDigest(tokenHash));
+    return readSession(row);
+  }
+
+  async revoke(tokenHash: string, revokedAt: number): Promise<void> {
+    const args = revokeSessionArgs(tokenHash, revokedAt);
+    immediate(this.#db, () => this.#db.query(revokeSessionSql).run(...args));
+  }
+
+  // The caller authorizes every request, including replays, and hashes the validated action.
+  submitOperation(command: OperationSubmission): OperationSubmissionResult {
+    return immediate(this.#db, () => {
+      const state = this.#db.query<SubmissionState, [ReturnType<typeof submissionStateArgs>]>(
+        submissionStateSql,
+      ).get(submissionStateArgs(command));
+      const existing = alreadyDecided(command, state ?? undefined);
+      if (existing) return existing;
+
+      const operationId = crypto.randomUUID();
+      const insert = this.#db.query(insertOperationSql).run(
+        insertOperationArgs(command, operationId, this.#now()),
+      );
+      if (insert.changes !== 1) throw new Error("The operation was not inserted");
+
+      const advance = this.#db.query(advanceRevisionSql).run({
+        $poolId: command.poolId,
+        $expectedRevision: command.expectedRevision,
+      });
+      if (advance.changes !== 1) throw new Error("The pool revision did not advance");
+      return { status: "accepted", operationId, replayed: false };
+    });
+  }
+}
