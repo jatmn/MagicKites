@@ -7,9 +7,10 @@
 -- with a pinned digest.
 ALTER TABLE pools ADD COLUMN image_namespace TEXT CHECK (length(image_namespace) > 0);
 ALTER TABLE pools ADD COLUMN image_name TEXT CHECK (length(image_name) > 0);
+-- length() stops at an embedded NUL, so reject one explicitly.
 ALTER TABLE pools ADD COLUMN image_digest TEXT CHECK (
-    length(image_digest) = 71 AND substr(image_digest, 1, 7) = 'sha256:'
-    AND NOT substr(image_digest, 8) GLOB '*[^0-9a-f]*'
+    length(image_digest) = 71 AND instr(image_digest, char(0)) = 0
+    AND substr(image_digest, 1, 7) = 'sha256:' AND NOT substr(image_digest, 8) GLOB '*[^0-9a-f]*'
 );
 
 -- The operation engine's progress within a phase, such as the runner being

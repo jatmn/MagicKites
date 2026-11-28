@@ -512,6 +512,9 @@ test("control tables enforce their scope, ownership and uniqueness rules", () =>
     rejects(`UPDATE pools SET image_digest = 'sha256:${"g".repeat(64)}' WHERE pool_id = 'pool-a'`);
     rejects(`UPDATE pools SET image_digest = 'sha256:${"A".repeat(64)}' WHERE pool_id = 'pool-a'`);
     rejects(`UPDATE pools SET image_digest = 'sha512:${"a".repeat(64)}' WHERE pool_id = 'pool-a'`);
+    // Bound so SQLite receives the whole value, NUL and trailing bytes included.
+    expect(() => observe.query("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'")
+      .run(`sha256:${"a".repeat(64)}\0extra`)).toThrow();
     observe.run("UPDATE pools SET image_digest = NULL WHERE pool_id = 'pool-a'");
   });
 });
