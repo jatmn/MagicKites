@@ -7,7 +7,10 @@
 -- with a pinned digest.
 ALTER TABLE pools ADD COLUMN image_namespace TEXT CHECK (length(image_namespace) > 0);
 ALTER TABLE pools ADD COLUMN image_name TEXT CHECK (length(image_name) > 0);
-ALTER TABLE pools ADD COLUMN image_digest TEXT CHECK (image_digest GLOB 'sha256:*' AND length(image_digest) = 71);
+ALTER TABLE pools ADD COLUMN image_digest TEXT CHECK (
+    length(image_digest) = 71 AND substr(image_digest, 1, 7) = 'sha256:'
+    AND NOT substr(image_digest, 8) GLOB '*[^0-9a-f]*'
+);
 
 -- The operation engine's progress within a phase, such as the runner being
 -- created and when its readback is due. Only safe identifiers belong here.

@@ -506,5 +506,12 @@ test("control tables enforce their scope, ownership and uniqueness rules", () =>
     rejects("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-2', 'missing', 'app-a', 'DE', 1, 2)");
     observe.run("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 1, 2)");
     rejects("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 3, 2)");
+
+    // A pinned image must be sha256 and 64 lowercase hex characters.
+    observe.run(`UPDATE pools SET image_digest = 'sha256:${"a".repeat(64)}' WHERE pool_id = 'pool-a'`);
+    rejects(`UPDATE pools SET image_digest = 'sha256:${"g".repeat(64)}' WHERE pool_id = 'pool-a'`);
+    rejects(`UPDATE pools SET image_digest = 'sha256:${"A".repeat(64)}' WHERE pool_id = 'pool-a'`);
+    rejects(`UPDATE pools SET image_digest = 'sha512:${"a".repeat(64)}' WHERE pool_id = 'pool-a'`);
+    observe.run("UPDATE pools SET image_digest = NULL WHERE pool_id = 'pool-a'");
   });
 });
