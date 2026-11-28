@@ -266,7 +266,7 @@ async function writeAssets(directory: string, assets: ReadonlyMap<string, string
       () => { throw new ReleaseError("output directory already exists"); },
       (error) => { if (error.code !== "ENOENT") throw error; },
     );
-    // Each completed output is nonempty, so rename cannot replace another generator's output.
+    // The caller reserves this output path because POSIX rename can replace an empty directory.
     await rename(staging, directory);
   } catch (error) {
     await rm(staging, { recursive: true, force: true }).catch(() => {});

@@ -42,12 +42,15 @@ For a release with a verified manager built from the same Git tag, add its `mana
 ## Generate and validate
 
 ```sh
-bun install --cwd tools --frozen-lockfile
-bun tools/release.ts generate --manifest pilot-manifest.json --out release-assets
-bun tools/release.ts validate --directory release-assets
+bun install --cwd tools --frozen-lockfile &&
+  release_parent=$(mktemp -d) &&
+  bun tools/release.ts generate --manifest pilot-manifest.json --out "$release_parent/release-assets" &&
+  bun tools/release.ts validate --directory "$release_parent/release-assets"
 ```
 
-Use a new output directory under an existing parent directory you control. Generation makes the complete asset set visible in one step. Validation checks the exact set of regular files, the manifest, digest-pinned references, template shape and byte-for-byte checksums. Keep the generated directory private and unchanged through validation and upload. Upload the files from the validated directory.
+Reserve a new output path under an existing parent directory you control. Use a separate output path for each generation and keep it exclusively available to that invocation until it exits. On POSIX systems, publication can replace an empty directory that another process creates at that path during generation.
+
+Generation makes the complete asset set visible in one step. Validation checks the exact set of regular files, the manifest, digest-pinned references, template shape and byte-for-byte checksums. Keep the generated directory private and unchanged through validation and upload. Upload the files from the validated directory.
 
 Runner templates require one replica and no endpoints. A manager template requires one CDN endpoint for port 3000 and defaults to writes off. Operators supply credentials, region and registry ID at installation.
 
