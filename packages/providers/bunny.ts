@@ -241,7 +241,7 @@ export class BunnyClient {
   #fetch: ProviderFetch;
 
   constructor(options: BunnyClientOptions) {
-    if (!/^[\x21-\x7e]+$/.test(options.accessKey)) {
+    if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
       throw new ProviderError("invalid-request");
     }
     this.#accessKey = options.accessKey;
@@ -263,8 +263,12 @@ export class BunnyClient {
     const ids = new Set<string>();
     const cursors = new Set<string>();
     const query = new URLSearchParams({ limit: String(pageSize) });
+    let expectedTotal: number | null = null;
     for (let page = 0; page < maxAppPages; page++) {
       const result = record(await this.#read("apps", query));
+      const pageTotal = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
+      expectedTotal ??= pageTotal;
+      if (pageTotal !== null && pageTotal !== expectedTotal) throw new ProviderError("invalid-response");
       for (const item of items(result.items)) {
         const app = parseAppItem(item);
         if (ids.has(app.id)) throw new ProviderError("invalid-response");
@@ -273,8 +277,9 @@ export class BunnyClient {
       }
       const cursor = optionalText(result.cursor);
       if (cursor === null) {
-        const total = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
-        if (total !== null && apps.length !== total) throw new ProviderError("invalid-response");
+        if (expectedTotal === null ? result.cursor === undefined : apps.length !== expectedTotal) {
+          throw new ProviderError("invalid-response");
+        }
         return apps;
       }
       if (cursors.has(cursor)) throw new ProviderError("invalid-response");

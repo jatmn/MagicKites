@@ -68,7 +68,7 @@ test("follows same-queue pagination and projects only needed registration data",
     if (requests.length === 1) {
       // API links may include legacy credentials. Rebuild page URLs from the original request.
       const next = `${restOrigin}${agentsPath}?page=2&api_key=discard-me`;
-      const link = `<${next}>; rel="next", <${next}>; rel="last"`;
+      const link = `<${next}>; title="more, then done"; rel="prev next", <${next}>; rel="last"`;
       return Response.json([{ ...firstRegistration(), creator: { email: "ignored" } }], {
         headers: { Link: link },
       });
@@ -101,6 +101,42 @@ test("follows same-queue pagination and projects only needed registration data",
     ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "1", null],
     ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "2", null],
   ]);
+});
+
+test.each([
+  { organization, token: undefined! },
+  { organization: undefined!, token },
+])("rejects missing Buildkite configuration during construction", (options) => {
+  expect(() => new BuildkiteReadClient(options)).toThrow("Provider read failed (invalid-request)");
+});
+
+test.each([
+  {
+    "RateLimit-Remaining": "80",
+    "RateLimit-Reset": "120",
+    "RateLimit-User-Remaining": "0",
+    "RateLimit-User-Reset": "42",
+  },
+  {
+    "RateLimit-Remaining": "0",
+    "RateLimit-Reset": "42",
+    "RateLimit-User-Remaining": "0",
+    "RateLimit-User-Reset": "30",
+  },
+])("returns the longest exhausted Buildkite quota delay when it exceeds the deadline", async (headers) => {
+  let requests = 0;
+  await withFixture(() => {
+    requests += 1;
+    return new Response("private provider error", { status: 429, headers });
+  }, async (client) => {
+    await expect(client.listAgents(queueId)).rejects.toMatchObject({
+      kind: "rate-limited",
+      status: 429,
+      retryAfterMs: 42_000,
+      message: "Provider read failed (rate-limited)",
+    });
+  });
+  expect(requests).toBe(1);
 });
 
 test.each([

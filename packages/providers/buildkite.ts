@@ -143,14 +143,22 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
 
 function nextPage(link: string | null, request: URL, currentPage: number): number | null {
   if (!link) return null;
-  const matched = [...link.matchAll(/<([^>]+)>\s*;\s*rel\s*=\s*(?:"next"|next)(?=\s*[,;]|\s*$)/gi)];
-  const href = matched[0]?.[1];
-  if (!href) return null;
-  if (matched.length !== 1) throw new ProviderError("invalid-response");
+  let nextHref: string | undefined;
+  // Commas in URI targets or quoted parameters are part of the same link.
+  const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+  for (const [, href, parameters] of links) {
+    const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
+    const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+    const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
+    if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
+    if (nextHref !== undefined) throw new ProviderError("invalid-response");
+    nextHref = href;
+  }
+  if (nextHref === undefined) return null;
 
   let target: URL;
   try {
-    target = new URL(href, request);
+    target = new URL(nextHref, request);
   } catch {
     throw new ProviderError("invalid-response");
   }
@@ -170,6 +178,18 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
     throw new ProviderError("invalid-response");
   }
   return page;
+}
+
+function buildkiteRateLimitDelayMs(headers: Headers): number | undefined {
+  let delayMs: number | undefined;
+  for (const quota of ["RateLimit", "RateLimit-User"]) {
+    if (headers.get(quota + "-Remaining") !== "0" && !headers.has(quota + "-Warning")) continue;
+    const reset = headers.get(quota + "-Reset");
+    if (reset === null || !/^\d+$/.test(reset)) continue;
+    const resetMs = Number(reset) * 1_000;
+    if (Number.isSafeInteger(resetMs)) delayMs = Math.max(delayMs ?? 0, resetMs);
+  }
+  return delayMs;
 }
 
 function parseActivity(agent: Record<string, unknown>, state: ConnectionState): BuildkiteActivity {
@@ -199,7 +219,10 @@ export class BuildkiteReadClient {
   readonly #headers: Headers;
 
   constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
-    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(organization) || !/^[\x21-\x7e]+$/.test(token)) {
+    if (
+      typeof organization !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
+      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
+    ) {
       throw new ProviderError("invalid-request");
     }
     this.#organization = organization;
@@ -220,6 +243,7 @@ export class BuildkiteReadClient {
       url.searchParams.set("page", String(page));
       const { data, headers } = await readProviderResponse({
         url, headers: this.#headers, fetch: this.#fetch,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       });
       if (!Array.isArray(data)) throw new ProviderError("invalid-response");
       for (const entry of data) {
@@ -238,6 +262,7 @@ export class BuildkiteReadClient {
     const url = new URL(`${this.#agentsUrl.href}/${agentId}`);
     const agent = parseRegistration(await readProviderJson({
       url, headers: this.#headers, fetch: this.#fetch,
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (agent.id !== agentId) throw new ProviderError("invalid-response");
     return agent;
@@ -253,6 +278,7 @@ export class BuildkiteReadClient {
     };
     const envelope = object(await readProviderJson({
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, body,
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (envelope.errors !== undefined) {
       // Partial data with errors can't establish an idle or paused registration.

@@ -40,12 +40,15 @@ test("lists all app pages, forwarding the opaque response cursor as a query para
   await withBunny((url) => {
     const next = url.searchParams.get("nextCursor");
     if (next === null) {
-      return Response.json({ items: [{ id: "one", name: "runner", status: "active" }], cursor });
+      return Response.json({
+        items: [{ id: "one", name: "runner", status: "active" }],
+        meta: { totalItems: 2 },
+        cursor,
+      });
     }
     expect(next).toBe(cursor);
     return Response.json({
       items: [{ id: "two", name: "unmanaged", status: "inactive" }],
-      meta: { totalItems: 2 },
       cursor: null,
     });
   }, async (client, requested) => {
@@ -82,6 +85,34 @@ test("rejects an inventory page whose reported total indicates missing apps", as
   }), async (client) => {
     await expect(client.listApps()).rejects.toMatchObject({ kind: "invalid-response" });
   });
+});
+
+test("rejects a terminal app page when an earlier total shows apps are missing", async () => {
+  await withBunny((url) => Response.json(url.searchParams.has("nextCursor") ? {
+    items: [{ id: "two", name: "unmanaged", status: "inactive" }],
+    cursor: null,
+  } : {
+    items: [{ id: "one", name: "runner", status: "active" }],
+    meta: { totalItems: 3 },
+    cursor: "more",
+  }), async (client, requested) => {
+    await expect(client.listApps()).rejects.toMatchObject({ kind: "invalid-response" });
+    expect(requested).toHaveLength(2);
+  });
+});
+
+test("requires a matching total when the app cursor is omitted", async () => {
+  const app = { id: "one", name: "runner", status: "active" };
+  let meta: { totalItems: number } | undefined;
+  await withBunny(() => Response.json({ items: [app], meta }), async (client) => {
+    await expect(client.listApps()).rejects.toMatchObject({ kind: "invalid-response" });
+    meta = { totalItems: 1 };
+    expect(await client.listApps()).toEqual([app]);
+  });
+});
+
+test("rejects a missing Bunny access key during construction", () => {
+  expect(() => new BunnyClient({ accessKey: undefined! })).toThrow("Provider read failed (invalid-request)");
 });
 
 test("projects app identity and image without retaining provider environment or addresses", async () => {

@@ -39,7 +39,11 @@ test("stops if Retry-After exceeds the read deadline", async () => {
     return new Response("wait", { status: 429, headers: { "Retry-After": "120" } });
   });
 
-  await expect(readProviderJson(options)).rejects.toMatchObject({ kind: "rate-limited", status: 429 });
+  await expect(readProviderJson(options)).rejects.toMatchObject({
+    kind: "rate-limited",
+    status: 429,
+    retryAfterMs: 120_000,
+  });
   expect(calls).toBe(1);
 });
 

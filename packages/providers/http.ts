@@ -13,6 +13,8 @@ export class ProviderError extends Error {
   constructor(
     readonly kind: ProviderErrorKind,
     readonly status?: number,
+    /** Provider-directed delay in milliseconds, when available for a rate-limited read. */
+    readonly retryAfterMs?: number,
   ) {
     super(`Provider read failed (${kind})`);
     this.name = "ProviderError";
@@ -23,6 +25,7 @@ interface ReadOptions {
   url: URL;
   fetch: ProviderFetch;
   headers: HeadersInit;
+  getRateLimitDelayMs?: (headers: Headers) => number | undefined;
   // A body is used only for Buildkite GraphQL queries. Do not send mutations here.
   body?: unknown;
 }
@@ -46,15 +49,15 @@ function statusKind(status: number): ProviderErrorKind {
   }
 }
 
-function retryDelayMs(header: string | null, attempt: number): number {
-  if (header !== null) {
-    const value = header.trim();
-    if (/^\d+$/.test(value)) return Number(value) * 1_000;
-    const retryDate = Date.parse(value);
-    if (Number.isFinite(retryDate)) return Math.max(0, retryDate - Date.now());
+function retryAfterDelayMs(header: string | null): number | undefined {
+  if (header === null) return undefined;
+  const value = header.trim();
+  if (/^\d+$/.test(value)) {
+    const delayMs = Number(value) * 1_000;
+    return Number.isSafeInteger(delayMs) ? delayMs : undefined;
   }
-
-  return 250 * 2 ** attempt + Math.random() * 100;
+  const retryDate = Date.parse(value);
+  if (Number.isFinite(retryDate)) return Math.max(0, retryDate - Date.now());
 }
 
 export async function readProviderResponse(options: ReadOptions): Promise<{ data: unknown; headers: Headers }> {
@@ -88,14 +91,19 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       response = undefined;
     }
 
+    let retryAfterMs = retryAfterDelayMs(response?.headers.get("Retry-After") ?? null);
     if (response) {
-      failure = new ProviderError(statusKind(response.status), response.status);
+      const kind = statusKind(response.status);
+      if (kind === "rate-limited") {
+        retryAfterMs ??= options.getRateLimitDelayMs?.(response.headers);
+      }
+      failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined);
       // Some provider responses contain credentials. Do not consume error bodies.
       void response.body?.cancel().catch(() => {});
     }
 
     if (failure.kind !== "unavailable" && failure.kind !== "rate-limited") break;
-    const delay = retryDelayMs(response?.headers.get("Retry-After") ?? null, attempt);
+    const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
     await new Promise<void>((resolve) => setTimeout(resolve, delay));
   }
