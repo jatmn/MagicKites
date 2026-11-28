@@ -2,7 +2,12 @@ import { Buffer } from "node:buffer";
 import { timingSafeEqual } from "node:crypto";
 import type { GitHubGrants, GrantSummary } from "./grants.ts";
 
-const transactionCookiePrefix = "__Host-bk-bunny-oauth-";
+const transactionCookies = [
+  "__Host-bk-bunny-oauth-0",
+  "__Host-bk-bunny-oauth-1",
+  "__Host-bk-bunny-oauth-2",
+  "__Host-bk-bunny-oauth-3",
+];
 const sessionCookie = "__Host-bk-bunny-session";
 const transactionSeconds = 5 * 60;
 const sessionSeconds = 60 * 60;
@@ -45,7 +50,6 @@ interface GitHubAuthOptions {
 interface Transaction {
   state: string;
   verifier: string;
-  callback: string;
   expiresAt: number;
 }
 
@@ -146,6 +150,7 @@ export class GitHubAuth {
   readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now">;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
   readonly #now: () => number;
+  #nextTransactionSlot = 0;
 
   constructor({ publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now, ...config }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
@@ -173,7 +178,7 @@ export class GitHubAuth {
       // Session reads and browser mutations share the same canonical origin.
       switch (new URL(request.url).pathname) {
         case "/auth/github/start":
-          if (request.method === "GET") return await this.#start();
+          if (request.method === "GET") return await this.#start(request);
           break;
         case "/auth/github/callback":
           if (request.method === "GET") return await this.#callback(request);
@@ -215,11 +220,21 @@ export class GitHubAuth {
       : null;
   }
 
-  async #start(): Promise<Response> {
-    const transaction = {
-      state: randomToken(),
+  async #start(request: Request): Promise<Response> {
+    const cookieNames = new Set((request.headers.get("Cookie") ?? "").split(";")
+      .map((cookie) => cookie.trim().split("=", 1)[0]));
+    const offset = transactionCookies.findIndex((_, step) => {
+      const index = (this.#nextTransactionSlot + step) % transactionCookies.length;
+      return !cookieNames.has(transactionCookies[index]!);
+    });
+    if (offset === -1) return fail(429, "too-many-oauth-transactions");
+    const index = (this.#nextTransactionSlot + offset) % transactionCookies.length;
+    // Rotate before the first await so back-to-back starts can use different slots.
+    this.#nextTransactionSlot = (index + 1) % transactionCookies.length;
+
+    const transaction: Transaction = {
+      state: `${index}${randomToken().slice(1)}`,
       verifier: randomToken(),
-      callback: this.#callbackUrl,
       expiresAt: this.#now() + transactionSeconds * 1000,
     };
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -240,8 +255,7 @@ export class GitHubAuth {
     }).toString();
 
     const headers = noStoreHeaders();
-    const cookieName = `${transactionCookiePrefix}${transaction.state}`;
-    headers.append("Set-Cookie", cookiesFor(cookieName, cookieValue, transactionSeconds));
+    headers.append("Set-Cookie", cookiesFor(transactionCookies[index]!, cookieValue, transactionSeconds));
     return redirect(url.href, headers);
   }
 
@@ -260,7 +274,6 @@ export class GitHubAuth {
         !parsed ||
         typeof parsed.state !== "string" || !tokenPattern.test(parsed.state) ||
         typeof parsed.verifier !== "string" || !tokenPattern.test(parsed.verifier) ||
-        parsed.callback !== this.#callbackUrl ||
         typeof parsed.expiresAt !== "number" ||
         !Number.isSafeInteger(parsed.expiresAt) ||
         parsed.expiresAt <= this.#now()
@@ -269,7 +282,6 @@ export class GitHubAuth {
       return {
         state: parsed.state,
         verifier: parsed.verifier,
-        callback: parsed.callback,
         expiresAt: parsed.expiresAt,
       };
     } catch {
@@ -285,7 +297,8 @@ export class GitHubAuth {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
-    const cookieName = `${transactionCookiePrefix}${state}`;
+    const cookieName = transactionCookies[Number(state[0])];
+    if (!cookieName) return fail(400, "invalid-oauth-transaction", headers);
     const cookie = readCookie(request, cookieName);
     if (!cookie) return fail(400, "invalid-oauth-transaction", headers);
     const transaction = await this.#openTransaction(cookie);

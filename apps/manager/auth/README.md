@@ -6,7 +6,9 @@ Set `BK_BUNNY_GRANTS` to comma-separated `numeric-id:role:pool-id` entries. Role
 
 The server supplies a durable session store, authenticates the original hostname and rate-limits login or denied requests. On each protected route, call `readPrincipal` and check the capability against the server-resolved resource scope before provider access. Browser writes use the exact `Origin` and the `X-CSRF-Token` from `/v1/session`. Verify CDN cache bypass and the default Bunny hostname during the deployment pilot.
 
-Each OAuth start issues its own five-minute transaction cookie. The matching callback clears that cookie. Apply the login rate limit to the start route so repeated starts stay within browser cookie limits.
+OAuth uses four host-only transaction cookie slots per browser, each expiring after five minutes. A start uses a free slot, and only its matching callback clears it. If all four slots are occupied, a new start returns `429` until a callback completes or a cookie expires. The four issued cookies and the session cookie together take less than 1.2 KiB in the request's `Cookie` field. Allow additional space for other cookies and headers and verify the total request budget at the CDN during the deployment pilot. Apply the login rate limit to the start route as well.
+
+The handler rotates through slots for back-to-back starts, including starts that arrive before the browser receives either response. Starts that use the same cookie snapshot can still collide if their chosen slot is reused, for example across a server restart. If a sign-in's slot is overwritten, restart that sign-in.
 
 The auth handler waits up to five seconds per session-store operation and signals cancellation at the deadline. Durable adapters should honor the signal where supported and use bounded backend requests. A timed-out write may have already committed, so the handler only issues or clears the session cookie after an acknowledged write. Reclaim expired rows, including revoked sessions, as new sessions are created.
 

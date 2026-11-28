@@ -60,8 +60,10 @@ function cookie(response: Response, name: string): string {
   return response.headers.getSetCookie().find((value) => value.startsWith(`${name}=`))!;
 }
 
-async function start(auth: GitHubAuth) {
-  const response = await auth.handle(request("/auth/github/start?returnTo=https://elsewhere.invalid/"));
+async function start(auth: GitHubAuth, cookieHeader = "") {
+  const response = await auth.handle(request("/auth/github/start?returnTo=https://elsewhere.invalid/", {
+    headers: { Cookie: cookieHeader },
+  }));
   expect(response.status).toBe(302);
   const location = new URL(response.headers.get("Location")!);
   const cookies = response.headers.getSetCookie();
@@ -179,8 +181,7 @@ test("rejects mismatched, altered, duplicated and expired OAuth transactions bef
 test("two sign-ins in one browser can complete in either order", async () => {
   const { auth, requests } = fixture();
   for (const latestFirst of [false, true]) {
-    const older = await start(auth);
-    const latest = await start(auth);
+    const [older, latest] = await Promise.all([start(auth), start(auth)]);
     const browser = new Map([
       [older.cookieName, older.transaction],
       [latest.cookieName, latest.transaction],
@@ -196,6 +197,48 @@ test("two sign-ins in one browser can complete in either order", async () => {
   expect(requests.map(({ url }) => url)).toEqual([
     tokenUrl, userUrl, tokenUrl, userUrl, tokenUrl, userUrl, tokenUrl, userUrl,
   ]);
+});
+
+test("abandoned OAuth starts stay within the cookie budget and leave the session usable", async () => {
+  const { auth, requests } = fixture();
+  const { session } = await signIn(auth);
+  requests.length = 0;
+  const pending = new Map<string, string>();
+  const cookieHeader = () => [session, ...pending.values()].join("; ");
+
+  const attempts = [];
+  for (let index = 0; index < 4; index++) {
+    const attempt = await start(auth, cookieHeader());
+    pending.set(attempt.cookieName, attempt.transaction);
+    attempts.push(attempt);
+  }
+  expect(pending.size).toBe(4);
+
+  for (let index = 0; index < 10; index++) {
+    const rejected = await auth.handle(request("/auth/github/start", { headers: { Cookie: cookieHeader() } }));
+    expect(rejected.status).toBe(429);
+    expect(await rejected.json()).toEqual({ error: "too-many-oauth-transactions" });
+    expect(rejected.headers.getSetCookie()).toEqual([]);
+    expect(rejected.headers.get("Cache-Control")).toBe("private, no-store");
+  }
+
+  expect(Buffer.byteLength(cookieHeader())).toBeLessThan(1.2 * 1024);
+  expect((await auth.handle(request("/v1/session", { headers: { Cookie: cookieHeader() } }))).status).toBe(200);
+  expect(requests).toEqual([]);
+
+  const last = attempts.at(-1)!;
+  const completed = await auth.handle(callback(last.state, cookieHeader()));
+  expect(completed.status).toBe(302);
+  expect(cookie(completed, last.cookieName)).toContain("Max-Age=0");
+  pending.delete(last.cookieName);
+
+  const replacement = await start(auth, cookieHeader());
+  expect(replacement.cookieName).toBe(last.cookieName);
+  pending.set(replacement.cookieName, replacement.transaction);
+  const stale = await auth.handle(callback(last.state, cookieHeader()));
+  expect(stale.status).toBe(400);
+  expect(stale.headers.getSetCookie()).toEqual([]);
+  expect(requests.map(({ url }) => url)).toEqual([tokenUrl, userUrl]);
 });
 
 test("matching OAuth callbacks clear the transaction on cancellation or an invalid code", async () => {
