@@ -251,7 +251,8 @@ function exactUsage(plan: RetirementPlan, pause: OwnedPause, now: number, usage?
 // after proving it was never sent and preventing any later send of it.
 export function recordUnsentDispatch(state: RetirementState, now: number): RetirementState {
   const { plan, phase } = state;
-  if (phase.kind !== "pause-readback" && phase.kind !== "resume-readback" && phase.kind !== "delete-readback") {
+  const pendingResume = phase.kind === "resume-readback" || (phase.kind === "needs-attention" && phase.unresolved === "resume");
+  if (phase.kind !== "pause-readback" && phase.kind !== "delete-readback" && !pendingResume) {
     throw new RangeError("expected the current dispatch readback phase");
   }
   if (!Number.isSafeInteger(now) || now < phase.issued.proposedAt) {
@@ -265,7 +266,7 @@ export function recordUnsentDispatch(state: RetirementState, now: number): Retir
   }
   // Older resume records omitted the release deadline. Escalate on a proven
   // skip if the original cleanup window cannot be recovered.
-  const verifyBy = phase.releaseVerifyBy ?? phase.issued.proposedAt;
+  const verifyBy = (phase.kind === "resume-readback" ? phase.releaseVerifyBy : undefined) ?? phase.issued.proposedAt;
   const cleanup = { pause: phase.pause, reason: phase.reason, observeAfter: now };
   if (now >= verifyBy) {
     return { plan, phase: { kind: "needs-attention", unresolved: "owned-pause", ...cleanup } };
@@ -304,7 +305,11 @@ function afterCommand(
     }
   }
 
-  if (input.now < phase.issued.verifyBy) return wait(input.now, phase.issued.verifyBy, "mutation-readback");
+  const commandDeadline = phase.issued.verifyBy;
+  const alertDeadline = state.phase.kind !== "needs-attention" && phase.kind === "resume-readback"
+    ? Math.min(commandDeadline, phase.releaseVerifyBy ?? commandDeadline)
+    : commandDeadline;
+  if (input.now < alertDeadline) return wait(input.now, alertDeadline, "mutation-readback");
   if (state.phase.kind === "needs-attention") {
     return { kind: "wait", reason: "mutation-readback", nextAt: input.now + verifyWindow };
   }

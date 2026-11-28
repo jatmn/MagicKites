@@ -313,8 +313,19 @@ test("keeps skipped resumes within the original cleanup window and requires fres
   expect(attentionAtDeadline.phase).toMatchObject({ kind: "needs-attention", unresolved: "owned-pause" });
 
   const pending = mutation(step(release, last), "resume-agent");
+  expect(step(pending.state, last)).toMatchObject({ kind: "wait", reason: "mutation-readback", nextAt: verifyBy });
+  const readAfter = pending.sendBefore + pending.timeoutMs;
+  const uncertain = transition(step(pending.state, evidence(verifyBy)));
+  expect(uncertain.phase).toMatchObject({
+    kind: "needs-attention", unresolved: "resume", pause: { expiresAt: pause.expiresAt }, issued: { readAfter },
+  });
+  expect(step(uncertain, evidence(readAfter, { agent: { pause } }))).toMatchObject({ kind: "wait", reason: "mutation-readback" });
+  expect(transition(step(uncertain, evidence(readAfter + 1))).phase)
+    .toEqual({ kind: "deferred", reason: "deadline", pause: "released" });
+
   const skipped = recordUnsentDispatch(pending.state, Math.max(verifyBy, pending.sendBefore));
   expect(skipped.phase).toMatchObject({ kind: "needs-attention", unresolved: "owned-pause", pause: { expiresAt: pause.expiresAt } });
+  expect(recordUnsentDispatch(uncertain, pending.sendBefore)).toEqual(skipped);
   expect(step(skipped, last, { now: pending.sendBefore })).toMatchObject({ kind: "wait", reason: "observation" });
 
   const fresh = evidence(verifyBy + 10_000, { agent: { pause } });
