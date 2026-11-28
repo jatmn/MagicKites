@@ -3,11 +3,10 @@ name: CodeQL
 on:
   push:
     branches: [main]
+  # Every pull request is analyzed, Markdown-only ones included: the ruleset's
+  # code scanning rule requires CodeQL results for each pull request and blocks
+  # one that has none.
   pull_request:
-    # Markdown has nothing for CodeQL to analyze. Main pushes and the weekly
-    # run still analyze every change.
-    paths-ignore:
-      - '**/*.md'
   schedule:
     - cron: '17 6 * * 1'
 
