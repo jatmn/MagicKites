@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "kind": "runner",
+  "scaling": {
+    "min": 1,
+    "max": 1
+  },
+  "baseRegion": {
+    "required": true
+  },
+  "registryId": {
+    "required": true
+  },
+  "terminationGracePeriodSeconds": 30,
+  "containers": [
+    {
+      "name": "runner",
+      "environment": {
+        "BUILDKITE_AGENT_TOKEN": { "required": true, "secret": true },
+        "BUILDKITE_AGENT_QUEUE": { "required": true, "secret": false },
+        "BUILDKITE_AGENT_NAME": { "required": false, "secret": false }
+      }
+    }
+  ],
+  "endpoints": [],
+  "volumes": []
+}
