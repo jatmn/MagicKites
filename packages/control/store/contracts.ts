@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 
 export const migrations = [{
@@ -30,6 +31,88 @@ export interface ManagerLease {
 }
 
 export type LeaseIdentity = Pick<ManagerLease, "holderId" | "fence">;
+
+export interface SessionRecord {
+  tokenHash: string;
+  githubUserId: number;
+  login: string;
+  csrfVerifier: string;
+  expiresAt: number;
+  revokedAt: number | null;
+}
+
+export interface SessionStore {
+  create(record: SessionRecord): Promise<void>;
+  find(tokenHash: string): Promise<SessionRecord | null>;
+  revoke(tokenHash: string, revokedAt: number): Promise<void>;
+}
+
+export type SessionRow = Omit<SessionRecord, "tokenHash" | "csrfVerifier"> & {
+  tokenHash: Uint8Array;
+  csrfVerifier: Uint8Array;
+};
+
+export const insertSessionSql = `
+  INSERT INTO web_sessions (token_hash, github_user_id, github_login, csrf_verifier, expires_at, revoked_at)
+  VALUES (?, ?, ?, ?, ?, ?)
+`;
+
+export const findSessionSql = `
+  SELECT token_hash AS tokenHash, github_user_id AS githubUserId, github_login AS login,
+    csrf_verifier AS csrfVerifier, expires_at AS expiresAt, revoked_at AS revokedAt
+  FROM web_sessions WHERE token_hash = ?
+`;
+
+export const revokeSessionSql = `
+  UPDATE web_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL
+`;
+
+function sessionTime(value: number): number {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError("Invalid session timestamp");
+  }
+  return value;
+}
+
+export function sessionDigest(value: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) throw new RangeError("Invalid session digest");
+  const bytes = Buffer.from(value, "base64url");
+  if (bytes.toString("base64url") !== value) throw new RangeError("Invalid session digest");
+  return bytes;
+}
+
+export function insertSessionArgs(record: SessionRecord) {
+  if (!Number.isSafeInteger(record.githubUserId) || record.githubUserId < 1 || !record.login.trim()) {
+    throw new RangeError("Invalid GitHub session identity");
+  }
+  return [
+    sessionDigest(record.tokenHash),
+    record.githubUserId,
+    record.login,
+    sessionDigest(record.csrfVerifier),
+    sessionTime(record.expiresAt),
+    record.revokedAt === null ? null : sessionTime(record.revokedAt),
+  ] as const;
+}
+
+export function revokeSessionArgs(tokenHash: string, revokedAt: number) {
+  return [sessionTime(revokedAt), sessionDigest(tokenHash)] as const;
+}
+
+export function readSession(row: SessionRow | undefined | null): SessionRecord | null {
+  if (!row) return null;
+  if (row.tokenHash.byteLength !== 32 || row.csrfVerifier.byteLength !== 32) {
+    throw new Error("Invalid stored session digest");
+  }
+  return {
+    tokenHash: Buffer.from(row.tokenHash).toString("base64url"),
+    githubUserId: row.githubUserId,
+    login: row.login,
+    csrfVerifier: Buffer.from(row.csrfVerifier).toString("base64url"),
+    expiresAt: sessionTime(row.expiresAt),
+    revokedAt: row.revokedAt === null ? null : sessionTime(row.revokedAt),
+  };
+}
 
 export interface OperationSubmission {
   poolId: string;

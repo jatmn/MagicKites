@@ -1,5 +1,6 @@
 import { connect, Database, type BatchOptions, type Statement } from "@bunny.net/database-client";
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 
@@ -137,5 +138,33 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(revisions.rows).toEqual([{ pool_id: "pool-a", revision: 1 }, { pool_id: "pool-b", revision: 1 }]);
   expect(operations.rows).toHaveLength(2);
   expect(operations.rows[0]?.id).toBe(winner.operationId);
+
+  const rawToken = Buffer.alloc(32, 7).toString("base64url");
+  const rawCsrf = Buffer.alloc(32, 8).toString("base64url");
+  const session = {
+    tokenHash: createHash("sha256").update(rawToken).digest("base64url"),
+    githubUserId: 42,
+    login: "display-name",
+    csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
+    expiresAt: 1_795_882_123_457,
+    revokedAt: null,
+  };
+  await first.create(session);
+  expect(await second.find(session.tokenHash)).toEqual(session);
+  expect(await second.find(rawToken)).toBeNull();
+  expect(await observer.prepare(`
+    SELECT typeof(token_hash) AS hashType, length(token_hash) AS hashLength,
+      typeof(csrf_verifier) AS csrfType, hex(csrf_verifier) AS csrf
+    FROM web_sessions
+  `).first()).toEqual({
+    hashType: "blob",
+    hashLength: 32,
+    csrfType: "blob",
+    csrf: Buffer.from(session.csrfVerifier, "base64url").toString("hex").toUpperCase(),
+  });
+  const revokedAt = session.expiresAt - 123;
+  await second.revoke(session.tokenHash, revokedAt);
+  await first.revoke(session.tokenHash, revokedAt + 1);
+  expect(await first.find(session.tokenHash)).toEqual({ ...session, revokedAt });
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

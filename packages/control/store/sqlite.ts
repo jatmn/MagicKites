@@ -4,15 +4,25 @@ import {
   alreadyDecided,
   bootstrap,
   ControlStoreBusyError,
+  findSessionSql,
   insertOperationArgs,
   insertOperationSql,
+  insertSessionArgs,
+  insertSessionSql,
   migrations,
+  readSession,
+  revokeSessionArgs,
+  revokeSessionSql,
+  sessionDigest,
   submissionStateArgs,
   submissionStateSql,
   type LeaseIdentity,
   type ManagerLease,
   type OperationSubmission,
   type OperationSubmissionResult,
+  type SessionRecord,
+  type SessionRow,
+  type SessionStore,
   type SubmissionState,
 } from "./contracts";
 
@@ -53,7 +63,7 @@ function expiry(now: number, ttlMs: number): number {
   return until;
 }
 
-export class SqliteControlStore {
+export class SqliteControlStore implements SessionStore {
   readonly #db: Database;
   readonly #clock: () => number;
 
@@ -146,6 +156,21 @@ export class SqliteControlStore {
       }
       return true;
     });
+  }
+
+  async create(record: SessionRecord): Promise<void> {
+    const args = insertSessionArgs(record);
+    immediate(this.#db, () => this.#db.query(insertSessionSql).run(...args));
+  }
+
+  async find(tokenHash: string): Promise<SessionRecord | null> {
+    const row = this.#db.query<SessionRow, [Uint8Array]>(findSessionSql).get(sessionDigest(tokenHash));
+    return readSession(row);
+  }
+
+  async revoke(tokenHash: string, revokedAt: number): Promise<void> {
+    const args = revokeSessionArgs(tokenHash, revokedAt);
+    immediate(this.#db, () => this.#db.query(revokeSessionSql).run(...args));
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.

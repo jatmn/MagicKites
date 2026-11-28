@@ -10,15 +10,25 @@ import {
   bootstrap,
   ControlStoreBusyError,
   databaseTime,
+  findSessionSql,
   insertOperationArgs,
   insertOperationSql,
+  insertSessionArgs,
+  insertSessionSql,
   migrations,
+  readSession,
+  revokeSessionArgs,
+  revokeSessionSql,
+  sessionDigest,
   submissionStateArgs,
   submissionStateSql,
   type LeaseIdentity,
   type ManagerLease,
   type OperationSubmission,
   type OperationSubmissionResult,
+  type SessionRecord,
+  type SessionRow,
+  type SessionStore,
   type SubmissionState,
 } from "./contracts";
 
@@ -60,7 +70,7 @@ function ddlStatements(sql: string): string[] {
   return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
 }
 
-export class BunnyControlStore {
+export class BunnyControlStore implements SessionStore {
   private constructor(private readonly database: Database) {}
 
   static async open(database: Database): Promise<BunnyControlStore> {
@@ -173,6 +183,22 @@ export class BunnyControlStore {
     }
 
     return true;
+  }
+
+  async create(record: SessionRecord): Promise<void> {
+    await this.#immediate(this.database.prepare(insertSessionSql).bind(...insertSessionArgs(record)));
+  }
+
+  async find(tokenHash: string): Promise<SessionRecord | null> {
+    // BEGIN IMMEDIATE reads the primary, where a completed revocation is visible.
+    const [result] = await this.#immediate(
+      this.database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
+    );
+    return readSession(result.rows[0]);
+  }
+
+  async revoke(tokenHash: string, revokedAt: number): Promise<void> {
+    await this.#immediate(this.database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.

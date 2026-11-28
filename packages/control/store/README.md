@@ -1,10 +1,13 @@
 # Control store
 
-This package implements the manager lease, the core database migration, and the
-operation submission transaction. Callers authorize every submission and
-compute the request hash from the validated action before passing it to the
-store. The Bunny adapter uses the database clock and requires foreign-key
+This package implements the manager lease, the core database migration, the
+operation submission transaction, and persistent GitHub sessions. Callers
+authorize every submission and compute the request hash from the validated
+action before passing it to the store. The Bunny adapter uses the database clock and requires foreign-key
 enforcement on every transaction stream.
+
+Session methods accept SHA-256 digests and use integer Unix milliseconds for
+expiry and revocation. The OAuth layer still checks expiry and current grants.
 
 Run the local gates from this directory with the Bun version in `package.json`.
 
