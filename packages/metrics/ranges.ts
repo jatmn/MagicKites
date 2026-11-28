@@ -18,6 +18,9 @@ const tiers: Record<MetricsTier, { width: number; retention: number }> = {
 
 type Resolution = { bucketMilliseconds: number; readTier: MetricsTier };
 export type MetricsRange = Interval & Resolution;
+export type MetricsReadSpan = Interval & { readTier: MetricsTier | null };
+
+const storedTiers = ["daily", "hourly", "five-minute", "minute"] as const;
 
 const minute = { bucketMilliseconds: MINUTE_MS, readTier: "minute" } as const;
 const fiveMinutes = { bucketMilliseconds: 5 * MINUTE_MS, readTier: "five-minute" } as const;
@@ -111,9 +114,46 @@ export function selectMetricsRange(request: MetricsRangeRequest): MetricsRange {
 
   if (!Object.hasOwn(rolling, request.preset)) throw new RangeError("unknown rolling preset");
   const [duration, defaultResolution] = rolling[request.preset];
-  const resolution: Resolution = request.liveAvailable && duration <= tiers.live.retention
-    ? { bucketMilliseconds: tiers.live.width, readTier: "live" }
-    : defaultResolution;
-  const to = bucketStart(request.now, tiers[resolution.readTier].width);
-  return { from: to - duration, to, ...resolution };
+  const liveTo = bucketStart(request.now, tiers.live.width);
+  const liveFrom = liveTo - duration;
+  if (request.liveAvailable && liveFrom >= request.now - tiers.live.retention) {
+    return { from: liveFrom, to: liveTo, bucketMilliseconds: tiers.live.width, readTier: "live" };
+  }
+  const to = bucketStart(request.now, tiers[defaultResolution.readTier].width);
+  return { from: to - duration, to, ...defaultResolution };
+}
+
+/** Plan whole UTC source rows. Live spans are read from the manager's snapshot buffer. */
+export function planMetricsReads(range: MetricsRange, now: number): MetricsReadSpan[] {
+  const { from, to, readTier } = range;
+  if (!isTimestamp(from) || !isTimestamp(to) || !isTimestamp(now) || from > to || to > now
+    || !Object.hasOwn(tiers, readTier)) {
+    throw new RangeError("invalid metrics read range");
+  }
+  const readTiers: readonly MetricsTier[] = readTier === "live"
+    ? ["live"]
+    : storedTiers.slice(storedTiers.indexOf(readTier));
+  const spans: MetricsReadSpan[] = [];
+
+  function plan(start: number, end: number, tierIndex: number): void {
+    if (start >= end) return;
+    const tier = readTiers[tierIndex];
+    if (!tier) {
+      spans.push({ from: start, to: end, readTier: null });
+      return;
+    }
+    const { width, retention } = tiers[tier];
+    const firstRow = Math.ceil(Math.max(start, now - retention) / width) * width;
+    const endOfRows = bucketStart(end, width);
+    if (firstRow >= endOfRows) {
+      plan(start, end, tierIndex + 1);
+      return;
+    }
+    plan(start, firstRow, tierIndex + 1);
+    spans.push({ from: firstRow, to: endOfRows, readTier: tier });
+    plan(endOfRows, end, tierIndex + 1);
+  }
+
+  plan(from, to, 0);
+  return spans;
 }

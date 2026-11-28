@@ -47,13 +47,13 @@ function query(overrides: Partial<MinuteRollupRequest> = {}): MinuteRollupReques
 test("sums pod values in each minute before computing the pool and fleet peak", () => {
   const samples = [
     sample(first, 0, 6), sample(second, 0, 1),
-    sample(first, 1, 2), sample(second, 1, 5),
+    sample(first, 1, 3), sample(second, 1, 5),
     sample(denied, 0, 400), sample(denied, 1, -1),
   ];
   for (const scope of [{ kind: "fleet" }, { kind: "pool", poolId: "allowed" }] as const) {
     const output = rollupMinuteSeries(query({ scope, samples, bucketMilliseconds: 2 * minute }));
     expect(output.points).toEqual([expect.objectContaining({
-      average: 7, peak: 7, total: null, expectedPodMinutes: 4, reportedPodMinutes: 4,
+      average: 7.5, peak: 8, total: null, expectedPodMinutes: 4, reportedPodMinutes: 4,
       completeMinutes: 2, expectedMinutes: 2, sources: ["bunny-minute"],
       latestFetchedAt: base + 2 * minute,
     })]);
@@ -82,14 +82,19 @@ test("only overlaps each pod's lifetime and preserves the old and replacement wo
 });
 
 test("separates missing pod data from observed zero and tracks coverage", () => {
-  const samples = [sample(first, 0, 0), sample(second, 0, 0), sample(first, 1, 12), sample(second, 1, null)];
+  const samples = [
+    sample(first, 0, 0), sample(second, 0, 0), sample(first, 1, 12),
+    sample(second, 1, null, { fetchedAt: base + 3 * minute }),
+  ];
   const points = rollupMinuteSeries(query({ samples })).points;
   expect(points).toEqual([
     expect.objectContaining({ average: 0, peak: 0, expectedPodMinutes: 2, reportedPodMinutes: 2, completeMinutes: 1 }),
     expect.objectContaining({ average: null, peak: null, expectedPodMinutes: 2, reportedPodMinutes: 1, completeMinutes: 0 }),
   ]);
   const combined = rollupMinuteSeries(query({ samples, bucketMilliseconds: 2 * minute })).points[0];
-  expect(combined).toMatchObject({ average: 0, peak: 0, expectedMinutes: 2, completeMinutes: 1 });
+  expect(combined).toMatchObject({
+    average: 0, peak: 0, expectedMinutes: 2, completeMinutes: 1, latestFetchedAt: base + 3 * minute,
+  });
 });
 
 test("uses only the newest fetched revision and replay leaves results unchanged", () => {
@@ -107,31 +112,46 @@ test("uses only the newest fetched revision and replay leaves results unchanged"
 test("revises current partial samples before finalization and excludes them from closed totals", () => {
   const minuteOne = sample(first, 0, 12, { metric: "outboundBytes" });
   const earlySample = sample(first, 1, 99, { metric: "outboundBytes", fetchedAt: base + 1.2 * minute, partial: true });
-  const newerPartial = { ...earlySample, value: 100, fetchedAt: base + 1.5 * minute };
+  const newerPartial = { ...earlySample, value: 100, fetchedAt: base + 1.5 * minute, source: "buildkite-minute" } as const;
   const complete = { ...earlySample, value: 24, fetchedAt: base + 2 * minute, partial: false };
   const scope = { kind: "pod", podId: first.podId } as const;
   const options = query({ scope, metric: "outboundBytes", bucketMilliseconds: 2 * minute, now: base + 1.8 * minute });
-  const live = rollupMinuteSeries({ ...options, samples: [minuteOne, earlySample, newerPartial, complete] }).points[0];
-  expect(live).toMatchObject({ average: 12, peak: 12, total: null, closed: false, completeMinutes: 1 });
+  const missing = rollupMinuteSeries(options).points[0];
+  expect(missing).toMatchObject({ reportedPodMinutes: 0, partialPodMinutes: 0, sources: [], latestFetchedAt: null });
+
+  const live = rollupMinuteSeries({
+    ...options, to: options.now, samples: [minuteOne, earlySample, newerPartial, complete],
+  }).points[0];
+  expect(live).toMatchObject({
+    average: 12, peak: 12, total: null, closed: false, completeMinutes: 1,
+    reportedPodMinutes: 1, partialPodMinutes: 1, latestFetchedAt: newerPartial.fetchedAt,
+  });
 
   const waiting = rollupMinuteSeries({
     ...options, now: base + 2 * minute, samples: [minuteOne, earlySample, newerPartial],
   }).points[0];
-  expect(waiting).toMatchObject({ average: 12, peak: 12, total: null, closed: true, expectedMinutes: 2, completeMinutes: 1 });
+  expect(waiting).toMatchObject({
+    average: 12, peak: 12, total: null, closed: true, expectedMinutes: 2, completeMinutes: 1,
+    reportedPodMinutes: 1, partialPodMinutes: 1, sources: ["buildkite-minute", "bunny-minute"],
+    latestFetchedAt: newerPartial.fetchedAt,
+  });
 
   const finished = rollupMinuteSeries({
     ...options, now: base + 2 * minute, samples: [minuteOne, complete, earlySample, newerPartial],
   }).points[0];
-  expect(finished).toMatchObject({ average: 18, peak: 24, total: 36, closed: true, completeMinutes: 2 });
+  expect(finished).toMatchObject({
+    average: 18, peak: 24, total: 36, closed: true, completeMinutes: 2,
+    reportedPodMinutes: 2, partialPodMinutes: 0, sources: ["bunny-minute"], latestFetchedAt: complete.fetchedAt,
+  });
 });
 
 test("keeps source and received time on mixed complete readings", () => {
   const samples = [
     sample(first, 0, 1, { metric: "jobsStarted", source: "buildkite-minute" }),
-    sample(second, 0, 0, { metric: "jobsStarted" }),
+    sample(second, 0, 0, { metric: "jobsStarted", fetchedAt: base + 2 * minute }),
   ];
   expect(rollupMinuteSeries(query({ samples, metric: "jobsStarted" })).points[0]).toMatchObject({
-    total: 1, sources: ["buildkite-minute", "bunny-minute"], latestFetchedAt: base + minute,
+    total: 1, sources: ["buildkite-minute", "bunny-minute"], latestFetchedAt: base + 2 * minute,
   });
 });
 
@@ -163,4 +183,23 @@ test("reports a retired pod's closed counter total when the query covers the who
   expect(rollupMinuteSeries({ ...request, to: base + 2 * minute }).points[0]).toMatchObject({
     closed: true, completeMinutes: 1, total: null,
   });
+});
+
+test("keeps custom edge minutes visible as gaps and totals only the whole selected minute", () => {
+  const points = rollupMinuteSeries(query({
+    metric: "outboundBytes",
+    pods: [first, { ...second, activeFrom: base + 15_000, activeUntil: base + 20_000 }],
+    samples: [
+      sample(first, 0, 50, { metric: "outboundBytes" }),
+      sample(first, 1, 20, { metric: "outboundBytes" }),
+      sample(first, 2, 60, { metric: "outboundBytes" }),
+    ],
+    from: base + 30_000,
+    to: base + 2 * minute + 30_000,
+  })).points;
+  expect(points).toEqual([
+    expect.objectContaining({ bucketStart: base, expectedPodMinutes: 1, reportedPodMinutes: 0, average: null, total: null }),
+    expect.objectContaining({ bucketStart: base + minute, expectedPodMinutes: 1, reportedPodMinutes: 1, average: 20, total: 20 }),
+    expect.objectContaining({ bucketStart: base + 2 * minute, expectedPodMinutes: 1, reportedPodMinutes: 0, average: null, total: null }),
+  ]);
 });

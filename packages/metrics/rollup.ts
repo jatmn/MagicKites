@@ -54,6 +54,7 @@ export type MetricPoint = {
   closed: boolean;
   expectedPodMinutes: number;
   reportedPodMinutes: number;
+  partialPodMinutes: number;
   expectedMinutes: number;
   completeMinutes: number;
   sources: MinuteSource[];
@@ -70,7 +71,7 @@ export function cpuPercentToCores(percent: number, allocatedCores: number): numb
 }
 
 type TrackedPod = { pod: PodHistory; first: number; until: number };
-type Minute = { reported: number; sum: number; sources: Set<MinuteSource>; latestFetchedAt: number };
+type Minute = { reported: number; partial: number; sum: number; sources: Set<MinuteSource>; latestFetchedAt: number };
 type Revision = { sample: PodMinute; conflicting: boolean };
 
 function matchingPods(request: MinuteRollupRequest, first: number, until: number): Map<string, TrackedPod> {
@@ -84,6 +85,9 @@ function matchingPods(request: MinuteRollupRequest, first: number, until: number
       throw new RangeError("invalid pod history");
     }
 
+    if (pod.activeFrom >= Math.min(request.to, request.now)
+      || (pod.activeUntil !== undefined && pod.activeUntil <= request.from)) continue;
+
     const firstForPod = Math.max(first, bucketStart(pod.activeFrom, MINUTE_MS));
     const untilForPod = Math.min(until, Math.ceil((pod.activeUntil ?? until) / MINUTE_MS) * MINUTE_MS);
     if (firstForPod >= untilForPod) continue;
@@ -95,9 +99,14 @@ function matchingPods(request: MinuteRollupRequest, first: number, until: number
 
 function newestByPodMinute(request: MinuteRollupRequest, tracked: Map<string, TrackedPod>) {
   const newest = new Map<string, Map<number, Revision>>();
+  const currentMinute = bucketStart(request.now, MINUTE_MS);
   for (const sample of request.samples) {
     const pod = tracked.get(sample.podId);
     if (!pod || sample.metric !== request.metric || sample.minuteStart < pod.first || sample.minuteStart >= pod.until) {
+      continue;
+    }
+    const currentObservation = request.to >= request.now && sample.minuteStart === currentMinute;
+    if (sample.minuteStart < request.from || (sample.minuteStart + MINUTE_MS > request.to && !currentObservation)) {
       continue;
     }
     if (!isTimestamp(sample.minuteStart) || sample.minuteStart % MINUTE_MS !== 0
@@ -132,17 +141,19 @@ function sumByMinute(request: MinuteRollupRequest, tracked: Map<string, TrackedP
   for (const podId of [...revisions.keys()].sort()) {
     for (const { sample, conflicting } of revisions.get(podId)!.values()) {
       if (conflicting) throw new RangeError("conflicting observations have the same latest fetch time");
-      if (sample.partial || sample.value === null || sample.fetchedAt < sample.minuteStart + MINUTE_MS) continue;
-
       let minute = minutes.get(sample.minuteStart);
       if (!minute) {
-        minute = { reported: 0, sum: 0, sources: new Set(), latestFetchedAt: sample.fetchedAt };
+        minute = { reported: 0, partial: 0, sum: 0, sources: new Set(), latestFetchedAt: sample.fetchedAt };
         minutes.set(sample.minuteStart, minute);
       }
-      minute.reported += 1;
-      minute.sum += sample.value;
       minute.sources.add(sample.source);
       minute.latestFetchedAt = Math.max(minute.latestFetchedAt, sample.fetchedAt);
+      if (sample.partial || sample.fetchedAt < sample.minuteStart + MINUTE_MS) {
+        minute.partial += 1;
+      } else if (sample.value !== null) {
+        minute.reported += 1;
+        minute.sum += sample.value;
+      }
     }
   }
   return minutes;
@@ -156,9 +167,10 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
     throw new RangeError("invalid minute roll-up range, metric, or bucket");
   }
   if (request.scope.kind === "pool" && !request.allowedPoolIds.has(request.scope.poolId)) return { pods: [], points: [] };
-  const first = Math.ceil(from / MINUTE_MS) * MINUTE_MS;
-  const until = bucketStart(Math.min(to, now), MINUTE_MS);
-  if (first >= until) return { pods: [], points: [] };
+  const observedUntil = Math.min(to, now);
+  if (from >= observedUntil) return { pods: [], points: [] };
+  const first = bucketStart(from, MINUTE_MS);
+  const until = Math.ceil(observedUntil / MINUTE_MS) * MINUTE_MS;
 
   const tracked = matchingPods(request, first, until);
   const selectedPod = request.scope.kind === "pod" ? tracked.get(request.scope.podId) : undefined;
@@ -190,6 +202,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
     let expectedMinutes = 0;
     let expectedPodMinutes = 0;
     let reportedPodMinutes = 0;
+    let partialPodMinutes = 0;
     let latestFetchedAt: number | null = null;
     const sources = new Set<MinuteSource>();
 
@@ -199,20 +212,23 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
       const reading = readings.get(minute);
       expectedMinutes += 1;
       expectedPodMinutes += expectedPods;
-      reportedPodMinutes += reading?.reported ?? 0;
-      if (!reading || reading.reported !== expectedPods) continue;
+      if (!reading) continue;
 
-      completeMinutes += 1;
-      sum += reading.sum;
-      peak = peak === null ? reading.sum : Math.max(peak, reading.sum);
+      reportedPodMinutes += reading.reported;
+      partialPodMinutes += reading.partial;
       latestFetchedAt = latestFetchedAt === null
         ? reading.latestFetchedAt
         : Math.max(latestFetchedAt, reading.latestFetchedAt);
       for (const source of reading.sources) sources.add(source);
+      if (reading.reported !== expectedPods) continue;
+
+      completeMinutes += 1;
+      sum += reading.sum;
+      peak = peak === null ? reading.sum : Math.max(peak, reading.sum);
     }
     if (!Number.isFinite(sum)) throw new RangeError("roll-up exceeds the measurement range");
     const closed = end <= now;
-    const complete = first <= start && until >= end && completeMinutes > 0 && completeMinutes === expectedMinutes;
+    const complete = from <= start && observedUntil >= end && completeMinutes > 0 && completeMinutes === expectedMinutes;
     points.push({
       bucketStart: start,
       bucketEnd: end,
@@ -222,6 +238,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
       closed,
       expectedPodMinutes,
       reportedPodMinutes,
+      partialPodMinutes,
       expectedMinutes,
       completeMinutes,
       sources: [...sources].sort(),
