@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
@@ -72,6 +73,16 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentS
   };
 }
 
+const requestDeadline = new AsyncLocalStorage<number>();
+
+/**
+ * Run a fleet request with an absolute deadline. Provider waits inside it
+ * shrink to what is left after authentication and the store reads.
+ */
+export function withFleetDeadline<T>(deadline: number, run: () => T): T {
+  return requestDeadline.run(deadline, run);
+}
+
 /**
  * Reads pools from the store and observes their runners through the read-only
  * provider adapters. A Bunny read failure marks the whole pool unobserved. A
@@ -90,9 +101,11 @@ export function createFleetReader(sources: FleetSources) {
     lastObservedAt: number | null;
     current: PoolSnapshot["current"];
   }>();
-  // Registrations matched to a pod earlier, by app and pod. The queue list
-  // omits disconnected agents, so these are read directly when they vanish.
-  const knownRegistrations = new Map<string, string>();
+  // Per pool, the registration matched to each current pod, by app and pod.
+  // The queue list omits disconnected agents, so a known one is read directly
+  // when it vanishes. Each successful observation replaces its pool's map, so
+  // pods that are gone drop out.
+  const knownRegistrations = new Map<string, Map<string, string>>();
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
 
   async function observeAgents(pool: PoolRecord) {
@@ -109,36 +122,43 @@ export function createFleetReader(sources: FleetSources) {
     runner: RunnerRecord,
     pod: Pod,
     registrations: readonly BuildkiteRegistration[] | null,
+    known: ReadonlyMap<string, string>,
+    keep: Map<string, string>,
   ): Promise<{ agent: AgentSnapshot; release: string | null }> {
-    if (registrations === null || runner.appId === null) return { agent: "unknown", release: null };
+    if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
+    const knownId = known.get(key);
+    if (registrations === null) {
+      // Keep what is known through a Buildkite outage.
+      if (knownId) keep.set(key, knownId);
+      return { agent: "unknown", release: null };
+    }
     const matches = registrations.filter((registration) =>
       registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
     // Two registrations claiming one pod can't be attributed.
     if (matches.length > 1) return { agent: "unknown", release: null };
     const [match] = matches;
     if (match) {
-      knownRegistrations.set(key, match.id);
+      keep.set(key, match.id);
       const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
       return { agent: agentSnapshot(match, status), release: match.runnerRelease };
     }
 
-    // The queue list holds only connected and stopping agents. Its silence
-    // confirms nothing unless a direct read of a known registration does.
-    const knownId = knownRegistrations.get(key);
+    // The queue list holds only connected and stopping agents, so its silence
+    // shows nothing about the pod. A known registration is read directly and
+    // shown offline if Buildkite still returns it for this pod. A 404 shows
+    // only that one registration is gone, so the pod stays unknown.
     if (!knownId) return { agent: "unknown", release: null };
     try {
       const registration = await sources.buildkite.getAgent(knownId);
+      keep.set(key, knownId);
       if (registration.bunnyAppId !== runner.appId || registration.bunnyPodId !== pod.name ||
           registration.queue !== pool.queueKey) {
         return { agent: "unknown", release: null };
       }
       return { agent: agentSnapshot(registration, null), release: registration.runnerRelease };
     } catch (error) {
-      if (error instanceof ProviderError && error.kind === "not-found") {
-        knownRegistrations.delete(key);
-        return { agent: null, release: null };
-      }
+      if (!(error instanceof ProviderError && error.kind === "not-found")) keep.set(key, knownId);
       return { agent: "unknown", release: null };
     }
   }
@@ -155,10 +175,12 @@ export function createFleetReader(sources: FleetSources) {
           throw error;
         }))),
     ]);
+    const known = knownRegistrations.get(pool.poolId) ?? new Map<string, string>();
+    const keep = new Map<string, string>();
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations) })))) : [];
+        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep) })))) : [];
       // Report a release only when every pod's registration states the same one.
       const releases = new Set(pods.map(({ release }) => release));
       const [release] = releases;
@@ -171,6 +193,7 @@ export function createFleetReader(sources: FleetSources) {
         pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
       };
     }));
+    knownRegistrations.set(pool.poolId, keep);
     return { runners };
   }
 
@@ -197,10 +220,12 @@ export function createFleetReader(sources: FleetSources) {
 
   async function current(pool: PoolRecord) {
     const entry = entryFor(pool);
+    const deadline = requestDeadline.getStore();
+    const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now()));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settled = await Promise.race([
       entry.pending.then(() => true),
-      new Promise<false>((resolve) => { timer = setTimeout(resolve, responseBudgetMs, false); }),
+      new Promise<false>((resolve) => { timer = setTimeout(resolve, wait, false); }),
     ]);
     clearTimeout(timer);
     return settled
@@ -211,7 +236,10 @@ export function createFleetReader(sources: FleetSources) {
   return async function readPools(scope: PoolScope): Promise<PoolSnapshot[]> {
     const pools = await sources.store.listPools("allPools" in scope ? "*" : scope.poolIds);
     const known = new Set(pools.map(({ poolId }) => poolId));
-    for (const id of observations.keys()) if (!known.has(id) && "allPools" in scope) observations.delete(id);
+    if ("allPools" in scope) {
+      for (const id of observations.keys()) if (!known.has(id)) observations.delete(id);
+      for (const id of knownRegistrations.keys()) if (!known.has(id)) knownRegistrations.delete(id);
+    }
     return Promise.all(pools.map(async (pool) => {
       const { current: observed, lastObservedAt } = await current(pool);
       return {

@@ -3,7 +3,7 @@ import { createFleetRoutes } from "../fleet/routes.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
 import { LeaseKeeper, type LeaseStore } from "./lease.ts";
-import { createFleetReader, type FleetSources } from "./observe.ts";
+import { createFleetReader, withFleetDeadline, type FleetSources } from "./observe.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig, "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "grants">;
@@ -32,7 +32,8 @@ export function createManager(parts: ManagerParts) {
     fetch: parts.githubFetch,
     now: parts.now,
   });
-  const fleet = createFleetRoutes({
+  const now = parts.now ?? Date.now;
+  const fleetRoutes = createFleetRoutes({
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
@@ -45,6 +46,9 @@ export function createManager(parts: ManagerParts) {
       responseBudgetMs: parts.fleetResponseBudgetMs,
     }),
   });
+  // The dashboard gives each request nine seconds. Answer within seven,
+  // however long the session lookup took.
+  const fleet = (request: Request) => withFleetDeadline(now() + 7_000, () => fleetRoutes(request));
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
   const app = createManagerApp({
     publicUrl: config.publicUrl,

@@ -427,3 +427,16 @@ test("lists selected pools with their undeleted runners and no agent token", () 
     expect(() => first.listPools("pool-a" as never)).toThrow(TypeError);
   });
 });
+
+test("an older manager accepts a schema a newer one extended and rejects a diverging history", () => {
+  return withStore(({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    expect(first.applyMigrations(lease)).toBe(true);
+    // A newer manager applied an additive version this binary doesn't know.
+    observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 1000)");
+    expect(first.applyMigrations(lease)).toBe(true);
+    observe.run("DELETE FROM schema_migrations");
+    observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (7, 1000)");
+    expect(() => first.applyMigrations(lease)).toThrow("migration history is incompatible");
+  });
+});

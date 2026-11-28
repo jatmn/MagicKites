@@ -60,6 +60,8 @@ async function fixture(options: { grants?: string } = {}) {
     agents: async (_queue: string) => [registration()],
     agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
     sessionFailure: false,
+    /** Runs on each session lookup, for example to move the clock. */
+    slowSession: () => {},
   };
   const parts: ManagerParts = {
     config: {
@@ -77,9 +79,10 @@ async function fixture(options: { grants?: string } = {}) {
       listPools: (selection) => store.listPools(selection),
       create: (record) => store.create(record),
       revoke: (tokenHash, revokedAt) => store.revoke(tokenHash, revokedAt),
-      find: (tokenHash) => providers.sessionFailure
-        ? Promise.reject(new Error("store unavailable"))
-        : store.find(tokenHash),
+      find: (tokenHash) => {
+        providers.slowSession();
+        return providers.sessionFailure ? Promise.reject(new Error("store unavailable")) : store.find(tokenHash);
+      },
     },
     bunny: { getOverview: async (appId) => (calls.overview++, providers.overview(appId)) },
     buildkite: {
@@ -224,7 +227,7 @@ test("signs in through the forwarded origin and shows only granted pools with pr
 });
 
 test("keeps provider gaps distinct from confirmed absence", async () => {
-  const { send, lease, observe, providers, advance } = await fixture();
+  const { send, lease, observe, providers, advance, calls } = await fixture();
   await lease.step();
   seed(observe);
   const session = await signIn(send);
@@ -257,11 +260,28 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   advance(10_000);
   providers.agent = async () => registration({ bunnyPodId: "pod-other", connectionState: "disconnected" });
   expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  // A 404 shows only that one registration is gone, not that the pod has none.
   advance(10_000);
   providers.agent = async () => { throw new ProviderError("not-found"); };
-  expect((await pool()).runners[0].pods[0].agent).toBeNull();
-  advance(10_000);
   expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  advance(10_000);
+  const directReads = calls.direct;
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  expect(calls.direct).toBe(directReads);
+
+  // A pod that leaves the overview drops its remembered registration.
+  advance(10_000);
+  providers.agents = async () => [registration()];
+  await pool();
+  advance(10_000);
+  providers.overview = async () => overview("pod-2");
+  providers.agents = async () => [];
+  await pool();
+  advance(10_000);
+  providers.overview = async () => overview();
+  const beforeReturn = calls.direct;
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  expect(calls.direct).toBe(beforeReturn);
 
   // A runner whose app is already gone has no pods; the rest of the pool stays observed.
   advance(10_000);
@@ -358,6 +378,20 @@ test("answers within its budget when a provider is slow and reuses the late obse
   const late = (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
   expect(late).toMatchObject({ status: "observed", observed: 1 });
   expect(calls.overview).toBe(1);
+});
+
+test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  providers.overview = () => new Promise(() => {});
+  providers.slowSession = () => advance(6_950);
+  const started = performance.now();
+  const response = await send("/v1/fleet", { headers: { Cookie: session } });
+  expect(response.status).toBe(200);
+  expect(performance.now() - started).toBeLessThan(150);
+  expect((await response.json()).pools[0]).toMatchObject({ status: "unknown" });
 });
 
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {

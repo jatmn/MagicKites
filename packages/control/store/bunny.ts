@@ -179,7 +179,9 @@ export class BunnyControlStore implements SessionStore {
       ),
     );
     if (!holder.rows.length) return null;
-    if (applied.rows.some(({ version }, index) => migrations[index]?.version !== version)) {
+    // Versions past this binary's list come from a newer manager. Migrations
+    // are additive, so an older image can roll back onto that schema.
+    if (applied.rows.some(({ version }, index) => index < migrations.length && migrations[index]!.version !== version)) {
       throw new Error("The control store migration history is incompatible");
     }
     return applied.rows.length;

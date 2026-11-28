@@ -112,6 +112,10 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
   expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }]);
+  // A newer manager's additive version doesn't stop this one.
+  await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
+  expect(await second.applyMigrations(takeover)).toBe(true);
+  await observer.prepare("DELETE FROM schema_migrations WHERE version = 99").run();
 
   for (const pool of ["pool-a", "pool-b"]) {
     await observer.prepare(`
