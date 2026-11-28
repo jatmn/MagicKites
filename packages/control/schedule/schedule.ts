@@ -14,13 +14,17 @@ export class ScheduleFieldError extends Error {
   }
 }
 
+function isIntegerInRange(value: unknown, minimum: number, maximum: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
+}
+
 function requiredInteger(
   value: unknown,
   field: keyof WeeklySchedule,
   minimum: number,
   maximum: number,
 ): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
+  if (!isIntegerInRange(value, minimum, maximum)) {
     throw new ScheduleFieldError(field, `Enter a whole number between ${minimum} and ${maximum}.`);
   }
   return value;
@@ -41,7 +45,7 @@ export function parseSchedule(value: unknown): WeeklySchedule {
   if (!Array.isArray(weekdays) || weekdays.length < 1 || weekdays.length > 7) {
     throw new ScheduleFieldError("weekdays", "Select one or more working days.");
   }
-  const days = weekdays.map((day) => requiredInteger(day, "weekdays", 1, 7));
+  const days = Array.from(weekdays, (day) => requiredInteger(day, "weekdays", 1, 7));
   if (new Set(days).size !== days.length) {
     throw new ScheduleFieldError("weekdays", "Select each working day once.");
   }
@@ -63,7 +67,7 @@ export interface ScheduleTransition {
   readonly kind: "open" | "close";
   /** UTC epoch milliseconds. */
   readonly at: number;
-  /** Stable within a pool and schedule revision across retries and restarts. */
+  /** Scheduled local date and kind, scoped by the caller to a pool and schedule revision. */
   readonly key: string;
 }
 
@@ -91,14 +95,12 @@ function boundary(
     zoned = firstValid;
   }
 
-  const at = zoned.epochMilliseconds;
-  return { kind, at, key: `${date.toString()}:${kind}:${at}` };
+  return { kind, at: zoned.epochMilliseconds, key: `${date.toString()}:${kind}` };
 }
 
 export function evaluateSchedule(schedule: WeeklySchedule, now: number): ScheduleState {
   const today = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(schedule.timeZone).toPlainDate();
-  let current: ScheduleTransition | undefined;
-  let next: ScheduleTransition | undefined;
+  const windows: { open: ScheduleTransition; close: ScheduleTransition }[] = [];
 
   // The extra week covers an occurrence whose entire window fell in a clock gap.
   for (let offset = -14; offset <= 14; offset++) {
@@ -106,16 +108,24 @@ export function evaluateSchedule(schedule: WeeklySchedule, now: number): Schedul
     if (!schedule.weekdays.includes(date.dayOfWeek)) continue;
     const open = boundary(date, schedule.startMinute, schedule.timeZone, "open");
     const close = boundary(date, schedule.endMinute, schedule.timeZone, "close");
-    if (open.at >= close.at) continue;
+    if (open.at < close.at) windows.push({ open, close });
+  }
 
-    for (const transition of [open, close]) {
-      if (transition.at <= now) {
-        if (!current || transition.at > current.at) current = transition;
-      } else if (!next || transition.at < next.at) {
-        next = transition;
-      }
+  // A clock change across midnight can make adjacent windows overlap or touch in UTC.
+  const transitions: ScheduleTransition[] = [];
+  windows.sort((left, right) => left.open.at - right.open.at);
+  for (const { open, close } of windows) {
+    const previousClose = transitions.at(-1);
+    if (!previousClose || open.at > previousClose.at) {
+      transitions.push(open, close);
+    } else if (close.at > previousClose.at) {
+      transitions[transitions.length - 1] = close;
     }
   }
+
+  const nextIndex = transitions.findIndex((transition) => transition.at > now);
+  const current = transitions[nextIndex - 1];
+  const next = transitions[nextIndex];
   if (!current || !next) throw new RangeError("No schedule transition in the surrounding weeks.");
 
   const open = current.kind === "open";
@@ -136,9 +146,11 @@ export function resolveAvailability(
   now: number,
 ): Availability {
   if (override && (override.until === null || now < override.until)) {
-    return override.kind === "open"
-      ? { open: true, source: "override", target: override.count }
-      : { open: false, source: "override" };
+    if (override.kind === "stop") return { open: false, source: "override" };
+    if (override.count !== null && !isIntegerInRange(override.count, 1, Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError("Override count must be a positive safe integer.");
+    }
+    return { open: true, source: "override", target: override.count };
   }
   if (!schedule) return { open: true, source: "always", target: null };
   if (!schedule.open) return { open: false, source: "schedule" };
