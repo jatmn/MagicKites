@@ -80,6 +80,16 @@ test("shows unknown registration while retaining the runner name and pod measure
   expect(rows[0]).toMatchObject({ worker: "ci-1", state: "Unknown", pod: { cpuCores: 0 } });
 });
 
+test("includes draining runners with unavailable registration in the Draining filter", () => {
+  const [pool] = samplePools();
+  const [runner] = pool.runners!.filter((runner) => runner.state === "draining");
+  const pods = runner.pods.map((pod) => ({ ...pod, agent: "unknown" as const }));
+  const rows = containerRows([{ ...pool, runners: [{ ...runner, pods }] }]);
+
+  const draining = selectRows(rows, { ...filters, state: "Draining" }, "worker", "ascending");
+  expect(draining.map(({ worker, agent }) => ({ worker, agent }))).toEqual([{ worker: "ci-3", agent: null }]);
+});
+
 test("links jobs only to the credential-free HTTPS Buildkite origin", () => {
   const buildUrl = "https://buildkite.com/acme/example/builds/1#job";
   expect(safeJobUrl(buildUrl)).toBe(buildUrl);

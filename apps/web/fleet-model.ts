@@ -23,9 +23,9 @@ export interface ContainerRow {
 }
 
 function runnerState(runner: Runner, pod: Pod): RunnerState {
+  if (runner.state === "draining") return "Draining";
   const agent = pod.agent;
   if (agent === "unknown") return "Unknown";
-  if (runner.state === "draining") return "Draining";
   if (!agent) return "Not registered";
   if (agent.connection === "offline") return "Offline";
   if (agent.connection === "unknown") return "Unknown";

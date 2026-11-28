@@ -228,8 +228,11 @@ function renderRow(row: ContainerRow): HTMLTableRowElement {
   worker.append(heading, node("small", undefined, `${row.pool.name} · ${row.pod.region}`), node("small", undefined, row.container.name));
 
   const state = node("td");
-  state.append(badge(row.state, stateStyles[row.state]),
-    node("small", undefined, row.container.ready ? "Container ready" : "Container unready"));
+  state.append(badge(row.state, stateStyles[row.state]));
+  if (row.state === "Draining" && row.pod.agent === "unknown") {
+    state.append(node("small", undefined, "Agent registration unknown"));
+  }
+  state.append(node("small", undefined, row.container.ready ? "Container ready" : "Container unready"));
 
   const cpu = node("td", undefined, cores(row.pod.cpuCores));
   cpu.append(node("small", undefined, `Limit ${cores(row.pod.cpuLimitCores)}`));
@@ -280,6 +283,7 @@ function detailSection(title: string, entries: Array<[string, string | Node]>): 
 function renderDetail(row: ContainerRow) {
   detailHeading.textContent = row.worker;
   const { pool, runner, pod, agent, container } = row;
+  const agentState = pod.agent === "unknown" ? "Unknown" : row.state;
   const currentJob = agent?.job;
   const restoreJobFocus = document.activeElement?.classList.contains("job-link");
 
@@ -293,7 +297,7 @@ function renderDetail(row: ContainerRow) {
       ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
     ]),
     detailSection("Buildkite agent", [
-      ["Status", badge(row.state, stateStyles[row.state])],
+      ["Status", badge(agentState, stateStyles[agentState])],
       ["Agent ID", agent?.id ?? "Unknown"],
       ["Activity", agent?.activity === "busy" ? "Busy" : agent?.activity === "idle" ? "Idle" : "Unknown"],
       ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
