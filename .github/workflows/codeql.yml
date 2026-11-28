@@ -1,13 +1,12 @@
 name: CodeQL
 
+# "CodeQL required" is a required status check, so this workflow runs on every
+# pull request. Analysis runs for code changes and is skipped when only
+# Markdown changed; the gate passes those without waiting for code scanning.
 on:
   push:
     branches: [main]
   pull_request:
-    # Markdown has nothing for CodeQL to analyze. Main pushes and the weekly
-    # run still analyze every change.
-    paths-ignore:
-      - '**/*.md'
   schedule:
     - cron: '17 6 * * 1'
 
@@ -15,8 +14,28 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+      - name: Find changes that need analysis
+        id: changes
+        env:
+          # The weekly run always analyzes.
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: bash scripts/ci-changes.sh 'CodeQL analysis'
+
   analyze:
     name: Analyze (${{ matrix.language }})
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -38,3 +57,31 @@ jobs:
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           category: /language:${{ matrix.language }}
+
+  required:
+    name: CodeQL required
+    needs: [changes, analyze]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      security-events: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Require CodeQL for code changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: bash scripts/codeql-gate.sh
