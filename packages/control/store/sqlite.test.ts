@@ -497,7 +497,8 @@ test("control tables enforce their scope, ownership and uniqueness rules", () =>
       refreshed_generation, observed_at) VALUES ('one', 3, 'job', 9, 3, 10)`);
     rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, last_finished_at,
       refreshed_generation, observed_at) VALUES ('two', 3, 'job', 9, 4, 10)`);
-    rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, observed_at) VALUES ('two', 0, 'job', 10)`);
+    // A finish time can be known without its job ID.
+    observe.run(`INSERT INTO runner_activity (runner_id, generation, last_finished_at, observed_at) VALUES ('two', 0, 9, 10)`);
 
     rejects(`INSERT INTO capacity_reservations (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until)
       VALUES ('missing-operation', 'pool', 'pool-a', 1, 10, 20)`);

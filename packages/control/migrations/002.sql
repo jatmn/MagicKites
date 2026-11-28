@@ -46,8 +46,8 @@ CREATE TABLE runner_activity (
     last_finished_at INTEGER CHECK (last_finished_at >= 0),
     refreshed_generation INTEGER CHECK (refreshed_generation >= 0 AND refreshed_generation <= generation),
     refresh_operation_id TEXT REFERENCES operations(id),
-    observed_at INTEGER NOT NULL CHECK (observed_at >= 0),
-    CHECK ((last_job_id IS NULL) = (last_finished_at IS NULL))
+    -- Buildkite's agent list reports a last finish time without its job ID.
+    observed_at INTEGER NOT NULL CHECK (observed_at >= 0)
 ) STRICT;
 
 -- Every revision is kept, so history shows who changed which limit. The
