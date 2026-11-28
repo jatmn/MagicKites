@@ -118,6 +118,7 @@ test.each(["bunny-pod-id=hidden", "RUNNER-RELEASE=hidden", "queue=hidden", "x=ba
 test("rejects Bunny metadata containing tag delimiters", () => {
   const result = run(["start"], { ...credentials, BUNNYNET_MC_REGION: "de,queue=other" });
   expect(result.code).toBe(64);
+  expect(result.out).toBe("");
   expect(result.error).toContain("BUNNYNET_MC_REGION");
   expect(result.error).not.toContain("queue=other");
 });

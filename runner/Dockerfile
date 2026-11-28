@@ -18,6 +18,7 @@ RUN groupadd --gid 10001 buildkite-agent \
 
 COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint
+COPY --chmod=0555 bootstrap.sh /usr/local/bin/bunny-buildkite-bootstrap
 
 ENV HOME=/home/buildkite-agent \
     TMPDIR=/var/lib/buildkite-agent/tmp \

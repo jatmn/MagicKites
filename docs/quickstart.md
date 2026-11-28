@@ -4,7 +4,7 @@ This walkthrough deploys one runner through the Bunny and Buildkite dashboards. 
 
 ## Build and check the image
 
-From the project checkout, use the Bun version in `package.json` and a Docker builder that supports Linux AMD64.
+From the project checkout, use the Bun version in `package.json`, Bash 4 or newer on `PATH`, and a Docker builder that supports Linux AMD64.
 
 ```sh
 bun install --frozen-lockfile
@@ -49,6 +49,13 @@ steps:
 
 The initial step also checks out the pilot repository. The upload option leaves shell variables for the agent that executes each job to expand. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
 
+For SSH checkout with a Buildkite secret, use the repository's SSH URL, store the checkout key as a secret in the pilot cluster, and enable **Read secrets** on the pilot agent token. Add this block alongside `command` in the dashboard upload step and in each smoke command step in `.buildkite/pipeline.yml`. Replace `PILOT_CHECKOUT_KEY` with your secret name. Buildkite applies this setting per step. [SSH checkout with Buildkite secrets](https://buildkite.com/docs/agent/self-hosted/code-access#using-buildkite-secrets-recommended)
+
+```yaml
+checkout:
+  ssh_secret: PILOT_CHECKOUT_KEY
+```
+
 ## Deploy one Bunny app
 
 1. In **Magic Containers → Image Registries**, connect the private registry with pull credentials. Create an app named `ci-linux-01` with one container using the versioned Linux AMD64 image. Leave the entrypoint and command at the image defaults. Leave endpoints and volumes empty, and choose one base region. [Deploy an app](https://bunny.net/docs/magic-containers/deploy)
@@ -74,13 +81,13 @@ Start each build at the commit with the smoke pipeline. For optional scenarios, 
 | Checkout and artifact | Start with `SMOKE_SCENARIO` unset. Confirm a successful checkout of the private repository, an `x86_64` architecture check and Git version output. Download `smoke-output/runner.txt` from the job's **Artifacts** tab. Match its commit and agent name to the job and its pod ID to the agent's `bunny-pod-id` tag. |
 | Intentional failure | Start a build with `SMOKE_SCENARIO=failure`. Confirm the failure step reports exit status 23 and the build fails. |
 | Cancellation | Start a build with `SMOKE_SCENARIO=cancellation`. When the cancellation job prints `Ready to cancel`, cancel the build in Buildkite. Confirm the job is canceled, the agent stays or returns connected, and a fresh normal build runs successfully. |
-| Restart | Pause the agent in Buildkite and wait until it has finished its current job, including artifact upload. Restart the Bunny app and confirm a new Buildkite registration with the same exact name and a new agent ID. Re-run the checkout and artifact job. |
+| Restart | Drain the agent using the maintenance procedure below. Restart the Bunny app and confirm a new Buildkite registration with the same exact name and a new agent ID. Re-run the checkout and artifact job. |
 | Two named runners | On an account that allows at least two apps, deploy a second app with the same digest and queue, `BUILDKITE_AGENT_NAME=ci-linux-02` and `BUILDKITE_AGENT_TAGS=pilot-runner=two`. Start a build with `SMOKE_SCENARIO=parallel`. Verify both labeled jobs ran, check their execution times overlap, and compare their logs with the expected agent names and each agent's Bunny app and pod tags. |
 
-Record a redacted build URL or job ID for each check, along with the image digest, region, agent version and observed result. The pilot also needs a representative job to measure disk use. Bunny can evict a pod when ephemeral writes exceed 10 GiB. [Ephemeral storage limits](https://bunny.net/docs/magic-containers/ephemeral-storage)
+Record a redacted build URL or job ID for each check, along with the image digest, region, agent version and observed result. Each job gets a fresh `TMPDIR`. The runner clears the previous job's temporary directory before starting the next job. Measure disk use with a representative job because Bunny can evict a pod when ephemeral writes exceed 10 GiB. [Ephemeral storage limits](https://bunny.net/docs/magic-containers/ephemeral-storage)
 
 ## Maintain or remove a pilot runner
 
-Before a restart, image change, or undeploy, pause the agent in Buildkite and let its current job finish. Bunny sends SIGTERM and can force-kill the container when its grace period expires. Use the pause and job status to verify the runner is drained. [Buildkite agent pauses](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming) · [Bunny shutdown behavior](https://bunny.net/docs/magic-containers/graceful-shutdown)
+Before a restart, image change, or undeploy, pause the agent in Buildkite with a timeout long enough to cover both the current job and the maintenance window. The default pause expires after five minutes. Let the job finish, including artifact uploads, and verify the agent is still paused and idle immediately before making the change in Bunny. If the pause expires, pause the agent again and repeat the drain check. Bunny sends SIGTERM and can force-kill the container when its grace period expires. [Buildkite agent pauses](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming) · [Bunny shutdown behavior](https://bunny.net/docs/magic-containers/graceful-shutdown)
 
 To update, select the new versioned image in Bunny and repeat the normal smoke build after registration. Keep the previous image reference and digest so you can redeploy it using the same procedure. To end the pilot, drain and undeploy its apps, then revoke the pilot token once all runners using it have stopped. [Bunny image updates](https://bunny.net/docs/magic-containers/update) · [Bunny undeploy](https://bunny.net/docs/magic-containers/undeploy)
