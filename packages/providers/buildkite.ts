@@ -1,4 +1,4 @@
-import { ProviderError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
+import { invalidWrite, ProviderError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
 const graphQLEndpoint = "https://graphql.buildkite.com/v1";
@@ -371,7 +371,7 @@ export class BuildkiteWriteClient {
   }
 
   async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {
-    if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
+    if (!uuidPattern.test(agentId)) throw invalidWrite();
     await sendProviderWrite({
       url: new URL(`${this.#agentsUrl.href}/${agentId}/${action}`),
       method: "PUT",
@@ -387,7 +387,7 @@ export class BuildkiteWriteClient {
       typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
       !Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080
     ) {
-      throw new ProviderError("invalid-request");
+      throw invalidWrite();
     }
     await this.#send(agentId, "pause", { note, timeout_in_minutes: timeoutInMinutes });
   }

@@ -1,4 +1,4 @@
-import { ProviderError, ProviderWriteError, readProviderJson, sendProviderWrite, type ProviderFetch } from "./http.ts";
+import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const apiRoot = "https://api.bunny.net/mc/";
 const pageSize = 100;
@@ -355,7 +355,9 @@ export interface RunnerAppRequest {
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const imagePartPattern = /^[a-z0-9]+(?:[._/-][a-z0-9]+)*$/;
+// Bunny's image name and tag grammar, from its public schema.
+const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
+const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
@@ -367,12 +369,13 @@ function validateRunnerApp(request: RunnerAppRequest): void {
     /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
     /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
     imagePartPattern.test(image.namespace) && imagePartPattern.test(image.name) &&
-    /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(image.tag) && digestPattern.test(image.digest) &&
+    image.tag.length <= 128 && imageTagPattern.test(image.tag) && digestPattern.test(image.digest) &&
     Number.isSafeInteger(request.terminationGracePeriodSeconds) &&
-    request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 3_600 &&
+    // Bunny's schema caps the grace period at 300 seconds.
+    request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 300 &&
     Object.entries(environment).every(([name, value]) =>
       environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"));
-  if (!valid) throw new ProviderError("invalid-request");
+  if (!valid) throw invalidWrite();
 }
 
 function inspectBunnyError(body: unknown) {
@@ -410,7 +413,7 @@ export class BunnyWriteClient {
   async createRunnerApp(request: RunnerAppRequest): Promise<{ id: string }> {
     validateRunnerApp(request);
     const { image } = request;
-    const { data } = await sendProviderWrite({
+    const { status, data } = await sendProviderWrite({
       url: new URL("apps", apiRoot),
       method: "POST",
       fetch: this.#fetch,
@@ -447,7 +450,7 @@ export class BunnyWriteClient {
     const id = typeof data === "object" && data !== null ? (data as Record<string, unknown>).id : undefined;
     if (typeof id !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(id)) {
       // Bunny accepted the request, so the app may exist without a usable ID.
-      throw new ProviderWriteError("invalid-response", 201, { uncertain: true });
+      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
     }
     return { id };
   }
@@ -458,6 +461,7 @@ export class BunnyWriteClient {
    * was already gone.
    */
   async deleteApp(appId: string): Promise<void> {
+    if (!/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
     await sendProviderWrite({
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",

@@ -158,36 +158,45 @@ interface WriteOptions {
 
 const writeTimeoutMs = 10_000;
 const maxErrorBodyBytes = 16 * 1024;
+const maxSuccessBodyBytes = 64 * 1024;
 
-async function readErrorBody(response: Response): Promise<unknown> {
-  if (!response.body || !response.headers.get("Content-Type")?.includes("json")) {
-    void response.body?.cancel().catch(() => {});
-    return undefined;
-  }
+/** Parse a JSON body no larger than the limit. An empty body is undefined. */
+async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
+  if (!response.body) return undefined;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxErrorBodyBytes) {
-        void reader.cancel().catch(() => {});
-        return undefined;
-      }
-      chunks.push(value);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new RangeError("Provider response body is too large");
     }
-    return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks)));
-  } catch {
+    chunks.push(value);
+  }
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
+  return text === "" ? undefined : JSON.parse(text);
+}
+
+async function readErrorBody(response: Response): Promise<unknown> {
+  if (!response.headers.get("Content-Type")?.includes("json")) {
+    void response.body?.cancel().catch(() => {});
     return undefined;
   }
+  return readBoundedJson(response, maxErrorBodyBytes).catch(() => undefined);
 }
 
 /**
  * Send one provider mutation. Writes are never retried here: the caller must
  * read back the resource and decide whether the effect already happened.
  */
+/** A write refused locally before anything was sent. */
+export function invalidWrite(): ProviderWriteError {
+  return new ProviderWriteError("invalid-request", undefined, { uncertain: false });
+}
+
 export async function sendProviderWrite(options: WriteOptions): Promise<{ status: number; data: unknown }> {
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
@@ -213,8 +222,8 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
       return { status: response.status, data: undefined };
     }
     try {
-      const text = await response.text();
-      return { status: response.status, data: text === "" ? undefined : JSON.parse(text) };
+      const data = await readBoundedJson(response, maxSuccessBodyBytes);
+      return { status: response.status, data };
     } catch {
       // The provider accepted the write, but its answer can't be read.
       throw new ProviderWriteError("invalid-response", response.status, { uncertain: true });
@@ -225,7 +234,8 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
   const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
   const details = options.inspectError ? options.inspectError(await readErrorBody(response)) : {};
   if (!options.inspectError) void response.body?.cancel().catch(() => {});
-  // A server error or gateway timeout says nothing about whether the write applied.
-  const uncertain = response.status >= 500 || response.status === 408;
+  // A server error or request timeout says nothing about whether the write
+  // applied, and an app ID in an error body means the provider saved one.
+  const uncertain = response.status >= 500 || response.status === 408 || details.appId !== undefined;
   throw new ProviderWriteError(kind, response.status, { uncertain, ...details }, retryAfterMs);
 }

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { BuildkiteWriteClient } from "./buildkite.ts";
 import { BunnyWriteClient, type RunnerAppRequest } from "./bunny.ts";
-import { ProviderError, ProviderWriteError, type ProviderFetch } from "./http.ts";
+import { ProviderWriteError, type ProviderFetch } from "./http.ts";
 
 interface Seen {
   method: string;
@@ -162,12 +162,67 @@ test.each([
   ["a name with a dot", { name: "ci.linux" }],
   ["an invalid variable name", { environment: { "BAD-NAME": "x" } }],
   ["a zero grace period", { terminationGracePeriodSeconds: 0 }],
+  ["a grace period above Bunny's 300 seconds", { terminationGracePeriodSeconds: 301 }],
+  ["a tag starting with a separator", { image: { ...runner.image, tag: "_x" } }],
+  ["a tag ending with a separator", { image: { ...runner.image, tag: "v1." } }],
+  ["a tag with three separators", { image: { ...runner.image, tag: "a...b" } }],
 ])("rejects %s before sending anything", async (_label, change) => {
   const { seen, fetch } = fixture(() => Response.json({ id: "never" }, { status: 201 }));
   const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
-  await expect(client.createRunnerApp({ ...runner, ...change } as RunnerAppRequest))
-    .rejects.toMatchObject({ kind: "invalid-request" });
+  const error = await writeFailure(client.createRunnerApp({ ...runner, ...change } as RunnerAppRequest));
+  expect(error).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(error.message).toBe("Provider write failed (invalid-request)");
   expect(seen).toEqual([]);
+});
+
+test("accepts the image names and tags Bunny's grammar allows", async () => {
+  const { seen, fetch } = fixture(() => Response.json({ id: "app-1" }, { status: 201 }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  for (const image of [
+    { ...runner.image, name: "build__kite" },
+    { ...runner.image, name: "build--kite", namespace: "team/ci" },
+    { ...runner.image, tag: "0.2.0-rc__1" },
+  ]) {
+    expect(await client.createRunnerApp({ ...runner, image })).toEqual({ id: "app-1" });
+  }
+  expect(seen).toHaveLength(3);
+});
+
+test("treats any response that may have saved an app as uncertain", async () => {
+  let response = () => Response.json({ title: "Unprocessable entity.", id: "app-partial" }, { status: 422 });
+  const { fetch } = fixture(() => response());
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "invalid-request", status: 422, details: { uncertain: true, appId: "app-partial" },
+  });
+
+  response = () => Response.json({}, { status: 200 });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "invalid-response", status: 200, details: { uncertain: true },
+  });
+
+  response = () => new Response(null, { status: 408 });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "unavailable", status: 408, details: { uncertain: true },
+  });
+
+  response = () => Response.json({ id: "app-1", padding: "x".repeat(70_000) }, { status: 201 });
+  expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
+    kind: "invalid-response", status: 201, details: { uncertain: true },
+  });
+});
+
+test("never follows a redirect with the access key", async () => {
+  let redirected = 0;
+  const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => (redirected++, new Response(null, { status: 204 })) });
+  try {
+    const { fetch } = fixture(() => new Response(null, { status: 307, headers: { Location: `${other.url}apps` } }));
+    const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+    expect(await writeFailure(client.deleteApp("app-123"))).toMatchObject({ details: { uncertain: true } });
+    expect(redirected).toBe(0);
+  } finally {
+    await other.stop(true);
+  }
 });
 
 test("deletes one app by ID and reports an app that is already gone", async () => {
@@ -178,7 +233,7 @@ test("deletes one app by ID and reports an app that is already gone", async () =
   expect(seen.map(({ method, url }) => [method, url])).toEqual([["DELETE", "https://api.bunny.net/mc/apps/app-123"]]);
   status = 404;
   expect(await writeFailure(client.deleteApp("app-123"))).toMatchObject({ kind: "not-found", details: { uncertain: false } });
-  await expect(client.deleteApp("../limits")).rejects.toBeInstanceOf(ProviderError);
+  expect(await writeFailure(client.deleteApp("../limits"))).toMatchObject({ kind: "invalid-request" });
   expect(seen).toHaveLength(2);
 });
 
@@ -215,6 +270,7 @@ test.each([
 ])("rejects pause %s %o before sending anything", async (id, request) => {
   const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
   const client = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
-  await expect(client.pauseAgent(id, request)).rejects.toMatchObject({ kind: "invalid-request" });
+  expect(await writeFailure(client.pauseAgent(id, request)))
+    .toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
   expect(seen).toEqual([]);
 });
