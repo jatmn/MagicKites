@@ -1,0 +1,15 @@
+{
+  "name": "buildkite-magic-containers-control-store",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "check": "bun check --no-script"
+  },
+  "dependencies": {
+    "@bunny.net/database-client": "0.0.3"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  }
+}

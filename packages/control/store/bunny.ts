@@ -1,0 +1,203 @@
+import {
+  DatabaseError,
+  type BatchResults,
+  type Database,
+  type Statement,
+} from "@bunny.net/database-client";
+import {
+  advanceRevisionSql,
+  alreadyDecided,
+  bootstrap,
+  ControlStoreBusyError,
+  databaseTime,
+  insertOperationArgs,
+  insertOperationSql,
+  migrations,
+  submissionStateArgs,
+  submissionStateSql,
+  type LeaseIdentity,
+  type ManagerLease,
+  type OperationSubmission,
+  type OperationSubmissionResult,
+  type SubmissionState,
+} from "./contracts";
+
+const activeLease = "id = 1 AND holder_id = $holderId AND fence = $fence";
+const unexpired = `lease_until > ${databaseTime}`;
+const safeExpiry = `CASE WHEN ${databaseTime} <= ${Number.MAX_SAFE_INTEGER} - $ttl
+                        THEN ${databaseTime} + $ttl END`;
+const leaseColumns = "holder_id AS holderId, fence, lease_until AS leaseUntil";
+
+export class BunnyControlStoreError extends Error {
+  constructor(
+    readonly kind: "foreign_keys" | "constraint" | "database",
+    readonly statement?: number,
+  ) {
+    super(`Bunny Database control batch failed (${kind})`);
+    this.name = "BunnyControlStoreError";
+  }
+}
+
+function validateLease(lease: LeaseIdentity): void {
+  if (!lease.holderId.trim() || !Number.isSafeInteger(lease.fence) || lease.fence < 1) {
+    throw new RangeError("Invalid lease holder or fence");
+  }
+}
+
+function validateTtl(holderId: string, ttlMs: number): void {
+  if (!holderId.trim() || !Number.isSafeInteger(ttlMs) || ttlMs < 1) {
+    throw new RangeError("Invalid lease holder or TTL");
+  }
+}
+
+function leaseArgs(lease: LeaseIdentity) {
+  return { $holderId: lease.holderId, $fence: lease.fence };
+}
+
+// The bootstrap and initial DDL are versioned scripts with one statement per
+// block. Keep their own line breaks when constructing the Hrana statements.
+function ddlStatements(sql: string): string[] {
+  return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
+}
+
+export class BunnyControlStore {
+  private constructor(private readonly database: Database) {}
+
+  static async open(database: Database): Promise<BunnyControlStore> {
+    const store = new BunnyControlStore(database);
+    await store.#immediate(...ddlStatements(bootstrap).map((sql) => database.prepare(sql)));
+    return store;
+  }
+
+  async #immediate<T extends readonly Statement<unknown>[]>(...statements: T): Promise<BatchResults<T>> {
+    try {
+      // The SDK opens a new stream per batch. Check enforcement on that exact
+      // stream and intentionally abort the batch if it is not available.
+      const [, ...results] = await this.database.batch([
+        this.database.prepare(`
+          SELECT json(CASE WHEN (SELECT foreign_keys FROM pragma_foreign_keys) = 1
+                           THEN 'true' ELSE '' END)
+        `),
+        ...statements,
+      ], { mode: "immediate" });
+      return results as BatchResults<T>;
+    } catch (error) {
+      if (error instanceof DatabaseError) {
+        if (error.code?.startsWith("SQLITE_BUSY")) throw new ControlStoreBusyError();
+        if (error.batchIndex === 0) throw new BunnyControlStoreError("foreign_keys");
+        if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+          throw new BunnyControlStoreError("constraint", error.batchIndex);
+        }
+      }
+      throw new BunnyControlStoreError("database");
+    }
+  }
+
+  async claimLease(holderId: string, ttlMs: number): Promise<ManagerLease | null> {
+    validateTtl(holderId, ttlMs);
+    const [result] = await this.#immediate(this.database.prepare<ManagerLease>(`
+      UPDATE manager_lease
+      SET holder_id = $holderId, lease_until = ${safeExpiry},
+        fence = fence + 1, last_heartbeat_at = NULL
+      WHERE id = 1 AND (lease_until IS NULL OR lease_until <= ${databaseTime})
+      RETURNING ${leaseColumns}
+    `).bind({ $holderId: holderId, $ttl: ttlMs }));
+    return result.rows[0] ?? null;
+  }
+
+  async renewLease(lease: LeaseIdentity, ttlMs: number): Promise<ManagerLease | null> {
+    validateLease(lease);
+    validateTtl(lease.holderId, ttlMs);
+    const [result] = await this.#immediate(this.database.prepare<ManagerLease>(`
+      UPDATE manager_lease SET lease_until = max(lease_until, ${safeExpiry})
+      WHERE ${activeLease} AND ${unexpired}
+      RETURNING ${leaseColumns}
+    `).bind({ ...leaseArgs(lease), $ttl: ttlMs }));
+    return result.rows[0] ?? null;
+  }
+
+  async releaseLease(lease: LeaseIdentity): Promise<boolean> {
+    validateLease(lease);
+    const [result] = await this.#immediate(this.database.prepare(`
+      UPDATE manager_lease SET holder_id = NULL, lease_until = NULL
+      WHERE ${activeLease} AND ${unexpired}
+    `).bind(leaseArgs(lease)));
+    return result.rowsAffected === 1;
+  }
+
+  async #migrationCount(lease: LeaseIdentity): Promise<number | null> {
+    const [holder, applied] = await this.#immediate(
+      this.database.prepare(`SELECT id FROM manager_lease WHERE ${activeLease} AND ${unexpired}`)
+        .bind(leaseArgs(lease)),
+      this.database.prepare<{ version: number }>(
+        "SELECT version FROM schema_migrations ORDER BY version",
+      ),
+    );
+    if (!holder.rows.length) return null;
+    if (applied.rows.some(({ version }, index) => migrations[index]?.version !== version)) {
+      throw new Error("The control store migration history is incompatible");
+    }
+    return applied.rows.length;
+  }
+
+  async applyMigrations(lease: LeaseIdentity): Promise<boolean> {
+    validateLease(lease);
+    const count = await this.#migrationCount(lease);
+    if (count === null) return false;
+
+    for (const migration of migrations.slice(count)) {
+      try {
+        await this.#immediate(
+          // A failed lease predicate violates applied_at's NOT NULL constraint
+          // before any DDL runs. The same batch rolls it back if the DDL fails.
+          this.database.prepare(`
+            INSERT INTO schema_migrations (version, applied_at)
+            VALUES ($version, CASE WHEN EXISTS (
+              SELECT 1 FROM manager_lease WHERE ${activeLease} AND ${unexpired}
+            ) THEN ${databaseTime} END)
+          `).bind({ $version: migration.version, ...leaseArgs(lease) }),
+          ...ddlStatements(migration.sql).map((sql) => this.database.prepare(sql)),
+        );
+      } catch (error) {
+        if (
+          !(error instanceof BunnyControlStoreError) ||
+          error.kind !== "constraint" || error.statement !== 1
+        ) throw error;
+
+        // An overlapping startup can apply the same version. Read the fence
+        // and history together on the primary before interpreting the error.
+        const current = await this.#migrationCount(lease);
+        if (current === null) return false;
+        if (current < migration.version) throw error;
+      }
+    }
+
+    return true;
+  }
+
+  // The caller authorizes every request, including replays, and hashes the validated action.
+  async submitOperation(command: OperationSubmission): Promise<OperationSubmissionResult> {
+    const operationId = crypto.randomUUID();
+    const [state, insert, advance] = await this.#immediate(
+      this.database.prepare<SubmissionState>(submissionStateSql).bind(submissionStateArgs(command)),
+      this.database.prepare(insertOperationSql).bind(insertOperationArgs(command, operationId, null)),
+      this.database.prepare(advanceRevisionSql).bind({
+        $poolId: command.poolId,
+        $expectedRevision: command.expectedRevision,
+      }),
+      // A zero-row revision update is successful SQL. Abort before committing
+      // if an inserted operation does not have its matching revision change.
+      this.database.prepare(`
+        SELECT json(CASE WHEN changes() = 1
+          OR NOT EXISTS (SELECT 1 FROM operations WHERE id = $id)
+          THEN 'true' ELSE '' END)
+      `).bind({ $id: operationId }),
+    );
+    const existing = alreadyDecided(command, state.rows[0]);
+    if (existing) return existing;
+    if (insert.rowsAffected !== 1 || advance.rowsAffected !== 1) {
+      throw new BunnyControlStoreError("database");
+    }
+    return { status: "accepted", operationId, replayed: false };
+  }
+}

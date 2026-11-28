@@ -1,0 +1,26 @@
+# Control store
+
+This package implements the manager lease, the core database migration, and the
+operation submission transaction. Callers authorize every submission and
+compute the request hash from the validated action before passing it to the
+store. The Bunny adapter uses the database clock and requires foreign-key
+enforcement on every transaction stream.
+
+Run the local gates from this directory with the Bun version in `package.json`.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun test
+```
+
+For the HTTP integration test, run the official
+[`libsql-server-v0.24.32` release](https://github.com/tursodatabase/libsql/releases/tag/libsql-server-v0.24.32)
+with an empty disposable database and a loopback listener. Then run
+`CONTROL_STORE_REFERENCE_URL=http://127.0.0.1:8080 bun test`, substituting the
+listener port you chose. The test writes fixture data and requires a fresh
+database each time.
+
+The reference test covers the pinned SDK and the libSQL wire protocol. A
+disposable Bunny Database pilot still needs to confirm the hosted database
+settings and behavior during failover before managed writes are enabled.
