@@ -423,6 +423,39 @@ test("slow session and pool reads end in a 503 within the request budget", async
   await slow.lease.stop();
 });
 
+test("database reads that finish in time still leave room for a partial response", async () => {
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  // A second pool whose provider never answers, beside the healthy one.
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at) VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-slow', 'sha256:fixture', 'ready', 'request-b', 1)`);
+  const session = await signIn(f.send);
+  const slow = createManager({
+    ...f.parts,
+    config: { ...f.parts.config, grants: new GitHubGrants("1234:read-only:*") },
+    // Real time here: the hard timer and the provider wait must not race.
+    now: Date.now,
+    fleetBudgetMs: 1_500,
+    fleetResponseBudgetMs: 6_000,
+    bunny: { ...f.parts.bunny, getOverview: (appId: string) => appId === "app-slow" ? new Promise(() => {}) : f.parts.bunny.getOverview(appId) },
+    store: {
+      ...f.parts.store,
+      find: (tokenHash: string) => Bun.sleep(200).then(() => f.store.find(tokenHash)),
+      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(200).then(() => f.store.listPools(selection)),
+    },
+  });
+  await f.lease.stop();
+  await slow.lease.step();
+  const response = await slow.app(new Request("http://10.0.0.5:3000/v1/fleet", {
+    headers: { Host: "ci-admin.example.test", Cookie: session },
+  }), "203.0.113.1");
+  expect(response.status).toBe(200);
+  const { pools } = await response.json();
+  expect(pools.map(({ id, status }: { id: string; status: string }) => [id, status])).toEqual([["pool-a", "observed"], ["pool-b", "unknown"]]);
+  await slow.lease.stop();
+});
+
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
   const { send, lease, observe, providers } = await fixture();
   await lease.step();

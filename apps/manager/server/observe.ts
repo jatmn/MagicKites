@@ -23,6 +23,8 @@ export interface FleetSources {
   maxAgeMs?: number;
   /** How long a request waits for an observation before reporting the pool unobserved. */
   responseBudgetMs?: number;
+  /** Time kept before a request's deadline for building the response. */
+  responseReserveMs?: number;
 }
 
 // Runners that exist or are being created count toward the pool's desired size
@@ -94,6 +96,7 @@ export function createFleetReader(sources: FleetSources) {
   const now = sources.now ?? Date.now;
   const maxAgeMs = sources.maxAgeMs ?? 10_000;
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
+  const responseReserveMs = sources.responseReserveMs ?? 1_000;
   const observations = new Map<string, {
     startedAt: number;
     settledAt: number | null;
@@ -221,7 +224,9 @@ export function createFleetReader(sources: FleetSources) {
   async function current(pool: PoolRecord) {
     const entry = entryFor(pool);
     const deadline = requestDeadline.getStore();
-    const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now()));
+    // Stop waiting a little before the request deadline, so the route can
+    // still build and send a partial response with the healthy pools.
+    const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const settled = await Promise.race([
       entry.pending.then(() => true),
