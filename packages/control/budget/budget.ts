@@ -49,6 +49,8 @@ export interface BudgetState {
   readonly usage: BudgetUsage | null;
   readonly reservedMicrodollars: number;
   readonly hold: BudgetHold | null;
+  /** Last hold generation for this scope. Start at zero and retain it after release. */
+  readonly holdGeneration: number;
 }
 
 export interface BudgetClock {
@@ -65,6 +67,7 @@ export interface BudgetDecision {
   readonly usageStatus: UsageStatus;
   readonly warning: boolean;
   readonly hold: BudgetHold | null;
+  readonly holdGeneration: number;
   /** Amount available for a new reservation, or null for a non-enforcing budget. */
   readonly headroomMicrodollars: number | null;
   readonly denial: Denial | null;
@@ -75,7 +78,7 @@ function nonnegativeInteger(value: number): boolean {
 }
 
 function checkInputs(state: BudgetState, clock: BudgetClock) {
-  const { policy, reservedMicrodollars } = state;
+  const { policy, reservedMicrodollars, holdGeneration } = state;
   if (
     (policy.mode !== "warn" && policy.mode !== "block" && policy.mode !== "shutdown") ||
     !nonnegativeInteger(policy.revision) ||
@@ -83,9 +86,10 @@ function checkInputs(state: BudgetState, clock: BudgetClock) {
     !nonnegativeInteger(policy.reserveMicrodollars) ||
     (policy.warningMicrodollars !== undefined && !nonnegativeInteger(policy.warningMicrodollars)) ||
     !nonnegativeInteger(reservedMicrodollars) ||
+    !nonnegativeInteger(holdGeneration) ||
     !nonnegativeInteger(clock.maxUsageAgeMs)
   ) {
-    throw new RangeError("Invalid budget mode, amount, policy revision, or usage age");
+    throw new RangeError("Invalid budget mode, amount, policy revision, hold generation, or usage age");
   }
 }
 
@@ -118,13 +122,16 @@ function evaluateBudget(
   const gross = limit === null || usage === null
     ? null
     : Math.max(0, Math.max(0, limit - reserve) - usage.spendMicrodollars);
-  const exhausted = limit === 0 || gross === 0;
+  const exhausted = limit !== null && (reserve >= limit || gross === 0);
   const warning = limit !== null && (
     exhausted || (usage !== null && usage.spendMicrodollars >= (state.policy.warningMicrodollars ?? limit))
   );
 
-  const hold = exhausted && mode !== "warn" &&
-      (state.hold === null || (state.hold.mode === "block" && mode === "shutdown"))
+  const latchHold = exhausted && mode !== "warn" &&
+    (state.hold === null || (state.hold.mode === "block" && mode === "shutdown"));
+  const holdGeneration = state.holdGeneration + (latchHold ? 1 : 0);
+  if (!Number.isSafeInteger(holdGeneration)) throw new RangeError("Budget hold generation exhausted");
+  const hold = latchHold
     ? {
         mode,
         latchedAtMs: clock.nowMs,
@@ -151,7 +158,7 @@ function evaluateBudget(
     }
   }
 
-  return { period, usageStatus: status, warning, hold, headroomMicrodollars, denial };
+  return { period, usageStatus: status, warning, hold, holdGeneration, headroomMicrodollars, denial };
 }
 
 export interface PoolBudgetDecision {
@@ -163,7 +170,8 @@ export interface PoolBudgetDecision {
 
 /**
  * Use the fleet and pool snapshots from the same atomic admission transaction.
- * A null increase denotes an operation that does not create capacity, such as a reduction.
+ * Use null for an operation that does not create capacity, such as a reduction.
+ * Use zero to recheck an increase whose reservation is already in both totals.
  */
 export function evaluatePoolBudgets(
   fleet: BudgetState,
@@ -185,33 +193,43 @@ export function evaluatePoolBudgets(
   };
 }
 
+export type BudgetScope =
+  | { readonly kind: "installation" }
+  | { readonly kind: "pool"; readonly poolId: string };
+
 export interface HoldAcknowledgement {
-  readonly role: "read-only" | "manager" | "admin";
   readonly confirmed: boolean;
+  readonly expectedScope: BudgetScope;
   readonly expectedPolicyRevision: number;
-  readonly expectedHoldLatchedAtMs: number;
+  readonly expectedHoldGeneration: number;
 }
 
 export type HoldRelease =
   | { readonly released: true; readonly hold: null }
   | { readonly released: false; readonly reason: "no-hold" | "acknowledgement-required" | "conflict" | "usage-unavailable" | "still-exhausted" };
 
-/** Evaluate the acknowledged, authorized hold against current usage and policy before clearing it. */
+/** The server resolves state.scope and supplies authorization from the authenticated principal. */
 export function releaseBudgetHold(
-  state: BudgetState,
+  state: BudgetState & { readonly scope: BudgetScope },
   clock: BudgetClock,
   acknowledgement: HoldAcknowledgement,
+  authorizeRelease: (scope: BudgetScope) => boolean,
 ): HoldRelease {
   if (!state.hold) return { released: false, reason: "no-hold" };
-  if (acknowledgement.role !== "admin" || !acknowledgement.confirmed) {
+  if (acknowledgement.confirmed !== true || authorizeRelease(state.scope) !== true) {
     return { released: false, reason: "acknowledgement-required" };
   }
+  const { expectedScope } = acknowledgement;
+  const { scope } = state;
   if (
+    expectedScope.kind !== scope.kind ||
+    (expectedScope.kind === "pool" && scope.kind === "pool" && expectedScope.poolId !== scope.poolId) ||
     acknowledgement.expectedPolicyRevision !== state.policy.revision ||
-    acknowledgement.expectedHoldLatchedAtMs !== state.hold.latchedAtMs
+    acknowledgement.expectedHoldGeneration !== state.holdGeneration
   ) return { released: false, reason: "conflict" };
 
-  const decision = evaluateBudget({ ...state, hold: null }, clock, utcBudgetPeriod(clock.nowMs), null);
+  // This evaluates whether the current policy would latch a hold without allocating a generation.
+  const decision = evaluateBudget({ ...state, hold: null, holdGeneration: 0 }, clock, utcBudgetPeriod(clock.nowMs), null);
   if (decision.usageStatus !== "fresh") return { released: false, reason: "usage-unavailable" };
   if (decision.hold) return { released: false, reason: "still-exhausted" };
   return { released: true, hold: null };

@@ -4,8 +4,8 @@ import {
   releaseBudgetHold,
   utcBudgetPeriod,
   type BudgetClock,
-  type BudgetHold,
   type BudgetPolicy,
+  type BudgetScope,
   type BudgetState,
   type BudgetUsage,
   type HoldAcknowledgement,
@@ -40,16 +40,17 @@ function budget(policy: Partial<BudgetPolicy> = {}, state: Partial<Omit<BudgetSt
     reservedMicrodollars: 0,
     usage: measurement(500),
     hold: null,
+    holdGeneration: 0,
     ...state,
   };
 }
 
 const disabled = budget({ limitMicrodollars: null }, { usage: null });
 
-function held(state: BudgetState): BudgetHold {
-  const hold = evaluatePoolBudgets(disabled, state, clock, null).pool.hold;
+function held(state: BudgetState) {
+  const { hold, holdGeneration } = evaluatePoolBudgets(disabled, state, clock, null).pool;
   if (!hold) throw new Error("Expected a budget hold");
-  return hold;
+  return { hold, holdGeneration };
 }
 
 test("uses unsurprising UTC month boundaries across leap day and year-end", () => {
@@ -107,6 +108,25 @@ test("spend and reserve reaching the limit latches a hold with measured evidence
   });
 });
 
+test("reserve alone proves exhaustion even without fresh usage", () => {
+  const staleUsage = { ...measurement(500), coveredThroughMs: clock.nowMs - clock.maxUsageAgeMs - 1 };
+  const fleet = budget({ mode: "shutdown", reserveMicrodollars: 1_000 }, { usage: null });
+  const pool = budget({ reserveMicrodollars: 1_001 }, { usage: staleUsage });
+  expect(evaluatePoolBudgets(fleet, pool, clock, 1)).toMatchObject({
+    mayProceed: false,
+    requestShutdown: true,
+    fleet: { warning: true, usageStatus: "missing", hold: { reason: "exhausted", spendMicrodollars: null } },
+    pool: { warning: true, usageStatus: "stale", hold: { reason: "exhausted", spendMicrodollars: null } },
+  });
+  expect(evaluatePoolBudgets(fleet, pool, clock, null).mayProceed).toBe(true);
+  const warn = { ...pool, policy: { ...pool.policy, mode: "warn" as const } };
+  expect(evaluatePoolBudgets(disabled, warn, clock, 1)).toMatchObject({
+    mayProceed: true,
+    requestShutdown: false,
+    pool: { warning: true, hold: null },
+  });
+});
+
 test("reservations reduce admission headroom without advancing measured spend or latching exhaustion", () => {
   const state = budget({}, { reservedMicrodollars: 290 });
   expect(evaluatePoolBudgets(disabled, state, clock, 10).mayProceed).toBe(true);
@@ -119,6 +139,24 @@ test("reservations reduce admission headroom without advancing measured spend or
     .toMatchObject({ hold: null, denial: "insufficient-headroom" });
 });
 
+test("rechecks an already-reserved increase against both budgets", () => {
+  const state = budget();
+  const amount = 300;
+  expect(evaluatePoolBudgets(state, state, clock, amount).mayProceed).toBe(true);
+
+  const reserved = { ...state, reservedMicrodollars: amount };
+  expect(evaluatePoolBudgets(reserved, reserved, clock, 0).mayProceed).toBe(true);
+  const higherSpend = { ...reserved, usage: measurement(501) };
+  for (const [fleet, pool] of [[higherSpend, reserved], [reserved, higherSpend]] as const) {
+    const decision = evaluatePoolBudgets(fleet, pool, clock, 0);
+    expect(decision).toMatchObject({ mayProceed: false, requestShutdown: false });
+    expect(fleet === higherSpend ? decision.fleet : decision.pool).toMatchObject({
+      hold: null,
+      denial: "insufficient-headroom",
+    });
+  }
+});
+
 const unavailable: [UsageStatus, BudgetUsage | null][] = [
   ["missing", null],
   ["stale", { ...measurement(2_000), coveredThroughMs: clock.nowMs - clock.maxUsageAgeMs - 1 }],
@@ -129,7 +167,7 @@ const unavailable: [UsageStatus, BudgetUsage | null][] = [
   ["unverified", { ...measurement(2_000), source: "unverified" }],
 ];
 
-test.each(unavailable)("%s usage denies increases but cannot latch a hold", (usageStatus, usage) => {
+test.each(unavailable)("%s usage denies increases without independent evidence of exhaustion", (usageStatus, usage) => {
   const state = budget({ mode: "shutdown" }, { usage });
   expect(evaluatePoolBudgets(state, disabled, clock, 1)).toMatchObject({
     mayProceed: false,
@@ -142,60 +180,99 @@ test.each(unavailable)("%s usage denies increases but cannot latch a hold", (usa
 
 test("preserves a fleet shutdown across month rollover, policy edits, and scheduled wake retries", () => {
   const state = budget({ mode: "shutdown" }, { usage: measurement(800) });
-  const hold = held(state);
-  const later = { ...state, policy: { ...state.policy, mode: "warn" as const, revision: 2 }, hold };
+  const currentHold = held(state);
+  const later = { ...state, ...currentHold, policy: { ...state.policy, mode: "warn" as const, revision: 2 } };
   for (const at of [clock, march, { ...march, nowMs: march.nowMs + 30_000 }]) {
     const decision = evaluatePoolBudgets(later, disabled, at, 1);
-    expect(decision.fleet.hold).toEqual(hold);
+    expect(decision.fleet).toMatchObject(currentHold);
     expect(decision).toMatchObject({ mayProceed: false, requestShutdown: true, pool: { hold: null } });
   }
   expect(evaluatePoolBudgets(disabled, disabled, march, 1).requestShutdown).toBe(false);
 });
 
-test("requires fresh proof of exhaustion to escalate a block hold to a shutdown", () => {
-  const hold = held(budget({}, { usage: measurement(800) }));
-  const revised = budget({ mode: "shutdown", limitMicrodollars: 700, revision: 2 }, { hold });
+test("escalates a block hold on known exhaustion and keeps the new generation on retry", () => {
+  const currentHold = held(budget({}, { usage: measurement(800) }));
+  const revised = budget({ mode: "shutdown", limitMicrodollars: 700, revision: 2 }, currentHold);
   expect(evaluatePoolBudgets({ ...revised, usage: null }, disabled, clock, 1))
-    .toMatchObject({ requestShutdown: false, fleet: { hold } });
+    .toMatchObject({ requestShutdown: false, fleet: currentHold });
   const updated = evaluatePoolBudgets(revised, disabled, clock, 1);
-  expect(updated).toMatchObject({ requestShutdown: true, fleet: { hold: { mode: "shutdown", policyRevision: 2 } } });
-  expect(evaluatePoolBudgets({ ...revised, hold: updated.fleet.hold }, disabled, clock, 1).fleet.hold)
-    .toEqual(updated.fleet.hold);
+  const { hold, holdGeneration } = updated.fleet;
+  expect(updated).toMatchObject({
+    requestShutdown: true,
+    fleet: { hold: { mode: "shutdown", policyRevision: 2 }, holdGeneration: currentHold.holdGeneration + 1 },
+  });
+  expect(evaluatePoolBudgets({ ...revised, hold, holdGeneration }, disabled, clock, 1).fleet)
+    .toMatchObject({ hold, holdGeneration });
 });
 
 test("releases only the acknowledged current hold for an Admin with fresh current-month usage", () => {
-  const hold = held(budget({ mode: "shutdown" }, { usage: measurement(800) }));
+  const currentHold = held(budget({ mode: "shutdown" }, { usage: measurement(800) }));
   const afterRollover = { ...march, nowMs: march.nowMs + 100 };
-  const state = budget({ limitMicrodollars: 1_500, mode: "shutdown", revision: 2 }, {
-    hold,
-    usage: measurement(100, afterRollover),
-  });
-  const acknowledgement: HoldAcknowledgement = {
-    role: "admin", confirmed: true, expectedPolicyRevision: 2, expectedHoldLatchedAtMs: hold.latchedAtMs,
+  const scope = { kind: "pool", poolId: "runners" } as const;
+  const state = {
+    ...budget({ limitMicrodollars: 1_500, mode: "shutdown", revision: 2 }, {
+      ...currentHold,
+      usage: measurement(100, afterRollover),
+    }),
+    scope,
   };
+  const acknowledgement: HoldAcknowledgement = {
+    confirmed: true, expectedScope: scope, expectedPolicyRevision: 2, expectedHoldGeneration: currentHold.holdGeneration,
+  };
+  const authorize = (target: BudgetScope) => target.kind === "pool" && target.poolId === "runners";
+  expect(releaseBudgetHold(state, afterRollover, acknowledgement, () => false))
+    .toEqual({ released: false, reason: "acknowledgement-required" });
+  const otherScope = { kind: "pool", poolId: "other" } as const;
+  expect(releaseBudgetHold(
+    { ...state, scope: otherScope }, afterRollover, { ...acknowledgement, expectedScope: otherScope }, authorize,
+  )).toEqual({ released: false, reason: "acknowledgement-required" });
   for (const [ack, reason] of [
-    [{ ...acknowledgement, role: "manager" }, "acknowledgement-required"],
     [{ ...acknowledgement, confirmed: false }, "acknowledgement-required"],
     [{ ...acknowledgement, expectedPolicyRevision: 1 }, "conflict"],
-    [{ ...acknowledgement, expectedHoldLatchedAtMs: hold.latchedAtMs - 1 }, "conflict"],
   ] as const) {
-    expect(releaseBudgetHold(state, afterRollover, ack)).toEqual({ released: false, reason });
+    expect(releaseBudgetHold(state, afterRollover, ack, authorize)).toEqual({ released: false, reason });
   }
   for (const usage of [
     null,
     measurement(100),
     { ...measurement(100, afterRollover), complete: false },
   ]) {
-    expect(releaseBudgetHold({ ...state, usage }, afterRollover, acknowledgement))
+    expect(releaseBudgetHold({ ...state, usage }, afterRollover, acknowledgement, authorize))
       .toEqual({ released: false, reason: "usage-unavailable" });
   }
-  expect(releaseBudgetHold({ ...state, usage: measurement(1_300, afterRollover) }, afterRollover, acknowledgement))
+  expect(releaseBudgetHold({ ...state, usage: measurement(1_300, afterRollover) }, afterRollover, acknowledgement, authorize))
     .toEqual({ released: false, reason: "still-exhausted" });
-  expect(releaseBudgetHold(state, afterRollover, acknowledgement)).toEqual({ released: true, hold: null });
+  expect(releaseBudgetHold(state, afterRollover, acknowledgement, authorize)).toEqual({ released: true, hold: null });
+});
+
+test("confirmation applies only to the selected scope and hold generation", () => {
+  const exhausted = budget({}, { usage: measurement(800) });
+  const simultaneous = evaluatePoolBudgets(exhausted, exhausted, clock, null);
+  const scope = { kind: "pool", poolId: "runners" } as const;
+  const { hold, holdGeneration } = simultaneous.pool;
+  expect(simultaneous.fleet).toMatchObject({ hold, holdGeneration });
+  expect(hold).not.toBeNull();
+  const state = { ...exhausted, usage: measurement(500), hold, holdGeneration, scope };
+  const acknowledgement: HoldAcknowledgement = {
+    confirmed: true, expectedScope: scope, expectedPolicyRevision: 1, expectedHoldGeneration: holdGeneration,
+  };
+  for (const otherScope of [{ kind: "installation" }, { kind: "pool", poolId: "other" }] as const) {
+    expect(releaseBudgetHold(state, clock, { ...acknowledgement, expectedScope: otherScope }, () => true))
+      .toEqual({ released: false, reason: "conflict" });
+  }
+
+  const release = releaseBudgetHold(state, clock, acknowledgement, () => true);
+  expect(release).toEqual({ released: true, hold: null });
+  if (!release.released) throw new Error("Expected the hold to release");
+  const relatched = evaluatePoolBudgets(disabled, { ...exhausted, hold: release.hold, holdGeneration }, clock, null).pool;
+  expect(relatched).toMatchObject({ hold: { latchedAtMs: hold?.latchedAtMs }, holdGeneration: holdGeneration + 1 });
+  const current = { ...state, hold: relatched.hold, holdGeneration: relatched.holdGeneration };
+  expect(releaseBudgetHold(current, clock, acknowledgement, () => true))
+    .toEqual({ released: false, reason: "conflict" });
 });
 
 test("release of one hold does not clear another applicable budget", () => {
-  const fleet = budget({ mode: "shutdown" }, { hold: held(budget({ mode: "shutdown" }, { usage: measurement(800) })) });
+  const fleet = budget({ mode: "shutdown" }, held(budget({ mode: "shutdown" }, { usage: measurement(800) })));
   const releasedPool = budget({ limitMicrodollars: 1_500 });
   expect(evaluatePoolBudgets(fleet, releasedPool, clock, 1))
     .toMatchObject({ mayProceed: false, requestShutdown: true, fleet: { denial: "hold" }, pool: { denial: null } });
@@ -209,7 +286,7 @@ test("computes headroom safely at maximum integer amounts", () => {
   });
   expect(evaluatePoolBudgets(state, disabled, clock, 1).fleet)
     .toMatchObject({ hold: null, headroomMicrodollars: 0, denial: "insufficient-headroom" });
-  expect(held(budget({ limitMicrodollars: 1, reserveMicrodollars: max }, { usage: measurement(max) })).reason)
+  expect(held(budget({ limitMicrodollars: 1, reserveMicrodollars: max }, { usage: measurement(max) })).hold.reason)
     .toBe("exhausted");
   expect(() => evaluatePoolBudgets(state, disabled, clock, 0.1)).toThrow(RangeError);
 });
