@@ -3,6 +3,7 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 import {
   commitOperationStep,
   latchApplicationQuota,
+  leaseStillHeld,
   loadEngineState,
   occupyingStates,
   rescheduleOperation,
@@ -26,6 +27,12 @@ const readbackDelayMs = 15 * second;
 const registrationTimeoutMs = 15 * minute;
 const pollMs = 10 * second;
 const pauseReadbackMs = minute;
+/**
+ * A recorded intent is sent only this soon after it was committed. A new
+ * lease holder can't free an intent's slot or give up on its effect for much
+ * longer than this, so a manager that stalled past it must not send.
+ */
+const dispatchWindowMs = 5 * second;
 /** Interval between readbacks of a finished operation's unresolved effect. */
 const reconcileMs = minute;
 /** After this long, a pause or resume that never showed up is taken as not applied. */
@@ -134,6 +141,15 @@ class Stepper {
     });
     this.generation++;
     this.phase = change.phase;
+  }
+
+  /**
+   * Whether an intent committed at `intentAt` may still be sent: this
+   * manager still holds the lease, and the dispatch window hasn't passed.
+   */
+  async dispatchable(intentAt: number): Promise<"send" | "late" | "lease-lost"> {
+    if (!await leaseStillHeld(this.deps.store, this.lease)) return "lease-lost";
+    return this.deps.now() - intentAt < dispatchWindowMs ? "send" : "late";
   }
 
   /** Wait without changing anything, and persist when the next step is due. */
@@ -330,6 +346,17 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
     throw error;
   }
 
+  // Nothing was sent if this manager lost the lease or stalled past the dispatch window.
+  const dispatch = await step.dispatchable(now);
+  if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  if (dispatch === "late") {
+    await step.commit({
+      phase: "inspect", progress: {}, nextAt: deps.now(), outcome: "dispatch-late",
+      updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
+    });
+    return { nextAt: deps.now(), outcome: "dispatch-late" };
+  }
+
   let appId: string;
   try {
     const created = await deps.bunnyWrite.createRunnerApp({
@@ -354,7 +381,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
     switch (error.kind) {
       case "quota":
         // Admit nothing more until an Admin enters the quota again.
-        await latchApplicationQuota(deps.store, step.lease, apps.length + limits.pendingCreates, now);
+        await latchApplicationQuota(deps.store, step.lease, now);
         return step.finish("deferred", "application-quota", released);
       case "rate-limited":
         await step.commit({ phase: "inspect", progress: {}, nextAt: now + (error.retryAfterMs ?? minute), outcome: "rate-limited", ...released });
@@ -382,6 +409,9 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   const pausing = state.operation.kind === "pause-agent";
   const target = state.operation.target as { runnerId?: unknown; timeoutMinutes?: unknown };
   const runner = state.runners.find(({ runnerId }) => runnerId === target.runnerId);
+  const progress = state.operation.progress as AgentProgress;
+  // An unsent pause or resume past its deadline never goes out, even during an outage.
+  if (progress.step !== "sent" && now >= state.operation.deadline) return step.finish("deferred", "deadline");
   if (!runner?.appId || !occupying(runner)) return step.finish("deferred", "runner-missing");
 
   let registrations: BuildkiteRegistration[];
@@ -391,7 +421,6 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   } catch {
     return step.later(now + pollMs, "registration-unknown");
   }
-  const progress = state.operation.progress as AgentProgress;
   if (progress.step === "sent") {
     // Read back an uncertain send before deciding anything else.
     const registration = registrations.find(({ id }) => id === progress.agentId);
@@ -412,6 +441,9 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
     phase: "apply", progress: { step: "sent", agentId: registration.id, sentAt: now },
     nextAt: now + readbackDelayMs, uncertain: true, outcome: pausing ? "pause-intent" : "resume-intent",
   });
+  const dispatch = await step.dispatchable(now);
+  if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  if (dispatch === "late") return step.finish("deferred", "dispatch-late");
   try {
     if (pausing) {
       await deps.buildkiteWrite.pauseAgent(registration.id, { note: pauseNote(state.operation.id), timeoutInMinutes: timeoutMinutes });

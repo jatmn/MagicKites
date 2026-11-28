@@ -30,7 +30,7 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
   const store = new SqliteControlStore(filename, () => now);
   const observe = new Database(filename);
   cleanup.push(() => observe.close(), () => store.close());
-  let lease: { holderId: string; fence: number } = store.claimLease("engine-test", 3_600_000)!;
+  let lease: { holderId: string; fence: number } = store.claimLease("engine-test", 86_400_000)!;
   store.applyMigrations(lease);
   const secrets = new SecretBox(Buffer.alloc(32, 9).toString("base64url"));
 
@@ -116,8 +116,8 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
     store, observe, deps, apps, registrations, calls, behaviour, submit, register, runners, view,
     advanceTime(ms: number) { now += ms; },
     takeLease() {
-      now += 3_600_001;
-      lease = store.claimLease("other-manager", 3_600_000)!;
+      now += 86_400_001;
+      lease = store.claimLease("other-manager", 86_400_000)!;
       return lease;
     },
     useStaleLease(stale: typeof lease) { lease = stale; },
@@ -407,8 +407,10 @@ test("Bunny's quota refusal stops admission until an Admin enters the quota agai
   const create = f.behaviour.create;
   f.behaviour.create = () => Promise.reject(new ProviderWriteError("quota", 409, { uncertain: false }));
   await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
-  expect(await readFleetCapacity(f.store)).toMatchObject({ revision: 2, applicationQuota: 1, fleetCeiling: 5, actorId: "bunny-quota-error" });
+  expect(await readFleetCapacity(f.store)).toMatchObject({ revision: 2, applicationQuota: 0, fleetCeiling: 5, actorId: "bunny-quota-error" });
   f.behaviour.create = create;
+  // Fewer apps in the account doesn't reopen admission; only an Admin does.
+  f.apps.splice(0, f.apps.length);
   expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["application-quota"]);
   expect(f.calls.create).toHaveLength(1);
   await setFleetCapacity(f.store, { applicationQuota: 10, fleetCeiling: 5, expectedRevision: 2, actorId: "1234", now: f.now });
@@ -488,4 +490,46 @@ test("the commit guards reject a fleet overrun and a runner from another pool", 
   await expect(commitOperationStep(f.store, lease, { ...base, updateRunner: { runnerId: "other", state: "deleting" } }))
     .rejects.toBeInstanceOf(GuardFailedError);
   expect(f.observe.query("SELECT state FROM runners WHERE runner_id = 'other'").get()).toEqual({ state: "ready" });
+});
+
+test("an intent is never sent after the lease moved or the dispatch window passed", async () => {
+  // The manager stalls between committing the create intent and sending it.
+  const stall = async (f: Awaited<ReturnType<typeof fixture>>, during: () => void) => {
+    const runBatch = f.store.runBatch.bind(f.store);
+    f.deps.store = {
+      runBatch: async (statements) => {
+        const result = await runBatch(statements);
+        if (statements.some(({ sql }) => sql.includes("INSERT INTO runners"))) during();
+        return result;
+      },
+    };
+  };
+
+  const late = await fixture();
+  await stall(late, () => late.advanceTime(10_000));
+  const lateId = await late.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(late.deps, lateId)).outcome).toBe("dispatch-late");
+  expect(late.calls.create).toHaveLength(0);
+  expect(late.runners()).toEqual([{ id: "runner-1", slot: 1, name: "pool-a-01", appId: null, state: "deleted" }]);
+  expect(await late.view(lateId)).toMatchObject({ phase: "inspect", uncertain: false });
+
+  const moved = await fixture();
+  await stall(moved, () => moved.takeLease());
+  const stale = moved.deps.lease()!;
+  moved.deps.lease = () => stale;
+  const movedId = await moved.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(moved.deps, movedId)).outcome).toBe("lease-lost-before-dispatch");
+  expect(moved.calls.create).toHaveLength(0);
+});
+
+test("an unsent pause past its deadline is deferred even while Buildkite is down", async () => {
+  const f = await fixture();
+  await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
+  const runner = f.runners()[0];
+  const id = await f.submit("pool-a", "pause-agent", { runnerId: runner!.id }, runner!.id);
+  f.deps.buildkite.listAgents = async () => { throw new Error("unavailable"); };
+  expect((await advance(f.deps, id)).outcome).toBe("registration-unknown");
+  f.advanceTime(3_600_000);
+  expect(await run(f, id)).toEqual(["deadline"]);
+  expect(f.calls.pause).toEqual([]);
 });

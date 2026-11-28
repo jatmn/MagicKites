@@ -6,6 +6,7 @@ import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
 import {
   createPool,
+  findOperationByKey,
   readFleetCapacity,
   readPoolCapacity,
   readOperationView,
@@ -192,6 +193,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     require(user, action.action, poolId);
     // Staged writes reject every mutation, an Admin's included.
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    const { action: kind, ...target } = action;
+    const requestHash = await sha256(JSON.stringify([kind, target, user.githubUserId]));
+    // An authorized replay returns its original operation before today's limits apply.
+    const prior = await findOperationByKey(options.store, poolId, key);
+    if (prior) {
+      return prior.requestHash === requestHash
+        ? reply({ operationId: prior.id, replayed: true }, 202)
+        : reply({ error: "conflict-request_key", status: "conflict", reason: "request_key" }, 409);
+    }
     if (action.action === "scale") {
       const capacity = await readPoolCapacity(options.store, poolId);
       const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
@@ -202,13 +212,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (action.runners < capacity.occupied) throw new RequestError(409, "retirement-unavailable", "runners");
     }
 
-    const { action: kind, ...target } = action;
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
     const result = await options.store.submitOperation({
       poolId,
       runnerId,
       requestKey: key,
-      requestHash: await sha256(JSON.stringify([kind, target, user.githubUserId])),
+      requestHash,
       expectedRevision,
       kind,
       affectsCapacity: kind === "scale",

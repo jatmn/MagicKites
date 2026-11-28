@@ -835,3 +835,28 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   expect(hidden.status).toBe(404);
   await manager.pump.stop();
 });
+
+test("an authorized replay returns its operation even after the pool has grown", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  const toZero = () => f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 0, revision: 0 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+  const first = await toZero();
+  expect(first.status).toBe(202);
+  const { operationId } = await first.json();
+  await f.pump.pass();
+  expect((await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "scale-to-one" }))).status).toBe(202);
+  await f.pump.pass();
+  expect(f.created).toHaveLength(1);
+  // The pool now has a runner, so a new scale-to-zero would be refused, but this is the same request.
+  expect(await (await toZero()).json()).toEqual({ operationId, replayed: true });
+  const changed = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 2, revision: 2 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+  expect(changed.status).toBe(409);
+  expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
+  await f.pump.stop();
+});

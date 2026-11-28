@@ -351,26 +351,42 @@ export async function rescheduleOperation(
 
 /**
  * Bunny refused a creation at its application limit. Record a system
- * revision of the fleet policy whose quota is the observed app count, so
- * nothing more is admitted until an Admin enters the quota again.
+ * revision of the fleet policy with a quota of zero. That holds admission
+ * closed whatever the app count does later, until an Admin enters the quota
+ * again as a new revision.
  */
-export async function latchApplicationQuota(
-  store: BatchRunner,
-  lease: LeaseIdentity,
-  observedApps: number,
-  now: number,
-): Promise<void> {
+export async function latchApplicationQuota(store: BatchRunner, lease: LeaseIdentity, now: number): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
     {
       sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
           actor_type, actor_id, changed_at)
-        SELECT 'fleet', '*', coalesce(max(revision), 0) + 1, $apps, ${latestPolicy("admin_ceiling", "fleet", "'*'")},
+        SELECT 'fleet', '*', coalesce(max(revision), 0) + 1, 0, ${latestPolicy("admin_ceiling", "fleet", "'*'")},
           'system', 'bunny-quota-error', $now
         FROM capacity_policy WHERE scope_kind = 'fleet' AND scope_id = '*'`,
-      args: { $apps: observedApps, $now: now },
+      args: { $now: now },
     },
   ]);
+}
+
+/** Whether this manager still holds the lease, read just before a provider mutation. */
+export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT 1 AS held FROM manager_lease
+      WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}`,
+    args: { $holder: lease.holderId, $fence: lease.fence },
+  }]);
+  return rows!.length === 1;
+}
+
+/** An earlier submission with this request key, so a replay returns it before current limits apply. */
+export async function findOperationByKey(store: BatchRunner, poolId: string, requestKey: string) {
+  const [rows] = await store.runBatch([{
+    sql: "SELECT id, request_hash AS requestHash FROM operations WHERE pool_id = $poolId AND request_key = $key",
+    args: { $poolId: poolId, $key: requestKey },
+  }]);
+  const row = rows![0];
+  return row ? { id: text(row.id), requestHash: text(row.requestHash) } : null;
 }
 
 export interface NewPool {
