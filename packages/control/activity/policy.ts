@@ -63,6 +63,8 @@ export interface PoolObservation {
   readonly activeJobIds: readonly string[];
   readonly hiddenActiveJob: boolean;
   readonly latestFinish: number | null;
+  /** Completed job IDs with the reported latestFinish timestamp. */
+  readonly latestFinishJobIds?: readonly string[];
 }
 
 export interface PoolActivity extends PoolObservation {
@@ -87,22 +89,34 @@ export function observePool(
   const gap = previous !== null && sample.observedAt - previous.observedAt > freshnessMs;
   const finish = sample.latestFinish;
   const newerFinish = finish !== null && (previous?.latestFinish == null || finish > previous.latestFinish);
+  const finishJobIds = sample.latestFinishJobIds ?? [];
+  const previousFinishJobIds = previous?.latestFinishJobIds ?? [];
+  const tiedCompletion = finish !== null && finish === previous?.latestFinish &&
+    finishJobIds.some((jobId) => !previousFinishJobIds.includes(jobId));
   const newJob = activeJobIds.some((jobId) => !previous?.activeJobIds.includes(jobId)) ||
     (sample.hiddenActiveJob && !previous?.hiddenActiveJob);
   const lostEvidence = previous?.complete === true && (gap || !sample.complete);
 
-  if (previous?.observedAt === sample.observedAt && !newerFinish &&
+  if (previous?.observedAt === sample.observedAt && !newerFinish && !tiedCompletion &&
       previous.complete === sample.complete && previous.hiddenActiveJob === sample.hiddenActiveJob &&
       previous.activeJobIds.length === activeJobIds.length &&
       activeJobIds.every((jobId, index) => jobId === previous.activeJobIds[index])) {
     return previous;
   }
 
+  let latestFinishJobIds = previous?.latestFinishJobIds;
+  if (newerFinish) {
+    latestFinishJobIds = [...new Set(finishJobIds)].sort();
+  } else if (tiedCompletion) {
+    latestFinishJobIds = [...new Set([...previousFinishJobIds, ...finishJobIds])].sort();
+  }
+
   let idleSince: number | null = null;
   if (state === "idle") {
-    // The pool-wide finish may belong to a runner that went idle earlier.
+    // A tied timestamp cannot establish when the newly discovered job finished.
+    // After active work, the aggregate finish may belong to an earlier finisher.
     idleSince = sample.observedAt;
-    if (!gap && previous?.complete && previous.state === "idle" && previous.idleSince !== null) {
+    if (!tiedCompletion && !gap && previous?.complete && previous.state === "idle" && previous.idleSince !== null) {
       idleSince = newerFinish ? Math.max(previous.idleSince, finish) : previous.idleSince;
     }
   }
@@ -110,9 +124,10 @@ export function observePool(
     ...sample,
     activeJobIds,
     latestFinish: newerFinish ? finish : previous?.latestFinish ?? null,
+    latestFinishJobIds,
     state,
     idleSince,
-    generation: (previous?.generation ?? 0) + Number(newJob || newerFinish || lostEvidence),
+    generation: (previous?.generation ?? 0) + Number(newJob || newerFinish || tiedCompletion || lostEvidence),
   };
 }
 

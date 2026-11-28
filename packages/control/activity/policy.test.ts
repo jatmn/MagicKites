@@ -135,6 +135,36 @@ test("a completion between polls advances activity without an observed running j
   expect(sample(current, time("10:30"), time("10:30"))).toBe(current);
 });
 
+test("a distinct job with the same finish time restarts both idle timers once", () => {
+  const finish = time("10:00");
+  const observedAt = finish + 500;
+  const observation = {
+    observedAt: finish,
+    complete: true,
+    activeJobIds: [],
+    hiddenActiveJob: false,
+    latestFinish: finish,
+    latestFinishJobIds: ["job-a"],
+  };
+  const initial = observePool(null, observation, 2 * minute);
+  const previous = observePool(initial, { ...observation, observedAt }, 2 * minute);
+  const current = observePool(previous, {
+    ...observation, observedAt, latestFinishJobIds: ["job-b"],
+  }, 2 * minute);
+
+  expect(current.generation).toBe(previous.generation + 1);
+  expect(demand(current, observedAt, 5).nextAt).toBe(observedAt + 60 * minute);
+  expect(shutdownQuietDeadline(current, policy, finish, observedAt, 2 * minute)).toBe(observedAt + 10 * minute);
+
+  const restored: PoolActivity = JSON.parse(JSON.stringify(current));
+  const noIdentities = sample(restored, time("10:01"), finish);
+  const repeated = observePool(noIdentities, {
+    ...observation, observedAt: time("10:02"), latestFinishJobIds: ["job-b", "job-a", "job-a"],
+  }, 2 * minute);
+  expect(repeated.generation).toBe(current.generation);
+  expect(repeated.idleSince).toBe(observedAt);
+});
+
 test("a partial completion history cannot start either idle timer early", () => {
   const busy = sample(null, time("10:00"), null, ["job-a", "job-b"]);
   const idle = sample(busy, time("10:02"), time("10:00") + 30_000);
