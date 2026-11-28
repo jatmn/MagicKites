@@ -64,7 +64,7 @@ verify_runner() {
         printf 'Verification image tag already exists (%s).\n' "$image" >&2
         exit 1
     fi
-    docker buildx build --platform linux/amd64 --load --label "$label" --tag "$image" ./runner
+    docker buildx build --platform linux/amd64 --load --label "$label" --tag "$image" --build-context project=. ./runner
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
 
     local -a run=(docker run --rm --platform linux/amd64 --pull never --network none --name "$container" --label "$label")
@@ -92,6 +92,7 @@ verify_runner() {
         test ! -w /etc/buildkite-agent/hooks
         test ! -w /usr/local/bin/bunny-buildkite-entrypoint
     '
+    "${run[@]}" --entrypoint cat "$image" /usr/share/doc/magickites/LICENSE.md | cmp - LICENSE.md
 }
 
 case "${1-}" in
