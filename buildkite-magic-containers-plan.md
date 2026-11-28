@@ -18,7 +18,7 @@ Status of `main` on November 28, 2026. Each merged pull request implements and t
 | Work package | On `main` | Remaining |
 | --- | --- | --- |
 | [1. Worker](#1-build-and-prove-the-worker) | Runner image, entrypoint, smoke pipeline and quickstart ([#2](https://github.com/jatmn/MagicKites/pull/2)). CI builds and smoke-tests the AMD64 image ([#11](https://github.com/jatmn/MagicKites/pull/11)). | Optional telemetry reporter (step 9). **Pilot:** the "done when" checks on Bunny. |
-| [2. Release artifacts](#2-define-the-release-and-installation-artifacts) | `tools/release.ts` generates and validates `release.json`, both templates and checksums ([#5](https://github.com/jatmn/MagicKites/pull/5)). The image ships the license ([#17](https://github.com/jatmn/MagicKites/pull/17)). | Manager image build (step 1). **Pilot:** registry digests, publication, a second operator's install, and upgrade and rollback across two private versions. |
+| [2. Release artifacts](#2-define-the-release-and-installation-artifacts) | `tools/release.ts` generates and validates `release.json`, both templates and checksums ([#5](https://github.com/jatmn/MagicKites/pull/5)). The image ships the license ([#17](https://github.com/jatmn/MagicKites/pull/17)). | Manager image build (step 1). The quickstart reading `release.json`, and the manager's update check, upgrade and rollback (step 11). **Pilot:** registry digests, publication, a second operator's install, and upgrade and rollback across two private versions. |
 | [3. Provider adapters](#3-implement-read-only-provider-adapters-before-writes) | Read-only Bunny and Buildkite adapters and the capability record ([#3](https://github.com/jatmn/MagicKites/pull/3)). | Runner creation, deletion, pause and resume adapters (step 2). **Pilot:** the capability record's pending rows. |
 | [4. Intent and reconciliation](#4-persist-intent-and-reconcile-it-safely) | Lease, fenced migrations, operation admission and sessions on SQLite and Bunny Database ([#10](https://github.com/jatmn/MagicKites/pull/10)). Pure decisions for schedules ([#4](https://github.com/jatmn/MagicKites/pull/4)), activity ([#6](https://github.com/jatmn/MagicKites/pull/6)), budgets ([#9](https://github.com/jatmn/MagicKites/pull/9)) and runner retirement ([#12](https://github.com/jatmn/MagicKites/pull/12)). | The rest of the schema sketch (step 3) and the operation engine that persists and dispatches decisions (step 4). **Pilot:** hosted database failover and tokens; the per-agent pause barrier. |
 | [5. Control loop](#5-run-the-control-loop-and-schedules) | Nothing yet. | Manager process (step 1) and the control-loop pass (step 5). |
@@ -31,12 +31,13 @@ Deliver the remaining code in this order, one pull request per step. Each step s
 2. **Provider writes.** Add runner creation and deletion, and agent pause and resume, to the adapters. Retry a mutation only after reading back its effect.
 3. **Schema.** Add migration `002.sql` with activity, policies, pods, job resources, metric buckets, cost snapshots, budget periods, capacity reservations and runner telemetry token hashes.
 4. **Operation engine.** Implement `advance(operationId)` through the inspect, drain, apply, verify and release phases with the fenced dispatcher. Add `POST /v1/pools`, `POST /v1/pools/{id}/operations` and `GET /v1/operations/{id}`.
-5. **Control loop.** Run the 60-second pass over schedules, activity, budgets, admission with reservations, and idle refresh, and record its heartbeat.
+5. **Control loop.** Run the 60-second pass over schedules, activity, capacity admission with reservations, and idle refresh, and record its heartbeat.
 6. **Policy editors.** Add the schedule, operating-limit, scaling-policy and Admin policy routes, and the Pools and Admin screens.
 7. **Metrics.** Ingest charts into the retention tiers and prune them. Add `GET /v1/metrics`, `GET /v1/stream` and dashboard charts.
-8. **Usage.** Record cost snapshots, estimate cost from the rate card, and add `GET /v1/usage` and the Usage screen.
+8. **Usage and budgets.** Record cost snapshots, estimate cost from the rate card, and add `GET /v1/usage` and the Usage screen. Then evaluate budgets in admission and run budget holds and shutdowns. Budgets enforce only from this step, because an enforcing budget without usage data blocks all growth.
 9. **Runner telemetry.** Add the reporter to the runner image and `POST /v1/telemetry` to the manager.
 10. **Logs and alerts.** Add the log proxy, alerts and the activity feed.
+11. **Releases and upgrades.** Have the quickstart and the manager read the published `release.json`. Add the manager's update check with release notes, and upgrade and rollback by replacement.
 
 ## First installation
 
