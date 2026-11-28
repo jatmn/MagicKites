@@ -180,12 +180,13 @@ async function readBoundedJson(response: Response, limit: number): Promise<unkno
   return text === "" ? undefined : JSON.parse(text);
 }
 
-async function readErrorBody(response: Response): Promise<unknown> {
+/** A JSON error body, or `unreadable` when one was declared but couldn't be read in full. */
+async function readErrorBody(response: Response): Promise<{ body: unknown } | "unreadable"> {
   if (!response.headers.get("Content-Type")?.includes("json")) {
     void response.body?.cancel().catch(() => {});
-    return undefined;
+    return { body: undefined };
   }
-  return readBoundedJson(response, maxErrorBodyBytes).catch(() => undefined);
+  return readBoundedJson(response, maxErrorBodyBytes).then((body) => ({ body }), () => "unreadable" as const);
 }
 
 /**
@@ -208,6 +209,9 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
     response = await options.fetch(options.url, {
       method: options.method,
       redirect: "error",
+      // Bun resends a request on a reused connection that closes before
+      // replying. A fresh connection keeps each write to one attempt.
+      keepalive: false,
       headers,
       body,
       signal: AbortSignal.timeout(writeTimeoutMs),
@@ -232,10 +236,13 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
 
   const kind = options.classify?.(response.status) ?? statusKind(response.status);
   const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
-  const details = options.inspectError ? options.inspectError(await readErrorBody(response)) : {};
+  const error = options.inspectError ? await readErrorBody(response) : { body: undefined };
   if (!options.inspectError) void response.body?.cancel().catch(() => {});
+  const details = options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
   // A server error or request timeout says nothing about whether the write
-  // applied, and an app ID in an error body means the provider saved one.
-  const uncertain = response.status >= 500 || response.status === 408 || details.appId !== undefined;
+  // applied. An app ID in an error body means the provider saved one, and an
+  // error body that may carry one but can't be read hides whether it did.
+  const uncertain = response.status >= 500 || response.status === 408 || details.appId !== undefined ||
+    error === "unreadable";
   throw new ProviderWriteError(kind, response.status, { uncertain, ...details }, retryAfterMs);
 }

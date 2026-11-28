@@ -135,7 +135,15 @@ test("classifies creation failures without retrying or keeping provider text", a
   response = () => new Response(JSON.stringify({ errors: [{ field: "name", message: "x".repeat(20_000) }] }), {
     status: 422, headers: { "Content-Type": "application/json" },
   });
-  // An oversized error body is dropped unread rather than parsed for fields.
+  // An oversized error body is dropped unread, so it can't rule out a partial save.
+  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({ uncertain: true });
+
+  // A readable validation failure with no app ID stays certain.
+  response = () => Response.json({ errors: [{ field: "name", message: "too long" }] }, { status: 422 });
+  expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({ uncertain: false, fields: ["name"] });
+
+  // So does an error that declares no JSON body.
+  response = () => new Response("Bad request", { status: 400, headers: { "Content-Type": "text/plain" } });
   expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({ uncertain: false });
 
   response = () => new Response("not json", { status: 201 });
@@ -143,7 +151,7 @@ test("classifies creation failures without retrying or keeping provider text", a
     kind: "invalid-response", details: { uncertain: true },
   });
   // One request per call, whatever the outcome.
-  expect(seen).toHaveLength(5);
+  expect(seen).toHaveLength(7);
 });
 
 test("reports a lost connection as an uncertain write", async () => {
@@ -273,4 +281,39 @@ test.each([
   expect(await writeFailure(client.pauseAgent(id, request)))
     .toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
   expect(seen).toEqual([]);
+});
+
+test("a write is sent once even when the provider drops a reused connection", async () => {
+  let writes = 0;
+  const raw = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket, data) {
+        for (const line of data.toString().split("\r\n")) {
+          if (line.startsWith("GET ")) {
+            socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok");
+          } else if (/^(PUT|DELETE) /.test(line)) {
+            // Receive the write, then close without replying.
+            writes++;
+            socket.end();
+          }
+        }
+      },
+    },
+  });
+  try {
+    const origin = `http://127.0.0.1:${raw.port}`;
+    // Warm a pooled connection the write could otherwise reuse.
+    await (await globalThis.fetch(origin)).text();
+    const fetch: ProviderFetch = (url, init) => globalThis.fetch(new URL(url.pathname, origin), init);
+    const bunny = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+    expect(await writeFailure(bunny.deleteApp("app-123"))).toMatchObject({ details: { uncertain: true } });
+    await (await globalThis.fetch(origin)).text();
+    const buildkite = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
+    expect(await writeFailure(buildkite.resumeAgent(agentId))).toMatchObject({ details: { uncertain: true } });
+    expect(writes).toBe(2);
+  } finally {
+    raw.stop(true);
+  }
 });
