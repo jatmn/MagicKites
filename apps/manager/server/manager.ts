@@ -1,15 +1,24 @@
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
+import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
+import type { EngineDependencies } from "../../../packages/control/engine/engine.ts";
+import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
 import { LeaseKeeper, type LeaseStore } from "./lease.ts";
 import { createFleetReader, withFleetDeadline, type FleetSources } from "./observe.ts";
+import { createOperationRoutes, type OperationRoutesOptions } from "./operations.ts";
+import { OperationPump } from "./pump.ts";
 
 export interface ManagerParts {
-  config: Pick<ManagerConfig, "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "grants">;
-  store: SessionStore & LeaseStore & FleetSources["store"];
-  bunny: FleetSources["bunny"];
-  buildkite: FleetSources["buildkite"];
+  config: Pick<ManagerConfig,
+    "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
+    "writesEnabled" | "buildkiteOrg">;
+  store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"];
+  buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
+  bunnyWrite: EngineDependencies["bunnyWrite"];
+  buildkiteWrite: EngineDependencies["buildkiteWrite"];
   assets: ReadonlyMap<string, StaticAsset>;
   holderId: string;
   log?: (event: string, detail?: Record<string, string | number>) => void;
@@ -68,6 +77,38 @@ export function createManager(parts: ManagerParts) {
   };
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
+  const secrets = new SecretBox(config.secretsKey);
+  const pump = new OperationPump({
+    engine: {
+      store: parts.store,
+      lease: () => lease.lease,
+      bunny: parts.bunny,
+      bunnyWrite: parts.bunnyWrite,
+      buildkite: parts.buildkite,
+      buildkiteWrite: parts.buildkiteWrite,
+      openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
+      writesEnabled: config.writesEnabled,
+      // Recheck the initiator's current grant before each new mutation.
+      authorized: (operation) => operation.initiatorType === "github" &&
+        config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId }),
+      terminationGracePeriodSeconds: 60,
+      now,
+      newId: () => crypto.randomUUID(),
+    },
+    // Hold off until the schema is ready, as well as holding the lease.
+    holdsLease: () => lease.lease !== null && lease.schemaReady,
+    log: parts.log,
+  });
+  const operations = createOperationRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request),
+    grants: config.grants,
+    store: parts.store,
+    secrets,
+    writesEnabled: config.writesEnabled,
+    organization: config.buildkiteOrg,
+    now,
+    onSubmitted: () => pump.kick(),
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -76,6 +117,7 @@ export function createManager(parts: ManagerParts) {
       return wait;
     }),
     fleet,
+    operations,
     assets: parts.assets,
     ready: () => lease.schemaReady,
     limits: {
@@ -83,5 +125,5 @@ export function createManager(parts: ManagerParts) {
       denied: new RateLimiter(120, 60_000, parts.now),
     },
   });
-  return { app, lease };
+  return { app, lease, pump };
 }

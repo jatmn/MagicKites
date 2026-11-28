@@ -1,7 +1,7 @@
 import { hostname } from "node:os";
 import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
-import { BuildkiteReadClient } from "../../../packages/providers/buildkite.ts";
-import { BunnyClient } from "../../../packages/providers/bunny.ts";
+import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
+import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
 import { loadAssets } from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
 import { createManager } from "./manager.ts";
@@ -28,11 +28,14 @@ try {
   log("database-unavailable");
   process.exit(1);
 }
-const { app, lease } = createManager({
+const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
+const { app, lease, pump } = createManager({
   config,
   store,
   bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
-  buildkite: new BuildkiteReadClient({ organization: config.buildkiteOrg, token: config.buildkiteApiToken }),
+  buildkite: new BuildkiteReadClient(buildkiteCredentials),
+  bunnyWrite: new BunnyWriteClient({ accessKey: config.bunnyApiKey }),
+  buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
   assets: await loadAssets(config.assetsDirectory),
   holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
   log,
@@ -49,7 +52,8 @@ lease.start(() => {
   log("incompatible-migration-history");
   process.exit(1);
 });
-log("listening", { port: config.port });
+pump.start();
+log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off" });
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
@@ -58,6 +62,8 @@ async function shutdown(signal: string): Promise<void> {
   log("stopping", { signal });
   // Release the lease first so a slow request can't delay the replacement
   // manager, then give in-flight reads part of Bunny's 30-second grace period.
+  // Finish the operation step in progress before handing the lease over.
+  await pump.stop().catch(() => log("pump-stop-failed"));
   await lease.stop().catch(() => log("lease-release-failed"));
   const drained = await Promise.race([
     server.stop().then(() => true),

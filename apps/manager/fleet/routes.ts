@@ -57,6 +57,8 @@ interface RunnerSnapshot {
 
 export interface PoolSnapshot {
   readonly id: string;
+  /** The pool settings revision an operation submission must name. */
+  readonly revision?: number;
   readonly name: string;
   readonly queue: string;
   readonly region: string;
@@ -130,6 +132,7 @@ function projectPod(pod: PodSnapshot) {
 function projectPool(pool: PoolSnapshot) {
   return {
     id: pool.id,
+    revision: pool.revision ?? null,
     name: pool.name,
     queue: pool.queue,
     region: pool.region,

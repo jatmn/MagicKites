@@ -278,6 +278,8 @@ export interface RunnerRecord {
 /** Pool settings without the encrypted agent token, and its runners that are not yet deleted. */
 export interface PoolRecord {
   poolId: string;
+  /** Operation submissions must name this revision. */
+  revision: number;
   queueId: string;
   queueKey: string;
   region: string;
@@ -292,7 +294,7 @@ export type PoolSelection = "*" | readonly string[];
 const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
 
 export const listPoolsSql = `
-  SELECT pool_id AS poolId, queue_id AS queueId, queue_key AS queueKey, region,
+  SELECT pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
     name_pattern AS namePattern, desired_version AS desiredVersion
   FROM pools WHERE ${selectedPool}
   ORDER BY pool_id

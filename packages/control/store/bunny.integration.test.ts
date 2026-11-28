@@ -3,6 +3,8 @@ import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
+import { GuardFailedError } from "./batch";
+import { commitOperationStep, createPool, loadEngineState, setFleetCapacity } from "./operations";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
 
@@ -131,7 +133,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     ) VALUES ('runner-b', 'pool-b', 1, 'ci-1', 'app-b', 'fixture-digest', 'ready', 'fixture-request', 1000)
   `).run();
   expect(await first.listPools(["pool-b", "missing"])).toEqual([{
-    poolId: "pool-b", queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
+    poolId: "pool-b", revision: 0, queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
     desiredVersion: "0.1.0",
     runners: [{
       runnerId: "runner-b", slot: 1, plannedName: "ci-1", appId: "app-b", releaseDigest: "fixture-digest", state: "ready",
@@ -296,5 +298,54 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   }
   stalledRequest = undefined;
   expect(await cancellable.find(active.tokenHash)).toEqual(active);
+
+  // The engine's guarded batches behave the same on libSQL.
+  const digest = `sha256:${"d".repeat(64)}`;
+  expect(await createPool(second, {
+    poolId: "pool-engine", orgSlug: "org", clusterId: "cluster", queueId: "queue-id", queueKey: "ci", region: "DE",
+    registryId: "1", namePattern: "engine-%02d", encryptedAgentToken: new Uint8Array([1, 2, 3]), desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 1, actorId: "1234", now: 1, namePrefix: "engine-",
+  })).toBe("created");
+  expect(await createPool(second, {
+    poolId: "pool-engine", orgSlug: "org", clusterId: "cluster", queueId: "queue-id", queueKey: "ci", region: "DE",
+    registryId: "1", namePattern: "engine-%02d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 1, actorId: "1234", now: 1, namePrefix: "engine-",
+  })).toBe("exists");
+  expect(await createPool(second, {
+    poolId: "pool-other", orgSlug: "org", clusterId: "cluster", queueId: "queue-id", queueKey: "ci", region: "DE",
+    registryId: "1", namePattern: "engine-1%d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 1, actorId: "1234", now: 1, namePrefix: "engine-1",
+  })).toBe("prefix-overlap");
+  expect(await setFleetCapacity(second, { applicationQuota: 5, fleetCeiling: 5, expectedRevision: 0, actorId: "1234", now: 1 })).toBe(1);
+  expect(await setFleetCapacity(second, { applicationQuota: 5, fleetCeiling: 5, expectedRevision: 0, actorId: "1234", now: 1 })).toBeNull();
+  const engineOperation = await second.submitOperation({
+    ...command, poolId: "pool-engine", requestKey: "engine", expectedRevision: 0, deadline: Number.MAX_SAFE_INTEGER,
+  });
+  if (engineOperation.status !== "accepted") throw new Error("expected an accepted operation");
+  const loaded = (await loadEngineState(second, engineOperation.operationId))!;
+  expect(loaded.pool).toMatchObject({ poolId: "pool-engine", image: { namespace: "jatmn", name: "runner", digest } });
+  expect([...loaded.pool.encryptedAgentToken]).toEqual([1, 2, 3]);
+  expect(loaded.limits).toMatchObject({ applicationQuota: 5, fleetCeiling: 5, poolCeiling: 1, operatingMaximum: 1 });
+  const runnerStep = {
+    operationId: engineOperation.operationId, expectedGeneration: 0, fromPhase: "inspect" as const, phase: "apply" as const,
+    nextAt: 2, progress: { step: "create" }, now: 2, uncertain: true,
+    insertRunner: {
+      runnerId: "engine-runner", poolId: "pool-engine", slot: 1, plannedName: "engine-01", releaseDigest: digest,
+      createRequestKey: "engine:1", createdAt: 2, target: 1, accountApps: 0,
+    },
+  };
+  await commitOperationStep(second, takeover, runnerStep);
+  // A stale generation, an exhausted pool limit and a stale fence each abort the whole batch.
+  await expect(commitOperationStep(second, takeover, runnerStep)).rejects.toMatchObject({ guard: "operation" });
+  await expect(commitOperationStep(second, takeover, {
+    ...runnerStep, expectedGeneration: 1, insertRunner: { ...runnerStep.insertRunner, runnerId: "second", slot: 2, plannedName: "engine-02" },
+  })).rejects.toBeInstanceOf(GuardFailedError);
+  await expect(commitOperationStep(second, initialLease, { ...runnerStep, expectedGeneration: 1, insertRunner: undefined }))
+    .rejects.toMatchObject({ guard: "lease" });
+  expect(await observer.prepare("SELECT runner_id, state FROM runners WHERE pool_id = 'pool-engine'").all())
+    .toEqual([{ runner_id: "engine-runner", state: "creating" }]);
+  expect((await loadEngineState(second, engineOperation.operationId))!.operation)
+    .toMatchObject({ phase: "apply", generation: 1, uncertain: true, progress: { step: "create" } });
+
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

@@ -414,7 +414,7 @@ test("lists selected pools with their undeleted runners and no agent token", () 
       runnerId, slot, plannedName: runnerId, appId, releaseDigest: "fixture-digest", state: "creating",
     });
     const pool = (poolId: string, runners: ReturnType<typeof runner>[]) => ({
-      poolId, queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
+      poolId, revision: 0, queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
       desiredVersion: "0.1.0", runners,
     });
     expect(first.listPools(["pool-a", "missing"])).toEqual([

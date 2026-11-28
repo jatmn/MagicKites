@@ -1,0 +1,263 @@
+import type { AuthenticatedPrincipal } from "../auth/github.ts";
+import type { Capability, GitHubGrants } from "../auth/grants.ts";
+import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
+import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
+import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
+import {
+  createPool,
+  readFleetCapacity,
+  readPoolCapacity,
+  readOperationView,
+  setFleetCapacity,
+} from "../../../packages/control/store/operations.ts";
+
+type MaybePromise<T> = T | Promise<T>;
+
+export interface OperationRoutesOptions {
+  /** Rejects when the session store is unavailable; null means not signed in. */
+  readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
+  grants: GitHubGrants;
+  store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
+  secrets: SecretBox;
+  writesEnabled: boolean;
+  organization: string;
+  now?: () => number;
+  /** Called after an operation is accepted, so the engine can start at once. */
+  onSubmitted?: () => void;
+}
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const poolIdPattern = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const idempotencyKeyPattern = /^[A-Za-z0-9_.:-]{8,128}$/;
+const imagePart = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
+const imageTag = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
+const printable = /^[\x21-\x7e]+$/;
+const hour = 3_600_000;
+
+class RequestError extends Error {
+  constructor(readonly status: number, readonly code: string, readonly field?: string) {
+    super(code);
+  }
+}
+
+function reply(data: unknown, status = 200): Response {
+  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new RequestError(400, "invalid-body");
+  return value as Record<string, unknown>;
+}
+
+function textField(input: Record<string, unknown>, field: string, pattern: RegExp, max = 128): string {
+  const value = input[field];
+  if (typeof value !== "string" || value.length > max || !pattern.test(value)) throw new RequestError(400, "invalid-field", field);
+  return value;
+}
+
+function count(input: Record<string, unknown>, field: string, min: number, max: number, fallback?: number): number {
+  const value = input[field] ?? fallback;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
+    throw new RequestError(400, "invalid-field", field);
+  }
+  return value;
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+    throw new RequestError(415, "json-required");
+  }
+  try {
+    return object(await request.json());
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(400, "invalid-body");
+  }
+}
+
+async function sha256(value: string): Promise<string> {
+  return Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString("hex");
+}
+
+type Action =
+  | { action: "scale"; runners: number }
+  | { action: "pause-agent"; runnerId: string; timeoutMinutes: number }
+  | { action: "resume-agent"; runnerId: string };
+
+function parseAction(body: Record<string, unknown>): Action {
+  switch (body.action) {
+    case "scale":
+      return { action: "scale", runners: count(body, "runners", 0, 1_000) };
+    case "pause-agent":
+      return {
+        action: "pause-agent",
+        runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/),
+        timeoutMinutes: count(body, "timeoutMinutes", 1, 10_080, 60),
+      };
+    case "resume-agent":
+      return { action: "resume-agent", runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/) };
+    default:
+      throw new RequestError(400, "invalid-field", "action");
+  }
+}
+
+/**
+ * Management writes: pool creation, the fleet capacity policy, operation
+ * submission and operation status. Each route authorizes the current grant
+ * for its server-resolved scope before reading or writing anything else.
+ */
+export function createOperationRoutes(options: OperationRoutesOptions) {
+  const now = options.now ?? Date.now;
+
+  async function principal(request: Request): Promise<AuthenticatedPrincipal> {
+    const found = await options.readPrincipal(request);
+    if (!found) throw new RequestError(401, "authentication-required");
+    return found;
+  }
+
+  function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
+    const scope = poolId === undefined ? { kind: "installation" as const } : { kind: "pool" as const, poolId };
+    if (!options.grants.allows(user.githubUserId, capability, scope)) throw new RequestError(403, "forbidden");
+  }
+
+  async function createPoolRoute(request: Request): Promise<Response> {
+    const user = await principal(request);
+    require(user, "create-pool");
+    const body = await readJson(request);
+    const image = object(body.image);
+    const poolId = textField(body, "id", poolIdPattern, 63);
+    const namePattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
+    if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
+    const agentToken = textField(body, "agentToken", printable, 512);
+    const created = await createPool(options.store, {
+      poolId,
+      orgSlug: options.organization,
+      clusterId: textField(body, "clusterId", uuid),
+      queueId: textField(body, "queueId", uuid),
+      queueKey: textField(body, "queueKey", /^[A-Za-z0-9_.-]+$/, 100),
+      region: textField(body, "region", /^[A-Za-z0-9-]+$/, 32),
+      registryId: textField(body, "registryId", printable),
+      namePattern,
+      encryptedAgentToken: await options.secrets.seal(poolId, agentToken),
+      desiredVersion: textField(image, "tag", imageTag),
+      image: {
+        namespace: textField(image, "namespace", imagePart),
+        name: textField(image, "name", imagePart),
+        digest: textField(image, "digest", /^sha256:[0-9a-f]{64}$/, 71),
+      },
+      adminCeiling: count(body, "adminCeiling", 1, 1_000),
+      actorId: String(user.githubUserId),
+      now: now(),
+      namePrefix: namePrefix(namePattern),
+    });
+    switch (created) {
+      case "created":
+        return reply({ poolId, revision: 0 }, 201);
+      case "exists":
+        return reply({ error: "pool-exists" }, 409);
+      case "prefix-overlap":
+        // Two pools whose name prefixes overlap could plan the same app name.
+        return reply({ error: "name-pattern-overlaps", field: "namePattern" }, 409);
+    }
+  }
+
+  async function fleetPolicyRoute(request: Request): Promise<Response> {
+    const user = await principal(request);
+    if (request.method === "GET") {
+      require(user, "view-policy");
+      return reply(await readFleetCapacity(options.store));
+    }
+    require(user, "set-application-quota");
+    require(user, "set-capacity-ceiling");
+    const body = await readJson(request);
+    const revision = await setFleetCapacity(options.store, {
+      applicationQuota: count(body, "applicationQuota", 0, 100_000),
+      fleetCeiling: count(body, "fleetCeiling", 0, 100_000),
+      expectedRevision: count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1),
+      actorId: String(user.githubUserId),
+      now: now(),
+    });
+    if (revision === null) return reply({ error: "revision-conflict", ...await readFleetCapacity(options.store) }, 409);
+    return reply({ revision });
+  }
+
+  async function submitRoute(request: Request, poolId: string): Promise<Response> {
+    const user = await principal(request);
+    const key = request.headers.get("Idempotency-Key");
+    if (!key || !idempotencyKeyPattern.test(key)) throw new RequestError(400, "invalid-idempotency-key");
+    const body = await readJson(request);
+    const action = parseAction(body);
+    const expectedRevision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
+    require(user, action.action, poolId);
+    // Staged writes reject every mutation, an Admin's included.
+    if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    if (action.action === "scale") {
+      const capacity = await readPoolCapacity(options.store, poolId);
+      const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
+      // A request above the pool's limits is refused, never clamped.
+      if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
+      // Retiring runners arrives with the drain path. Until then, refuse a
+      // reduction before it becomes an operation.
+      if (action.runners < capacity.occupied) throw new RequestError(409, "retirement-unavailable", "runners");
+    }
+
+    const { action: kind, ...target } = action;
+    const runnerId = "runnerId" in action ? action.runnerId : undefined;
+    const result = await options.store.submitOperation({
+      poolId,
+      runnerId,
+      requestKey: key,
+      requestHash: await sha256(JSON.stringify([kind, target, user.githubUserId])),
+      expectedRevision,
+      kind,
+      affectsCapacity: kind === "scale",
+      targetJson: JSON.stringify(target),
+      initiatorType: "github",
+      initiatorId: String(user.githubUserId),
+      reason: "api",
+      policyRevision: expectedRevision,
+      deadline: now() + (kind === "scale" ? 6 * hour : hour / 4),
+    });
+    switch (result.status) {
+      case "accepted":
+        options.onSubmitted?.();
+        return reply({ operationId: result.operationId, replayed: result.replayed }, 202);
+      case "conflict":
+        return reply({ error: `conflict-${result.reason}`, ...result }, 409);
+      case "not_found":
+        return reply({ error: "not-found", resource: result.resource }, 404);
+    }
+  }
+
+  async function operationRoute(request: Request, operationId: string): Promise<Response> {
+    const user = await principal(request);
+    const view = await readOperationView(options.store, operationId);
+    // Resolve the owning pool first; an operation outside the grant is not found.
+    if (!view || !options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: view.poolId })) {
+      return reply({ error: "not-found" }, 404);
+    }
+    return reply({ operation: view });
+  }
+
+  return async function handle(request: Request): Promise<Response> {
+    const { pathname } = new URL(request.url);
+    const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
+    const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
+    try {
+      if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
+      if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {
+        return await fleetPolicyRoute(request);
+      }
+      if (submit && request.method === "POST") return await submitRoute(request, submit[1]!);
+      if (operation && request.method === "GET") return await operationRoute(request, operation[1]!);
+      return reply({ error: submit || operation || pathname === "/v1/policies/fleet" ? "method-not-allowed" : "not-found" },
+        submit || operation || pathname === "/v1/policies/fleet" ? 405 : 404);
+    } catch (error) {
+      if (error instanceof RequestError) {
+        return reply({ error: error.code, ...(error.field ? { field: error.field } : {}) }, error.status);
+      }
+      return reply({ error: "operations-unavailable" }, 503);
+    }
+  };
+}
