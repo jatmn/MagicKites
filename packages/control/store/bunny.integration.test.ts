@@ -1,16 +1,21 @@
-import { connect, Database, type BatchOptions, type Statement } from "@bunny.net/database-client";
-import { expect, test } from "bun:test";
+import { connect, Database } from "@bunny.net/database-client";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
 
-class DatabaseWithoutForeignKeys extends Database {
-  override batch<T extends readonly Statement<unknown>[]>(statements: [...T], options?: BatchOptions) {
-    return super.batch(statements, { ...options, foreignKeys: false });
-  }
-}
+test("opening the Bunny store supplies a transport deadline by default", async () => {
+  const observed = Promise.withResolvers<AbortSignal | null>();
+  const recordRequest: typeof fetch = Object.assign(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    observed.resolve(init?.signal ?? null);
+    throw new Error("Fixture stops the request before it leaves the process");
+  }, { preconnect: fetch.preconnect });
+  await expect(BunnyControlStore.open({ url: "http://127.0.0.1:8080", fetch: recordRequest }))
+    .rejects.toMatchObject({ kind: "database" });
+  expect(await observed.promise).toBeInstanceOf(AbortSignal);
+});
 
 test.skipIf(!referenceUrl)("runs the control store contract through the official SDK and sqld", async () => {
   const url = new URL(referenceUrl!);
@@ -23,12 +28,20 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   if (await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()) {
     throw new Error("The reference database must be empty");
   }
-  await expect(BunnyControlStore.open(new DatabaseWithoutForeignKeys(config))).rejects.toMatchObject({
-    kind: "foreign_keys",
-  });
+  const batch = Database.prototype.batch;
+  const withoutForeignKeys = spyOn(Database.prototype, "batch").mockImplementationOnce(
+    function (this: Database, statements, options) {
+      return batch.bind(this)(statements, { ...options, foreignKeys: false });
+    },
+  );
+  try {
+    await expect(BunnyControlStore.open(config)).rejects.toMatchObject({ kind: "foreign_keys" });
+  } finally {
+    withoutForeignKeys.mockRestore();
+  }
   expect(await observer.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").first()).toBeNull();
-  const first = await BunnyControlStore.open(connect(config));
-  const second = await BunnyControlStore.open(connect(config));
+  const first = await BunnyControlStore.open(config);
+  const second = await BunnyControlStore.open(config);
   const initialLease = (await first.claimLease("first", 60_000))!;
   expect(initialLease.fence).toBe(1);
   expect(await second.claimLease("second", 60_000)).toBeNull();
@@ -106,7 +119,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     },
     { preconnect: fetch.preconnect },
   );
-  const disconnecting = await BunnyControlStore.open(connect({ ...config, fetch: dropAfterReply }));
+  const disconnecting = await BunnyControlStore.open({ ...config, fetch: dropAfterReply });
   const otherPool = { ...command, poolId: "pool-b" };
   await expect(first.submitOperation({ ...otherPool, retryOf: winner.operationId })).rejects.toMatchObject({
     kind: "constraint",
@@ -184,5 +197,36 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await first.find(active.tokenHash)).toEqual(active);
   expect(await first.find(latest.tokenHash)).toEqual(latest);
   expect(await observer.prepare("SELECT COUNT(*) AS total FROM web_sessions").first()).toEqual({ total: 2 });
+
+  let stalledRequest: ReturnType<typeof Promise.withResolvers<AbortSignal | null>> | undefined;
+  const stallFetch: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!stalledRequest) return fetch(input, init);
+      const signal = init?.signal;
+      stalledRequest.resolve(signal ?? null);
+      if (!signal) throw new Error("Missing transport signal");
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    },
+    { preconnect: fetch.preconnect },
+  );
+  const cancellable = await BunnyControlStore.open({ ...config, fetch: stallFetch });
+  for (const operation of [
+    (signal: AbortSignal) => cancellable.create(session, signal),
+    (signal: AbortSignal) => cancellable.find(active.tokenHash, signal),
+    (signal: AbortSignal) => cancellable.revoke(active.tokenHash, revokedAt, signal),
+  ]) {
+    stalledRequest = Promise.withResolvers<AbortSignal | null>();
+    const controller = new AbortController();
+    const reason = new Error("Session store operation timed out");
+    const pending = operation(controller.signal);
+    const signal = await stalledRequest.promise;
+    controller.abort(reason);
+    expect(signal?.reason).toBe(reason);
+    await expect(pending).rejects.toMatchObject({ kind: "database" });
+  }
+  stalledRequest = undefined;
+  expect(await cancellable.find(active.tokenHash)).toEqual(active);
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

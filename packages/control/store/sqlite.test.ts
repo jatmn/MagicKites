@@ -5,6 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  insertOperationArgs,
+  insertOperationSql,
+  submissionStateArgs,
+  submissionStateSql,
+} from "./contracts";
+import {
   ControlStoreBusyError,
   SqliteControlStore,
   type OperationSubmission,
@@ -232,6 +238,23 @@ function operationId(result: OperationSubmissionResult): string {
   }
   return result.operationId;
 }
+
+test("operation admission searches the active capacity and runner indexes", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    const command = submission({ runnerId: "one" });
+    for (const [sql, args] of [
+      [submissionStateSql, submissionStateArgs(command)],
+      [insertOperationSql, insertOperationArgs(command, "operation", 1_000)],
+    ] as const) {
+      const plan = observe.query<{ detail: string }, [typeof args]>(
+        `EXPLAIN QUERY PLAN ${sql}`,
+      ).all(args).map(({ detail }) => detail).join("\n");
+      expect(plan).toMatch(/SEARCH operations USING INDEX operations_pool_capacity\b/);
+      expect(plan).toMatch(/SEARCH operations USING INDEX operations_runner\b/);
+    }
+  });
+});
 
 test("another connection sees revision conflicts and replays the original request after newer submissions", () => {
   return withStore(({ first, second, observe }) => {

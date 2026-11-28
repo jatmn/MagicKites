@@ -3,8 +3,11 @@
 This package implements the manager lease, the core database migration, the
 operation submission transaction, and persistent GitHub sessions. Callers
 authorize every submission and compute the request hash from the validated
-action before passing it to the store. The Bunny adapter uses the database clock and requires foreign-key
-enforcement on every transaction stream.
+action before passing it to the store. The Bunny adapter uses the database clock
+and requires foreign-key enforcement on every transaction stream.
+`BunnyControlStore.open` takes Bunny SDK connection options and defaults to a
+five-second timeout per request. Session operations pass the caller's abort
+signal to the SDK when one is provided.
 
 Session methods accept SHA-256 digests and use integer Unix milliseconds for
 expiry and revocation. The OAuth layer still checks expiry and current grants.

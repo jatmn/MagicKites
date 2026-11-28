@@ -42,9 +42,9 @@ export interface SessionRecord {
 }
 
 export interface SessionStore {
-  create(record: SessionRecord): Promise<void>;
-  find(tokenHash: string): Promise<SessionRecord | null>;
-  revoke(tokenHash: string, revokedAt: number): Promise<void>;
+  create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
+  find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
+  revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
 }
 
 export type SessionRow = Omit<SessionRecord, "tokenHash" | "csrfVerifier"> & {
@@ -164,10 +164,14 @@ export const submissionStateSql = `
     ($runnerId IS NULL OR EXISTS(
       SELECT 1 FROM runners WHERE pool_id = $poolId AND runner_id = $runnerId
     )) AS runnerExists,
-    (SELECT id FROM operations
-     WHERE pool_id = $poolId AND (finished_at IS NULL OR provider_effect_uncertain = 1)
-       AND ((affects_capacity = 1 AND $affectsCapacity = 1) OR runner_id = $runnerId)
-     LIMIT 1) AS activeId
+    coalesce(
+      (SELECT id FROM operations
+       WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
+         AND (finished_at IS NULL OR provider_effect_uncertain = 1)),
+      (SELECT id FROM operations
+       WHERE pool_id = $poolId AND runner_id = $runnerId
+         AND (finished_at IS NULL OR provider_effect_uncertain = 1))
+    ) AS activeId
   FROM pools LEFT JOIN operations AS prior
     ON prior.pool_id = pools.pool_id AND prior.request_key = $requestKey
   WHERE pools.pool_id = $poolId

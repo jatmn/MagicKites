@@ -1,7 +1,8 @@
 import {
+  Database,
   DatabaseError,
   type BatchResults,
-  type Database,
+  type Config,
   type Statement,
 } from "@bunny.net/database-client";
 import {
@@ -71,42 +72,63 @@ function ddlStatements(sql: string): string[] {
   return sql.trim().split(/;\r?\n/).map((statement) => statement.trim()).filter(Boolean);
 }
 
-export class BunnyControlStore implements SessionStore {
-  private constructor(private readonly database: Database) {}
+async function immediate<T extends readonly Statement<unknown>[]>(
+  database: Database,
+  ...statements: T
+): Promise<BatchResults<T>> {
+  try {
+    // The SDK opens a new stream per batch. Check enforcement on that exact
+    // stream and intentionally abort the batch if it is not available.
+    const [, ...results] = await database.batch([
+      database.prepare(`
+        SELECT json(CASE WHEN (SELECT foreign_keys FROM pragma_foreign_keys) = 1
+                         THEN 'true' ELSE '' END)
+      `),
+      ...statements,
+    ], { mode: "immediate" });
+    return results as BatchResults<T>;
+  } catch (error) {
+    if (error instanceof DatabaseError) {
+      if (error.code?.startsWith("SQLITE_BUSY")) throw new ControlStoreBusyError();
+      if (error.batchIndex === 0) throw new BunnyControlStoreError("foreign_keys");
+      if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+        throw new BunnyControlStoreError("constraint", error.batchIndex);
+      }
+    }
+    throw new BunnyControlStoreError("database");
+  }
+}
 
-  static async open(database: Database): Promise<BunnyControlStore> {
-    const store = new BunnyControlStore(database);
-    await store.#immediate(...ddlStatements(bootstrap).map((sql) => database.prepare(sql)));
-    return store;
+export class BunnyControlStore implements SessionStore {
+  private constructor(
+    private readonly database: Database,
+    private readonly config: Config,
+  ) {}
+
+  static async open(config: Config): Promise<BunnyControlStore> {
+    const options = {
+      ...config,
+      headers: config.headers && { ...config.headers },
+      timeout: config.timeout ?? 5_000,
+    };
+    const database = new Database(options);
+    await immediate(database, ...ddlStatements(bootstrap).map((sql) => database.prepare(sql)));
+    return new BunnyControlStore(database, options);
   }
 
-  async #immediate<T extends readonly Statement<unknown>[]>(...statements: T): Promise<BatchResults<T>> {
-    try {
-      // The SDK opens a new stream per batch. Check enforcement on that exact
-      // stream and intentionally abort the batch if it is not available.
-      const [, ...results] = await this.database.batch([
-        this.database.prepare(`
-          SELECT json(CASE WHEN (SELECT foreign_keys FROM pragma_foreign_keys) = 1
-                           THEN 'true' ELSE '' END)
-        `),
-        ...statements,
-      ], { mode: "immediate" });
-      return results as BatchResults<T>;
-    } catch (error) {
-      if (error instanceof DatabaseError) {
-        if (error.code?.startsWith("SQLITE_BUSY")) throw new ControlStoreBusyError();
-        if (error.batchIndex === 0) throw new BunnyControlStoreError("foreign_keys");
-        if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
-          throw new BunnyControlStoreError("constraint", error.batchIndex);
-        }
-      }
-      throw new BunnyControlStoreError("database");
-    }
+  #sessionDatabase(signal?: AbortSignal): Database {
+    if (!signal) return this.database;
+    signal.throwIfAborted();
+    // The stateless SDK client accepts a signal only at connection creation.
+    return new Database({
+      ...this.config,
+      signal: this.config.signal ? AbortSignal.any([this.config.signal, signal]) : signal,
+    });
   }
 
   async claimLease(holderId: string, ttlMs: number): Promise<ManagerLease | null> {
     validateTtl(holderId, ttlMs);
-    const [result] = await this.#immediate(this.database.prepare<ManagerLease>(`
+    const [result] = await immediate(this.database, this.database.prepare<ManagerLease>(`
       UPDATE manager_lease
       SET holder_id = $holderId, lease_until = ${safeExpiry},
         fence = fence + 1, last_heartbeat_at = NULL
@@ -119,7 +141,7 @@ export class BunnyControlStore implements SessionStore {
   async renewLease(lease: LeaseIdentity, ttlMs: number): Promise<ManagerLease | null> {
     validateLease(lease);
     validateTtl(lease.holderId, ttlMs);
-    const [result] = await this.#immediate(this.database.prepare<ManagerLease>(`
+    const [result] = await immediate(this.database, this.database.prepare<ManagerLease>(`
       UPDATE manager_lease SET lease_until = max(lease_until, ${safeExpiry})
       WHERE ${activeLease} AND ${unexpired}
       RETURNING ${leaseColumns}
@@ -129,7 +151,7 @@ export class BunnyControlStore implements SessionStore {
 
   async releaseLease(lease: LeaseIdentity): Promise<boolean> {
     validateLease(lease);
-    const [result] = await this.#immediate(this.database.prepare(`
+    const [result] = await immediate(this.database, this.database.prepare(`
       UPDATE manager_lease SET holder_id = NULL, lease_until = NULL
       WHERE ${activeLease} AND ${unexpired}
     `).bind(leaseArgs(lease)));
@@ -137,7 +159,8 @@ export class BunnyControlStore implements SessionStore {
   }
 
   async #migrationCount(lease: LeaseIdentity): Promise<number | null> {
-    const [holder, applied] = await this.#immediate(
+    const [holder, applied] = await immediate(
+      this.database,
       this.database.prepare(`SELECT id FROM manager_lease WHERE ${activeLease} AND ${unexpired}`)
         .bind(leaseArgs(lease)),
       this.database.prepare<{ version: number }>(
@@ -158,7 +181,8 @@ export class BunnyControlStore implements SessionStore {
 
     for (const migration of migrations.slice(count)) {
       try {
-        await this.#immediate(
+        await immediate(
+          this.database,
           // A failed lease predicate violates applied_at's NOT NULL constraint
           // before any DDL runs. The same batch rolls it back if the DDL fails.
           this.database.prepare(`
@@ -186,29 +210,35 @@ export class BunnyControlStore implements SessionStore {
     return true;
   }
 
-  async create(record: SessionRecord): Promise<void> {
-    await this.#immediate(
-      this.database.prepare(pruneExpiredSessionsSql),
-      this.database.prepare(insertSessionSql).bind(...insertSessionArgs(record)),
+  async create(record: SessionRecord, signal?: AbortSignal): Promise<void> {
+    const database = this.#sessionDatabase(signal);
+    await immediate(
+      database,
+      database.prepare(pruneExpiredSessionsSql),
+      database.prepare(insertSessionSql).bind(...insertSessionArgs(record)),
     );
   }
 
-  async find(tokenHash: string): Promise<SessionRecord | null> {
+  async find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null> {
+    const database = this.#sessionDatabase(signal);
     // BEGIN IMMEDIATE reads the primary, where a completed revocation is visible.
-    const [result] = await this.#immediate(
-      this.database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
+    const [result] = await immediate(
+      database,
+      database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
     );
     return readSession(result.rows[0]);
   }
 
-  async revoke(tokenHash: string, revokedAt: number): Promise<void> {
-    await this.#immediate(this.database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
+  async revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void> {
+    const database = this.#sessionDatabase(signal);
+    await immediate(database, database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.
   async submitOperation(command: OperationSubmission): Promise<OperationSubmissionResult> {
     const operationId = crypto.randomUUID();
-    const [state, insert, advance] = await this.#immediate(
+    const [state, insert, advance] = await immediate(
+      this.database,
       this.database.prepare<SubmissionState>(submissionStateSql).bind(submissionStateArgs(command)),
       this.database.prepare(insertOperationSql).bind(insertOperationArgs(command, operationId, null)),
       this.database.prepare(advanceRevisionSql).bind({
