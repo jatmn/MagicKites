@@ -2,6 +2,17 @@
 -- milliseconds. Metric, cost, budget and job tables arrive with the steps
 -- that write them.
 
+-- The runner image a pool creates. Bunny takes the namespace and name with
+-- the registry ID, and the tag is desired_version. Runners are created only
+-- with a pinned digest.
+ALTER TABLE pools ADD COLUMN image_namespace TEXT CHECK (length(image_namespace) > 0);
+ALTER TABLE pools ADD COLUMN image_name TEXT CHECK (length(image_name) > 0);
+ALTER TABLE pools ADD COLUMN image_digest TEXT CHECK (image_digest GLOB 'sha256:*' AND length(image_digest) = 71);
+
+-- The operation engine's progress within a phase, such as the runner being
+-- created and when its readback is due. Only safe identifiers belong here.
+ALTER TABLE operations ADD COLUMN progress_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(progress_json));
+
 -- Runner telemetry tokens are stored only as SHA-256 digests.
 ALTER TABLE runners ADD COLUMN telemetry_token_hash BLOB
     CHECK (telemetry_token_hash IS NULL OR length(telemetry_token_hash) = 32);
