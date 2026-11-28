@@ -1,0 +1,163 @@
+import { expect, test } from "bun:test";
+import { createFleetRoutes, type PoolSnapshot } from "./routes.ts";
+
+const now = 1_800_000_000_000;
+const githubUserId = 1234;
+const job = {
+  id: "job-1", label: "Unit tests", startedAt: now - 1_000,
+  webUrl: "https://buildkite.com/ci/pipeline/builds/1",
+  command: "private script",
+};
+const agent = {
+  id: "registration-1", name: "ci-01", connection: "connected", activity: "busy",
+  paused: false, job, pausedNote: "internal note",
+} as const;
+const pod = {
+  id: "pod-1", region: "DE", firstSeenAt: now - 100_000, status: "ready",
+  containers: [{ id: "container-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+  agent,
+  cpuCores: 1, cpuLimitCores: 2, ramBytes: 0, ramLimitBytes: 1_024,
+  ephemeralBytes: 10, ephemeralLimitBytes: 100_000, egressBytesPerSecond: null,
+  logSearch: "private job output",
+};
+const runner = {
+  id: "runner-1", name: "ci-01", state: "ready", release: "1.0.0", digest: "sha256:fixture",
+  pods: [pod], environment: { BUILDKITE_AGENT_TOKEN: "fixture-private-token" },
+};
+const allowedPool: PoolSnapshot = {
+  id: "pool-a", name: "CI", queue: "linux", region: "DE", desired: 2,
+  lastObservedAt: now, current: { runners: [runner] },
+};
+const privatePool: PoolSnapshot = {
+  ...allowedPool, id: "pool-b", name: "Hidden pool", desired: 99, current: { runners: [] },
+};
+const unavailable: PoolSnapshot = {
+  ...allowedPool, id: "pool-c", name: "Unavailable pool", desired: 1, lastObservedAt: now - 1_000, current: null,
+};
+
+type Scope = Parameters<Parameters<typeof createFleetRoutes>[0]["readPools"]>[0];
+
+function fixture(scope: Scope | null, snapshots: readonly PoolSnapshot[] = [allowedPool, privatePool, unavailable]) {
+  const queries: Scope[] = [];
+  const fetch = createFleetRoutes({
+    authorize: async () => scope && ({
+      githubUserId, pools: "allPools" in scope ? "*" : scope.poolIds,
+      csrfToken: "fixture-private-session-token",
+    }),
+    readPools: async (query) => {
+      queries.push(query);
+      // The HTTP route must also filter an overbroad backend result.
+      return snapshots;
+    },
+  });
+  const read = (path: string, method = "GET") => fetch(new Request(`https://ci.example.test${path}`, { method }));
+  return { read, queries };
+}
+
+function isPrivate(response: Response, status: number) {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+}
+
+test("returns no pool data before authentication and keeps the route allowlist closed", async () => {
+  const { read, queries } = fixture(null);
+  isPrivate(await read("/v1/fleet"), 401);
+  isPrivate(await read("/v1/pools/pool-a"), 401);
+  isPrivate(await read("/v1/pools", "POST"), 405);
+  isPrivate(await read("/v1/policies/all"), 404);
+  expect(queries).toEqual([]);
+});
+
+test("rejects unauthorized and invalid pool IDs before a store or provider lookup", async () => {
+  const { read, queries } = fixture({ poolIds: ["pool-a"] });
+  isPrivate(await read("/v1/pools/pool-b"), 404);
+  isPrivate(await read("/v1/pools/pool-a%2Fpool-b"), 404);
+  isPrivate(await read("/v1/pools/%"), 404);
+  expect(queries).toEqual([]);
+  isPrivate(await read("/v1/pools/pool-a"), 200);
+  expect(queries).toEqual([{ poolIds: ["pool-a"] }]);
+});
+
+test("includes only server-scoped pools in the fleet totals and strips private fields", async () => {
+  const { read, queries } = fixture({ poolIds: ["pool-a"] });
+  const response = await read("/v1/fleet?pool=pool-b");
+  isPrivate(response, 200);
+  const text = await response.text();
+  const data = JSON.parse(text);
+  expect(data.access).toEqual({ githubUserId, pools: ["pool-a"] });
+  expect(data.totals).toMatchObject({
+    desiredRunners: 2, observedRunners: 1, observedPools: 1, totalPools: 1,
+    readyPods: 1, connectedAgents: 1, busyAgents: 1, idleAgents: 0, pausedAgents: 0,
+    drainingRunners: 0, unregisteredPods: 0, cpuCores: 1, cpuLimitCores: 2,
+    ramBytes: 0, ramLimitBytes: 1_024,
+  });
+  expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+  expect(data.pools[0].runners[0].pods[0].agent.job.webUrl).toBe(job.webUrl);
+  expect(queries).toEqual([{ poolIds: ["pool-a"] }]);
+  for (const hidden of ["Hidden pool", "fixture-private-token", "internal note", "private script", "private job output"]) {
+    expect(text).not.toContain(hidden);
+  }
+});
+
+test("keeps missing pool observations distinct from measured zero across the fleet", async () => {
+  const { read, queries } = fixture({ allPools: true });
+  const response = await read("/v1/fleet");
+  isPrivate(response, 200);
+  const data = await response.json();
+  expect(data.access).toEqual({ githubUserId, pools: "*" });
+  expect(data.totals).toMatchObject({
+    desiredRunners: 102, observedRunners: null, observedPools: 2, totalPools: 3,
+    readyPods: null, busyAgents: null, ramBytes: null,
+  });
+  expect(data.pools).toContainEqual(expect.objectContaining({ id: "pool-b", observed: 0, runners: [] }));
+  expect(data.pools).toContainEqual(expect.objectContaining({
+    id: "pool-c", status: "unknown", observed: null, runners: null, lastObservedAt: now - 1_000,
+  }));
+  expect(queries).toEqual([{ allPools: true }]);
+});
+
+test("reports unknown agent state separately from an unregistered pod and sanitizes job links", async () => {
+  const pods = [
+    { ...pod, agent: { ...agent, activity: "unknown" as const, paused: null, job: { ...job, webUrl: "javascript:alert(1)" } } },
+    { ...pod, id: "pod-blob", agent: { ...agent, job: { ...job, webUrl: "blob:https://buildkite.com/fixture" } } },
+    { ...pod, id: "pod-2", agent: null, ramBytes: null },
+  ];
+  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }] } };
+  const { read } = fixture({ allPools: true }, [pool]);
+  const data = await (await read("/v1/fleet")).json();
+  expect(data.totals).toMatchObject({ connectedAgents: 2, busyAgents: null, idleAgents: null, pausedAgents: null, unregisteredPods: 1, ramBytes: null });
+  const projectedPods = data.pools[0].runners[0].pods;
+  expect(projectedPods[0].agent.job.webUrl).toBeNull();
+  expect(projectedPods[1].agent.job.webUrl).toBeNull();
+});
+
+test("keeps pod observations when the registration lookup is unavailable", async () => {
+  const pods = [{ ...pod, agent: "unknown" as const }, { ...pod, id: "pod-2", agent: null }];
+  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }] } };
+  const { read } = fixture({ allPools: true }, [pool]);
+  const data = await (await read("/v1/fleet")).json();
+  expect(data.totals).toMatchObject({
+    observedPools: 1, observedRunners: 1, readyPods: 2, cpuCores: 2, ramBytes: 0,
+    connectedAgents: null, busyAgents: null, idleAgents: null, pausedAgents: null, unregisteredPods: null,
+  });
+  expect(data.pools[0].runners[0].pods).toMatchObject([
+    { id: "pod-1", agent: "unknown", cpuCores: 1 },
+    { id: "pod-2", agent: null, cpuCores: 1 },
+  ]);
+});
+
+test("returns private empty and sanitized error responses", async () => {
+  const { read, queries } = fixture({ poolIds: [] });
+  const empty = await read("/v1/pools");
+  isPrivate(empty, 200);
+  expect(await empty.json()).toEqual({ pools: [] });
+  expect(queries).toEqual([]);
+
+  const deniedBackEnd = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: ["pool-a"] }),
+    readPools: async () => { throw new Error("private provider body"); },
+  });
+  const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
+  isPrivate(response, 503);
+  expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+});

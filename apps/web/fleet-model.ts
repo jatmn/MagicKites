@@ -1,0 +1,127 @@
+import type { FleetResponse } from "../manager/fleet/routes.ts";
+
+export type { FleetResponse };
+
+export type Pool = FleetResponse["pools"][number];
+type Runner = NonNullable<Pool["runners"]>[number];
+type Pod = Runner["pods"][number];
+type Container = Pod["containers"][number];
+type Agent = Exclude<Pod["agent"], "unknown" | null>;
+export type Job = NonNullable<Agent["job"]>;
+
+export type RunnerState = "Busy" | "Idle" | "Connected" | "Paused" | "Draining" | "Offline" | "Not registered" | "Unknown";
+
+export interface ContainerRow {
+  key: string;
+  worker: string;
+  pool: Pool;
+  runner: Runner;
+  pod: Pod;
+  agent: Agent | null;
+  container: Container;
+  state: RunnerState;
+}
+
+function runnerState(runner: Runner, pod: Pod): RunnerState {
+  if (runner.state === "draining") return "Draining";
+  const agent = pod.agent;
+  if (agent === "unknown") return "Unknown";
+  if (!agent) return "Not registered";
+  if (agent.connection === "offline") return "Offline";
+  if (agent.connection === "unknown") return "Unknown";
+  if (agent.paused) return "Paused";
+  switch (agent.activity) {
+    case "busy": return "Busy";
+    case "idle": return "Idle";
+    default: return "Connected";
+  }
+}
+
+export function containerRows(pools: readonly Pool[]): ContainerRow[] {
+  return pools.flatMap((pool) => (pool.runners ?? []).flatMap((runner) => runner.pods.flatMap((pod) => {
+    const agent = pod.agent === "unknown" ? null : pod.agent;
+    return pod.containers.map((container) => ({
+      key: JSON.stringify([pool.id, runner.id, pod.id, container.id]),
+      worker: agent?.name ?? runner.name,
+      state: runnerState(runner, pod),
+      pool, runner, pod, agent, container,
+    }));
+  })));
+}
+
+export interface Filters {
+  worker: string;
+  pool: string;
+  region: string;
+  state: string;
+  release: string;
+}
+
+export type SortField = "worker" | "state" | "cpu" | "ram" | "release";
+export type SortDirection = "ascending" | "descending";
+
+const sortValues: Record<SortField, (row: ContainerRow) => number | string | null> = {
+  worker: (row) => row.worker,
+  state: (row) => row.state,
+  cpu: (row) => row.pod.cpuCores,
+  ram: (row) => row.pod.ramBytes,
+  release: (row) => row.runner.release,
+};
+
+function compare(first: number | string | null, second: number | string | null, direction: SortDirection): number {
+  if (first === null) return second === null ? 0 : 1;
+  if (second === null) return -1;
+  const ascending = typeof first === "number" && typeof second === "number"
+    ? first - second
+    : String(first).localeCompare(String(second), undefined, { numeric: true });
+
+  return direction === "ascending" ? ascending : -ascending;
+}
+
+export function selectRows(
+  rows: readonly ContainerRow[], filters: Filters, field: SortField, direction: SortDirection,
+): ContainerRow[] {
+  const search = filters.worker.trim().toLowerCase();
+  const value = sortValues[field];
+  return rows.filter(({ worker, pool, pod, state, runner }) =>
+    worker.toLowerCase().includes(search) &&
+    (!filters.pool || pool.id === filters.pool) &&
+    (!filters.region || pod.region === filters.region) &&
+    (!filters.state || state === filters.state) &&
+    (!filters.release || runner.release === filters.release),
+  ).sort((a, b) => compare(value(a), value(b), direction) || compare(a.worker, b.worker, "ascending"));
+}
+
+const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+
+export function count(value: number | null): string {
+  return value === null ? "Unknown" : integer.format(value);
+}
+
+export function cores(value: number | null): string {
+  return value === null ? "Unknown" : `${decimal.format(value)} ${value === 1 ? "core" : "cores"}`;
+}
+
+export function bytes(value: number | null): string {
+  if (value === null) return "Unknown";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let scaled = value;
+  let unit = 0;
+  while (scaled >= 1024 && unit < units.length - 1) {
+    scaled /= 1024;
+    unit += 1;
+  }
+  return `${decimal.format(scaled)} ${units[unit]}`;
+}
+
+export function safeJobUrl(value: string | null): string | null {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
+      ? url.href : null;
+  } catch {
+    return null;
+  }
+}
