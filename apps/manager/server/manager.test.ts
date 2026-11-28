@@ -54,10 +54,12 @@ async function fixture(options: { grants?: string } = {}) {
   const observe = new Database(filename);
   cleanup.push(() => observe.close(), () => store.close());
 
-  const calls = { overview: 0, agents: 0, status: 0 };
+  const calls = { overview: 0, agents: 0, status: 0, direct: 0 };
   const providers = {
-    overview: async (_appId: string) => overview(),
+    overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
+    agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
+    sessionFailure: false,
   };
   const parts: ManagerParts = {
     config: {
@@ -67,10 +69,22 @@ async function fixture(options: { grants?: string } = {}) {
       sessionKey: Buffer.alloc(32, 7).toString("base64url"),
       grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
     },
-    store,
+    store: {
+      claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
+      renewLease: (lease, ttlMs) => store.renewLease(lease, ttlMs),
+      releaseLease: (lease) => store.releaseLease(lease),
+      applyMigrations: (lease) => store.applyMigrations(lease),
+      listPools: (selection) => store.listPools(selection),
+      create: (record) => store.create(record),
+      revoke: (tokenHash, revokedAt) => store.revoke(tokenHash, revokedAt),
+      find: (tokenHash) => providers.sessionFailure
+        ? Promise.reject(new Error("store unavailable"))
+        : store.find(tokenHash),
+    },
     bunny: { getOverview: async (appId) => (calls.overview++, providers.overview(appId)) },
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
+      getAgent: async (id) => (calls.direct++, providers.agent(id)),
       getAgentStatus: async () => (calls.status++, {
         connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
         pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
@@ -78,6 +92,7 @@ async function fixture(options: { grants?: string } = {}) {
     },
     assets: await loadAssets(directory),
     holderId: "manager-a",
+    fleetResponseBudgetMs: 200,
     now: () => now,
     githubFetch: async (url) => url.includes("access_token")
       ? Response.json({ access_token: "fixture-github-token", token_type: "bearer", scope: "" })
@@ -198,10 +213,10 @@ test("signs in through the forwarded origin and shows only granted pools with pr
 
   // Viewers share one observation per pool for ten seconds.
   await send("/v1/pools/pool-a", { headers: { Cookie: session } });
-  expect(calls).toEqual({ overview: 1, agents: 1, status: 1 });
+  expect(calls).toEqual({ overview: 1, agents: 1, status: 1, direct: 0 });
   advance(10_000);
   expect((await send("/v1/pools/pool-a", { headers: { Cookie: session } })).status).toBe(200);
-  expect(calls).toEqual({ overview: 2, agents: 2, status: 2 });
+  expect(calls).toEqual({ overview: 2, agents: 2, status: 2, direct: 0 });
 
   // The pool outside the grant never reaches a provider.
   expect((await send("/v1/pools/pool-b", { headers: { Cookie: session } })).status).toBe(404);
@@ -218,9 +233,10 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   providers.agents = async () => { throw new ProviderError("unavailable"); };
   expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
 
+  // The queue list's silence alone confirms nothing.
   advance(10_000);
   providers.agents = async () => [registration({ bunnyPodId: "pod-other" })];
-  expect((await pool()).runners[0].pods[0].agent).toBeNull();
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
 
   advance(10_000);
   providers.agents = async () => [registration(), registration({ id: "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" })];
@@ -228,7 +244,24 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
 
   advance(10_000);
   providers.agents = async () => [registration({ queue: "other-queue" })];
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+
+  // Once matched, a registration that leaves the list is read directly.
+  advance(10_000);
+  providers.agents = async () => [registration()];
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "connected" });
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async () => registration({ connectionState: "disconnected" });
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "offline", activity: "unknown" });
+  advance(10_000);
+  providers.agent = async () => registration({ bunnyPodId: "pod-other", connectionState: "disconnected" });
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  advance(10_000);
+  providers.agent = async () => { throw new ProviderError("not-found"); };
   expect((await pool()).runners[0].pods[0].agent).toBeNull();
+  advance(10_000);
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
 
   // A runner whose app is already gone has no pods; the rest of the pool stays observed.
   advance(10_000);
@@ -293,4 +326,48 @@ test("a manager that loses its lease stops claiming to hold it and keeps the app
   expect(first.lease.lease).toBeNull();
   expect(first.lease.schemaReady).toBe(true);
   await second.lease.stop();
+});
+
+test("reports a runner's release from its registrations, not the pool's target", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  observe.run("UPDATE pools SET desired_version = '0.2.0'");
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+  expect((await pool()).runners[0].release).toBe("0.1.0");
+  advance(10_000);
+  providers.agents = async () => [registration({ bunnyPodId: "pod-other" })];
+  expect((await pool()).runners[0].release).toBe("");
+});
+
+test("answers within its budget when a provider is slow and reuses the late observation", async () => {
+  const { send, lease, observe, providers, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const slow = Promise.withResolvers<ReturnType<typeof overview>>();
+  providers.overview = () => slow.promise;
+  const started = performance.now();
+  const response = await send("/v1/pools/pool-a", { headers: { Cookie: session } });
+  expect(performance.now() - started).toBeLessThan(2_000);
+  expect((await response.json()).pool).toMatchObject({ status: "unknown", lastObservedAt: null });
+
+  slow.resolve(overview());
+  await Bun.sleep(0);
+  const late = (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+  expect(late).toMatchObject({ status: "observed", observed: 1 });
+  expect(calls.overview).toBe(1);
+});
+
+test("a session store failure answers 503 and leaves the viewer signed in", async () => {
+  const { send, lease, observe, providers } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  providers.sessionFailure = true;
+  expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(503);
+  expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(503);
+  providers.sessionFailure = false;
+  expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);
 });

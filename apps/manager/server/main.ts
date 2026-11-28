@@ -41,6 +41,8 @@ const { app, lease } = createManager({
 const server = Bun.serve({
   port: config.port,
   maxRequestBodySize: 64 * 1024,
+  // Longer than the fleet reader's response budget, so a slow read still answers.
+  idleTimeout: 30,
   fetch: (request, server) => app(request, server.requestIP(request)?.address ?? "unknown"),
 });
 lease.start();

@@ -198,13 +198,17 @@ export class GitHubAuth {
     return fail(405, "method-not-allowed");
   }
 
-  /** Resolve current grants, with Origin and CSRF checks for unsafe methods. */
+  /**
+   * Resolve current grants, with Origin and CSRF checks for unsafe methods.
+   * Missing, expired or revoked credentials return null. A session store
+   * failure rejects, so callers can answer 503 instead of signing the viewer out.
+   */
   async readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null> {
     if (!this.#isCanonical(request)) return null;
     const safeMethod = request.method === "GET" || request.method === "HEAD";
     const csrf = safeMethod ? null : this.#csrfHeader(request);
     if (!safeMethod && csrf === null) return null;
-    const session = await this.#readSession(request).catch(() => null);
+    const session = await this.#readSession(request);
     if (!session || (csrf !== null && !equalToken(await digest(csrf), session.record.csrfVerifier))) {
       return null;
     }

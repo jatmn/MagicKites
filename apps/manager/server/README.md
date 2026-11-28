@@ -19,7 +19,9 @@ On startup the server claims the manager lease in Bunny Database, applies pendin
 
 ## Fleet observations
 
-`GET /v1/fleet` and the pool routes read pools and their undeleted runners from the database, then read each runner app's overview from Bunny and the pool queue's registrations from Buildkite. Viewers share one observation per pool for 10 seconds. A pod's agent is the single registration on the pool's queue whose `bunny-app-id` and `bunny-pod-id` tags match it. A runner whose Bunny app is not found shows no pods. Any other Bunny read failure reports the pool as unknown with its last observation time. A Buildkite failure, or two registrations claiming one pod, reports that pod's registration as unknown. Until the capacity policy lands, a pool's desired count is its number of creating, starting, ready and draining runners.
+`GET /v1/fleet` and the pool routes read pools and their undeleted runners from the database, then read each runner app's overview from Bunny and the pool queue's registrations from Buildkite. Viewers share a finished observation per pool for 10 seconds. A request waits up to 6 seconds for it, inside the dashboard's 9-second deadline. A pool whose observation takes longer is reported as unknown with its last observation time, and the read keeps running for the next request.
+
+A pod's agent is the single registration on the pool's queue whose `bunny-app-id` and `bunny-pod-id` tags match it. The queue list holds only connected and stopping agents, so a pod with no listed match is unknown. When a registration matched earlier leaves the list, the server reads it directly: it shows offline if Buildkite still returns it for the same app, pod and queue, and not registered after a `404`. A runner's release is the `runner-release` tag its registrations agree on, and blank (shown as Unknown) otherwise. A runner whose Bunny app is not found shows no pods. Any other Bunny read failure reports the pool as unknown. A Buildkite failure, or two registrations claiming one pod, reports that pod's registration as unknown. A session store failure answers `503`, so the dashboard keeps polling instead of signing the viewer out. Until the capacity policy lands, a pool's desired count is its number of creating, starting, ready and draining runners.
 
 ## Build and run
 
@@ -33,9 +35,10 @@ bash scripts/verify.sh manager
 
 The image bundles the server and the UI with Bun and runs them on the Bun distroless image as UID 65532. The verify script builds it, checks that a container without configuration exits 64 with the missing names, and reads the UI and license files as the image's user.
 
-Run the package checks from this directory:
+Run the package checks from this directory. The server imports the control store, so install its dependencies too:
 
 ```sh
+(cd ../../../packages/control/store && bun install --frozen-lockfile)
 bun install --frozen-lockfile
 bun run check
 bun test

@@ -16,6 +16,7 @@ export interface ManagerParts {
   /** Test seams for GitHub and the clock. */
   githubFetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
+  fleetResponseBudgetMs?: number;
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
@@ -33,6 +34,7 @@ export function createManager(parts: ManagerParts) {
   });
   const fleet = createFleetRoutes({
     async authorize(request) {
+      // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
       // Grants come from the environment on every request, not from the session.
       const grant = principal && config.grants.summarize(principal.githubUserId);
@@ -40,6 +42,7 @@ export function createManager(parts: ManagerParts) {
     },
     readPools: createFleetReader({
       store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
+      responseBudgetMs: parts.fleetResponseBudgetMs,
     }),
   });
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
