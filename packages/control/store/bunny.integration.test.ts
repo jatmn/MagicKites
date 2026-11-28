@@ -1,4 +1,4 @@
-import { connect, Database } from "@bunny.net/database-client";
+import { connect, Database, ENV_DATABASE_AUTH_TOKEN, ENV_DATABASE_URL } from "@bunny.net/database-client";
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
@@ -15,6 +15,56 @@ test("opening the Bunny store supplies a transport deadline by default", async (
   await expect(BunnyControlStore.open({ url: "http://127.0.0.1:8080", fetch: recordRequest }))
     .rejects.toMatchObject({ kind: "database" });
   expect(await observed.promise).toBeInstanceOf(AbortSignal);
+});
+
+test("Bunny bootstrap and signalled sessions use the credentials selected at opening", async () => {
+  const environmentUrl = "http://127.0.0.1:8080";
+  const explicitUrl = "http://127.0.0.1:8081";
+  const environmentToken = "fixture-environment-token";
+  const explicitToken = "fixture-explicit-token";
+  const requests: Array<{ url: string; authorization: string | null }> = [];
+  const recordRequest: typeof fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      const { requests: [{ batch: { steps } }] } = JSON.parse(String(init?.body)) as {
+        requests: [{ batch: { steps: unknown[] } }];
+      };
+      return Response.json({ results: [{ type: "ok", response: { result: {
+        step_results: steps.map(() => ({ cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null })),
+        step_errors: steps.map(() => null),
+      } } }] });
+    },
+    { preconnect: fetch.preconnect },
+  );
+  const environment = [ENV_DATABASE_URL, ENV_DATABASE_AUTH_TOKEN].map(
+    (name) => [name, process.env[name]] as const,
+  );
+  try {
+    const cases = [
+      { config: { url: explicitUrl }, url: explicitUrl, authorization: `Bearer ${environmentToken}` },
+      { config: {}, url: environmentUrl, authorization: `Bearer ${environmentToken}` },
+      { config: { url: explicitUrl, authToken: explicitToken }, url: explicitUrl, authorization: `Bearer ${explicitToken}` },
+      { config: { authToken: "" }, url: environmentUrl, authorization: null },
+    ];
+    for (const { config, url, authorization } of cases) {
+      process.env[ENV_DATABASE_URL] = environmentUrl;
+      process.env[ENV_DATABASE_AUTH_TOKEN] = environmentToken;
+      const store = await BunnyControlStore.open({ ...config, fetch: recordRequest });
+      process.env[ENV_DATABASE_URL] = "http://127.0.0.1:8082";
+      process.env[ENV_DATABASE_AUTH_TOKEN] = "fixture-changed-token";
+      await store.find(Buffer.alloc(32).toString("base64url"), new AbortController().signal);
+      const expected = { url: `${url}/v2/pipeline`, authorization };
+      expect(requests.splice(0)).toEqual([expected, expected]);
+    }
+  } finally {
+    for (const [name, value] of environment) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });
 
 test.skipIf(!referenceUrl)("runs the control store contract through the official SDK and sqld", async () => {

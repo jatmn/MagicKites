@@ -1,6 +1,8 @@
 import {
   Database,
   DatabaseError,
+  ENV_DATABASE_AUTH_TOKEN,
+  ENV_DATABASE_URL,
   type BatchResults,
   type Config,
   type Statement,
@@ -105,9 +107,11 @@ export class BunnyControlStore implements SessionStore {
     private readonly config: Config,
   ) {}
 
-  static async open(config: Config): Promise<BunnyControlStore> {
-    const options = {
+  static async open(config: Partial<Config> = {}): Promise<BunnyControlStore> {
+    const options: Config = {
       ...config,
+      url: config.url || process.env[ENV_DATABASE_URL] || "",
+      authToken: config.authToken ?? process.env[ENV_DATABASE_AUTH_TOKEN],
       headers: config.headers && { ...config.headers },
       timeout: config.timeout ?? 5_000,
     };
