@@ -81,34 +81,35 @@ export function observePool(
     throw new RangeError("A job cannot finish after its observation.");
   }
 
-  const active = sample.activeJobIds.length > 0 || sample.hiddenActiveJob;
+  const activeJobIds = [...new Set(sample.activeJobIds)].sort();
+  const active = activeJobIds.length > 0 || sample.hiddenActiveJob;
   const state = active ? "active" : sample.complete ? "idle" : "unknown";
   const gap = previous !== null && sample.observedAt - previous.observedAt > freshnessMs;
-  const continuous = previous?.complete === true && !gap;
-  const newerFinish = sample.latestFinish !== null &&
-    (previous?.latestFinish == null || sample.latestFinish > previous.latestFinish);
-  const newJob = sample.activeJobIds.some((jobId) => !previous?.activeJobIds.includes(jobId)) ||
+  const finish = sample.latestFinish;
+  const newerFinish = finish !== null && (previous?.latestFinish == null || finish > previous.latestFinish);
+  const newJob = activeJobIds.some((jobId) => !previous?.activeJobIds.includes(jobId)) ||
     (sample.hiddenActiveJob && !previous?.hiddenActiveJob);
   const lostEvidence = previous?.complete === true && (gap || !sample.complete);
 
-  if (previous?.observedAt === sample.observedAt && !newJob && !newerFinish && !lostEvidence) {
+  if (previous?.observedAt === sample.observedAt && !newerFinish &&
+      previous.complete === sample.complete && previous.hiddenActiveJob === sample.hiddenActiveJob &&
+      previous.activeJobIds.length === activeJobIds.length &&
+      activeJobIds.every((jobId, index) => jobId === previous.activeJobIds[index])) {
     return previous;
   }
 
   let idleSince: number | null = null;
   if (state === "idle") {
-    if (!continuous) {
-      idleSince = sample.observedAt;
-    } else if (previous.idleSince !== null) {
-      idleSince = newerFinish ? Math.max(previous.idleSince, sample.latestFinish!) : previous.idleSince;
-    } else {
-      idleSince = newerFinish ? sample.latestFinish : sample.observedAt;
+    // The pool-wide finish may belong to a runner that went idle earlier.
+    idleSince = sample.observedAt;
+    if (!gap && previous?.complete && previous.state === "idle" && previous.idleSince !== null) {
+      idleSince = newerFinish ? Math.max(previous.idleSince, finish) : previous.idleSince;
     }
   }
   return {
     ...sample,
-    activeJobIds: [...new Set(sample.activeJobIds)].sort(),
-    latestFinish: newerFinish ? sample.latestFinish : previous?.latestFinish ?? null,
+    activeJobIds,
+    latestFinish: newerFinish ? finish : previous?.latestFinish ?? null,
     state,
     idleSince,
     generation: (previous?.generation ?? 0) + Number(newJob || newerFinish || lostEvidence),
@@ -150,10 +151,14 @@ export function poolDemand(input: DemandInput): PoolDemand {
   const { activity, now } = input;
   const warm = policy.idleMin;
   const fresh = activity && activity.observedAt <= now && now - activity.observedAt <= input.freshnessMs;
-  if (fresh && activity.state === "active") return { count: policy.busyTarget, reason: "busy", nextAt: null };
+  if (fresh && activity.state === "active") {
+    return { count: Math.max(policy.busyTarget, input.managedCount), reason: "busy", nextAt: null };
+  }
   if (input.opening) return { count: warm, reason: "warm", nextAt: null };
   const hold = Math.max(warm, input.managedCount);
-  if (!fresh || activity.idleSince === null) return { count: hold, reason: "unknown", nextAt: null };
+  if (!fresh || activity.state !== "idle" || !activity.complete || activity.idleSince == null) {
+    return { count: hold, reason: "unknown", nextAt: null };
+  }
 
   const nextAt = activity.idleSince + policy.poolIdleMinutes * minuteMs;
   return now >= nextAt
@@ -194,7 +199,8 @@ export function shutdownQuietDeadline(
   now: number,
   freshnessMs: number,
 ): number | null {
-  if (activity?.idleSince == null || activity.observedAt > now ||
+  if (activity?.state !== "idle" || !activity.complete ||
+      activity.idleSince == null || activity.observedAt > now ||
       now - activity.observedAt > freshnessMs) return null;
   return Math.max(activity.idleSince, stopIntentAt) + policy.shutdownQuietMinutes * minuteMs;
 }

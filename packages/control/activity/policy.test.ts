@@ -135,6 +135,44 @@ test("a completion between polls advances activity without an observed running j
   expect(sample(current, time("10:30"), time("10:30"))).toBe(current);
 });
 
+test("a partial completion history cannot start either idle timer early", () => {
+  const busy = sample(null, time("10:00"), null, ["job-a", "job-b"]);
+  const idle = sample(busy, time("10:02"), time("10:00") + 30_000);
+  expect(demand(idle, time("10:02"), 5).nextAt).toBe(time("11:02"));
+  expect(shutdownQuietDeadline(idle, policy, time("10:00"), time("10:02"), 2 * minute)).toBe(time("10:12"));
+
+  const later = sample(idle, time("10:03"), time("10:01"));
+  expect(later.idleSince).toBe(time("10:02"));
+});
+
+test("incomplete activity can request growth and holds already committed capacity", () => {
+  const now = time("10:00");
+  const active = sample(null, now, null, ["job"], false);
+  expect(demand(active, now, 2)).toEqual({ count: 5, reason: "busy", nextAt: null });
+  expect(demand(active, now, 8)).toEqual({ count: 8, reason: "busy", nextAt: null });
+});
+
+test("same-time observations can establish idleness after a job or incomplete poll", () => {
+  const now = time("10:00");
+  const busy = sample(null, now, null, ["job"]);
+  const unknown = sample(null, now, null, [], false);
+  for (const previous of [busy, unknown]) {
+    const idle = sample(previous, now);
+    expect(idle).toMatchObject({ state: "idle", complete: true, idleSince: now });
+    expect(sample(idle, now)).toBe(idle);
+  }
+});
+
+test.each([
+  { state: "unknown" as const },
+  { complete: false },
+])("restored idle timestamp requires verified idle evidence (%j)", (change) => {
+  const now = time("10:00");
+  const activity = { ...sample(null, now), idleSince: time("08:00"), ...change };
+  expect(shutdownQuietDeadline(activity, policy, time("09:00"), now, 2 * minute)).toBeNull();
+  expect(demand(activity, now, 5)).toEqual({ count: 5, reason: "unknown", nextAt: null });
+});
+
 test("a missing observation or long gap requires a fresh quiet interval", () => {
   const previous = sample(null, time("10:00"), time("09:30"));
   const missing = sample(previous, time("10:01"), null, [], false);
