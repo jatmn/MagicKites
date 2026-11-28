@@ -16,9 +16,13 @@ const clientSecret = "oauth-fixture-secret";
 function fixture(githubId = 101, scope = "") {
   const records = new Map<string, SessionRecord>();
   const requests: Array<{ url: string; init: RequestInit }> = [];
+  const lookups: string[] = [];
   const store: SessionStore = {
     async create(record) { records.set(record.tokenHash, { ...record }); },
-    async find(key) { return records.get(key) ?? null; },
+    async find(key) {
+      lookups.push(key);
+      return records.get(key) ?? null;
+    },
     async revoke(key, revokedAt) {
       const record = records.get(key);
       if (!record) throw new Error("Fixture session missing");
@@ -45,7 +49,7 @@ function fixture(githubId = 101, scope = "") {
     fetch,
     now: () => now,
   };
-  return { options, records, requests, auth: new GitHubAuth(options) };
+  return { options, records, requests, lookups, auth: new GitHubAuth(options) };
 }
 
 function request(path: string, init?: RequestInit) {
@@ -113,14 +117,20 @@ test("starts OAuth with random PKCE state and a sealed, host-only cookie", async
 });
 
 test("rejects wrong canonical hosts and unsupported routes before exchange or session lookup", async () => {
-  const { auth, requests } = fixture();
+  const { auth, requests, lookups } = fixture();
+  const { session } = await signIn(auth);
+  requests.length = 0;
+  const headers = { Cookie: session };
   const invalid = [
     [request("https://default.bunny.invalid/auth/github/start"), 400],
     [request("http://ci-admin.example.org/auth/github/start"), 400],
     [request("/auth/github/start", { headers: { Host: "other.example.org" } }), 400],
+    [request("https://default.bunny.invalid/v1/session", { headers }), 400],
+    [request("/v1/session", { headers: { ...headers, Host: "other.example.org" } }), 400],
+    [request("/v1/session", { method: "POST", headers }), 405],
     [request("/auth/github/callback", { method: "POST" }), 405],
-    [request("/auth/logout"), 405],
-    [request("/v1/pools"), 404],
+    [request("/auth/logout", { headers }), 405],
+    [request("/v1/pools", { headers }), 404],
     [request("/v1/session", { headers: { Authorization: "Bearer arbitrary" } }), 401],
   ] as const;
   for (const [incoming, status] of invalid) {
@@ -129,8 +139,9 @@ test("rejects wrong canonical hosts and unsupported routes before exchange or se
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(response.headers.getSetCookie()).toEqual([]);
   }
-  expect(await auth.readPrincipal(request("https://default.bunny.invalid/v1/pools"))).toBeNull();
+  expect(await auth.readPrincipal(request("https://default.bunny.invalid/v1/pools", { headers }))).toBeNull();
   expect(requests).toEqual([]);
+  expect(lookups).toEqual([]);
 });
 
 test("rejects mismatched, altered, duplicated and expired OAuth transactions before GitHub calls", async () => {
@@ -145,8 +156,6 @@ test("rejects mismatched, altered, duplicated and expired OAuth transactions bef
     [auth, callback(state, tampered)],
     [auth, callback(state, `${transaction}; ${transaction}`)],
     [auth, callback(state, transaction, `&state=${state}`)],
-    [auth, callback(state, transaction, "&code=other")],
-    [auth, callback(state, transaction, "&error=access_denied")],
     [auth, callback(state, "")],
     [expired, callback(state, transaction)],
     [differentKey, callback(state, transaction)],
@@ -156,6 +165,40 @@ test("rejects mismatched, altered, duplicated and expired OAuth transactions bef
     const response = await handler.handle(incoming);
     expect(response.status).toBe(400);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(response.headers.getSetCookie()).toEqual([]);
+  }
+  expect(requests).toEqual([]);
+});
+
+test("an older OAuth callback leaves the latest sign-in usable", async () => {
+  const { auth, requests } = fixture();
+  const older = await start(auth);
+  const latest = await start(auth);
+
+  const stale = await auth.handle(callback(older.state, latest.transaction));
+  expect(stale.status).toBe(400);
+  expect(stale.headers.getSetCookie()).toEqual([]);
+  expect(requests).toEqual([]);
+
+  const current = await auth.handle(callback(latest.state, latest.transaction));
+  expect(current.status).toBe(302);
+  expect(cookie(current, "__Host-bk-bunny-oauth")).toContain("Max-Age=0");
+  expect(requests.map(({ url }) => url)).toEqual([tokenUrl, userUrl]);
+});
+
+test("matching OAuth callbacks clear the transaction on cancellation or an invalid code", async () => {
+  const { auth, requests } = fixture();
+  const cancelled = await start(auth);
+  const invalidCode = await start(auth);
+  const incoming = [
+    request(`/auth/github/callback?state=${cancelled.state}&error=access_denied`, {
+      headers: { Cookie: cancelled.transaction },
+    }),
+    callback(invalidCode.state, invalidCode.transaction, "&code=other"),
+  ];
+  for (const attempt of incoming) {
+    const response = await auth.handle(attempt);
+    expect(response.status).toBe(400);
     expect(response.headers.getSetCookie()).toHaveLength(1);
     expect(cookie(response, "__Host-bk-bunny-oauth")).toContain("Max-Age=0");
   }
@@ -180,9 +223,12 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   expect(new Headers(requests[1]!.init.headers).get("Authorization")).toBe(`Bearer ${tokenFixture}`);
 
   const key = createHash("sha256").update(rawSessionToken).digest("base64url");
+  const expectedCsrf = createHash("sha256").update(`csrf-token:${rawSessionToken}`).digest("base64url");
+  const expectedVerifier = createHash("sha256").update(expectedCsrf).digest("base64url");
   expect([...records.keys()]).toEqual([key]);
   expect(records.get(key)).toMatchObject({
-    tokenHash: key, githubUserId: 101, login: "renamed-account", expiresAt: now + 3_600_000, revokedAt: null,
+    tokenHash: key, csrfVerifier: expectedVerifier, githubUserId: 101, login: "renamed-account",
+    expiresAt: now + 3_600_000, revokedAt: null,
   });
   const signedIn = await auth.handle(request("/v1/session", { headers: { Cookie: session } }));
   expect(signedIn.status).toBe(200);
@@ -190,9 +236,16 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   const payload = await signedIn.json() as { csrfToken: string };
   expect(payload).toMatchObject({
     githubUserId: 101, login: "renamed-account", role: "manager", pools: ["linux"],
-    capabilities: { pool: expect.arrayContaining(["view-status", "scale"]), installation: [] },
+    csrfToken: expectedCsrf,
+    capabilities: {
+      pool: [
+        "view-status", "view-usage", "view-policy", "edit-schedule", "edit-scaling-policy",
+        "set-manual-override", "pause-agent", "resume-agent", "replace-runner", "retire-runner",
+        "view-logs", "start-pool", "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern",
+      ],
+      installation: [],
+    },
   });
-  expect(records.get(key)!.csrfVerifier).toBe(createHash("sha256").update(payload.csrfToken).digest("base64url"));
   const stored = JSON.stringify([...records.values()]);
   expect(stored).not.toContain(rawSessionToken);
   expect(stored).not.toContain(payload.csrfToken);
@@ -253,6 +306,20 @@ test("session reads apply the current grant and absolute expiry", async () => {
   expect((await expired.handle(incoming)).status).toBe(401);
 });
 
+test("a session lookup outage denies protected requests and returns a safe session error", async () => {
+  const { auth, options } = fixture();
+  const { session } = await signIn(auth);
+  const unavailable = new GitHubAuth({
+    ...options, sessions: { ...options.sessions, async find() { throw new Error("private store details"); } },
+  });
+  const headers = { Cookie: session };
+
+  const response = await unavailable.handle(request("/v1/session", { headers }));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "authentication-unavailable" });
+  expect(await unavailable.readPrincipal(request("/v1/pools", { headers }))).toBeNull();
+});
+
 test("logout requires the canonical Origin and CSRF for that session before revoking it", async () => {
   const { auth, records } = fixture();
   const first = await signIn(auth);
@@ -282,6 +349,23 @@ test("logout requires the canonical Origin and CSRF for that session before revo
   expect(cookie(success, "__Host-bk-bunny-session")).toContain("Max-Age=0");
   expect((await auth.handle(sessionRequest)).status).toBe(401);
   expect((await auth.handle(request("/v1/session", { headers: { Cookie: second.session } }))).status).toBe(200);
+});
+
+test("logging out after grant removal keeps the session revoked after restoration", async () => {
+  const { auth, options } = fixture();
+  const { session } = await signIn(auth);
+  const sessionRequest = request("/v1/session", { headers: { Cookie: session } });
+  const { csrfToken } = await (await auth.handle(sessionRequest)).json() as { csrfToken: string };
+  const removed = new GitHubAuth({ ...options, grants: new GitHubGrants("") });
+  expect((await removed.handle(sessionRequest)).status).toBe(401);
+
+  const logout = await removed.handle(request("/auth/logout", {
+    method: "POST", headers: { Cookie: session, Origin: publicUrl, "X-CSRF-Token": csrfToken },
+  }));
+  expect(logout.status).toBe(204);
+  expect(cookie(logout, "__Host-bk-bunny-session")).toContain("Max-Age=0");
+  expect((await auth.handle(sessionRequest)).status).toBe(401);
+  expect(await auth.readPrincipal(request("/v1/pools", { headers: { Cookie: session } }))).toBeNull();
 });
 
 test("rejects invalid HTTPS origins and session keys at setup", () => {

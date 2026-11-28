@@ -182,12 +182,13 @@ export class GitHubAuth {
     const safeMethod = request.method === "GET" || request.method === "HEAD";
     const csrf = safeMethod ? null : this.#csrfHeader(request);
     if (!safeMethod && csrf === null) return null;
-    const session = await this.#readSession(request);
+    const session = await this.#readSession(request).catch(() => null);
     if (!session || (csrf !== null && !equalToken(await digest(csrf), session.record.csrfVerifier))) {
       return null;
     }
     const { githubUserId, login } = session.record;
-    return { githubUserId, login, role: session.grant.role };
+    const role = this.#config.grants.roleFor(githubUserId);
+    return role ? { githubUserId, login, role } : null;
   }
 
   #csrfHeader(request: Request): string | null {
@@ -260,18 +261,21 @@ export class GitHubAuth {
 
   async #callback(request: Request): Promise<Response> {
     const headers = noStoreHeaders();
-    headers.append("Set-Cookie", cookiesFor(transactionCookie, "", 0));
     const params = new URL(request.url).searchParams;
     const state = params.get("state");
-    const code = params.get("code");
     const cookie = readCookie(request, transactionCookie);
-    if (
-      !cookie || !state || !tokenPattern.test(state) || !code || !/^[\x21-\x7e]{1,512}$/.test(code) ||
-      params.getAll("state").length !== 1 || params.getAll("code").length !== 1 || params.has("error")
-    ) return fail(400, "invalid-oauth-transaction", headers);
+    if (!cookie || !state || !tokenPattern.test(state) || params.getAll("state").length !== 1) {
+      return fail(400, "invalid-oauth-transaction", headers);
+    }
 
     const transaction = await this.#openTransaction(cookie);
     if (!transaction || !equalToken(transaction.state, state)) {
+      return fail(400, "invalid-oauth-transaction", headers);
+    }
+
+    headers.append("Set-Cookie", cookiesFor(transactionCookie, "", 0));
+    const code = params.get("code");
+    if (!code || !/^[\x21-\x7e]{1,512}$/.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
@@ -349,18 +353,18 @@ export class GitHubAuth {
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
         !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
 
-    const grant = this.#config.grants.summarize(record.githubUserId);
-    if (!grant) return null;
-    return { record, grant, token };
+    return { record, token };
   }
 
   async #session(request: Request): Promise<Response> {
     const session = await this.#readSession(request);
     if (!session) return fail(401, "authentication-required");
     const { githubUserId, login, expiresAt } = session.record;
+    const grant = this.#config.grants.summarize(githubUserId);
+    if (!grant) return fail(401, "authentication-required");
 
     return Response.json(
-      { githubUserId, login, expiresAt, ...session.grant, csrfToken: await csrfFor(session.token) },
+      { githubUserId, login, expiresAt, ...grant, csrfToken: await csrfFor(session.token) },
       { headers: noStoreHeaders() },
     );
   }
