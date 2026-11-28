@@ -1,0 +1,30 @@
+FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553
+
+ARG RUNNER_RELEASE=dev
+LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
+
+# The upstream image declares /buildkite as a volume. Keep the runner's state
+# and configuration outside it so a runtime mount cannot hide their ownership.
+RUN groupadd --gid 10001 buildkite-agent \
+    && useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent \
+    && install -d -m 0750 -o buildkite-agent -g buildkite-agent \
+        /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
+    && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks \
+    && case "$RUNNER_RELEASE" in \
+        ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
+       esac \
+    && printf '%s\n' "$RUNNER_RELEASE" > /etc/buildkite-agent/runner-release \
+    && chmod 0444 /etc/buildkite-agent/runner-release
+
+COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
+COPY --chmod=0555 entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint
+
+ENV HOME=/home/buildkite-agent \
+    TMPDIR=/var/lib/buildkite-agent/tmp \
+    BUILDKITE_AGENT_CONFIG=/etc/buildkite-agent/buildkite-agent.cfg \
+    BUILDKITE_CLEAN_CHECKOUT=true
+
+WORKDIR /home/buildkite-agent
+USER buildkite-agent:buildkite-agent
+ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]
+CMD ["start"]

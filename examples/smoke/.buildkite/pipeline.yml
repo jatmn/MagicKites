@@ -1,0 +1,51 @@
+agents:
+  queue: ci-linux
+
+steps:
+  - label: "Verify checkout and upload an artifact"
+    if: build.env("SMOKE_SCENARIO") != "parallel"
+    command: |
+      set -eu
+      test "$(uname -m)" = x86_64
+      git --version
+      test -f .buildkite/pipeline.yml
+      test "$(git rev-parse HEAD)" = "$(git rev-parse "${BUILDKITE_COMMIT}^{commit}")"
+      mkdir -p smoke-output
+      printf 'commit=%s\nagent=%s\npod=%s\n' \
+        "$(git rev-parse HEAD)" "${BUILDKITE_AGENT_NAME:?}" "${BUNNYNET_MC_PODID:?}" \
+        > smoke-output/runner.txt
+      cat smoke-output/runner.txt
+    artifact_paths: smoke-output/runner.txt
+
+  - label: "Intentional command failure"
+    if: build.env("SMOKE_SCENARIO") == "failure"
+    command: |
+      echo "Exiting with the expected status 23"
+      exit 23
+
+  - label: "Cancel this job in Buildkite"
+    if: build.env("SMOKE_SCENARIO") == "cancellation"
+    timeout_in_minutes: 5
+    command: |
+      echo "Ready to cancel"
+      sleep 180
+      echo "The job was never canceled"
+      exit 1
+
+  - label: "Verify pilot runner one"
+    if: build.env("SMOKE_SCENARIO") == "parallel"
+    agents:
+      queue: ci-linux
+      pilot-runner: one
+    command: &report_runner |
+      set -eu
+      printf 'agent=%s\napp=%s\npod=%s\n' \
+        "${BUILDKITE_AGENT_NAME:?}" "${BUNNYNET_MC_APPID:?}" "${BUNNYNET_MC_PODID:?}"
+      sleep 30
+
+  - label: "Verify pilot runner two"
+    if: build.env("SMOKE_SCENARIO") == "parallel"
+    agents:
+      queue: ci-linux
+      pilot-runner: two
+    command: *report_runner

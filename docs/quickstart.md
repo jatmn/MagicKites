@@ -1,0 +1,84 @@
+# Run a Buildkite agent on Bunny Magic Containers
+
+This walkthrough deploys one runner through the Bunny and Buildkite dashboards. Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
+
+## Build and check the image
+
+From the project checkout, use the Bun version in `package.json` and a Docker builder that supports Linux AMD64.
+
+```sh
+bun install --frozen-lockfile
+bun run check
+bun test
+bun run image:build
+docker run --rm bk-bunny:dev --version
+docker run --rm bk-bunny:dev start
+```
+
+The version command succeeds without credentials. The last command exits nonzero and identifies the required token and queue variables by name.
+
+For the pilot, choose a new version tag and an image repository in your private registry. Log in to the registry using your operator credentials, then build and push the versioned image. Replace the example values with yours.
+
+```sh
+pilot_version=0.1.0-pilot.1
+pilot_image="registry.example.com/ci/bk-bunny:$pilot_version"
+
+RUNNER_RELEASE="$pilot_version" RUNNER_IMAGE="$pilot_image" bun run image:build
+docker run --rm "$pilot_image" --version
+docker image push "$pilot_image"
+```
+
+Record the image digest printed by the push and keep the tag bound to that digest. Use a new tag for each new build. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
+
+## Set up Buildkite
+
+1. In **Agents**, open the pilot cluster and create a self-hosted queue with the key `ci-linux`. Use that key in the Bunny app and both copies of the pipeline configuration if you choose another key. [Queue configuration](https://buildkite.com/docs/agent/queues)
+2. In **Agent Tokens**, create a token with **Selected queues** limited to this queue. For this pilot enable **Run jobs**, **Upload steps**, **Upload artifacts** and **Write build metadata**. Keep the token for the Bunny container environment. [Scoped agent tokens](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
+3. For a private GitHub repository, install the full-access Buildkite GitHub App integration for that repository, enable **Use GitHub App token for checkout** in the queue settings, and add **Code repository access** to the agent token. For other providers, configure Buildkite's SSH checkout credentials separately. [Self-hosted checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access)
+4. In your pilot repository, commit [the smoke example](../examples/smoke/.buildkite/pipeline.yml) at `.buildkite/pipeline.yml` in the repository root. Create a Buildkite pipeline for the repository in the same cluster as the queue. Use the YAML steps editor to configure its initial step. [Define pipeline steps](https://buildkite.com/docs/pipelines/configure/defining-steps)
+
+```yaml
+steps:
+  - label: "Upload the pilot steps"
+    agents:
+      queue: ci-linux
+    command: buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml
+```
+
+The initial step also checks out the pilot repository. The upload option leaves shell variables for the agent that executes each job to expand. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
+
+## Deploy one Bunny app
+
+1. In **Magic Containers → Image Registries**, connect the private registry with pull credentials. Create an app named `ci-linux-01` with one container using the versioned Linux AMD64 image. Leave the entrypoint and command at the image defaults. Leave endpoints and volumes empty, and choose one base region. [Deploy an app](https://bunny.net/docs/magic-containers/deploy)
+2. Set these variables on the container. Replace the token placeholder in the dashboard. The name is optional and defaults to `bunny-%random`. Use an exact name for the pilot so you can identify the agent after a restart.
+
+   ```dotenv
+   BUILDKITE_AGENT_TOKEN=<scoped-agent-token>
+   BUILDKITE_AGENT_QUEUE=ci-linux
+   BUILDKITE_AGENT_NAME=ci-linux-01
+   BUILDKITE_AGENT_TAGS=pilot-runner=one
+   ```
+
+   `pilot-runner=one` routes a job to this runner during the two-app test. The runner adds the `bunny-app-id`, `bunny-pod-id`, `bunny-region`, and `runner-release` tags. Set the queue only with `BUILDKITE_AGENT_QUEUE`. Leave `queue` and the four runner-managed keys out of custom tags. [Bunny app metadata](https://bunny.net/docs/magic-containers/app-metadata)
+3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1**. Add capacity with a separate app and agent name for each runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
+4. In the Buildkite queue, confirm that `ci-linux-01` is connected on `ci-linux` and has the expected Bunny tags and `runner-release`. Compare the app and pod IDs with Bunny. If registration fails, check the Bunny container logs, the queue key, and the token's queue access and **Run jobs** permission.
+
+## Run the pilot checks
+
+Start each build at the commit with the smoke pipeline. For optional scenarios, set `SMOKE_SCENARIO` under **New Build → Options → Environment Variables**. Keep the image version fixed across the checks. [Start a new build](https://buildkite.com/docs/pipelines/starting-a-new-build)
+
+| Check | What to observe |
+| --- | --- |
+| Checkout and artifact | Start with `SMOKE_SCENARIO` unset. Confirm a successful checkout of the private repository, an `x86_64` architecture check and Git version output. Download `smoke-output/runner.txt` from the job's **Artifacts** tab. Match its commit and agent name to the job and its pod ID to the agent's `bunny-pod-id` tag. |
+| Intentional failure | Start a build with `SMOKE_SCENARIO=failure`. Confirm the failure step reports exit status 23 and the build fails. |
+| Cancellation | Start a build with `SMOKE_SCENARIO=cancellation`. When the cancellation job prints `Ready to cancel`, cancel the build in Buildkite. Confirm the job is canceled, the agent stays or returns connected, and a fresh normal build runs successfully. |
+| Restart | Pause the agent in Buildkite and wait until it has finished its current job, including artifact upload. Restart the Bunny app and confirm a new Buildkite registration with the same exact name and a new agent ID. Re-run the checkout and artifact job. |
+| Two named runners | On an account that allows at least two apps, deploy a second app with the same digest and queue, `BUILDKITE_AGENT_NAME=ci-linux-02` and `BUILDKITE_AGENT_TAGS=pilot-runner=two`. Start a build with `SMOKE_SCENARIO=parallel`. Verify both labeled jobs ran, check their execution times overlap, and compare their logs with the expected agent names and each agent's Bunny app and pod tags. |
+
+Record a redacted build URL or job ID for each check, along with the image digest, region, agent version and observed result. The pilot also needs a representative job to measure disk use. Bunny can evict a pod when ephemeral writes exceed 10 GiB. [Ephemeral storage limits](https://bunny.net/docs/magic-containers/ephemeral-storage)
+
+## Maintain or remove a pilot runner
+
+Before a restart, image change, or undeploy, pause the agent in Buildkite and let its current job finish. Bunny sends SIGTERM and can force-kill the container when its grace period expires. Use the pause and job status to verify the runner is drained. [Buildkite agent pauses](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming) · [Bunny shutdown behavior](https://bunny.net/docs/magic-containers/graceful-shutdown)
+
+To update, select the new versioned image in Bunny and repeat the normal smoke build after registration. Keep the previous image reference and digest so you can redeploy it using the same procedure. To end the pilot, drain and undeploy its apps, then revoke the pilot token once all runners using it have stopped. [Bunny image updates](https://bunny.net/docs/magic-containers/update) · [Bunny undeploy](https://bunny.net/docs/magic-containers/undeploy)
