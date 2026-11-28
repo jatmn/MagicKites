@@ -1,0 +1,425 @@
+import {
+  bytes, containerRows, cores, count, safeJobUrl, selectRows,
+  type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
+  type SortDirection, type SortField,
+} from "./fleet-model.ts";
+
+type Session = { login: string; role: "read-only" | "manager" | "admin" };
+const roleLabels: Record<Session["role"], string> = {
+  "read-only": "Read-only", manager: "Manager", admin: "Admin",
+};
+const stateStyles: Record<RunnerState, string> = {
+  Busy: "active", Idle: "good", Connected: "good", Paused: "attention",
+  Draining: "attention", Offline: "inactive", "Not registered": "attention", Unknown: "",
+};
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+function node<K extends keyof HTMLElementTagNameMap>(
+  tag: K, className?: string, content?: string,
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content !== undefined) element.textContent = content;
+  return element;
+}
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing dashboard element ${id}`);
+  return element as T;
+}
+
+const identity = byId("identity");
+const accountName = byId("account-name");
+const accountRole = byId("account-role");
+const update = byId("fleet-update");
+const notice = byId("notice");
+const signIn = byId("sign-in");
+const fleet = byId("fleet");
+const totals = byId("totals");
+const poolCoverage = byId("pool-coverage");
+const poolsList = byId("pools");
+const poolEmpty = byId("pool-empty");
+const rowCount = byId("row-count");
+const rowEmpty = byId("row-empty");
+const tableBody = byId("containers");
+const refresh = byId<HTMLButtonElement>("refresh");
+const search = byId<HTMLInputElement>("worker-search");
+const poolFilter = byId<HTMLSelectElement>("pool-filter");
+const regionFilter = byId<HTMLSelectElement>("region-filter");
+const stateFilter = byId<HTMLSelectElement>("state-filter");
+const releaseFilter = byId<HTMLSelectElement>("release-filter");
+const sortButtons = document.querySelectorAll<HTMLButtonElement>("button[data-sort]");
+const detail = byId<HTMLDialogElement>("details");
+const detailHeading = byId("detail-heading");
+const detailContent = byId("detail-content");
+
+let completeCoverage = false;
+let rows: ContainerRow[] = [];
+let detailKey: string | null = null;
+let sortField: SortField = "worker";
+let sortDirection: SortDirection = "ascending";
+let inFlight: AbortController | null = null;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let signedOut = false;
+
+function renderNotice(message = "", tone?: "warning") {
+  if (notice.textContent !== message) notice.textContent = message;
+  if (tone) notice.dataset.tone = tone;
+  else delete notice.dataset.tone;
+}
+
+function clearFleet() {
+  if (detail.open) detail.close();
+  detailKey = null;
+  detailHeading.textContent = "Runner container";
+  detailContent.replaceChildren();
+  completeCoverage = false;
+  rows = [];
+  fleet.hidden = true;
+  update.hidden = true;
+  for (const element of [totals, poolsList, tableBody, rowCount, rowEmpty, poolCoverage, update]) {
+    element.replaceChildren();
+  }
+  for (const filter of [poolFilter, regionFilter, stateFilter, releaseFilter]) filter.replaceChildren();
+}
+
+function showSignedOut() {
+  signedOut = true;
+  clearFleet();
+  search.value = "";
+  identity.hidden = true;
+  accountName.replaceChildren();
+  accountRole.replaceChildren();
+  refresh.hidden = true;
+  signIn.hidden = false;
+  renderNotice();
+}
+
+function badge(label: string, tone?: string): HTMLElement {
+  return node("span", tone ? `badge ${tone}` : "badge", label);
+}
+
+function localTime(value: number | null): Node {
+  if (value === null || !Number.isFinite(new Date(value).getTime())) return document.createTextNode("Unknown");
+  const time = node("time", undefined, dateTime.format(value));
+  time.dateTime = new Date(value).toISOString();
+  return time;
+}
+
+function stat(label: string, value: string | Node): HTMLElement {
+  const line = node("div");
+  const description = node("dd");
+  description.append(value);
+  line.append(node("dt", undefined, label), description);
+  return line;
+}
+
+function totalCard(title: string, value: string, values: Record<string, string>) {
+  const card = node("article", "total");
+  const items = node("dl");
+  for (const [label, entry] of Object.entries(values)) items.append(stat(label, entry));
+  card.append(node("h2", undefined, title), node("p", "total-value", value), items);
+  return card;
+}
+
+function renderTotals(values: FleetResponse["totals"]) {
+  totals.replaceChildren(
+    totalCard("Ready pods", count(values.readyPods), {
+      "Desired runners": count(values.desiredRunners),
+      "Observed runners": count(values.observedRunners),
+      Draining: count(values.drainingRunners),
+    }),
+    totalCard("Connected agents", count(values.connectedAgents), {
+      Busy: count(values.busyAgents), Idle: count(values.idleAgents), Paused: count(values.pausedAgents),
+      "Unregistered pods": count(values.unregisteredPods),
+    }),
+    totalCard("CPU in use", cores(values.cpuCores), { "CPU limit": cores(values.cpuLimitCores) }),
+    totalCard("RAM in use", bytes(values.ramBytes), { "RAM limit": bytes(values.ramLimitBytes) }),
+  );
+}
+
+function renderPool(pool: Pool) {
+  const panel = node("li", "pool-card");
+  const head = node("div", "pool-heading");
+  const observed = pool.status === "observed";
+  head.append(node("h3", undefined, pool.name), badge(observed ? "Observed" : "Unknown", observed ? "good" : "attention"));
+  const information = node("dl", "pool-details");
+  information.append(
+    stat("Desired runners", count(pool.desired)),
+    stat("Observed runners", count(pool.observed)),
+    stat("Last observed", localTime(pool.lastObservedAt)),
+  );
+  panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
+  return panel;
+}
+
+function setOptions(select: HTMLSelectElement, label: string, entries: Iterable<readonly [string, string]>) {
+  const selected = select.value;
+  const options = [...new Map(entries)];
+  options.sort((left, right) => left[1].localeCompare(right[1], undefined, { numeric: true }));
+  // Preserve both selection and focus when a poll leaves the options unchanged.
+  const current = [...select.options];
+  if (current.length === options.length + 1 &&
+      options.every(([value, name], index) => current[index + 1]?.value === value && current[index + 1]?.text === name)) {
+    return;
+  }
+  select.replaceChildren(new Option(label, ""), ...options.map(([value, name]) => new Option(name, value)));
+  if (options.some(([value]) => value === selected)) select.value = selected;
+}
+
+function namePairs(values: Iterable<string>): Array<readonly [string, string]> {
+  return [...new Set(values)].map((name) => [name, name]);
+}
+
+function formatUsage(value: number | null, limit: number | null, format: (n: number | null) => string) {
+  const formatted = `${format(value)} / ${format(limit)}`;
+  return value !== null && limit !== null && limit > 0 ? `${formatted} (${percent.format(value / limit)})` : formatted;
+}
+
+function jobLabel(job: Job): Node {
+  const href = safeJobUrl(job.webUrl);
+  if (!href) return document.createTextNode(job.label || "Job label unavailable");
+
+  const link = node("a", "job-link", job.label || "Open job in Buildkite");
+  link.href = href;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function jobInTable(row: ContainerRow): HTMLTableCellElement {
+  const cell = node("td");
+  const agent = row.pod.agent;
+  if (agent?.job) {
+    cell.append(jobLabel(agent.job));
+  } else {
+    cell.textContent = agent?.activity === "busy" ? "Job details unavailable" :
+      agent?.activity === "idle" ? "No current job" : "Unknown";
+  }
+  return cell;
+}
+
+function renderRow(row: ContainerRow): HTMLTableRowElement {
+  const tr = node("tr");
+  tr.dataset.rowKey = row.key;
+  const worker = node("td");
+  const heading = node("button", "worker-button", row.worker);
+  heading.type = "button";
+  heading.setAttribute("aria-haspopup", "dialog");
+  heading.addEventListener("click", () => {
+    detailKey = row.key;
+    renderDetail(row);
+    detail.showModal();
+  });
+  worker.append(heading, node("small", undefined, `${row.pool.name} · ${row.pod.region}`), node("small", undefined, row.container.name));
+
+  const state = node("td");
+  state.append(badge(row.state, stateStyles[row.state]),
+    node("small", undefined, row.container.ready ? "Container ready" : "Container unready"));
+
+  const cpu = node("td", undefined, cores(row.pod.cpuCores));
+  cpu.append(node("small", undefined, `Limit ${cores(row.pod.cpuLimitCores)}`));
+  const ram = node("td", undefined, bytes(row.pod.ramBytes));
+  ram.append(node("small", undefined, `Limit ${bytes(row.pod.ramLimitBytes)}`));
+  tr.append(worker, state, jobInTable(row), cpu, ram, node("td", undefined, row.runner.release || "Unknown"));
+  return tr;
+}
+
+function restoreRowFocus(key: string, selector = ".worker-button"): boolean {
+  const row = [...tableBody.querySelectorAll<HTMLTableRowElement>("tr[data-row-key]")]
+    .find((element) => element.dataset.rowKey === key);
+  const control = row?.querySelector<HTMLElement>(selector);
+  control?.focus({ preventScroll: true });
+  return control !== null && control !== undefined;
+}
+
+function renderRows() {
+  const filtered = selectRows(rows, {
+    worker: search.value, pool: poolFilter.value, region: regionFilter.value,
+    state: stateFilter.value, release: releaseFilter.value,
+  }, sortField, sortDirection);
+
+  const focus = document.activeElement;
+  const key = tableBody.contains(focus) ? focus?.closest<HTMLTableRowElement>("tr")?.dataset.rowKey : undefined;
+  const selector = focus?.classList.contains("job-link") ? ".job-link" : ".worker-button";
+  tableBody.replaceChildren(...filtered.map(renderRow));
+  if (key && !restoreRowFocus(key, selector) && !restoreRowFocus(key)) search.focus({ preventScroll: true });
+
+  const label = `${count(filtered.length)} of ${count(rows.length)} observed`;
+  if (rowCount.textContent !== label) rowCount.textContent = label;
+  rowEmpty.hidden = filtered.length !== 0;
+  if (!rowEmpty.hidden) {
+    rowEmpty.textContent = rows.length ? "No containers match these filters." :
+      completeCoverage ? "No runner containers have been observed." :
+        "Container observations are unavailable for some pools.";
+  }
+}
+
+function detailSection(title: string, entries: Array<[string, string | Node]>): HTMLElement {
+  const section = node("section", "dialog-section");
+  const values = node("dl", "dialog-data");
+  for (const [label, value] of entries) values.append(stat(label, value));
+  section.append(node("h3", undefined, title), values);
+  return section;
+}
+
+function renderDetail(row: ContainerRow) {
+  detailHeading.textContent = row.worker;
+  const { pool, runner, pod, container } = row;
+  const agent = pod.agent;
+  const currentJob = agent?.job;
+  const restoreJobFocus = document.activeElement?.classList.contains("job-link");
+
+  detailContent.replaceChildren(
+    detailSection("Container", [
+      ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
+      ["Runner ID", runner.id], ["Pod ID", pod.id], ["Container", container.name], ["Container ID", container.id],
+      ["Pod state", pod.status], ["Container ready", container.ready ? "Yes" : "No"],
+      ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
+      ["First seen", localTime(pod.firstSeenAt)], ["Pool last observed", localTime(pool.lastObservedAt)],
+      ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
+    ]),
+    detailSection("Buildkite agent", [
+      ["Status", badge(row.state, stateStyles[row.state])],
+      ["Agent ID", agent?.id ?? "Unknown"],
+      ["Activity", agent?.activity === "busy" ? "Busy" : agent?.activity === "idle" ? "Idle" : "Unknown"],
+      ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
+      ["Current job", currentJob ? jobLabel(currentJob) : agent?.activity === "idle" ? "No current job" : "Unknown"],
+      ["Job started", localTime(currentJob?.startedAt ?? null)],
+    ]),
+    detailSection("Pod resources", [
+      ["CPU used / limit", formatUsage(pod.cpuCores, pod.cpuLimitCores, cores)],
+      ["RAM used / limit", formatUsage(pod.ramBytes, pod.ramLimitBytes, bytes)],
+      ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
+      ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
+    ]),
+  );
+  if (restoreJobFocus) detailContent.querySelector<HTMLAnchorElement>(".job-link")?.focus({ preventScroll: true });
+}
+
+function renderFleet(data: FleetResponse) {
+  completeCoverage = data.totals.observedPools === data.totals.totalPools;
+  rows = containerRows(data.pools);
+  fleet.hidden = false;
+  renderTotals(data.totals);
+
+  poolsList.replaceChildren(...data.pools.map(renderPool));
+  poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
+  poolEmpty.hidden = data.pools.length !== 0;
+  poolEmpty.textContent = "No pools are available to this account.";
+
+  setOptions(poolFilter, "All pools", data.pools.map((pool) => [pool.id, pool.name] as const));
+  setOptions(regionFilter, "All regions", namePairs(rows.map((row) => row.pod.region)));
+  setOptions(stateFilter, "All states", namePairs(rows.map((row) => row.state)));
+  setOptions(releaseFilter, "All releases", namePairs(rows.map((row) => row.runner.release).filter(Boolean)));
+  renderRows();
+
+  if (detail.open && detailKey) {
+    const row = rows.find((container) => container.key === detailKey);
+    if (row) renderDetail(row);
+    else {
+      detail.close();
+      detailContent.replaceChildren();
+      detailHeading.textContent = "Runner container";
+    }
+  }
+  update.textContent = `Last fetched ${timeShort.format(new Date())}`;
+  update.hidden = false;
+}
+
+function schedule(delay: number) {
+  clearTimeout(timer);
+  timer = setTimeout(() => { void poll(); }, delay);
+}
+
+async function poll() {
+  if (document.hidden || inFlight || signedOut) return;
+  clearTimeout(timer);
+  const controller = new AbortController();
+  inFlight = controller;
+  refresh.setAttribute("aria-disabled", "true");
+  let accountLoaded = false;
+
+  try {
+    const init: RequestInit = {
+      credentials: "same-origin", redirect: "error", cache: "no-store",
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
+    };
+    const sessionResponse = await fetch("/v1/session", init);
+    if (sessionResponse.status === 401 || sessionResponse.status === 403) {
+      showSignedOut();
+      return;
+    }
+    if (!sessionResponse.ok) throw new Error("session-unavailable");
+    const session = await sessionResponse.json() as Session;
+    if (controller.signal.aborted) return;
+    accountName.textContent = session.login;
+    accountRole.textContent = roleLabels[session.role];
+    identity.hidden = false;
+    signIn.hidden = true;
+    accountLoaded = true;
+
+    const response = await fetch("/v1/fleet", init);
+    if (response.status === 401 || response.status === 403) {
+      showSignedOut();
+      return;
+    }
+
+    if (!response.ok) throw new Error("fleet-unavailable");
+    const data = await response.json() as FleetResponse;
+    if (controller.signal.aborted) return;
+    renderFleet(data);
+    if (data.totals.observedPools < data.totals.totalPools) {
+      renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
+    } else renderNotice();
+  } catch {
+    if (controller.signal.aborted) return;
+    clearFleet();
+    if (!accountLoaded) {
+      identity.hidden = true;
+      accountName.replaceChildren();
+      accountRole.replaceChildren();
+    }
+    renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable." : "The session is temporarily unavailable.", "warning");
+  } finally {
+    inFlight = null;
+    refresh.hidden = signedOut;
+    refresh.removeAttribute("aria-disabled");
+    if (!document.hidden && !signedOut) schedule(controller.signal.aborted ? 0 : 10_000);
+  }
+}
+
+search.addEventListener("input", renderRows);
+for (const select of [poolFilter, regionFilter, stateFilter, releaseFilter]) {
+  select.addEventListener("change", renderRows);
+}
+for (const button of sortButtons) {
+  button.addEventListener("click", () => {
+    const selected = button.dataset.sort as SortField;
+    sortDirection = sortField === selected && sortDirection === "ascending" ? "descending" : "ascending";
+    sortField = selected;
+    for (const header of sortButtons) {
+      const cell = header.closest("th");
+      if (header === button) cell?.setAttribute("aria-sort", sortDirection);
+      else cell?.removeAttribute("aria-sort");
+    }
+    renderRows();
+  });
+}
+detail.addEventListener("close", () => {
+  if (!fleet.hidden && detailKey && !restoreRowFocus(detailKey)) search.focus();
+  detailKey = null;
+});
+refresh.addEventListener("click", () => { void poll(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(timer);
+    inFlight?.abort();
+  } else {
+    void poll();
+  }
+});
+void poll();

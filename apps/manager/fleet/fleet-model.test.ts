@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import {
+  bytes, containerRows, cores, count, safeJobUrl, selectRows,
+  type Filters, type Pool,
+} from "../../web/fleet-model.ts";
+
+const filters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
+
+function samplePools(): Pool[] {
+  const pod = {
+    id: "pod",
+    region: "LA",
+    firstSeenAt: null,
+    status: "running",
+    containers: [{ id: "image", name: "worker", ready: true, restarts: 0, exitCode: null }],
+    agent: null,
+    cpuCores: null,
+    cpuLimitCores: 2,
+    ramBytes: null,
+    ramLimitBytes: 1024,
+    ephemeralBytes: null,
+    ephemeralLimitBytes: null,
+    egressBytesPerSecond: null,
+  };
+
+  const pools: Pool[] = [
+    {
+      id: "linux", name: "Linux", queue: "ci-linux", region: "LA", desired: 3, lastObservedAt: null, status: "observed",
+      observed: 3,
+      runners: [
+        { id: "r1", name: "ci-1", state: "running", release: "0.1.0", digest: null, pods: [pod] },
+        {
+          id: "r2", name: "ci-2", state: "running", release: "0.2.0", digest: null,
+          pods: [{
+            ...pod, id: "pod-2", cpuCores: 0,
+            agent: { id: "agent-2", name: "Build Agent 2", connection: "connected", activity: "idle", paused: false, job: null },
+          }],
+        },
+        {
+          id: "r3", name: "ci-3", state: "draining", release: "0.2.0", digest: null,
+          pods: [{ ...pod, id: "pod-3", cpuCores: 1.25 }],
+        },
+      ],
+    },
+    {
+      id: "mac", name: "Mac", queue: "ci-mac", region: "NY", desired: 2, lastObservedAt: 0, status: "unknown",
+      observed: null, runners: null,
+    },
+  ];
+  return pools;
+}
+
+test("lists only observed containers and combines the worker, pool, region, state and release filters", () => {
+  const rows = containerRows(samplePools());
+  expect(rows.map(({ worker, state }) => [worker, state])).toEqual([
+    ["ci-1", "Not registered"], ["Build Agent 2", "Idle"], ["ci-3", "Draining"],
+  ]);
+  expect(selectRows(rows, {
+    worker: " build agent ", pool: "linux", region: "LA", state: "Idle", release: "0.2.0",
+  }, "worker", "ascending").map(({ worker }) => worker)).toEqual(["Build Agent 2"]);
+  expect(selectRows(rows, { ...filters, pool: "mac" }, "worker", "ascending")).toEqual([]);
+});
+
+test("sorts actual zero values numerically and keeps missing values last in both directions", () => {
+  const rows = containerRows(samplePools());
+  expect(selectRows(rows, filters, "cpu", "ascending").map(({ runner }) => runner.id)).toEqual(["r2", "r3", "r1"]);
+  expect(selectRows(rows, filters, "cpu", "descending").map(({ runner }) => runner.id)).toEqual(["r3", "r2", "r1"]);
+  const zero = new Intl.NumberFormat().format(0);
+  expect([count(0), cores(0), bytes(0)]).toEqual([zero, `${zero} cores`, `${zero} B`]);
+  expect([count(null), cores(null), bytes(null)]).toEqual(["Unknown", "Unknown", "Unknown"]);
+});
+
+test("links jobs only to the credential-free HTTPS Buildkite origin", () => {
+  const buildUrl = "https://buildkite.com/acme/example/builds/1#job";
+  expect(safeJobUrl(buildUrl)).toBe(buildUrl);
+  for (const value of [
+    null, "https://buildkite.com@outside.invalid/builds/1", "https://user@buildkite.com/acme/build",
+    "http://buildkite.com/acme/build", "https://buildkite.com.outside.invalid/acme/build", "javascript:alert(1)", "/relative",
+  ]) expect(safeJobUrl(value)).toBeNull();
+});
