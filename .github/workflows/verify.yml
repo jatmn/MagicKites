@@ -47,7 +47,7 @@ jobs:
                 *.md) ;;
                 *) run=true ;;
               esac
-            done < <(git diff --name-only -z "$base" HEAD)
+            done < <(git diff --no-renames --name-only -z "$base" HEAD)
             if (( ! changed )); then run=true; fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
