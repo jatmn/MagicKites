@@ -94,7 +94,7 @@ async function signIn(auth: GitHubAuth) {
   expect(response.status).toBe(302);
   expect(response.headers.get("Location")).toBe("/");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-  expect(cookie(response, transaction.cookieName)).toContain("Max-Age=0");
+  expect(response.headers.getSetCookie()).toEqual([rawCookie]);
   return { ...transaction, rawCookie, session: rawCookie.split(";")[0]! };
 }
 
@@ -182,16 +182,11 @@ test("two sign-ins in one browser can complete in either order", async () => {
   const { auth, requests } = fixture();
   for (const latestFirst of [false, true]) {
     const [older, latest] = await Promise.all([start(auth), start(auth)]);
-    const browser = new Map([
-      [older.cookieName, older.transaction],
-      [latest.cookieName, latest.transaction],
-    ]);
+    const cookieHeader = `${older.transaction}; ${latest.transaction}`;
     for (const attempt of latestFirst ? [latest, older] : [older, latest]) {
-      const response = await auth.handle(callback(attempt.state, [...browser.values()].join("; ")));
+      const response = await auth.handle(callback(attempt.state, cookieHeader));
       expect(response.status).toBe(302);
-      const deletions = response.headers.getSetCookie().filter((header) => header.includes("Max-Age=0"));
-      expect(deletions).toEqual([`${attempt.cookieName}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`]);
-      browser.delete(deletions[0]!.split("=")[0]!);
+      expect(response.headers.getSetCookie()).toEqual([cookie(response, "__Host-bk-bunny-session")]);
     }
   }
   expect(requests.map(({ url }) => url)).toEqual([
@@ -201,16 +196,14 @@ test("two sign-ins in one browser can complete in either order", async () => {
 
 test("abandoned OAuth starts stay within the cookie budget and leave the session usable", async () => {
   const { auth, requests } = fixture();
-  const { session } = await signIn(auth);
+  const { session, cookieName, transaction } = await signIn(auth);
   requests.length = 0;
-  const pending = new Map<string, string>();
+  const pending = new Map([[cookieName, transaction]]);
   const cookieHeader = () => [session, ...pending.values()].join("; ");
 
-  const attempts = [];
-  for (let index = 0; index < 4; index++) {
+  for (let index = 0; index < 3; index++) {
     const attempt = await start(auth, cookieHeader());
     pending.set(attempt.cookieName, attempt.transaction);
-    attempts.push(attempt);
   }
   expect(pending.size).toBe(4);
 
@@ -225,37 +218,81 @@ test("abandoned OAuth starts stay within the cookie budget and leave the session
   expect(Buffer.byteLength(cookieHeader())).toBeLessThan(1.2 * 1024);
   expect((await auth.handle(request("/v1/session", { headers: { Cookie: cookieHeader() } }))).status).toBe(200);
   expect(requests).toEqual([]);
-
-  const last = attempts.at(-1)!;
-  const completed = await auth.handle(callback(last.state, cookieHeader()));
-  expect(completed.status).toBe(302);
-  expect(cookie(completed, last.cookieName)).toContain("Max-Age=0");
-  pending.delete(last.cookieName);
-
-  const replacement = await start(auth, cookieHeader());
-  expect(replacement.cookieName).toBe(last.cookieName);
-  pending.set(replacement.cookieName, replacement.transaction);
-  const stale = await auth.handle(callback(last.state, cookieHeader()));
-  expect(stale.status).toBe(400);
-  expect(stale.headers.getSetCookie()).toEqual([]);
-  expect(requests.map(({ url }) => url)).toEqual([tokenUrl, userUrl]);
 });
 
-test("matching OAuth callbacks clear the transaction on cancellation or an invalid code", async () => {
+test("a delayed callback response leaves a replacement OAuth transaction usable", async () => {
+  const { options } = fixture();
+  const exchangeStarted = Promise.withResolvers<void>();
+  const releaseExchange = Promise.withResolvers<void>();
+  let currentTime = now;
+  let delayFirstExchange = true;
+  const auth = new GitHubAuth({
+    ...options,
+    now: () => currentTime,
+    async fetch(url, init) {
+      if (url === tokenUrl && delayFirstExchange) {
+        delayFirstExchange = false;
+        exchangeStarted.resolve();
+        await releaseExchange.promise;
+      }
+      return options.fetch(url, init);
+    },
+  });
+  const first = await start(auth);
+  const browser = new Map([[first.cookieName, first.transaction]]);
+  const cookieHeader = () => [...browser.values()].join("; ");
+  currentTime += 1_000;
+  for (let index = 0; index < 3; index++) {
+    const attempt = await start(auth, cookieHeader());
+    browser.set(attempt.cookieName, attempt.transaction);
+  }
+
+  currentTime = now + 299_999;
+  const inFlight = auth.handle(callback(first.state, cookieHeader()));
+  try {
+    await Promise.race([
+      exchangeStarted.promise,
+      inFlight.then(() => { throw new Error("Callback returned before the exchange started"); }),
+    ]);
+    currentTime++;
+    browser.delete(first.cookieName);
+    const replacement = await start(auth, cookieHeader());
+    expect(replacement.cookieName).toBe(first.cookieName);
+    browser.set(replacement.cookieName, replacement.transaction);
+
+    const stale = await auth.handle(callback(first.state, cookieHeader()));
+    expect(stale.status).toBe(400);
+    expect(stale.headers.getSetCookie()).toEqual([]);
+
+    releaseExchange.resolve();
+    const completed = await inFlight;
+    expect(completed.status).toBe(302);
+    const deletion = cookie(completed, first.cookieName);
+    if (deletion?.includes("Max-Age=0")) browser.delete(first.cookieName);
+
+    const response = await auth.handle(callback(replacement.state, cookieHeader()));
+    expect(response.status).toBe(302);
+    expect(completed.headers.getSetCookie()).toEqual([cookie(completed, "__Host-bk-bunny-session")]);
+  } finally {
+    releaseExchange.resolve();
+    await inFlight;
+  }
+});
+
+test("rejects cancellation or an invalid code without writing an OAuth cookie", async () => {
   const { auth, requests } = fixture();
   const cancelled = await start(auth);
   const invalidCode = await start(auth);
   const incoming = [
-    [cancelled.cookieName, request(`/auth/github/callback?state=${cancelled.state}&error=access_denied`, {
+    request(`/auth/github/callback?state=${cancelled.state}&error=access_denied`, {
       headers: { Cookie: cancelled.transaction },
-    })],
-    [invalidCode.cookieName, callback(invalidCode.state, invalidCode.transaction, "&code=other")],
-  ] as const;
-  for (const [cookieName, attempt] of incoming) {
+    }),
+    callback(invalidCode.state, invalidCode.transaction, "&code=other"),
+  ];
+  for (const attempt of incoming) {
     const response = await auth.handle(attempt);
     expect(response.status).toBe(400);
-    expect(response.headers.getSetCookie()).toHaveLength(1);
-    expect(cookie(response, cookieName)).toContain("Max-Age=0");
+    expect(response.headers.getSetCookie()).toEqual([]);
   }
   expect(requests).toEqual([]);
 });
@@ -312,17 +349,16 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   });
 });
 
-test("denies an unenrolled numeric ID and clears the OAuth transaction", async () => {
+test("denies an unenrolled numeric ID", async () => {
   const { auth, records } = fixture(102);
   const flow = await start(auth);
   const response = await auth.handle(callback(flow.state, flow.transaction));
   expect(response.status).toBe(403);
-  expect(response.headers.getSetCookie()).toHaveLength(1);
-  expect(cookie(response, flow.cookieName)).toContain("Max-Age=0");
+  expect(response.headers.getSetCookie()).toEqual([]);
   expect(records.size).toBe(0);
 });
 
-test("provider and storage failures expose safe error responses and clear the transaction", async () => {
+test("provider and storage failures expose safe error responses", async () => {
   const { options } = fixture();
   const unavailableProvider = new GitHubAuth({
     ...options, fetch: async () => new Response("private provider error and token", { status: 500 }),
@@ -339,8 +375,7 @@ test("provider and storage failures expose safe error responses and clear the tr
     expect(response.status).toBe(status);
     expect(await response.json()).toEqual({ error });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(response.headers.getSetCookie()).toHaveLength(1);
-    expect(cookie(response, flow.cookieName)).toContain("Max-Age=0");
+    expect(response.headers.getSetCookie()).toEqual([]);
   }
 });
 

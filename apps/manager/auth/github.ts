@@ -306,7 +306,7 @@ export class GitHubAuth {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
-    headers.append("Set-Cookie", cookiesFor(cookieName, "", 0));
+    // Let the browser expire the slot. A late deletion could clear a newer transaction.
     const code = params.get("code");
     if (!code || !/^[\x21-\x7e]{1,512}$/.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
       return fail(400, "invalid-oauth-transaction", headers);
