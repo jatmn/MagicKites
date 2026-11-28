@@ -1,0 +1,12 @@
+{
+  "name": "@buildkite-magic-containers/providers",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "check": "bun check --no-script"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4"
+  }
+}

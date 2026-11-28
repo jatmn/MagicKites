@@ -1,0 +1,285 @@
+import { ProviderError, readProviderJson, readProviderResponse, type ProviderFetch } from "./http.ts";
+
+const restOrigin = "https://api.buildkite.com";
+const graphQLEndpoint = "https://graphql.buildkite.com/v1";
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const maxAgentPages = 100;
+const pageSize = 100;
+
+// A slug scopes the lookup to the configured organization. The returned IDs
+// must also agree with the registration observed through the REST API.
+const agentStatusQuery = `query AgentStatus($slug: ID!) {
+  agent(slug: $slug) {
+    id
+    uuid
+    connectionState
+    paused
+    pausedAt
+    pausedNote
+    pausedTimeoutInMinutes
+    isRunningJob
+    job {
+      ... on JobInterface { uuid }
+    }
+  }
+}`;
+
+export type ConnectionState =
+  | "never_connected"
+  | "connected"
+  | "disconnected"
+  | "stopping"
+  | "stopped"
+  | "lost"
+  | "unknown";
+
+export interface BuildkiteRegistration {
+  id: string;
+  graphqlId: string;
+  name: string;
+  queue: string | null;
+  connectionState: ConnectionState;
+  bunnyAppId: string | null;
+  bunnyPodId: string | null;
+  bunnyRegion: string | null;
+  runnerRelease: string | null;
+  /** Best-effort REST field. GraphQL supplies the explicit job-running state. */
+  jobId: string | null;
+  lastJobFinishedAt: string | null;
+}
+
+export type BuildkiteActivity =
+  | { kind: "busy"; jobId: string | null }
+  | { kind: "idle" }
+  | { kind: "offline" }
+  | { kind: "unknown" };
+
+export interface BuildkiteAgentStatus {
+  connectionState: ConnectionState;
+  activity: BuildkiteActivity;
+  paused: boolean;
+  pausedAt: string | null;
+  /** Provider note for pause ownership checks. Keep it out of logs and public status. */
+  pausedNote: string | null;
+  pausedTimeoutInMinutes: number;
+}
+
+interface BuildkiteReadOptions {
+  organization: string;
+  token: string;
+  fetch?: ProviderFetch;
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ProviderError("invalid-response");
+  }
+  return value as Record<string, unknown>;
+}
+
+function text(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new ProviderError("invalid-response");
+  }
+  return value;
+}
+
+function uuid(value: unknown): string {
+  const id = text(value);
+  if (!uuidPattern.test(id)) {
+    throw new ProviderError("invalid-response");
+  }
+  return id;
+}
+
+function timestamp(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const result = text(value);
+  if (!Number.isFinite(Date.parse(result))) throw new ProviderError("invalid-response");
+  return result;
+}
+
+function connectionState(value: unknown): ConnectionState {
+  switch (value) {
+    case "never_connected":
+    case "connected":
+    case "disconnected":
+    case "stopping":
+    case "stopped":
+    case "lost":
+      return value;
+    default:
+      return "unknown";
+  }
+}
+
+function runnerTag(tags: string[], key: string): string | null {
+  const prefix = `${key}=`;
+  const matches = tags.filter((tag) => tag.startsWith(prefix));
+  if (matches.length !== 1) return null;
+  return matches[0]?.slice(prefix.length) || null;
+}
+
+function parseRegistration(value: unknown): BuildkiteRegistration {
+  const entry = object(value);
+  const tags = entry.meta_data;
+  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) {
+    throw new ProviderError("invalid-response");
+  }
+  return {
+    id: uuid(entry.id),
+    graphqlId: text(entry.graphql_id),
+    name: text(entry.name),
+    queue: entry.queue == null ? null : text(entry.queue),
+    connectionState: connectionState(entry.connection_state),
+    bunnyAppId: runnerTag(tags, "bunny-app-id"),
+    bunnyPodId: runnerTag(tags, "bunny-pod-id"),
+    bunnyRegion: runnerTag(tags, "bunny-region"),
+    runnerRelease: runnerTag(tags, "runner-release"),
+    jobId: entry.job == null ? null : uuid(object(entry.job).id),
+    lastJobFinishedAt: timestamp(entry.last_job_finished_at),
+  };
+}
+
+function nextPage(link: string | null, request: URL, currentPage: number): number | null {
+  if (!link) return null;
+  const matched = [...link.matchAll(/<([^>]+)>\s*;\s*rel\s*=\s*(?:"next"|next)(?=\s*[,;]|\s*$)/gi)];
+  const href = matched[0]?.[1];
+  if (!href) return null;
+  if (matched.length !== 1) throw new ProviderError("invalid-response");
+
+  let target: URL;
+  try {
+    target = new URL(href, request);
+  } catch {
+    throw new ProviderError("invalid-response");
+  }
+  const queueIds = target.searchParams.getAll("cluster_queue_id");
+  const pages = target.searchParams.getAll("page");
+  const page = Number(pages[0]);
+  if (
+    target.origin !== request.origin ||
+    target.pathname !== request.pathname ||
+    target.username || target.password || target.hash ||
+    queueIds.length > 1 ||
+    (queueIds.length === 1 && queueIds[0] !== request.searchParams.get("cluster_queue_id")) ||
+    pages.length !== 1 ||
+    page !== currentPage + 1 ||
+    page > maxAgentPages
+  ) {
+    throw new ProviderError("invalid-response");
+  }
+  return page;
+}
+
+function parseActivity(agent: Record<string, unknown>, state: ConnectionState): BuildkiteActivity {
+  if (typeof agent.isRunningJob !== "boolean") throw new ProviderError("invalid-response");
+  if (agent.isRunningJob) {
+    const job = agent.job == null ? null : object(agent.job);
+    return { kind: "busy", jobId: job?.uuid == null ? null : uuid(job.uuid) };
+  }
+  if (agent.job !== null) return { kind: "unknown" };
+  switch (state) {
+    case "connected":
+      return { kind: "idle" };
+    case "never_connected":
+    case "disconnected":
+    case "stopped":
+    case "lost":
+      return { kind: "offline" };
+    default:
+      return { kind: "unknown" };
+  }
+}
+
+export class BuildkiteReadClient {
+  readonly #organization: string;
+  readonly #agentsUrl: URL;
+  readonly #fetch: ProviderFetch;
+  readonly #headers: Headers;
+
+  constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
+    if (!/^[a-z0-9][a-z0-9_-]*$/i.test(organization) || !/^[\x21-\x7e]+$/.test(token)) {
+      throw new ProviderError("invalid-request");
+    }
+    this.#organization = organization;
+    this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
+    this.#fetch = fetch;
+    this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
+  }
+
+  async listAgents(queueId: string): Promise<BuildkiteRegistration[]> {
+    if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
+    const url = new URL(this.#agentsUrl);
+    url.searchParams.set("cluster_queue_id", queueId);
+    url.searchParams.set("per_page", String(pageSize));
+    const agents = new Map<string, BuildkiteRegistration>();
+    let page: number | null = 1;
+
+    while (page !== null) {
+      url.searchParams.set("page", String(page));
+      const { data, headers } = await readProviderResponse({
+        url, headers: this.#headers, fetch: this.#fetch,
+      });
+      if (!Array.isArray(data)) throw new ProviderError("invalid-response");
+      for (const entry of data) {
+        const agent = parseRegistration(entry);
+        if (agents.has(agent.id)) throw new ProviderError("invalid-response");
+        agents.set(agent.id, agent);
+      }
+      // Follow the documented page number but never replay URLs or credentials from the header.
+      page = nextPage(headers.get("Link"), url, page);
+    }
+    return [...agents.values()];
+  }
+
+  async getAgent(agentId: string): Promise<BuildkiteRegistration> {
+    if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
+    const url = new URL(`${this.#agentsUrl.href}/${agentId}`);
+    const agent = parseRegistration(await readProviderJson({
+      url, headers: this.#headers, fetch: this.#fetch,
+    }));
+    if (agent.id !== agentId) throw new ProviderError("invalid-response");
+    return agent;
+  }
+
+  async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {
+    if (!uuidPattern.test(registration.id) || !registration.graphqlId) {
+      throw new ProviderError("invalid-request");
+    }
+    const body = {
+      query: agentStatusQuery,
+      variables: { slug: `${this.#organization}/${registration.id}` },
+    };
+    const envelope = object(await readProviderJson({
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, body,
+    }));
+    if (envelope.errors !== undefined) {
+      // Partial data with errors can't establish an idle or paused registration.
+      throw new ProviderError("invalid-response");
+    }
+    const agent = object(object(envelope.data).agent);
+    if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) {
+      throw new ProviderError("invalid-response");
+    }
+    const state = connectionState(agent.connectionState);
+    const { paused, pausedNote, pausedTimeoutInMinutes } = agent;
+    if (
+      typeof paused !== "boolean" ||
+      (pausedNote !== null && typeof pausedNote !== "string") ||
+      typeof pausedTimeoutInMinutes !== "number" ||
+      !Number.isSafeInteger(pausedTimeoutInMinutes) ||
+      pausedTimeoutInMinutes < 0
+    ) {
+      throw new ProviderError("invalid-response");
+    }
+    return {
+      connectionState: state,
+      activity: parseActivity(agent, state),
+      paused,
+      pausedAt: timestamp(agent.pausedAt),
+      pausedNote,
+      pausedTimeoutInMinutes,
+    };
+  }
+}

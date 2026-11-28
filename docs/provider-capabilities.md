@@ -1,0 +1,62 @@
+# Provider capability record
+
+Managed mode relies on preview provider behavior. Recheck the affected capabilities before each managed release. The November 2026 observations below come from the [project plan](../buildkite-magic-containers-plan.md#scoped-keys) and used disposable apps and keys with one Magic Containers permission each and no other products. The exact day and response fixtures were not recorded in the plan. Pending rows require an operator-run pilot. A published schema establishes request and response shapes only.
+
+## Bunny Magic Containers
+
+The API base is `https://api.bunny.net/mc`. Send the scoped key in the `AccessKey` header. Bunny's scoped-key API guide lists Core Platform and Scripting support. The Magic Containers results below are project observations. [Public OpenAPI schema](https://api-mc.opsbunny.net/docs/public/swagger.json) · [Scoped-key authentication](https://bunny.net/docs/api-reference/scoped-api-keys)
+
+| Date | Permission and resource scope | Endpoint or capability | Result and fallback |
+| --- | --- | --- | --- |
+| November 2026 | `MagicContainers.Read`, pinned to one app | `GET /apps/{appId}` and per-app reads for overview, summary, statistics and charts, logs, autoscaling, regions, endpoints and volumes | Reads succeeded. App configuration exposes environment variable values in plain text. Extract only required fields and discard the environment. |
+| November 2026 | `MagicContainers.Read`, pinned to one app | `GET /apps` | Returned 403. A read-only observation can use a known app ID. Disable account-wide reconciliation until all-apps listing is verified. |
+| November 2026 | `MagicContainers.Update`, app scope supported | Per-app reads and writes, including restart, pod recreate, undeploy and volume deletion | Allowed. App deletion was denied. Leave Update out of the v1 manager key because it grants destructive writes beyond pod recreation. |
+| November 2026 | `MagicContainers.Delete`, app scope supported | `DELETE /apps/{appId}` | App deletion succeeded. Reads were denied. The manager needs a separate Read grant to verify ownership and deletion. |
+| November 2026 | `MagicContainers.Statistics`, app scope supported | `GET /apps/{appId}/summary`, `/statistics` and `/statistics/charts` | Only these statistics reads succeeded. This permission is unnecessary when the manager already has Read. |
+| November 2026 | `MagicContainers.Logs`, app scope supported | `GET /apps/{appId}/logs` and `/logs/labels` | Only log reads succeeded. This permission is unnecessary when the manager already has Read. |
+| November 2026 | Magic Containers-only key | `GET /limits`, `/regions` and `/registries` | Returned 401. An Admin supplies the application quota, region and registry ID from the dashboard. Any permission from another product that grants access is still unverified. |
+| November 2026 | Magic Containers-only key, including one pinned to an unrelated app | `GET /nodes` and `GET /log/forwarding` | Readable despite the app restriction. The manager has no dependency on these endpoints. |
+| Pending | `MagicContainers.Create`, all apps only | `POST /apps` | The dashboard offers this grant. Test creation with environment variables, registration latency, and the quota rejection. Keep managed creation disabled until confirmed. |
+| Pending | `MagicContainers.Read`, all apps | `GET /apps` | Verify that listing includes managed and unmanaged apps and follows pagination. Creation recovery and quota admission require the complete inventory. |
+
+The intended manager key grants only Create, Read and Delete for all apps. Its Read grant can expose every app's environment and its Delete grant can remove any app in the account. Use a CI-only account where possible. Before any deletion, verify the app ID against the database, the pool name prefix and the expected runner image. Treat a 401 or a 403 `scopedApiKey.forbidden` as loss of the affected capability. Return a safe diagnostic and suspend writes that depend on it. [Scoped-key setup](https://bunny.net/docs/account/scoped-api-keys)
+
+### Read contracts to verify
+
+| Endpoint | Schema or recorded observation | Pending check and fallback |
+| --- | --- | --- |
+| `GET /apps` | The OpenAPI response has `items`, `meta` and nullable `cursor`. The next request sends the response cursor as `nextCursor`. | Confirm with multiple pages in a disposable account. An incomplete inventory cannot authorize capacity increases. |
+| `GET /apps/{appId}/overview` | The schema describes per-region pods with resource quantities, heartbeat and container state. It names the pod identifier field `name`. | Compare that identifier with `BUNNYNET_MC_PODID` and the Buildkite registration tag after restart and replacement. Treat an unmatched registration as unknown. Test the intended ten-second polling cadence. |
+| `GET /apps/{appId}/statistics/charts` | Queries use `fromDate`, `toDate` and `Minute`, `Hourly` or `Daily` granularity. November observations showed CPU percent of the allocation on an 8-CPU pod, RAM in bytes as a sample-weighted mean, daily traffic matching summed hourly traffic, UTC bucket starts and a partial latest bucket. | Check CPU conversion on a different allocation, retention, rate limits at one minute per app and whether deleted apps retain history. Keep gaps visible and collect final samples before deletion. |
+| `GET /apps/{appId}/logs` | The schema accepts time bounds, pod and container filters, search, offset and up to 1,000 entries per request. | Exercise the manager's intended key and confirm pod and container filtering. Proxy on demand for authorized roles and keep log lines out of durable records. |
+| `GET /apps/{appId}/summary` | The schema supplies numeric `monthlyCost`. | Confirm currency, meaning, inclusions, period and lag during build, idle and shutdown. Display it separately from estimated usage and exclude it from budget enforcement until validated. |
+
+The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/swagger.json) describes these contracts. The [project plan's metric observations](../buildkite-magic-containers-plan.md#fleet-dashboard-and-command-center) supply the recorded chart behavior.
+
+## Buildkite agent state
+
+| Capability | Published contract | Pending check and fallback |
+| --- | --- | --- |
+| List and identify agents | `GET /v2/organizations/{org}/agents?cluster_queue_id={queueUUID}` requires `read_agents`. Follow REST pagination. It returns connected and stopping agents. `GET /v2/organizations/{org}/agents/{id}` can retrieve a known registration in other states. Match the intended queue and exact app and pod tags in `meta_data`. | Confirm registration tag matching across two runners and after replacement. Do not infer idle or offline from a poll error or list absence. |
+| Observe paused and busy agents | The GraphQL Agent exposes `paused`, `pausedNote`, `pausedAt`, `pausedTimeoutInMinutes` and `isRunningJob`. An inaccessible job can be null while `isRunningJob` is true. | Verify visibility under the manager token while an agent runs a restricted job, is paused and resumes. Missing or inconclusive activity or pause data blocks retirement. |
+| Pause and resume | Per-registration REST `PUT /agents/{id}/pause` and `PUT /agents/{id}/resume` require `write_agents` and applicable organization permissions. A pause uses a note and finite timeout. Success is 204. A 422 requires readback to distinguish existing pause state from other failures. | Exercise a job arriving as a drain starts, one operator-owned pause and timeout renewal. Confirm running work and artifact upload finish. Keep automatic retirement disabled unless the pilot establishes that per-agent pause prevents another dispatch before deletion. |
+
+[REST agent reference](https://buildkite.com/docs/apis/rest-api/agents) · [REST pagination](https://buildkite.com/docs/apis/rest-api#pagination) · [GraphQL Agent fields](https://buildkite.com/docs/apis/graphql/schemas/object/agent) · [Pause behavior](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming)
+
+## Independent deployment checks
+
+| Capability | Published contract | Pending check and fallback |
+| --- | --- | --- |
+| Manager CDN endpoint | Bunny documents HTTP(S) routing and streaming on CDN endpoints. | On the intended endpoint, warm a private response with an allowed user and confirm a second and an anonymous client cannot read it. Include the default Bunny hostname, redirects, and errors. Keep the manager unavailable to operators if authenticated data crosses callers. Verify stream latency separately and fall back to polling if needed. [Bunny CDN endpoints](https://bunny.net/docs/magic-containers/endpoints) |
+| Bunny Database access | Tokens grant database-wide full access or read-only access. The auth guide warns that dashboard regeneration can invalidate tokens across databases, even though the UI starts from one database. | On a disposable account, test token scope, read-only write denial, rotation and invalidation with two databases. Avoid routine dashboard regeneration until its blast radius is confirmed. [Bunny Database authorization](https://bunny.net/docs/database/connect/authorization) |
+| Bunny Database store | The client supports an atomic batch and immediate write mode. Bunny documents that failover can lose writes that were acknowledged but whose WAL batch had yet to upload. | Run the same store contract suite against a disposable Bunny Database, including rollback and lease fencing under contention. Keep writes staged off until store and provider recovery checks pass. [Bunny Database client](https://bunny.net/docs/database/tools/database-client) · [Durability and consistency](https://bunny.net/docs/database/durability-and-consistency) |
+
+## Recording a pilot
+
+Use disposable apps, an isolated Buildkite queue and a disposable agent token. Re-run the permission matrix with single-permission keys and the intended manager key. For denied writes, use a valid no-op on a disposable target so request validation cannot mask the permission check. Verify that the managed operation leaves an unrelated app untouched. Operator-run checks do not require a shared account key.
+
+Append one result per check. Record the date, region, provider schema or client version, dashboard permission and resource scope, method and endpoint, status or observed behavior, and fallback. Use sanitized app or job identifiers when useful. Keep credentials, environment values, authorization headers, raw provider bodies and log lines out of the record. Remove the disposable resources when the pilot finishes.
+
+## Local contract checks
+
+Run `bun install --frozen-lockfile`, `bun run check` and `bun test` from `packages/providers` with the Bun version pinned in that package. The tests run against local HTTP fixtures. The adapters use fixed provider origins and return projections of the fields needed by the manager.

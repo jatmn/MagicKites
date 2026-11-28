@@ -1,0 +1,224 @@
+import { expect, test } from "bun:test";
+import { BuildkiteReadClient } from "./buildkite.ts";
+import type { ProviderFetch } from "./http.ts";
+
+const organization = "runner-pilot";
+const token = "fixture-token";
+const restOrigin = "https://api.buildkite.com";
+const graphQLOrigin = "https://graphql.buildkite.com";
+const agentsPath = `/v2/organizations/${organization}/agents`;
+const queueId = "00000000-0000-4000-8000-000000000001";
+const firstId = "00000000-0000-4000-8000-000000000002";
+const secondId = "00000000-0000-4000-8000-000000000003";
+const jobId = "00000000-0000-4000-8000-000000000004";
+const graphqlId = "fixture-graphql-registration";
+
+function firstRegistration() {
+  return {
+    id: firstId,
+    graphql_id: graphqlId,
+    name: "ci-linux-01",
+    queue: "ci-linux",
+    connection_state: "connected",
+    meta_data: [
+      "bunny-app-id=app-01",
+      "bunny-pod-id=pod-01",
+      "bunny-region=R1",
+      "runner-release=0.1.0-pilot.1",
+    ],
+    job: { id: jobId },
+    last_job_finished_at: "2026-11-28T08:00:00Z",
+  };
+}
+
+async function withFixture(
+  handler: (request: Request) => Response | Promise<Response>,
+  exercise: (client: BuildkiteReadClient) => Promise<void>,
+) {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
+  const fetch: ProviderFetch = (upstream, init) => {
+    const headers = new Headers(init.headers);
+    headers.set("X-Fixture-Origin", upstream.origin);
+    const local = new URL(server.url);
+    local.pathname = upstream.pathname;
+    local.search = upstream.search;
+    return globalThis.fetch(local, { ...init, headers });
+  };
+
+  try {
+    await exercise(new BuildkiteReadClient({ organization, token, fetch }));
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("follows same-queue pagination and projects only needed registration data", async () => {
+  const requests: (string | null)[][] = [];
+  await withFixture((request) => {
+    const url = new URL(request.url);
+    requests.push([
+      request.method,
+      request.headers.get("X-Fixture-Origin"),
+      request.headers.get("Authorization"),
+      url.pathname,
+      url.searchParams.get("cluster_queue_id"),
+      url.searchParams.get("page"),
+      url.searchParams.get("api_key"),
+    ]);
+    if (requests.length === 1) {
+      // API links may include legacy credentials. Rebuild page URLs from the original request.
+      const next = `${restOrigin}${agentsPath}?page=2&api_key=discard-me`;
+      const link = `<${next}>; rel="next", <${next}>; rel="last"`;
+      return Response.json([{ ...firstRegistration(), creator: { email: "ignored" } }], {
+        headers: { Link: link },
+      });
+    }
+    return Response.json([{
+      ...firstRegistration(),
+      id: secondId,
+      name: "ci-linux-02",
+      meta_data: ["bunny-app-id=app-02", "bunny-pod-id=pod-02", "bunny-pod-id=ambiguous"],
+      job: null,
+    }]);
+  }, async (client) => {
+    const agents = await client.listAgents(queueId);
+    expect(agents[0]).toEqual({
+      id: firstId,
+      graphqlId,
+      name: "ci-linux-01",
+      queue: "ci-linux",
+      connectionState: "connected",
+      bunnyAppId: "app-01",
+      bunnyPodId: "pod-01",
+      bunnyRegion: "R1",
+      runnerRelease: "0.1.0-pilot.1",
+      jobId,
+      lastJobFinishedAt: "2026-11-28T08:00:00Z",
+    });
+    expect(agents[1]).toMatchObject({ id: secondId, bunnyAppId: "app-02", bunnyPodId: null, jobId: null });
+  });
+  expect(requests).toEqual([
+    ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "1", null],
+    ["GET", restOrigin, `Bearer ${token}`, agentsPath, queueId, "2", null],
+  ]);
+});
+
+test.each([
+  `https://example.invalid${agentsPath}?page=2`,
+  `${restOrigin}/v2/organizations/other-org/agents?page=2`,
+  `${restOrigin}${agentsPath}?page=2&cluster_queue_id=${secondId}`,
+  `${restOrigin}${agentsPath}?page=1`,
+])("rejects an out-of-scope or cyclic pagination link before sending another request", async (next) => {
+  let requests = 0;
+  await withFixture(() => {
+    requests += 1;
+    return Response.json([firstRegistration()], { headers: { Link: `<${next}>; rel="next"` } });
+  }, async (client) => {
+    await expect(client.listAgents(queueId)).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+  expect(requests).toBe(1);
+});
+
+test("loads an offline agent directly by its immutable ID", async () => {
+  const requestedPaths: string[] = [];
+  await withFixture((request) => {
+    requestedPaths.push(new URL(request.url).pathname);
+    return Response.json({ ...firstRegistration(), connection_state: "disconnected", job: null });
+  }, async (client) => {
+    expect(await client.getAgent(firstId)).toMatchObject({
+      id: firstId,
+      connectionState: "disconnected",
+      jobId: null,
+    });
+  });
+  expect(requestedPaths).toEqual([`${agentsPath}/${firstId}`]);
+});
+
+function graphqlAgent() {
+  return {
+    id: graphqlId,
+    uuid: firstId,
+    connectionState: "connected",
+    isRunningJob: false,
+    job: null,
+    paused: true,
+    pausedAt: "2026-11-28T08:00:00Z",
+    pausedNote: "operator maintenance",
+    pausedTimeoutInMinutes: 5,
+  };
+}
+
+test("uses a scoped GraphQL read to keep a restricted busy agent distinct from idle and offline", async () => {
+  const activitySamples = [
+    { isRunningJob: true },
+    { isRunningJob: true, job: { uuid: jobId } },
+    {},
+    { connectionState: "stopped" },
+    { connectionState: "stopping" },
+    { job: { uuid: jobId } },
+  ];
+  const graphRequests: (string | null)[][] = [];
+  const requestBodies: unknown[] = [];
+
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const sample = activitySamples[graphRequests.length];
+    graphRequests.push([
+      new URL(request.url).pathname,
+      request.headers.get("X-Fixture-Origin"),
+      request.headers.get("Authorization"),
+      request.headers.get("Content-Type"),
+    ]);
+    requestBodies.push(await request.json());
+    return Response.json({ data: { agent: { ...graphqlAgent(), ...sample } } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    const statuses = [];
+    for (const _sample of activitySamples) statuses.push(await client.getAgentStatus(registration));
+    expect(statuses.map(({ activity }) => activity)).toEqual([
+      { kind: "busy", jobId: null },
+      { kind: "busy", jobId },
+      { kind: "idle" },
+      { kind: "offline" },
+      { kind: "unknown" },
+      { kind: "unknown" },
+    ]);
+    expect(statuses[0]).toMatchObject({
+      connectionState: "connected",
+      paused: true,
+      pausedAt: "2026-11-28T08:00:00Z",
+      pausedNote: "operator maintenance",
+      pausedTimeoutInMinutes: 5,
+    });
+  });
+
+  expect(graphRequests).toHaveLength(activitySamples.length);
+  for (const request of graphRequests) {
+    expect(request).toEqual(["/v1", graphQLOrigin, `Bearer ${token}`, "application/json"]);
+  }
+  for (const body of requestBodies) {
+    expect(body).toMatchObject({
+      query: expect.stringContaining("agent(slug: $slug)"),
+      variables: { slug: `${organization}/${firstId}` },
+    });
+  }
+});
+
+test("rejects mismatched and partial GraphQL results without returning error payloads", async () => {
+  const graphResponses = [
+    { data: { agent: { ...graphqlAgent(), uuid: secondId } } },
+    {
+      data: { agent: graphqlAgent() },
+      errors: [{ message: "private provider error" }],
+    },
+  ];
+
+  await withFixture((request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    return Response.json(graphResponses.shift());
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await expect(client.getAgentStatus(registration)).rejects.toMatchObject({ kind: "invalid-response" });
+    await expect(client.getAgentStatus(registration)).rejects.toThrow("Provider read failed (invalid-response)");
+  });
+});
