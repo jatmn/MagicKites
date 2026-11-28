@@ -398,3 +398,32 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
     expect(observe.query("SELECT COUNT(*) AS total FROM web_sessions").get()).toEqual({ total: 2 });
   });
 });
+
+test("lists selected pools with their undeleted runners and no agent token", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    seedPools(observe);
+    addRunner(observe, "second", "pool-a", 2, null);
+    addRunner(observe, "first", "pool-a", 1, "app-a");
+    addRunner(observe, "gone", "pool-a", 3, "app-gone");
+    addRunner(observe, "other", "pool-b", 1, "app-b");
+    observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2000 WHERE runner_id = 'gone'");
+
+    const runner = (runnerId: string, slot: number, appId: string | null) => ({
+      runnerId, slot, plannedName: runnerId, appId, releaseDigest: "fixture-digest", state: "creating",
+    });
+    const pool = (poolId: string, runners: ReturnType<typeof runner>[]) => ({
+      poolId, queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
+      desiredVersion: "0.1.0", runners,
+    });
+    expect(first.listPools(["pool-a", "missing"])).toEqual([
+      pool("pool-a", [runner("first", 1, "app-a"), runner("second", 2, null)]),
+    ]);
+    expect(first.listPools("*")).toEqual([
+      pool("pool-a", [runner("first", 1, "app-a"), runner("second", 2, null)]),
+      pool("pool-b", [runner("other", 1, "app-b")]),
+    ]);
+    expect(first.listPools([])).toEqual([]);
+    expect(() => first.listPools("pool-a" as never)).toThrow(TypeError);
+  });
+});

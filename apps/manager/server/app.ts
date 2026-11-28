@@ -1,0 +1,168 @@
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+
+type Handler = (request: Request) => Promise<Response>;
+
+export interface StaticAsset {
+  readonly body: Blob;
+  readonly type: string;
+  /** Content-hashed files may be cached. Everything else is private and uncached. */
+  readonly immutable: boolean;
+}
+
+export interface ManagerAppOptions {
+  publicUrl: string;
+  /** GitHub sign-in, logout and `GET /v1/session`. */
+  auth: Handler;
+  /** `GET /v1/fleet`, `GET /v1/pools` and `GET /v1/pools/{id}`. */
+  fleet: Handler;
+  assets: ReadonlyMap<string, StaticAsset>;
+  /** False until this manager has applied or confirmed the schema. */
+  ready(): boolean;
+  limits: { login: RateLimiter; denied: RateLimiter };
+}
+
+const authRoutes = new Set(["/auth/github/start", "/auth/github/callback", "/auth/logout", "/v1/session"]);
+const loginRoutes = new Set(["/auth/github/start", "/auth/github/callback"]);
+const contentSecurityPolicy = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:",
+  "connect-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'",
+].join("; ");
+const hashedAsset = /^\/[A-Za-z0-9_.-]+-[a-z0-9]{8}\.(?:js|css)$/;
+const contentTypes: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+};
+
+/** Fixed-window counter per key, with a bounded number of tracked keys. */
+export class RateLimiter {
+  readonly #windows = new Map<string, { start: number; count: number }>();
+
+  constructor(
+    readonly limit: number,
+    readonly windowMs: number,
+    readonly now: () => number = Date.now,
+    readonly maxKeys = 10_000,
+  ) {}
+
+  #current(key: string) {
+    const now = this.now();
+    let window = this.#windows.get(key);
+    if (!window || now - window.start >= this.windowMs) {
+      this.#windows.delete(key);
+      if (this.#windows.size >= this.maxKeys) {
+        for (const [tracked, { start }] of this.#windows) {
+          if (now - start >= this.windowMs) this.#windows.delete(tracked);
+        }
+        // Still full: forget the oldest key rather than grow without bound.
+        if (this.#windows.size >= this.maxKeys) this.#windows.delete(this.#windows.keys().next().value!);
+      }
+      window = { start: now, count: 0 };
+      this.#windows.set(key, window);
+    }
+    return window;
+  }
+
+  /** Seconds until the key can try again, or 0 when it is under the limit. */
+  blockedFor(key: string): number {
+    const window = this.#current(key);
+    return window.count < this.limit ? 0 : Math.max(1, Math.ceil((window.start + this.windowMs - this.now()) / 1000));
+  }
+
+  hit(key: string): void {
+    this.#current(key).count++;
+  }
+}
+
+/** Load a `bun build` output directory. Only index.html is served at `/`. */
+export async function loadAssets(directory: string): Promise<Map<string, StaticAsset>> {
+  const assets = new Map<string, StaticAsset>();
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const extension = entry.name.slice(entry.name.lastIndexOf("."));
+    const type = contentTypes[extension];
+    if (!type) continue;
+    const body = Bun.file(join(directory, entry.name));
+    if (entry.name === "index.html") assets.set("/", { body, type, immutable: false });
+    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, type, immutable: true });
+  }
+  if (!assets.has("/")) throw new Error("The manager UI build has no index.html");
+  return assets;
+}
+
+function json(status: number, error: string, headers: HeadersInit = {}): Response {
+  return Response.json({ error }, { status, headers });
+}
+
+/**
+ * The manager's single origin. The CDN terminates TLS, so the handler checks
+ * the Host header against PUBLIC_URL and rebuilds the URL on that origin
+ * before any handler reads it.
+ */
+export function createManagerApp(options: ManagerAppOptions) {
+  const origin = new URL(options.publicUrl);
+
+  async function route(request: Request, peer: string): Promise<{ response: Response; cacheable: boolean }> {
+    const host = request.headers.get("Host")?.toLowerCase();
+    if (host !== origin.host) return { response: json(421, "invalid-host"), cacheable: false };
+
+    const incoming = new URL(request.url);
+    // Assign the parts so a path such as //other.example can't change the origin.
+    const url = new URL(origin);
+    url.pathname = incoming.pathname;
+    url.search = incoming.search;
+    const canonical = new Request(url, request);
+    const path = url.pathname;
+    const isFleet = path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/");
+
+    if (authRoutes.has(path) || isFleet) {
+      if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
+      if (loginRoutes.has(path)) {
+        const wait = options.limits.login.blockedFor(peer);
+        if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
+        options.limits.login.hit(peer);
+      }
+      const wait = options.limits.denied.blockedFor(peer);
+      if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
+
+      const response = await (isFleet ? options.fleet : options.auth)(canonical);
+      // A request without cookies is denied before any session lookup, so only
+      // denials that presented credentials count. A signed-out page load stays free.
+      if ((response.status === 401 || response.status === 403) && request.headers.has("Cookie")) {
+        options.limits.denied.hit(peer);
+      }
+      return { response, cacheable: false };
+    }
+
+    const asset = options.assets.get(path);
+    if (!asset) return { response: json(404, "not-found"), cacheable: false };
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return { response: json(405, "method-not-allowed", { Allow: "GET, HEAD" }), cacheable: false };
+    }
+    const headers: Record<string, string> = { "Content-Type": asset.type };
+    if (path === "/") headers["Content-Security-Policy"] = contentSecurityPolicy;
+    return {
+      response: new Response(request.method === "HEAD" ? null : asset.body, { headers }),
+      cacheable: asset.immutable,
+    };
+  }
+
+  return async function fetch(request: Request, peer: string): Promise<Response> {
+    let result: { response: Response; cacheable: boolean };
+    try {
+      result = await route(request, peer);
+    } catch {
+      result = { response: json(500, "internal-error"), cacheable: false };
+    }
+    // Rebuild the response so every route gets the same headers, including
+    // redirects whose own headers may be immutable.
+    const { response, cacheable } = result;
+    const headers = new Headers(response.headers);
+    headers.set("Cache-Control", cacheable ? "public, max-age=31536000, immutable" : "private, no-store");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Frame-Options", "DENY");
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  };
+}

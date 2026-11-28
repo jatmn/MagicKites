@@ -1,0 +1,68 @@
+import { expect, test } from "bun:test";
+import { ConfigError, readConfig } from "./config.ts";
+
+const key = (byte: number) => Buffer.alloc(32, byte).toString("base64url");
+const environment = {
+  PUBLIC_URL: "https://ci-admin.example.test",
+  GITHUB_CLIENT_ID: "fixture-client",
+  GITHUB_CLIENT_SECRET: "fixture-private-client-secret",
+  SESSION_KEY: key(1),
+  SECRETS_KEY: key(2),
+  BK_BUNNY_GRANTS: "1234:admin:*",
+  BUNNY_API_KEY: "fixture-private-bunny-key",
+  BUILDKITE_API_TOKEN: "fixture-private-buildkite-token",
+  BUILDKITE_ORG: "example-org",
+  BUNNY_DATABASE_URL: "libsql://example.test",
+  BUNNY_DATABASE_AUTH_TOKEN: "fixture-private-database-token",
+  BK_BUNNY_WRITES: "off",
+};
+
+function failure(overrides: Record<string, string | undefined>): ConfigError {
+  try {
+    readConfig({ ...environment, ...overrides });
+  } catch (error) {
+    if (error instanceof ConfigError) return error;
+    throw error;
+  }
+  throw new Error("Expected a configuration error");
+}
+
+test("reads the manager template's environment with the default port and asset directory", () => {
+  const config = readConfig(environment);
+  expect(config).toMatchObject({ publicUrl: environment.PUBLIC_URL, port: 3000, assetsDirectory: "/app/web" });
+  expect(config.grants.roleFor(1234)).toBe("admin");
+  expect(readConfig({ ...environment, PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" }))
+    .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui" });
+});
+
+test("names missing and invalid variables without printing any value", () => {
+  const error = failure({
+    GITHUB_CLIENT_SECRET: undefined,
+    BUNNY_DATABASE_AUTH_TOKEN: " ",
+    PUBLIC_URL: "http://ci-admin.example.test",
+    SESSION_KEY: "short",
+    BK_BUNNY_GRANTS: "1234:owner:*",
+    PORT: "70000",
+  });
+  expect(error.missing).toEqual(["GITHUB_CLIENT_SECRET", "BUNNY_DATABASE_AUTH_TOKEN"]);
+  expect(error.invalid).toEqual(["PUBLIC_URL", "SESSION_KEY", "PORT", "BK_BUNNY_GRANTS"]);
+  for (const value of Object.values(environment)) {
+    if (value.length > 4) expect(error.message).not.toContain(value);
+  }
+});
+
+test.each([
+  ["PUBLIC_URL", "https://ci-admin.example.test/manager"],
+  ["PUBLIC_URL", "https://user@ci-admin.example.test"],
+  ["SECRETS_KEY", key(1)],
+  ["BUNNY_DATABASE_URL", "http://database.example.test"],
+  ["BUILDKITE_ORG", "org/other"],
+  ["BK_BUNNY_WRITES", "on"],
+])("rejects %s=%s", (name, value) => {
+  expect(failure({ [name]: value }).invalid).toEqual([name]);
+});
+
+test("accepts a loopback reference database over plain HTTP", () => {
+  expect(readConfig({ ...environment, BUNNY_DATABASE_URL: "http://127.0.0.1:8080" }).databaseUrl)
+    .toBe("http://127.0.0.1:8080");
+});

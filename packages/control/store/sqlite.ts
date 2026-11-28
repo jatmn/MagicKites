@@ -2,6 +2,7 @@ import { Database, SQLiteError } from "bun:sqlite";
 import {
   advanceRevisionSql,
   alreadyDecided,
+  assemblePools,
   bootstrap,
   ControlStoreBusyError,
   findSessionSql,
@@ -9,6 +10,9 @@ import {
   insertOperationSql,
   insertSessionArgs,
   insertSessionSql,
+  listPoolsArgs,
+  listPoolsSql,
+  listRunnersSql,
   migrations,
   pruneExpiredSessionsSql,
   readSession,
@@ -21,6 +25,9 @@ import {
   type ManagerLease,
   type OperationSubmission,
   type OperationSubmissionResult,
+  type PoolRecord,
+  type PoolSelection,
+  type RunnerRecord,
   type SessionRecord,
   type SessionRow,
   type SessionStore,
@@ -30,6 +37,8 @@ import {
 export {
   ControlStoreBusyError,
   type ManagerLease,
+  type PoolRecord,
+  type PoolSelection,
   type OperationSubmission,
   type OperationSubmissionResult,
 } from "./contracts";
@@ -175,6 +184,14 @@ export class SqliteControlStore implements SessionStore {
   async revoke(tokenHash: string, revokedAt: number): Promise<void> {
     const args = revokeSessionArgs(tokenHash, revokedAt);
     immediate(this.#db, () => this.#db.query(revokeSessionSql).run(...args));
+  }
+
+  listPools(selection: PoolSelection): PoolRecord[] {
+    const args = listPoolsArgs(selection);
+    return immediate(this.#db, () => assemblePools(
+      this.#db.query<Omit<PoolRecord, "runners">, [typeof args]>(listPoolsSql).all(args),
+      this.#db.query<RunnerRecord & { poolId: string }, [typeof args]>(listRunnersSql).all(args),
+    ));
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.

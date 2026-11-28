@@ -1,0 +1,296 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GitHubGrants } from "../auth/grants.ts";
+import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
+import { loadAssets } from "./app.ts";
+import { createManager, type ManagerParts } from "./manager.ts";
+
+const publicUrl = "https://ci-admin.example.test";
+const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
+const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+const jobId = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
+const cleanup: Array<() => unknown> = [];
+
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) await step();
+});
+
+function overview(podName = "pod-1") {
+  return {
+    status: "Running", activeInstances: 1, desiredInstances: 1,
+    limits: { cpuCores: 2, ramBytes: 4_096, outboundBytesPerSecond: null },
+    regions: [{
+      region: "DE",
+      pods: [{
+        name: podName, status: "Running", lastHeartbeat: null, cpuCores: 0.5, ramBytes: 0,
+        ephemeralStorageBytes: 10, ephemeralStorageLimitBytes: 100, outboundBytesPerSecond: null,
+        containers: [{ id: "container-1", name: "runner", status: "Running", restarts: 0, exitCode: null }],
+      }],
+    }],
+  };
+}
+
+function registration(overrides: Record<string, unknown> = {}) {
+  return {
+    id: agentId, graphqlId: "QWdlbnQ=", name: "ci-01", queue: "ci-linux", connectionState: "connected" as const,
+    bunnyAppId: "app-a", bunnyPodId: "pod-1", bunnyRegion: "DE", runnerRelease: "0.1.0",
+    jobId: null, lastJobFinishedAt: null, ...overrides,
+  };
+}
+
+async function fixture(options: { grants?: string } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
+  writeFileSync(join(directory, "index-abcd1234.js"), "console.log(1)");
+  writeFileSync(join(directory, "notes.txt"), "not served");
+  const filename = join(directory, "store.sqlite");
+  let now = 1_800_000_000_000;
+  const store = new SqliteControlStore(filename, () => now);
+  const observe = new Database(filename);
+  cleanup.push(() => observe.close(), () => store.close());
+
+  const calls = { overview: 0, agents: 0, status: 0 };
+  const providers = {
+    overview: async (_appId: string) => overview(),
+    agents: async (_queue: string) => [registration()],
+  };
+  const parts: ManagerParts = {
+    config: {
+      publicUrl,
+      githubClientId: "fixture-client",
+      githubClientSecret: "fixture-secret",
+      sessionKey: Buffer.alloc(32, 7).toString("base64url"),
+      grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
+    },
+    store,
+    bunny: { getOverview: async (appId) => (calls.overview++, providers.overview(appId)) },
+    buildkite: {
+      listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
+      getAgentStatus: async () => (calls.status++, {
+        connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
+        pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
+      }),
+    },
+    assets: await loadAssets(directory),
+    holderId: "manager-a",
+    now: () => now,
+    githubFetch: async (url) => url.includes("access_token")
+      ? Response.json({ access_token: "fixture-github-token", token_type: "bearer", scope: "" })
+      : Response.json({ id: 1234, login: "octo" }),
+  };
+  const manager = createManager(parts);
+  cleanup.push(() => manager.lease.stop());
+  // The CDN connects over HTTP and forwards the public Host header.
+  const send = (path: string, init: RequestInit & { host?: string; peer?: string } = {}) => {
+    const headers = new Headers(init.headers);
+    headers.set("Host", init.host ?? "ci-admin.example.test");
+    return manager.app(new Request(`http://10.0.0.5:3000${path}`, { ...init, headers }), init.peer ?? "203.0.113.1");
+  };
+  return {
+    ...manager, parts, store, observe, calls, providers, send, directory,
+    advance(ms: number) { now += ms; },
+  };
+}
+
+function seed(observe: Database) {
+  for (const pool of ["pool-a", "pool-b"]) {
+    observe.query(`
+      INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        name_pattern, encrypted_agent_token, desired_version)
+      VALUES (?, 'org', 'cluster', ?, 'ci-linux', 'DE', 'registry', 'ci-%02d', x'CAFE', '0.1.0')
+    `).run(pool, queueId);
+  }
+  observe.query(`
+    INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+      create_request_key, created_at)
+    VALUES ('runner-a', 'pool-a', 1, 'ci-01', 'app-a', 'sha256:fixture', 'ready', 'request-a', 1)
+  `).run();
+}
+
+async function signIn(send: Awaited<ReturnType<typeof fixture>>["send"]): Promise<string> {
+  const start = await send("/auth/github/start");
+  expect(start.status).toBe(302);
+  const transaction = start.headers.get("Set-Cookie")!.split(";")[0]!;
+  const state = new URL(start.headers.get("Location")!).searchParams.get("state")!;
+  const callback = await send(`/auth/github/callback?code=fixture-code&state=${state}`, {
+    headers: { Cookie: transaction },
+  });
+  expect(callback.status).toBe(302);
+  expect(callback.headers.get("Location")).toBe("/");
+  return callback.headers.get("Set-Cookie")!.split(";")[0]!;
+}
+
+function isPrivate(response: Response) {
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+}
+
+test("serves the UI before the schema is ready and holds sign-in and fleet routes until then", async () => {
+  const { send, lease } = await fixture();
+  const index = await send("/");
+  expect(index.status).toBe(200);
+  isPrivate(index);
+  expect(index.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+  const asset = await send("/index-abcd1234.js");
+  expect(asset.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
+  expect(await asset.text()).toBe("console.log(1)");
+  for (const path of ["/notes.txt", "/index.html", "/v1/policies/fleet"]) {
+    const response = await send(path);
+    expect(response.status).toBe(404);
+    isPrivate(response);
+  }
+  expect((await send("/", { method: "POST" })).status).toBe(405);
+
+  for (const path of ["/v1/session", "/auth/github/start", "/v1/fleet"]) {
+    const response = await send(path);
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("5");
+  }
+  await lease.step();
+  expect(lease.schemaReady).toBe(true);
+  expect((await send("/v1/session")).status).toBe(401);
+});
+
+test("rejects every other Host, including the provider's default hostname", async () => {
+  const { send, lease } = await fixture();
+  await lease.step();
+  for (const host of ["ci-admin.example.test.b-cdn.net", "mc-1234.bunny.run", "evil.example"]) {
+    for (const path of ["/", "/index-abcd1234.js", "/v1/fleet", "/auth/github/start"]) {
+      const response = await send(path, { host });
+      expect(response.status).toBe(421);
+      isPrivate(response);
+    }
+  }
+});
+
+test("signs in through the forwarded origin and shows only granted pools with provider observations", async () => {
+  const { send, lease, observe, calls, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  expect(session.startsWith("__Host-bk-bunny-session=")).toBe(true);
+
+  const response = await send("/v1/fleet", { headers: { Cookie: session } });
+  expect(response.status).toBe(200);
+  isPrivate(response);
+  const fleet = await response.json();
+  expect(fleet.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
+  expect(fleet.pools).toHaveLength(1);
+  expect(fleet.pools[0]).toMatchObject({
+    id: "pool-a", queue: "ci-linux", region: "DE", desired: 1, status: "observed", observed: 1,
+    lastObservedAt: 1_800_000_000_000,
+  });
+  const [runner] = fleet.pools[0].runners;
+  expect(runner).toMatchObject({ id: "runner-a", name: "ci-01", state: "ready", release: "0.1.0", digest: "sha256:fixture" });
+  expect(runner.pods[0]).toMatchObject({
+    id: "pod-1", region: "DE", status: "Running", cpuCores: 0.5, cpuLimitCores: 2, ramBytes: 0,
+    containers: [{ id: "container-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+    agent: { id: agentId, name: "ci-01", connection: "connected", activity: "busy", paused: false,
+      job: { id: jobId, label: jobId, startedAt: null, webUrl: null } },
+  });
+  expect(fleet.totals).toMatchObject({ busyAgents: 1, connectedAgents: 1, readyPods: 1 });
+  expect(JSON.stringify(fleet)).not.toContain("private note");
+
+  // Viewers share one observation per pool for ten seconds.
+  await send("/v1/pools/pool-a", { headers: { Cookie: session } });
+  expect(calls).toEqual({ overview: 1, agents: 1, status: 1 });
+  advance(10_000);
+  expect((await send("/v1/pools/pool-a", { headers: { Cookie: session } })).status).toBe(200);
+  expect(calls).toEqual({ overview: 2, agents: 2, status: 2 });
+
+  // The pool outside the grant never reaches a provider.
+  expect((await send("/v1/pools/pool-b", { headers: { Cookie: session } })).status).toBe(404);
+  expect(calls.overview).toBe(2);
+});
+
+test("keeps provider gaps distinct from confirmed absence", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  providers.agents = async () => { throw new ProviderError("unavailable"); };
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+
+  advance(10_000);
+  providers.agents = async () => [registration({ bunnyPodId: "pod-other" })];
+  expect((await pool()).runners[0].pods[0].agent).toBeNull();
+
+  advance(10_000);
+  providers.agents = async () => [registration(), registration({ id: "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" })];
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+
+  advance(10_000);
+  providers.agents = async () => [registration({ queue: "other-queue" })];
+  expect((await pool()).runners[0].pods[0].agent).toBeNull();
+
+  // A runner whose app is already gone has no pods; the rest of the pool stays observed.
+  advance(10_000);
+  providers.agents = async () => [registration()];
+  providers.overview = async () => { throw new ProviderError("not-found"); };
+  expect(await pool()).toMatchObject({ status: "observed", observed: 1, runners: [{ id: "runner-a", pods: [] }] });
+
+  providers.overview = async () => overview();
+  advance(10_000);
+  const observedAt = (await pool()).lastObservedAt;
+  advance(10_000);
+  providers.overview = async () => { throw new ProviderError("unauthorized"); };
+  expect(await pool()).toMatchObject({ status: "unknown", lastObservedAt: observedAt, observed: null, runners: null });
+});
+
+test("rate-limits sign-in starts and repeated denials per client address", async () => {
+  const { send, lease } = await fixture();
+  await lease.step();
+  for (let attempt = 0; attempt < 30; attempt++) {
+    expect((await send("/auth/github/start", { peer: "198.51.100.7" })).status).not.toBe(429);
+  }
+  const limited = await send("/auth/github/start", { peer: "198.51.100.7" });
+  expect(limited.status).toBe(429);
+  expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
+  expect((await send("/auth/github/start", { peer: "198.51.100.8" })).status).toBe(302);
+
+  // Signed-out page loads carry no credentials and never use up the budget.
+  for (let attempt = 0; attempt < 200; attempt++) {
+    expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
+  }
+  const junk = { Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}` };
+  for (let attempt = 0; attempt < 120; attempt++) {
+    expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(401);
+  }
+  expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(429);
+  expect((await send("/v1/fleet", { peer: "198.51.100.10", headers: junk })).status).toBe(401);
+});
+
+test("a second manager waits for the lease and applies nothing until the first releases it", async () => {
+  const first = await fixture();
+  await first.lease.step();
+  const second = createManager({ ...first.parts, holderId: "manager-b" });
+  await second.lease.step();
+  expect(second.lease.schemaReady).toBe(false);
+  expect(second.lease.lease).toBeNull();
+  await first.lease.stop();
+  await second.lease.step();
+  expect(second.lease.schemaReady).toBe(true);
+  expect(second.lease.lease?.fence).toBe(2);
+  await second.lease.stop();
+});
+
+test("a manager that loses its lease stops claiming to hold it and keeps the applied schema", async () => {
+  const first = await fixture();
+  await first.lease.step();
+  first.advance(30_000);
+  const second = createManager({ ...first.parts, holderId: "manager-b" });
+  await second.lease.step();
+  expect(second.lease.lease?.fence).toBe(2);
+  await first.lease.step();
+  expect(first.lease.lease).toBeNull();
+  expect(first.lease.schemaReady).toBe(true);
+  await second.lease.stop();
+});

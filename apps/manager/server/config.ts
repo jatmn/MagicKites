@@ -1,0 +1,130 @@
+import { Buffer } from "node:buffer";
+import { GitHubGrants } from "../auth/grants.ts";
+
+export interface ManagerConfig {
+  publicUrl: string;
+  port: number;
+  githubClientId: string;
+  githubClientSecret: string;
+  sessionKey: string;
+  secretsKey: string;
+  grants: GitHubGrants;
+  bunnyApiKey: string;
+  buildkiteApiToken: string;
+  buildkiteOrg: string;
+  databaseUrl: string;
+  databaseAuthToken: string;
+  assetsDirectory: string;
+}
+
+const required = [
+  "PUBLIC_URL",
+  "GITHUB_CLIENT_ID",
+  "GITHUB_CLIENT_SECRET",
+  "SESSION_KEY",
+  "SECRETS_KEY",
+  "BK_BUNNY_GRANTS",
+  "BUNNY_API_KEY",
+  "BUILDKITE_API_TOKEN",
+  "BUILDKITE_ORG",
+  "BUNNY_DATABASE_URL",
+  "BUNNY_DATABASE_AUTH_TOKEN",
+  "BK_BUNNY_WRITES",
+] as const;
+
+/** Names the variables at fault. Messages never include their values. */
+export class ConfigError extends Error {
+  constructor(readonly missing: readonly string[], readonly invalid: readonly string[]) {
+    const parts = [
+      missing.length ? `missing required environment variables: ${missing.join(" ")}` : "",
+      invalid.length ? `invalid environment variables: ${invalid.join(" ")}` : "",
+    ].filter(Boolean);
+    super(parts.join("; "));
+    this.name = "ConfigError";
+  }
+}
+
+function isKey(value: string): boolean {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(value)) return false;
+  const bytes = Buffer.from(value, "base64url");
+  return bytes.byteLength === 32 && bytes.toString("base64url") === value;
+}
+
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password &&
+      url.pathname === "/" && !url.search && !url.hash && !value.endsWith("#") && !value.endsWith("?");
+  } catch {
+    return false;
+  }
+}
+
+function isDatabaseUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password) return false;
+    // Plain HTTP is only for a local reference server.
+    return url.protocol === "https:" || url.protocol === "libsql:" ||
+      (url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
+const printable = /^[\x21-\x7e]+$/;
+
+export function readConfig(environment: Record<string, string | undefined>): ManagerConfig {
+  const value = (name: string) => environment[name]?.trim() ?? "";
+  const missing = required.filter((name) => value(name) === "");
+  const invalid: string[] = [];
+  const check = (name: string, valid: (value: string) => boolean) => {
+    if (value(name) !== "" && !valid(value(name))) invalid.push(name);
+  };
+
+  check("PUBLIC_URL", isOrigin);
+  check("GITHUB_CLIENT_ID", (id) => printable.test(id));
+  check("GITHUB_CLIENT_SECRET", (secret) => printable.test(secret));
+  check("SESSION_KEY", isKey);
+  check("SECRETS_KEY", isKey);
+  check("BUNNY_API_KEY", (key) => printable.test(key));
+  check("BUILDKITE_API_TOKEN", (token) => printable.test(token));
+  check("BUILDKITE_ORG", (slug) => /^[a-z0-9][a-z0-9_-]*$/i.test(slug));
+  check("BUNNY_DATABASE_URL", isDatabaseUrl);
+  check("BUNNY_DATABASE_AUTH_TOKEN", (token) => printable.test(token));
+  // This release has no provider mutations, so writes can only be off.
+  check("BK_BUNNY_WRITES", (writes) => writes === "off");
+  if (value("SESSION_KEY") !== "" && value("SESSION_KEY") === value("SECRETS_KEY")) {
+    invalid.push("SECRETS_KEY");
+  }
+
+  const rawPort = environment.PORT?.trim() || "3000";
+  const port = Number(rawPort);
+  if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
+
+  let grants: GitHubGrants | undefined;
+  if (value("BK_BUNNY_GRANTS") !== "") {
+    try {
+      grants = new GitHubGrants(value("BK_BUNNY_GRANTS"));
+    } catch {
+      invalid.push("BK_BUNNY_GRANTS");
+    }
+  }
+
+  if (missing.length || invalid.length || !grants) throw new ConfigError(missing, invalid);
+  return {
+    publicUrl: value("PUBLIC_URL"),
+    port,
+    githubClientId: value("GITHUB_CLIENT_ID"),
+    githubClientSecret: value("GITHUB_CLIENT_SECRET"),
+    sessionKey: value("SESSION_KEY"),
+    secretsKey: value("SECRETS_KEY"),
+    grants,
+    bunnyApiKey: value("BUNNY_API_KEY"),
+    buildkiteApiToken: value("BUILDKITE_API_TOKEN"),
+    buildkiteOrg: value("BUILDKITE_ORG"),
+    databaseUrl: value("BUNNY_DATABASE_URL"),
+    databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
+    assetsDirectory: environment.MANAGER_ASSETS_DIR?.trim() || "/app/web",
+  };
+}

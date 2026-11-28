@@ -13,6 +13,4 @@ cd ../../..
 bun build apps/web/index.html --target browser --minify --outdir apps/web/dist
 ```
 
-Serve the built `index.html` at the manager's canonical HTTPS origin alongside the API and GitHub sign-in routes. Serve the generated JavaScript and CSS paths referenced by that HTML. Apply `Cache-Control: private, no-store` to HTML and application responses. Only content-hashed static assets can use a cacheable response.
-
-A runtime for this UI needs the manager's current GitHub grants, session store, and fleet snapshot reader. Missing provider readings are displayed as **Unknown**.
+The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. Missing provider readings are displayed as **Unknown**.

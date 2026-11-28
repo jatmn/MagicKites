@@ -1,0 +1,54 @@
+import { expect, test } from "bun:test";
+import { createManagerApp, RateLimiter } from "./app.ts";
+
+function app() {
+  const seen: string[] = [];
+  const handler = async (request: Request) => {
+    seen.push(request.url);
+    return Response.json({}, { headers: { "Cache-Control": "public, max-age=60" } });
+  };
+  const fetch = createManagerApp({
+    publicUrl: "https://ci-admin.example.test",
+    auth: handler,
+    fleet: handler,
+    assets: new Map(),
+    ready: () => true,
+    limits: { login: new RateLimiter(30, 60_000), denied: new RateLimiter(120, 60_000) },
+  });
+  const send = (target: string) => fetch(new Request(target, { headers: { Host: "ci-admin.example.test" } }), "peer");
+  return { seen, send };
+}
+
+test("hands every handler a URL on PUBLIC_URL, whatever the request line says", async () => {
+  const { seen, send } = app();
+  await send("http://10.0.0.5:3000/v1/session?view=1");
+  await send("http://10.0.0.5:3000/v1/pools/pool-a");
+  expect(seen).toEqual([
+    "https://ci-admin.example.test/v1/session?view=1",
+    "https://ci-admin.example.test/v1/pools/pool-a",
+  ]);
+  for (const target of ["http://10.0.0.5:3000//evil.example/v1/session", "http://10.0.0.5:3000/\\evil.example/v1/fleet"]) {
+    const response = await send(target);
+    expect(response.status).toBe(404);
+  }
+  expect(seen.every((url) => url.startsWith("https://ci-admin.example.test/"))).toBe(true);
+});
+
+test("replaces a handler's cache policy with private no-store", async () => {
+  const response = await app().send("http://10.0.0.5:3000/v1/fleet");
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+});
+
+test("the rate limiter forgets expired windows and bounds tracked keys", () => {
+  let now = 0;
+  const limiter = new RateLimiter(2, 1_000, () => now, 2);
+  limiter.hit("a");
+  limiter.hit("a");
+  expect(limiter.blockedFor("a")).toBe(1);
+  limiter.hit("b");
+  limiter.hit("c");
+  // "a" was the oldest key, so the bounded map dropped it.
+  expect(limiter.blockedFor("a")).toBe(0);
+  now = 1_000;
+  expect(limiter.blockedFor("b")).toBe(0);
+});

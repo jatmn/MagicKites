@@ -1,0 +1,65 @@
+import { hostname } from "node:os";
+import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
+import { BuildkiteReadClient } from "../../../packages/providers/buildkite.ts";
+import { BunnyClient } from "../../../packages/providers/bunny.ts";
+import { loadAssets } from "./app.ts";
+import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
+import { createManager } from "./manager.ts";
+
+// Events carry names and counts only, never request data or provider bodies.
+function log(event: string, detail: Record<string, string | number> = {}): void {
+  console.log(JSON.stringify({ time: new Date().toISOString(), event, ...detail }));
+}
+
+let config: ManagerConfig;
+try {
+  config = readConfig(process.env);
+} catch (error) {
+  if (!(error instanceof ConfigError)) throw error;
+  console.error(`manager: ${error.message}`);
+  process.exit(64);
+}
+
+let store: BunnyControlStore;
+try {
+  store = await BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken });
+} catch {
+  // Database errors can carry connection details, so report only the failure.
+  log("database-unavailable");
+  process.exit(1);
+}
+const { app, lease } = createManager({
+  config,
+  store,
+  bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
+  buildkite: new BuildkiteReadClient({ organization: config.buildkiteOrg, token: config.buildkiteApiToken }),
+  assets: await loadAssets(config.assetsDirectory),
+  holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
+  log,
+});
+
+const server = Bun.serve({
+  port: config.port,
+  maxRequestBodySize: 64 * 1024,
+  fetch: (request, server) => app(request, server.requestIP(request)?.address ?? "unknown"),
+});
+lease.start();
+log("listening", { port: config.port });
+
+let stopping = false;
+async function shutdown(signal: string): Promise<void> {
+  if (stopping) return;
+  stopping = true;
+  log("stopping", { signal });
+  // Release the lease first so a slow request can't delay the replacement
+  // manager, then give in-flight reads part of Bunny's 30-second grace period.
+  await lease.stop().catch(() => log("lease-release-failed"));
+  const drained = await Promise.race([
+    server.stop().then(() => true),
+    new Promise<false>((resolve) => setTimeout(resolve, 20_000, false)),
+  ]);
+  if (!drained) await server.stop(true);
+  process.exit(0);
+}
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));

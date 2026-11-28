@@ -95,8 +95,46 @@ verify_runner() {
     "${run[@]}" --entrypoint cat "$image" /usr/share/doc/magickites/LICENSE.md | cmp - LICENSE.md
 }
 
+verify_manager() {
+    if [[ ! -f apps/manager/Dockerfile ]]; then
+        printf 'No manager Dockerfile to verify.\n'
+        return
+    fi
+    scratch=$(mktemp -d)
+    run_id=${scratch##*/}
+    image="bk-bunny-manager:verify-$run_id"
+    container="bk-bunny-manager-verify-$run_id"
+    label="org.buildkite-magic-containers.verify=$run_id"
+    trap cleanup_runner EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if docker image inspect "$image" > /dev/null 2>&1; then
+        printf 'Verification image tag already exists (%s).\n' "$image" >&2
+        exit 1
+    fi
+    docker buildx build --platform linux/amd64 --load --label "$label" --tag "$image" --file apps/manager/Dockerfile .
+    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+    test "$(docker image inspect --format '{{.Config.User}}' "$image")" = 65532:65532
+
+    local -a run=(docker run --rm --platform linux/amd64 --pull never --network none --name "$container" --label "$label")
+    local output status=0
+    # Loading the bundle resolves every import before the configuration check.
+    output=$("${run[@]}" "$image" 2>&1) || status=$?
+    if [[ "$status" != 64 || "$output" != *'missing required environment variables: PUBLIC_URL'* ]]; then
+        printf 'Expected secret-safe missing configuration (exit 64), got exit %s.\n' "$status" >&2
+        exit 1
+    fi
+    # Read a UI file as the image's user, which needs the directory to be searchable.
+    output=$("${run[@]}" --entrypoint bun "$image" -e \
+        'console.log(require("node:fs").readFileSync("/app/web/index.html", "utf8").startsWith("<!doctype html>"))')
+    [[ "$output" == true ]]
+    "${run[@]}" --entrypoint bun "$image" -e \
+        'process.stdout.write(require("node:fs").readFileSync("/usr/share/doc/magickites/LICENSE.md"))' | cmp - LICENSE.md
+}
+
 case "${1-}" in
     packages) verify_packages ;;
     runner) verify_runner ;;
-    *) printf 'Usage: %s {packages|runner}\n' "$0" >&2; exit 2 ;;
+    manager) verify_manager ;;
+    *) printf 'Usage: %s {packages|runner|manager}\n' "$0" >&2; exit 2 ;;
 esac
