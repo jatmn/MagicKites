@@ -1,0 +1,8 @@
+# CodeQL loads model packs from .github/codeql/extensions automatically.
+name: magickites/bun-models
+version: 0.0.1
+library: true
+extensionTargets:
+  codeql/javascript-all: "*"
+dataExtensions:
+  - "*.model.yml"
