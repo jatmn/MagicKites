@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { managerImageReference, parseReleaseManifest, runnerImageReference } from "./release";
 
 const runnerManifest = {
@@ -141,6 +142,87 @@ test("rejects manifests from the wrong tag and generates a runner-only asset set
     expect(releaseCommand(directory, "generate", "--manifest", "input.json", "--out", "assets").exitCode).toBe(0);
     expect(existsSync(join(directory, "assets/manager.json"))).toBe(false);
     expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);
+
+    for (const name of ["manager.json", "unlisted.txt"]) {
+      const extra = join(directory, "assets", name);
+      await writeFile(extra, "not a declared release asset");
+      const validation = releaseCommand(directory, "validate", "--directory", "assets");
+      expect(validation.exitCode).toBe(1);
+      expect(validation.stderr.toString()).toContain("unexpected entry");
+      await rm(extra);
+    }
+
+    await rm(join(directory, "assets/runner.json"));
+    await mkdir(join(directory, "assets/runner.json"));
+    const validation = releaseCommand(directory, "validate", "--directory", "assets");
+    expect(validation.exitCode).toBe(1);
+    expect(validation.stderr.toString()).toContain("runner template must be a regular file");
+  });
+});
+
+test("publishes a complete asset directory once when two generators race", async () => {
+  await withCheckout(async (directory, commit) => {
+    await writeFile(join(directory, "input.json"), JSON.stringify({ ...runnerManifest, ...managerMetadata, sourceCommit: commit }));
+    const cmd = [process.execPath, cli, "generate", "--manifest", "input.json", "--out", "assets"];
+    const first = Bun.spawn({ cmd, cwd: directory, stderr: "pipe" });
+    const second = Bun.spawn({ cmd, cwd: directory, stderr: "pipe" });
+    const statuses = await Promise.all([first.exited, second.exited]);
+    expect(statuses.sort()).toEqual([0, 1]);
+    expect((await readdir(directory)).some((name) => name.startsWith(".release-assets-"))).toBe(false);
+    expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);
+
+    await mkdir(join(directory, "reserved"));
+    expect(releaseCommand(directory, "generate", "--manifest", "input.json", "--out", "reserved").exitCode).toBe(1);
+    expect(await readdir(join(directory, "reserved"))).toEqual([]);
+  });
+});
+
+test("rejects an asset changed after validation reads it", async () => {
+  await withCheckout(async (directory, commit) => {
+    await writeFile(join(directory, "input.json"), JSON.stringify({ ...runnerManifest, sourceCommit: commit }));
+    expect(releaseCommand(directory, "generate", "--manifest", "input.json", "--out", "assets").exitCode).toBe(0);
+
+    const preload = join(directory, "mutate-after-read.ts");
+    await writeFile(preload, `
+      import { mock } from "bun:test";
+      import * as original from "node:fs/promises";
+      import { basename } from "node:path";
+
+      const fs = { ...original };
+      mock.module("node:fs/promises", () => ({
+        ...fs,
+        async readFile(path: string) {
+          const bytes = await fs.readFile(path);
+          if (basename(path) === "runner.json") await fs.appendFile(path, "\\n");
+          return bytes;
+        },
+      }));
+    `);
+    const validation = Bun.spawnSync({
+      cmd: [process.execPath, "--preload", preload, cli, "validate", "--directory", "assets"],
+      cwd: directory,
+    });
+    expect(validation.exitCode).toBe(1);
+    expect(validation.stderr.toString()).toContain("release directory changed during validation");
+  });
+});
+
+test("requires the tagged templates locally in a partial clone", async () => {
+  await withCheckout(async (directory, commit) => {
+    git(directory, "config", "uploadpack.allowFilter", "true");
+    const partial = join(directory, "partial");
+    git(directory, "clone", "--no-checkout", "--filter=blob:none", pathToFileURL(directory).href, partial);
+    await writeFile(join(partial, "input.json"), JSON.stringify({ ...runnerManifest, sourceCommit: commit }));
+    const tracePath = join(partial, "trace.log");
+    const generation = Bun.spawnSync({
+      cmd: [process.execPath, cli, "generate", "--manifest", "input.json", "--out", "assets"],
+      cwd: partial,
+      env: { ...process.env, GIT_TRACE: tracePath },
+    });
+    expect(generation.exitCode).toBe(1);
+    expect(generation.stderr.toString()).toContain("could not read the tagged runner template from local Git objects");
+    expect(await readFile(tracePath, "utf8")).not.toContain("git fetch");
+    expect(existsSync(join(partial, "assets"))).toBe(false);
   });
 });
 

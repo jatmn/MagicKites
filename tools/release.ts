@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, open, readFile, rmdir, unlink } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { lstat, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
 export type ReleaseManifest = {
@@ -224,49 +225,53 @@ function checksums(assets: ReadonlyMap<string, string>): string {
   return [...assets].map(([name, content]) => `${createHash("sha256").update(content).digest("hex")}  ${name}\n`).join("");
 }
 
+function readLocalGit(args: string[]) {
+  return Bun.spawnSync({
+    cmd: ["git", ...args],
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    stderr: "ignore",
+    timeout: 5_000,
+  });
+}
+
 function verifySourceTag(release: ReleaseManifest) {
   const tagRef = `refs/tags/v${release.version}^{commit}`;
-  const result = Bun.spawnSync({
-    cmd: ["git", "rev-parse", "--verify", "--end-of-options", tagRef],
-    stderr: "ignore",
-  });
+  const result = readLocalGit(["rev-parse", "--verify", "--end-of-options", tagRef]);
   if (result.exitCode !== 0 || result.stdout.toString().trim() !== release.sourceCommit) {
     throw new ReleaseError("release version and sourceCommit must match the local v<version> Git tag");
   }
 }
 
 function readTaggedTemplate(release: ReleaseManifest, kind: TemplateKind): unknown {
-  const result = Bun.spawnSync({
-    cmd: ["git", "show", `${release.sourceCommit}:templates/${kind}.json`],
-    stderr: "ignore",
-  });
-  if (result.exitCode !== 0) throw new ReleaseError(`release tag is missing the ${kind} template`);
+  const result = readLocalGit(["cat-file", "blob", `${release.sourceCommit}:templates/${kind}.json`]);
+  if (result.exitCode !== 0) {
+    throw new ReleaseError(`could not read the tagged ${kind} template from local Git objects`);
+  }
   return decodeJson(result.stdout.toString(), `${kind} template`);
 }
 
 async function writeAssets(directory: string, assets: ReadonlyMap<string, string>) {
+  let staging: string;
   try {
-    await mkdir(directory);
+    staging = await mkdtemp(join(dirname(directory), ".release-assets-"));
   } catch {
     throw new ReleaseError("could not create a new output directory");
   }
 
-  const ownedFiles: string[] = [];
   try {
     for (const [name, content] of assets) {
-      const path = join(directory, name);
-      const file = await open(path, "wx");
-      ownedFiles.push(path);
-      try {
-        await file.writeFile(content);
-      } finally {
-        await file.close();
-      }
+      await writeFile(join(staging, name), content, { flag: "wx" });
     }
-  } catch {
-    await Promise.allSettled(ownedFiles.map((path) => unlink(path)));
-    await rmdir(directory).catch(() => {});
-    throw new ReleaseError("could not write the release assets");
+    await lstat(directory).then(
+      () => { throw new ReleaseError("output directory already exists"); },
+      (error) => { if (error.code !== "ENOENT") throw error; },
+    );
+    // Each completed output is nonempty, so rename cannot replace another generator's output.
+    await rename(staging, directory);
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => {});
+    if (error instanceof ReleaseError) throw error;
+    throw new ReleaseError("could not write or publish the release assets");
   }
 }
 
@@ -288,26 +293,59 @@ async function generateAssets(manifestPath: string, directory: string) {
   await writeAssets(directory, assets);
 }
 
+function sameFile(before: BigIntStats, after: BigIntStats | undefined) {
+  return after !== undefined && before.dev === after.dev && before.ino === after.ino
+    && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+}
+
 async function validateAssets(directory: string) {
-  const manifest = await readText(join(directory, "release.json"), "release manifest");
+  const originalDirectory = await stat(directory, { bigint: true }).catch(() => undefined);
+  if (!originalDirectory?.isDirectory()) throw new ReleaseError("could not read the release directory");
+
+  const files = new Map<string, BigIntStats>();
+  async function readAsset(name: string, label: string) {
+    const path = join(directory, name);
+    const originalFile = await lstat(path, { bigint: true }).catch(() => undefined);
+    if (!originalFile?.isFile()) throw new ReleaseError(`${label} must be a regular file in the release directory`);
+    files.set(path, originalFile);
+    return readText(path, label);
+  }
+
+  const manifest = await readAsset("release.json", "release manifest");
   const release = parseReleaseManifest(decodeJson(manifest, "release manifest"));
   const assets = new Map([["release.json", manifest]]);
+  const expectedNames = new Set(["release.json", release.templateAsset, "SHA256SUMS"]);
+  if (release.managerTemplateAsset) expectedNames.add(release.managerTemplateAsset);
 
-  const runner = await readText(join(directory, release.templateAsset), "runner template");
+  const names = await readdir(directory).catch(() => {
+    throw new ReleaseError("could not list the release directory");
+  });
+  if (names.some((name) => !expectedNames.has(name))) {
+    throw new ReleaseError("release directory contains an unexpected entry");
+  }
+
+  const runner = await readAsset(release.templateAsset, "runner template");
   validateTemplate(decodeJson(runner, "runner template"), "runner", runnerImageReference(release));
   assets.set(release.templateAsset, runner);
 
   const managerImage = managerImageReference(release);
   if (managerImage && release.managerTemplateAsset) {
-    const manager = await readText(join(directory, release.managerTemplateAsset), "manager template");
+    const manager = await readAsset(release.managerTemplateAsset, "manager template");
     validateTemplate(decodeJson(manager, "manager template"), "manager", managerImage);
     assets.set(release.managerTemplateAsset, manager);
-  } else if (await access(join(directory, "manager.json")).then(() => true, () => false)) {
-    throw new ReleaseError("manager.json requires manager release metadata");
   }
 
-  const expected = await readText(join(directory, "SHA256SUMS"), "SHA256SUMS");
+  const expected = await readAsset("SHA256SUMS", "SHA256SUMS");
   if (expected !== checksums(assets)) throw new ReleaseError("release asset checksums do not match");
+
+  // Check the paths again after validating the captured bytes to detect edits or replacements.
+  const unchanged = await Promise.all([...files].map(async ([path, before]) =>
+    sameFile(before, await lstat(path, { bigint: true }).catch(() => undefined)),
+  ));
+  const finalDirectory = await stat(directory, { bigint: true }).catch(() => undefined);
+  if (unchanged.includes(false) || !sameFile(originalDirectory, finalDirectory)) {
+    throw new ReleaseError("release directory changed during validation");
+  }
 }
 
 const usage = [
