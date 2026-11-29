@@ -542,6 +542,60 @@ test("a late refresh cannot publish a runner removed by the store", async () => 
   expect(calls.overview).toBe(1);
 });
 
+test("a delayed store snapshot cannot replace a newer pool observation", async () => {
+  const { send, lease, observe, parts, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = pool();
+  await started;
+
+  observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
+  const empty = { desired: 0, status: "observed", observed: 0, runners: [] };
+  expect(await pool()).toMatchObject(empty);
+  release();
+  expect(await older).toMatchObject(empty);
+  expect(await pool()).toMatchObject(empty);
+  expect(calls.agents).toBe(1);
+  expect(calls.overview).toBe(0);
+});
+
+function delayNextPoolRead(parts: ManagerParts) {
+  const readStarted = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  const listPools = parts.store.listPools;
+  parts.store.listPools = (selection) => {
+    const snapshot = listPools(selection);
+    parts.store.listPools = listPools;
+    readStarted.resolve();
+    return releaseRead.promise.then(() => snapshot);
+  };
+  return { started: readStarted.promise, release: releaseRead.resolve };
+}
+
+test("a delayed detail read cannot restore a pool removed by a newer full listing", async () => {
+  const { send, lease, observe, parts, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = (path: string) => send(path, { headers: { Cookie: session } });
+  expect((await get("/v1/pools/pool-b")).status).toBe(200);
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = get("/v1/pools/pool-b");
+  await started;
+  observe.run("DELETE FROM pools WHERE pool_id = 'pool-b'");
+  const { pools } = await (await get("/v1/fleet")).json();
+  expect(pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+
+  release();
+  expect((await older).status).toBe(404);
+  expect(calls.agents).toBe(2);
+});
+
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
