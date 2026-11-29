@@ -17,10 +17,12 @@ sessions. Migration 2 adds the control loop's state: a digest column for each
 runner's telemetry token, the latest pool and runner activity, every revision
 of the fleet and pool capacity policy, capacity reservations per operation and
 scope, and pod and registration history. Migration 3 records who changed a
-pool's schedule or manual override, from what to what. The cost, budget
-and job tables arrive with the code that writes them. Migration 4 adds
+pool's schedule or manual override, from what to what. The budget and
+job tables arrive with the code that writes them. Migration 4 adds
 metric history: provider minutes per pod, closed five-minute, hourly and daily
-buckets per scope, and the roll-up watermarks.
+buckets per scope, and the roll-up watermarks. Migration 5 adds the
+effective-dated rate cards the usage estimate prices with, and Bunny's
+`monthlyCost` samples per runner app.
 
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image

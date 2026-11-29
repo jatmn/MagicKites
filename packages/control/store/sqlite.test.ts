@@ -119,7 +119,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }]);
   });
 });
 
@@ -133,7 +133,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }]);
   });
 });
 
@@ -452,7 +452,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())

@@ -36,7 +36,7 @@ export interface LoopDependencies {
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus">;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
-  /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every pilot check. */
+  /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
   verified: ReadonlySet<PilotGate>;
   now(): number;
   log?: (event: string, detail?: Record<string, string | number>) => void;

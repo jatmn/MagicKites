@@ -13,13 +13,14 @@ import { ControlLoop } from "./loop.ts";
 import { createPolicyRoutes } from "./policies.ts";
 import { createMetricsRoutes } from "./metrics.ts";
 import { createStreamRoute } from "./stream.ts";
+import { createUsageRoutes } from "./usage.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified">;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
-  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts">;
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
@@ -112,6 +113,7 @@ export function createManager(parts: ManagerParts) {
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
     metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
+    usage: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
     log: parts.log,
@@ -137,6 +139,10 @@ export function createManager(parts: ManagerParts) {
   const metrics = createMetricsRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
   });
+  const usage = createUsageRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
+    verified: config.verified, now,
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -148,6 +154,7 @@ export function createManager(parts: ManagerParts) {
     operations,
     policies,
     metrics,
+    usage,
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

@@ -1,0 +1,146 @@
+import { expect, test } from "bun:test";
+import { estimateUsage, ramBlockBytes, type UsageBucket, type UsageRateCard } from "./usage.ts";
+
+const minute = 60_000;
+const hour = 60 * minute;
+const day = 24 * hour;
+const from = Date.UTC(2026, 10, 1);
+const periodEnd = Date.UTC(2026, 11, 1);
+// $0.02 per core-hour, $0.001 per block-hour, $0.01 per GB.
+const card: UsageRateCard = { effectiveFrom: 0, cpuCoreHour: 20_000, ramBlockHour: 1_000, egressGb: 10_000 };
+
+function bucket(
+  start: number,
+  tier: UsageBucket["tier"],
+  values: { cpu?: number | null; ram?: number | null; egress?: number | null; complete?: number; pod?: string; pool?: string },
+): UsageBucket[] {
+  const width = tier === "hourly" ? 60 : 5;
+  const complete = values.complete ?? width;
+  const base = {
+    podId: values.pod ?? "pod-1", poolId: values.pool ?? "pool-a", region: "DE", tier, bucketStart: start,
+    expectedMinutes: width,
+  };
+  return [
+    { ...base, metric: "cpuCores", average: values.cpu ?? null, completeMinutes: values.cpu === null ? 0 : complete },
+    { ...base, metric: "ramBytes", average: values.ram ?? null, completeMinutes: values.ram === null ? 0 : complete },
+    { ...base, metric: "outboundBytes", average: values.egress ?? null, completeMinutes: values.egress === null ? 0 : complete },
+  ];
+}
+
+test("prices core-hours, rounded-up memory blocks and egress GB with the card in effect", () => {
+  const buckets = bucket(from, "hourly", { cpu: 2, ram: ramBlockBytes * 1.5, egress: 1e9 / 60 });
+  const estimate = estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd });
+  expect(estimate.totals).toMatchObject({
+    coreHours: 2, ramBlockHours: 2, egressGb: 1, runnerHours: 1, expectedPodMinutes: 60, completePodMinutes: 60,
+    cost: { cpu: 40_000, ram: 2_000, egress: 10_000, total: 52_000 },
+  });
+  expect(estimate.complete).toBe(true);
+
+  // A later card prices only the buckets from its start.
+  const later = { ...card, effectiveFrom: from + hour, cpuCoreHour: 40_000 };
+  const two = estimateUsage({
+    buckets: [...buckets, ...bucket(from + hour, "hourly", { cpu: 2, ram: 0, egress: 0 })],
+    rateCards: [later, card], from, through: from + 2 * hour, periodEnd,
+  });
+  expect(two.totals.cost.cpu).toBe(40_000 + 80_000);
+});
+
+test("uses the hourly bucket for an hour that has one and five-minute buckets otherwise, never both", () => {
+  const buckets = [
+    ...bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0 }),
+    ...bucket(from, "five-minute", { cpu: 100, ram: 0, egress: 0 }),
+    ...bucket(from + hour, "five-minute", { cpu: 12, ram: 0, egress: 0 }),
+  ];
+  const estimate = estimateUsage({ buckets, rateCards: [card], from, through: from + hour + 5 * minute, periodEnd });
+  expect(estimate.totals.coreHours).toBe(1 + 1);
+  // A bucket that ends after the measured time is left out.
+  expect(estimateUsage({ buckets, rateCards: [card], from, through: from + hour + 4 * minute, periodEnd }).totals.coreHours).toBe(1);
+});
+
+test("missing minutes are reported, not priced as zero, and minutes without a card stay unpriced", () => {
+  const gap = bucket(from, "hourly", { cpu: null, ram: ramBlockBytes, egress: 0 });
+  const estimate = estimateUsage({ buckets: gap, rateCards: [card], from, through: from + hour, periodEnd });
+  expect(estimate.totals).toMatchObject({ expectedPodMinutes: 60, completePodMinutes: 0, coreHours: 0 });
+  expect(estimate.complete).toBe(false);
+
+  const unpriced = estimateUsage({
+    buckets: bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0 }),
+    rateCards: [{ ...card, effectiveFrom: from + hour }], from, through: from + hour, periodEnd,
+  });
+  expect(unpriced.totals).toMatchObject({ unpricedPodMinutes: 60, cost: { total: 0 } });
+  expect(unpriced.complete).toBe(false);
+});
+
+test("forecasts month end from complete, well-measured days and suppresses it otherwise", () => {
+  const days = (count: number, values: Parameters<typeof bucket>[2]) =>
+    Array.from({ length: count * 24 }, (_, n) => bucket(from + n * hour, "hourly", values)).flat();
+  // One core all day: 24 core-hours, $0.48 a day.
+  const through = from + 3 * day + 2 * hour;
+  const estimate = estimateUsage({ buckets: days(3, { cpu: 1, ram: 0, egress: 0 }), rateCards: [card], from, through, periodEnd });
+  expect(estimate.forecast).toEqual({
+    lookbackDays: 3, dailyAverageMicrodollars: 480_000,
+    monthEndMicrodollars: Math.round(3 * 480_000 + 480_000 * (periodEnd - through) / day),
+  });
+  expect(estimate.days.map(({ dayStart }) => dayStart)).toEqual([from, from + day, from + 2 * day]);
+
+  expect(estimateUsage({ buckets: [], rateCards: [card], from, through: from + 5 * hour, periodEnd }).forecastUnavailable).toBe("too-early");
+  const gappy = estimateUsage({ buckets: days(3, { cpu: 1, ram: 0, egress: 0, complete: 50 }), rateCards: [card], from, through, periodEnd });
+  expect(gappy.forecast).toBeNull();
+  expect(gappy.forecastUnavailable).toBe("insufficient-coverage");
+  // A day with no runners counts as measured.
+  expect(estimateUsage({ buckets: [], rateCards: [card], from, through, periodEnd }).forecast?.monthEndMicrodollars).toBe(0);
+});
+
+test("breaks totals down by pool and region", () => {
+  const buckets = [
+    ...bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0, pod: "pod-1", pool: "pool-a" }),
+    ...bucket(from, "hourly", { cpu: 3, ram: 0, egress: 0, pod: "pod-2", pool: "pool-b" }),
+  ];
+  const estimate = estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd });
+  expect(estimate.pools.map(({ poolId, coreHours }) => [poolId, coreHours])).toEqual([["pool-a", 1], ["pool-b", 3]]);
+  expect(estimate.regions).toEqual([expect.objectContaining({ region: "DE", coreHours: 4 })]);
+});
+
+test("a span of a pod's life with no bucket at all counts as missing, not as no runner", () => {
+  // The pod ran two hours; only the first hour was rolled up (say the manager was down for the second).
+  const pods = [{ podId: "pod-1", poolId: "pool-a", region: "DE", activeFrom: from, activeUntil: from + 2 * hour }];
+  const estimate = estimateUsage({
+    buckets: bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0 }), pods, rateCards: [card], from, through: from + 3 * hour, periodEnd,
+  });
+  expect(estimate.totals).toMatchObject({ expectedPodMinutes: 120, completePodMinutes: 60, runnerHours: 2, coreHours: 1 });
+  expect(estimate.complete).toBe(false);
+  expect(estimate.pools[0]).toMatchObject({ poolId: "pool-a", expectedPodMinutes: 120 });
+});
+
+test("the forecast also needs the month so far measured and priced", () => {
+  const days = (count: number, start: number) =>
+    Array.from({ length: count * 24 }, (_, n) => bucket(start + n * hour, "hourly", { cpu: 1, ram: 0, egress: 0 })).flat();
+  const through = from + 10 * day;
+  // Days 1-3 were never rolled up; days 4-10 are fine.
+  const pods = [{ podId: "pod-1", poolId: "pool-a", region: "DE", activeFrom: from, activeUntil: through }];
+  const gappy = estimateUsage({ buckets: days(7, from + 3 * day), pods, rateCards: [card], from, through, periodEnd });
+  expect(gappy.forecastUnavailable).toBe("insufficient-coverage");
+  // A card that starts on day 4 leaves days 1-3 unpriced.
+  const late = estimateUsage({
+    buckets: days(10, from), pods, rateCards: [{ ...card, effectiveFrom: from + 3 * day }], from, through, periodEnd,
+  });
+  expect(late.forecastUnavailable).toBe("unpriced");
+});
+
+test("memory priced from stored block-minutes costs the same from five-minute and hourly buckets", () => {
+  // 64 MiB for half an hour, then 128 MiB: 90 block-minutes in either tier.
+  const fives = Array.from({ length: 12 }, (_, n) => bucket(from + n * 5 * minute, "five-minute", { cpu: 0, ram: 0, egress: 0 })).flat()
+    .map((row) => row.metric === "ramBytes" ? { ...row, average: 1, total: (row.bucketStart - from) < 30 * minute ? 5 : 10 } : row);
+  const hourly = bucket(from, "hourly", { cpu: 0, ram: 0, egress: 0 })
+    .map((row) => row.metric === "ramBytes" ? { ...row, average: 1, total: 90 } : row);
+  const cost = (buckets: UsageBucket[]) => estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd }).totals;
+  expect(cost(fives)).toMatchObject({ ramBlockHours: 1.5, cost: { ram: 1_500 } });
+  expect(cost(hourly)).toMatchObject({ ramBlockHours: 1.5, cost: { ram: 1_500 } });
+});
+
+test("coverage counts only the minutes all three metrics can share", () => {
+  // Each metric missed three minutes; at worst they were different minutes.
+  const buckets = bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0, complete: 57 });
+  expect(estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd }).totals)
+    .toMatchObject({ expectedPodMinutes: 60, completePodMinutes: 51 });
+});

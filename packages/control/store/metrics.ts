@@ -30,7 +30,7 @@ const minute = 60_000;
  * list the pod shows it has stopped. It allows for Bunny reporting a closed
  * minute a little late.
  */
-const confirmAfterMs = 3 * minute;
+export const confirmAfterMs = 3 * minute;
 
 /**
  * Bunny bills memory in 64 MB blocks. A pod's ramBytes bucket stores, as its
