@@ -9,6 +9,7 @@ import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
 import type { ActivityView } from "./activity-model.ts";
+import { createRunnerActions } from "./runner-actions.ts";
 import { openPoolCreation } from "./pool-create.ts";
 
 type FleetAccess = FleetResponse["access"];
@@ -70,6 +71,7 @@ const sortButtons = document.querySelectorAll<HTMLButtonElement>("button[data-so
 const detail = byId<HTMLDialogElement>("details");
 const detailHeading = byId("detail-heading");
 const detailContent = byId("detail-content");
+const runnerActions = createRunnerActions(byId("runner-actions"), () => { void poll(); activity.refresh(); });
 
 let completeCoverage = false;
 let rows: ContainerRow[] = [];
@@ -83,6 +85,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
 let currentSession: Session | null = null;
+let runnerActionGates: FleetResponse["runnerActions"];
 let capacityShownFor: number | null = null;
 let capacityLoading = false;
 const settingsDialog = byId<HTMLDialogElement>("settings");
@@ -175,6 +178,7 @@ function renderNotice(message = "", tone?: "warning") {
 function resetAccountViews() {
   currentSession = null;
   closeFleetStream();
+  runnerActions.reset();
   capacityShownFor = null;
   cancelFleetCapacity(fleetCapacity);
   fleetCapacity.replaceChildren();
@@ -197,6 +201,7 @@ function clearFleet() {
   accountRole.replaceChildren();
   if (detail.open) detail.close();
   detailKey = null;
+  runnerActions.clear();
   logsView = null;
   detailHeading.textContent = "Runner container";
   detailContent.replaceChildren();
@@ -400,6 +405,7 @@ function detailSection(title: string, entries: Array<[string, string | Node]>): 
 }
 
 function renderDetail(row: ContainerRow) {
+  runnerActions.update(row, currentSession, runnerActionGates);
   detailHeading.textContent = row.worker;
   const { pool, runner, pod, agent, container } = row;
   const agentState = pod.agent === "unknown" ? "Unknown" : row.state;
@@ -463,6 +469,7 @@ function renderDetail(row: ContainerRow) {
 }
 
 function renderFleet(data: FleetResponse) {
+  runnerActionGates = data.runnerActions;
   completeCoverage = data.totals.observedPools === data.totals.totalPools;
   rows = containerRows(data.pools);
   fleet.hidden = false;
@@ -622,6 +629,7 @@ for (const button of sortButtons) {
   });
 }
 detail.addEventListener("close", () => {
+  runnerActions.clear();
   if (!fleet.hidden && detailKey && !restoreRowFocus(detailKey)) search.focus();
   detailKey = null;
 });

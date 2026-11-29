@@ -94,6 +94,12 @@ interface FleetRoutesOptions {
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
+  runnerActions?: RunnerActionGates;
+}
+
+export interface RunnerActionGates {
+  readonly writesEnabled: boolean;
+  readonly missingRetirementChecks: readonly string[];
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -213,9 +219,9 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported
   };
 }
 
-export type FleetResponse = ReturnType<typeof makeFleet>;
+export type FleetResponse = ReturnType<typeof makeFleet> & { runnerActions?: RunnerActionGates };
 
-export function createFleetRoutes({ authorize, readPools, reported }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, reported, runnerActions }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -240,7 +246,7 @@ export function createFleetRoutes({ authorize, readPools, reported }: FleetRoute
         const pool = pools.find((pool) => pool.id === id);
         return pool ? reply({ pool: projectPool(pool, reported) }) : reply({ error: "not-found" }, 404);
       }
-      if (pathname === "/v1/fleet") return reply(makeFleet(access, pools, reported));
+      if (pathname === "/v1/fleet") return reply({ ...makeFleet(access, pools, reported), runnerActions });
       return reply({ pools: pools.map((pool) => projectPool(pool, reported)) });
     } catch {
       return reply({ error: "fleet-unavailable" }, 503);
