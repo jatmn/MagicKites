@@ -1142,3 +1142,27 @@ test("a restricted caller's stored fleet history is unknown where its pools were
   expect(points.length).toBeGreaterThan(50);
   expect(points.every(({ average, completeMinutes }) => average === null && completeMinutes === 0)).toBe(true);
 });
+
+test("a caller with one pool sees that pool's stored history as it is, and memory has no chart total", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  const start = Math.floor(now / 300_000) * 300_000 - 6 * 3_600_000;
+  for (let at = start; at < now - 600_000; at += 300_000) {
+    f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+        expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pool', 'pool-a', 'cpuCores', ${at}, 1, 1, NULL, 5, 4, ${at + 420_000})`);
+    f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+        expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pod', 'pod-a', 'ramBytes', ${at}, 1, 1, 7, 5, 5, ${at + 420_000})`);
+  }
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'runner-a', 'app-a', 'DE', ${start}, ${start})`);
+  const session = await signIn(f.send);
+  const get = async (query: string) => (await (await f.send(`/v1/metrics?${query}`, { headers: { Cookie: session } })).json())
+    .points as Array<{ average: number | null; completeMinutes: number; total: number | null }>;
+  const fleet = (await get("metric=cpuCores&scope=fleet&preset=24h")).filter(({ average }) => average !== null);
+  expect(fleet.length).toBeGreaterThan(50);
+  expect(fleet.every(({ average, completeMinutes }) => average === 1 && completeMinutes === 4)).toBe(true);
+  const memory = await get("metric=ramBytes&scope=pod&id=pod-a&preset=24h");
+  expect(memory.some(({ average }) => average !== null)).toBe(true);
+  expect(memory.every(({ total }) => total === null)).toBe(true);
+});

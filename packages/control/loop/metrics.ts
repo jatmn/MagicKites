@@ -9,6 +9,7 @@ import {
   readWatermark,
   recordBuckets,
   recordPodMinutes,
+  minuteRetentionMs,
   ramBlockBytes,
   tierWidths,
   type BucketRow,
@@ -126,8 +127,8 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
     // A tier with no watermark starts at the oldest stored minute.
     const oldest = await oldestMinute(deps.store);
     let start = await readWatermark(deps.store, name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
-    // Minutes are kept 48 hours; a bucket that starts before that can't be rebuilt, so it is never rewritten.
-    start = Math.max(start, Math.ceil((now - 47 * 60 * minute) / width) * width);
+    // A bucket is rolled up only while every minute of it is still kept; an older one is never rewritten.
+    start = Math.max(start, Math.ceil((now - minuteRetentionMs) / width) * width);
     // Bound each pass's work; the watermark carries the rest to the next pass.
     for (let done = 0; start < closedUntil && done < maxBucketsPerPass; start += width, done++) {
       const rows: BucketRow[] = [];
@@ -147,10 +148,13 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
           const point = points.find(({ bucketStart }) => bucketStart === start);
           if (!point || point.expectedMinutes === 0) continue;
           // A pod's memory total is its block-minutes, which add up the same in every tier.
-          const total = kind === "pod" && metric === "ramBytes"
+          const blocks = kind === "pod" && metric === "ramBytes"
             ? samples.filter((sample) => sample.podId === id && !sample.partial && sample.value !== null &&
                 sample.minuteStart >= start && sample.minuteStart < start + width)
-              .reduce((sum, sample) => sum + Math.ceil(sample.value! / ramBlockBytes), 0)
+            : [];
+          // Without a measured minute the block-minutes are unknown, not zero.
+          const total = kind === "pod" && metric === "ramBytes"
+            ? blocks.length ? blocks.reduce((sum, sample) => sum + Math.ceil(sample.value! / ramBlockBytes), 0) : null
             : point.total;
           rows.push({
             tier, scopeKind: kind, scopeId: id, metric, bucketStart: start, average: point.average, peak: point.peak,

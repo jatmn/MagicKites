@@ -287,3 +287,23 @@ test("a rewind never rewrites a bucket older than the minutes can rebuild", asyn
   expect(await readBuckets(f.store, { tier: "daily", scopeKind: "fleet", scopeIds: ["*"], metric: "cpuCores", from: old, to: old + day }))
     .toEqual([expect.objectContaining({ average: 2, completeMinutes: 1440 })]);
 });
+
+test("catch-up still writes a bucket whose every minute is kept, and keeps a live app's last collection", async () => {
+  const f = await fixture();
+  // At 10:30, the hour from 11:00 two days ago started 47.5 hours back; all its minutes are still kept.
+  f.advance(Date.parse("2026-11-30T10:30:00Z") - f.now);
+  const hour = Date.parse("2026-11-28T11:00:00Z");
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-old', 'runner-1', 'app-1', 'DE', ${hour}, ${hour + 59 * minute})`);
+  for (let n = 0; n < 60; n++) {
+    f.observe.run(`INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
+      VALUES ('pod-old', 'pool-a', 'cpuCores', ${hour + n * minute}, 2, 0, 'bunny-minute', ${hour + (n + 1) * minute})`);
+  }
+  const stale = f.now - 3 * 24 * 60 * minute;
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:hourly', ${hour}), ('collected:app-1', ${stale}), ('collected:app-gone', ${stale})`);
+  await rollupTiers(f.deps);
+  expect(await readBuckets(f.store, { tier: "hourly", scopeKind: "pool", scopeIds: ["pool-a"], metric: "cpuCores", from: hour, to: hour + 60 * minute }))
+    .toEqual([expect.objectContaining({ average: 2, completeMinutes: 60 })]);
+  // runner-1 is still ready, so its app's three-day-old collection mark survives pruning; an app no runner has loses its.
+  expect(f.observe.query("SELECT name FROM metric_watermarks WHERE name LIKE 'collected:%'").all()).toEqual([{ name: "collected:app-1" }]);
+});

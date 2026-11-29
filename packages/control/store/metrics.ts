@@ -39,6 +39,12 @@ const confirmAfterMs = 3 * minute;
  */
 export const ramBlockBytes = 64 * 1024 * 1024;
 
+/**
+ * Minutes are kept this long. A bucket whose whole window is newer can be
+ * rolled up again from them; an older one is kept as it is.
+ */
+export const minuteRetentionMs = 48 * 60 * minute;
+
 export const tierWidths: Record<BucketTier, number> = { "five-minute": 5 * minute, hourly: 60 * minute, daily: 24 * 60 * minute };
 
 /**
@@ -106,7 +112,7 @@ export async function recordPodMinutes(
       AND last_seen_at + $confirm < $through`;
     for (const [tier, width] of Object.entries(tierWidths)) {
       // Never further back than the minutes can rebuild.
-      const rebuildable = Math.ceil((collected.through - 47 * 60 * minute) / width) * width;
+      const rebuildable = Math.ceil((collected.through - minuteRetentionMs) / width) * width;
       statements.push({
         sql: `UPDATE metric_watermarks SET position = min(position, max($rebuildable, (
             SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended})))
@@ -285,9 +291,15 @@ export async function pruneMetrics(store: BatchRunner, lease: LeaseIdentity, now
   const day = 24 * 60 * minute;
   await store.runBatch([
     leaseGuard(lease),
-    { sql: "DELETE FROM pod_minutes WHERE minute_start < $cutoff", args: { $cutoff: now - 2 * day } },
+    { sql: "DELETE FROM pod_minutes WHERE minute_start < $cutoff", args: { $cutoff: now - minuteRetentionMs } },
     // An app not collected for two days is gone or long past its backfill window.
-    { sql: "DELETE FROM metric_watermarks WHERE name LIKE 'collected:%' AND position < $cutoff", args: { $cutoff: now - 2 * day } },
+    // A live runner's app keeps its last successful collection, however old: it is what shows its
+    // pods confirmed gone. Only apps no longer running lose it.
+    {
+      sql: `DELETE FROM metric_watermarks WHERE name LIKE 'collected:%' AND position < $cutoff
+        AND substr(name, 11) NOT IN (SELECT app_id FROM runners WHERE app_id IS NOT NULL AND state IN ('creating', 'starting', 'ready', 'draining', 'deleting'))`,
+      args: { $cutoff: now - 2 * day },
+    },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'five-minute' AND bucket_start < $cutoff", args: { $cutoff: now - 35 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'hourly' AND bucket_start < $cutoff", args: { $cutoff: now - 400 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'daily' AND bucket_start < $cutoff", args: { $cutoff: now - 5 * 366 * day } },

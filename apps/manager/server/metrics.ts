@@ -190,19 +190,23 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
           })));
         } else {
           const restrictedFleet = scope.kind === "fleet" && !allPools;
+          // A caller with one pool sees that pool's rows as they are; only several pools are summed.
+          const summed = restrictedFleet && (poolIds as string[]).length > 1;
           const rows = await readBuckets(options.store, {
             tier: span.readTier,
             scopeKind: restrictedFleet ? "pool" : scope.kind,
             scopeIds: restrictedFleet ? poolIds as string[] : [scope.kind === "pool" ? scope.poolId : scope.kind === "pod" ? scope.podId : "*"],
             metric, from: span.from, to: span.to,
           });
-          points.push(...combine(rows, range.bucketMilliseconds, span.from, span.to, restrictedFleet));
+          points.push(...combine(rows, range.bucketMilliseconds, span.from, span.to, summed));
         }
       }
       return reply({
         metric, unit: metricDefinitions[metric].unit, scope: { kind: scope.kind, id: scopeKind === "fleet" ? null : scopeId },
         from: range.from, to: range.to, bucketMilliseconds: range.bucketMilliseconds,
-        points: mergeSpans(points, range.bucketMilliseconds, range.from, range.to),
+        // A memory bucket's stored total is block-minutes for the usage estimate, not a chart value.
+        points: mergeSpans(points, range.bucketMilliseconds, range.from, range.to)
+          .map((point) => metric === "ramBytes" ? { ...point, total: null } : point),
       });
     } catch {
       return reply({ error: "metrics-unavailable" }, 503);
