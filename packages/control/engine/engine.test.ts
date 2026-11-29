@@ -1426,6 +1426,32 @@ test("a hold released during a shutdown's final provider reads stops the delete"
   expect(f.calls.remove).toEqual([]);
 });
 
+test("a finished shutdown reading back a busy runner's pause releases it once its hold is released", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const listAgents = f.deps.buildkite.listAgents;
+  for (let step = 0; step < 20; step++) {
+    const result = await advance(f.deps, id);
+    if (result.outcome === "pause-agent-sent") f.deps.buildkite.listAgents = async () => { throw new Error("unavailable"); };
+    if (result.outcome === "retirement-needs-attention") break;
+    if (result.nextAt && result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(await f.view(id)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  // The hold is released while the runner is still busy; Buildkite recovers.
+  f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+  f.deps.buildkite.listAgents = listAgents;
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a finished shutdown still reading back its pause deletes nothing once its hold is released", async () => {
   const f = await fixture();
   await poolOf(f, 1);

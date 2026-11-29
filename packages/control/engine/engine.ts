@@ -1074,7 +1074,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   // hold has since been released ends the same way: it releases its pause and sends nothing new.
   const { plan } = progress.retirement;
   const holdReleased = plan.shutdown === true && !await shutdownHeld();
-  const effectiveDeadline = finished ? plan.deadline
+  // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
+  const effectiveDeadline = finished
+    ? (holdReleased ? Math.max(plan.earliestAt + 1, Math.min(plan.deadline, now)) : plan.deadline)
     : Math.max(plan.earliestAt + 1, Math.min(plan.deadline, state.operation.deadline, holdReleased ? now : Infinity));
   const retirement = effectiveDeadline === plan.deadline ? progress.retirement
     : { ...progress.retirement, plan: { ...plan, deadline: effectiveDeadline } };
