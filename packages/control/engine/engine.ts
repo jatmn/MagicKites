@@ -329,6 +329,8 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   const runnerId = deps.newId();
   // The dispatch window starts when the intent is recorded, not when the step began reading.
   const intentAt = deps.now();
+  // The reads above may have taken the operation past its deadline.
+  if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
   try {
     await step.commit({
       phase: "apply",
@@ -357,6 +359,10 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
     });
     return { nextAt: deps.now(), outcome: "dispatch-late" };
+  }
+  if (deps.now() >= state.operation.deadline) {
+    // Withheld at the deadline: nothing was sent, so free the slot and stop.
+    return step.finish("deferred", "deadline", { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
   }
 
   let appId: string;

@@ -557,3 +557,16 @@ test("a pause whose deadline passes during the registration lookup is never sent
   expect(f.calls.pause).toEqual([]);
   expect(await f.view(id)).toMatchObject({ phase: "deferred", uncertain: false });
 });
+
+test("a scale whose deadline passes during its reads sends no create", async () => {
+  const f = await fixture();
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  const deadline = (f.observe.query("SELECT deadline FROM operations WHERE id = ?").get(id) as { deadline: number }).deadline;
+  f.advanceTime(deadline - f.now - 1_000);
+  const listApps = f.deps.bunny.listApps;
+  // A six-second inventory read crosses the deadline.
+  f.deps.bunny.listApps = async () => { f.advanceTime(6_000); return listApps(); };
+  expect(await run(f, id)).toEqual(["deadline"]);
+  expect(f.calls.create).toHaveLength(0);
+  expect(f.runners()).toEqual([]);
+});
