@@ -46,7 +46,7 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[] } = {}) {
+async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[]; poolArchiveEnabled?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
@@ -92,6 +92,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       secretsKey: Buffer.alloc(32, 8).toString("base64url"),
       grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
       writesEnabled: options.writes ?? false,
+      poolArchiveEnabled: options.poolArchiveEnabled ?? false,
       buildkiteOrg: "example-org",
       verified: new Set(options.verified ?? []),
       // The seeded pools pull through this registry.
@@ -886,8 +887,20 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.pump.stop();
 });
 
-test("an Admin can remove an empty settled pool and its credential while keeping history", async () => {
+test("staging an archive-aware manager leaves existing pools untouched", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const attempt = await f.send("/v1/pools/pool-b", write({ revision: 0 }, "DELETE"));
+  expect(attempt.status).toBe(403);
+  expect(await attempt.json()).toEqual({ error: "pool-archive-disabled" });
+  const fleet = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await fleet.json()).toMatchObject({ poolArchiveEnabled: false, archivedPools: [], pools: [{ id: "pool-a" }, { id: "pool-b" }] });
+});
+
+test("an Admin can remove an empty settled pool and an archive-aware rollback keeps it archived", async () => {
+  const f = await fixture({ grants: "1234:admin:*", poolArchiveEnabled: true });
   await f.lease.step();
   seed(f.observe);
   const write = await sessionWithCsrf(f.send);
@@ -910,7 +923,7 @@ test("an Admin can remove an empty settled pool and its credential while keeping
     .toEqual({ actor: "1234", token: "00" });
   expect(f.observe.query("SELECT phase FROM operations WHERE pool_id = 'pool-c'").get()).toEqual({ phase: "done" });
   const fleet = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
-  expect(await fleet.json()).toMatchObject({ archivedPools: ["pool-c"] });
+  expect(await fleet.json()).toMatchObject({ poolArchiveEnabled: true, archivedPools: ["pool-c"] });
   const replayOldManager = () => f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash,
     expected_revision, kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision,
     phase, next_at, deadline)
@@ -918,6 +931,18 @@ test("an Admin can remove an empty settled pool and its credential while keeping
       'control-loop', 'test', 0, 'inspect', 0, 0)`);
   expect(replayOldManager).toThrow("pool is archived");
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+
+  await f.lease.stop();
+  const rollback = createManager({ ...f.parts, holderId: "rollback", config: { ...f.parts.config, poolArchiveEnabled: false } });
+  cleanup.push(() => rollback.lease.stop());
+  await rollback.lease.step();
+  expect(rollback.lease.schemaReady).toBe(true);
+  const request = new Request(`${publicUrl}/v1/fleet`, { headers: { Host: "ci-admin.example.test", Cookie: write(null).headers.Cookie } });
+  const response = await rollback.app(request, "203.0.113.1");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    poolArchiveEnabled: false, archivedPools: ["pool-c"], pools: [{ id: "pool-a" }, { id: "pool-b" }],
+  });
 });
 
 test("an authorized replay returns its operation even after the pool has grown", async () => {

@@ -95,6 +95,7 @@ interface FleetRoutesOptions {
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
   archived?(pools: FleetAccess["pools"]): Promise<readonly string[]>;
+  poolArchiveEnabled?: boolean;
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -214,9 +215,9 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported
   };
 }
 
-export type FleetResponse = ReturnType<typeof makeFleet> & { archivedPools?: readonly string[] };
+export type FleetResponse = ReturnType<typeof makeFleet> & { archivedPools?: readonly string[]; poolArchiveEnabled?: boolean };
 
-export function createFleetRoutes({ authorize, readPools, reported, archived }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, reported, archived, poolArchiveEnabled }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -242,7 +243,7 @@ export function createFleetRoutes({ authorize, readPools, reported, archived }: 
         return pool ? reply({ pool: projectPool(pool, reported) }) : reply({ error: "not-found" }, 404);
       }
       if (pathname === "/v1/fleet") {
-        return reply({ ...makeFleet(access, pools, reported), archivedPools: await archived?.(access.pools) });
+        return reply({ ...makeFleet(access, pools, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled });
       }
       return reply({ pools: pools.map((pool) => projectPool(pool, reported)) });
     } catch {

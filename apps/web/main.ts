@@ -198,7 +198,7 @@ function renderTotals(values: FleetResponse["totals"]) {
   );
 }
 
-function renderPool(pool: Pool) {
+function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   const panel = node("li", "pool-card");
   const head = node("div", "pool-heading");
   const observed = pool.status === "observed";
@@ -217,7 +217,7 @@ function renderPool(pool: Pool) {
     settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
     panel.append(settings);
   }
-  if (session?.capabilities.pool.includes("delete-pool") && pool.observed === 0 && pool.revision !== null) {
+  if (poolArchiveEnabled && session?.capabilities.pool.includes("delete-pool") && pool.observed === 0 && pool.revision !== null) {
     const remove = node("button", "button secondary", "Delete empty pool");
     remove.type = "button";
     remove.disabled = deletingPools.has(pool.id);
@@ -435,7 +435,7 @@ function renderFleet(data: FleetResponse) {
   fleet.hidden = false;
   renderTotals(data.totals);
 
-  poolsList.replaceChildren(...data.pools.map(renderPool));
+  poolsList.replaceChildren(...data.pools.map((pool) => renderPool(pool, data.poolArchiveEnabled === true)));
   poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
   poolEmpty.hidden = data.pools.length !== 0;
   poolEmpty.textContent = "No pools are available to this account.";

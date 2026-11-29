@@ -33,10 +33,13 @@ indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release
 migrated. A history that differs from its own list stops startup.
 
-After migration 10, a manager older than the pool archive feature can still
-display archived rows. The database rejects new operations for an archived
-pool even during such a rollback. A manager with archive support lists the
-pool only as a history and usage choice.
+Migration 10 adds pool archival. New archives are off by default while a
+pre-archive manager is still eligible for rollback or takeover. Enable
+`BK_BUNNY_POOL_ARCHIVE=on` once every eligible image supports archival. After
+the first archive, a pre-archive image is outside the supported rollback
+range because it would still display the archived row. The database also
+guards operation admission. Archive-aware managers keep archived rows out
+of management with either setting and list them only for History and Usage.
 
 `listPools` takes `"*"` or a list of pool IDs and returns each pool's settings,
 without its agent token, with the runners that are not yet deleted.

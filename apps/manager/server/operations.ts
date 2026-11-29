@@ -24,6 +24,7 @@ export interface OperationRoutesOptions {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   secrets: SecretBox;
   writesEnabled: boolean;
+  poolArchiveEnabled?: boolean;
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
@@ -130,6 +131,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const scope = { kind: "pool", poolId } as const;
     if (!options.grants.allows(user.githubUserId, "view-status", scope)) throw new RequestError(404, "not-found");
     require(user, "delete-pool", poolId);
+    if (!options.poolArchiveEnabled) throw new RequestError(403, "pool-archive-disabled");
     const body = await readJson(request);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     const result = await archivePool(options.store, poolId, revision, String(user.githubUserId), now());

@@ -25,7 +25,7 @@ export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId">>;
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
@@ -69,6 +69,7 @@ export function createManager(parts: ManagerParts) {
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),
     archived: (scope) => readArchivedPools(parts.store, scope),
+    poolArchiveEnabled: config.poolArchiveEnabled,
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
@@ -140,6 +141,7 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     secrets,
     writesEnabled: config.writesEnabled,
+    poolArchiveEnabled: config.poolArchiveEnabled,
     verified: config.verified,
     organization: config.buildkiteOrg,
     now,

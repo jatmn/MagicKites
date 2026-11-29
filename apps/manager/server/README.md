@@ -30,7 +30,9 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
-A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
+A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
+
+Pool archival defaults to off. Deploy an archive-aware manager with the setting off while the previous release is still a rollback target. Enable it only after every manager eligible for takeover or rollback understands archived pools. After the first archive, keep using archive-aware rollback targets even if you turn the setting off again. Turning it off disables new archives and retains all existing ones.
 
 | Route | Who | Request and result |
 | --- | --- | --- |
