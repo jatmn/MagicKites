@@ -1,0 +1,87 @@
+import { GitHubAuth, type SessionStore } from "../auth/github.ts";
+import { createFleetRoutes } from "../fleet/routes.ts";
+import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
+import type { ManagerConfig } from "./config.ts";
+import { LeaseKeeper, type LeaseStore } from "./lease.ts";
+import { createFleetReader, withFleetDeadline, type FleetSources } from "./observe.ts";
+
+export interface ManagerParts {
+  config: Pick<ManagerConfig, "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "grants">;
+  store: SessionStore & LeaseStore & FleetSources["store"];
+  bunny: FleetSources["bunny"];
+  buildkite: FleetSources["buildkite"];
+  assets: ReadonlyMap<string, StaticAsset>;
+  holderId: string;
+  log?: (event: string, detail?: Record<string, string | number>) => void;
+  /** Test seams for GitHub and the clock. */
+  githubFetch?: (url: string, init: RequestInit) => Promise<Response>;
+  now?: () => number;
+  fleetResponseBudgetMs?: number;
+  /** The whole fleet request's budget. Seven seconds by default. */
+  fleetBudgetMs?: number;
+}
+
+/** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
+export function createManager(parts: ManagerParts) {
+  const { config } = parts;
+  const auth = new GitHubAuth({
+    publicUrl: config.publicUrl,
+    clientId: config.githubClientId,
+    clientSecret: config.githubClientSecret,
+    sessionKey: config.sessionKey,
+    grants: config.grants,
+    sessions: parts.store,
+    fetch: parts.githubFetch,
+    now: parts.now,
+  });
+  const now = parts.now ?? Date.now;
+  const fleetRoutes = createFleetRoutes({
+    async authorize(request) {
+      // A store failure rejects here, and the fleet route answers 503.
+      const principal = await auth.readPrincipal(request);
+      // Grants come from the environment on every request, not from the session.
+      const grant = principal && config.grants.summarize(principal.githubUserId);
+      return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
+    },
+    readPools: createFleetReader({
+      store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
+      responseBudgetMs: parts.fleetResponseBudgetMs,
+    }),
+  });
+  // The dashboard gives each request nine seconds. Answer within seven:
+  // provider waits shrink to what the session lookup and pool read left, and
+  // if those two use it all, answer 503 so the dashboard retries. Shared
+  // observations keep running for the next request.
+  const fleetBudgetMs = parts.fleetBudgetMs ?? 7_000;
+  const fleet = async (request: Request): Promise<Response> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Response>((resolve) => {
+      timer = setTimeout(() => resolve(Response.json({ error: "fleet-unavailable" }, {
+        status: 503, headers: { "Retry-After": "5" },
+      })), fleetBudgetMs);
+    });
+    try {
+      return await Promise.race([withFleetDeadline(now() + fleetBudgetMs, () => fleetRoutes(request)), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
+  const logoutReads = new RateLimiter(120, 60_000, parts.now);
+  const app = createManagerApp({
+    publicUrl: config.publicUrl,
+    auth: (request, peer) => auth.handle(request, () => {
+      const wait = logoutReads.blockedFor(peer);
+      if (!wait) logoutReads.hit(peer);
+      return wait;
+    }),
+    fleet,
+    assets: parts.assets,
+    ready: () => lease.schemaReady,
+    limits: {
+      login: new RateLimiter(30, 60_000, parts.now),
+      denied: new RateLimiter(120, 60_000, parts.now),
+    },
+  });
+  return { app, lease };
+}

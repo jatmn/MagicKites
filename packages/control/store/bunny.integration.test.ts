@@ -112,6 +112,10 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
   expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }]);
+  // A newer manager's additive version doesn't stop this one.
+  await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
+  expect(await second.applyMigrations(takeover)).toBe(true);
+  await observer.prepare("DELETE FROM schema_migrations WHERE version = 99").run();
 
   for (const pool of ["pool-a", "pool-b"]) {
     await observer.prepare(`
@@ -121,6 +125,20 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
       ) VALUES (?, 'org', 'cluster', 'queue-id', 'queue-key', 'DE', 'registry', 'ci-%d', x'CAFE', '0.1.0')
     `).bind(pool).run();
   }
+  await observer.prepare(`
+    INSERT INTO runners (
+      runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at
+    ) VALUES ('runner-b', 'pool-b', 1, 'ci-1', 'app-b', 'fixture-digest', 'ready', 'fixture-request', 1000)
+  `).run();
+  expect(await first.listPools(["pool-b", "missing"])).toEqual([{
+    poolId: "pool-b", queueId: "queue-id", queueKey: "queue-key", region: "DE", namePattern: "ci-%d",
+    desiredVersion: "0.1.0",
+    runners: [{
+      runnerId: "runner-b", slot: 1, plannedName: "ci-1", appId: "app-b", releaseDigest: "fixture-digest", state: "ready",
+    }],
+  }]);
+  expect((await first.listPools("*")).map(({ poolId, runners }) => [poolId, runners.length]))
+    .toEqual([["pool-a", 0], ["pool-b", 1]]);
 
   const command: OperationSubmission = {
     poolId: "pool-a",

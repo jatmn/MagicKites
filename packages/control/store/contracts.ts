@@ -1,9 +1,11 @@
+/// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
-import { readFileSync } from "node:fs";
+// A text import keeps the SQL inside a bundled manager.
+import migration001 from "../migrations/001.sql" with { type: "text" };
 
 export const migrations = [{
   version: 1,
-  sql: readFileSync(new URL("../migrations/001.sql", import.meta.url), "utf8"),
+  sql: migration001,
 }];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -146,6 +148,13 @@ export class ControlStoreBusyError extends Error {
   }
 }
 
+export class IncompatibleMigrationHistoryError extends Error {
+  constructor() {
+    super("The control store migration history is incompatible");
+    this.name = "IncompatibleMigrationHistoryError";
+  }
+}
+
 export const databaseTime = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 export const pruneExpiredSessionsSql = `
   DELETE FROM web_sessions WHERE expires_at <= ${databaseTime}
@@ -255,3 +264,58 @@ export const advanceRevisionSql = `
   SET revision = CASE WHEN revision = $expectedRevision THEN revision + 1 ELSE NULL END
   WHERE pool_id = $poolId AND changes() = 1
 `;
+
+export interface RunnerRecord {
+  runnerId: string;
+  slot: number;
+  plannedName: string;
+  appId: string | null;
+  releaseDigest: string;
+  state: string;
+}
+
+/** Pool settings without the encrypted agent token, and its runners that are not yet deleted. */
+export interface PoolRecord {
+  poolId: string;
+  queueId: string;
+  queueKey: string;
+  region: string;
+  namePattern: string;
+  desiredVersion: string;
+  runners: RunnerRecord[];
+}
+
+/** Every pool, or only the listed pool IDs. */
+export type PoolSelection = "*" | readonly string[];
+
+const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
+
+export const listPoolsSql = `
+  SELECT pool_id AS poolId, queue_id AS queueId, queue_key AS queueKey, region,
+    name_pattern AS namePattern, desired_version AS desiredVersion
+  FROM pools WHERE ${selectedPool}
+  ORDER BY pool_id
+`;
+
+export const listRunnersSql = `
+  SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
+    app_id AS appId, release_digest AS releaseDigest, state
+  FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
+  ORDER BY pool_id, slot
+`;
+
+export function listPoolsArgs(selection: PoolSelection) {
+  if (selection !== "*" && (!Array.isArray(selection) || selection.some((id) => typeof id !== "string"))) {
+    throw new TypeError("Select every pool with * or pass a list of pool IDs");
+  }
+  return { $all: selection === "*" ? 1 : 0, $poolIds: JSON.stringify(selection === "*" ? [] : selection) };
+}
+
+export function assemblePools(
+  pools: readonly Omit<PoolRecord, "runners">[],
+  runners: readonly (RunnerRecord & { poolId: string })[],
+): PoolRecord[] {
+  const byPool = new Map(pools.map((pool) => [pool.poolId, { ...pool, runners: [] as RunnerRecord[] }]));
+  for (const { poolId, ...runner } of runners) byPool.get(poolId)?.runners.push(runner);
+  return [...byPool.values()];
+}

@@ -18,7 +18,7 @@ Build from a fresh detached checkout of the existing `v<version>` Git tag. For e
 )
 ```
 
-Build the optional manager from that same clean checkout. The runner build takes its files from the checkout, and the release label records the supplied version. The generator checks the tag and reads its committed templates. Use a checkout with the tag and its template objects available locally.
+Build the optional manager from that same clean checkout with `MANAGER_RELEASE="$version" MANAGER_IMAGE="registry.example.test/ci/buildkite-runner-manager:$version" bun run manager:build`. The runner build takes its files from the checkout, and the release label records the supplied version. The generator checks the tag and reads its committed templates. Use a checkout with the tag and its template objects available locally.
 
 After pushing each pilot image, independently resolve its registry digest and confirm Linux AMD64. For a single manifest, use its digest. For an image index, use the digest of its Linux AMD64 manifest. In either case, pull and smoke-test the image by `repository@sha256:…`. Record the runner's `--version` output from that pulled image as a single line in `agentVersion`.
 

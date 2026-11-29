@@ -1,7 +1,8 @@
 # Control store
 
 This package implements the manager lease, the core database migration, the
-operation submission transaction, and persistent GitHub sessions. Callers
+operation submission transaction, persistent GitHub sessions, and the pool and
+runner listing behind the manager's fleet routes. Callers
 authorize every submission and compute the request hash from the validated
 action before passing it to the store. The Bunny adapter uses the database clock
 and requires foreign-key enforcement on every transaction stream.
@@ -10,6 +11,14 @@ and requires foreign-key enforcement on every transaction stream.
 omitted by the caller and defaults to a five-second timeout per request.
 Session operations pass the caller's abort signal to the SDK when one is
 provided.
+
+Migrations must be additive: new tables, nullable or defaulted columns, and
+indexes. A manager accepts a history that extends its own list, so an image
+from the previous release can be rolled back onto a schema the newer release
+migrated. A history that differs from its own list stops startup.
+
+`listPools` takes `"*"` or a list of pool IDs and returns each pool's settings,
+without its agent token, with the runners that are not yet deleted.
 
 Session methods accept SHA-256 digests and use integer Unix milliseconds for
 expiry and revocation. The OAuth layer still checks expiry and current grants.

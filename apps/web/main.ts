@@ -358,11 +358,13 @@ async function poll() {
   let accountLoaded = false;
 
   try {
-    const init: RequestInit = {
+    // Each request gets its own nine seconds, so a slow session lookup
+    // doesn't use up the fleet request's time.
+    const init = (): RequestInit => ({
       credentials: "same-origin", redirect: "error", cache: "no-store",
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
-    };
-    const sessionResponse = await fetch("/v1/session", init);
+    });
+    const sessionResponse = await fetch("/v1/session", init());
     if (sessionResponse.status === 401 || sessionResponse.status === 403) {
       showSignedOut();
       return;
@@ -378,7 +380,7 @@ async function poll() {
       renderNotice("Loading fleet observations…");
     }
 
-    const response = await fetch("/v1/fleet", init);
+    const response = await fetch("/v1/fleet", init());
     if (response.status === 401 || response.status === 403) {
       showSignedOut();
       return;

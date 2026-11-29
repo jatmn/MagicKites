@@ -64,3 +64,6 @@ jobs:
       - name: Smoke test the Linux AMD64 runner
         if: steps.changes.outputs.run == 'true' && hashFiles('runner/Dockerfile') != ''
         run: bash scripts/verify.sh runner
+      - name: Smoke test the Linux AMD64 manager
+        if: steps.changes.outputs.run == 'true' && hashFiles('apps/manager/Dockerfile') != ''
+        run: bash scripts/verify.sh manager

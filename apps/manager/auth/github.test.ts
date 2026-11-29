@@ -407,7 +407,8 @@ test("a session lookup outage denies protected requests and returns a safe sessi
   const response = await unavailable.handle(request("/v1/session", { headers }));
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: "authentication-unavailable" });
-  expect(await unavailable.readPrincipal(request("/v1/pools", { headers }))).toBeNull();
+  // Protected routes answer 503 rather than treating the viewer as signed out.
+  await expect(unavailable.readPrincipal(request("/v1/pools", { headers }))).rejects.toThrow();
 });
 
 test("stalled session operations time out without reporting success", async () => {
@@ -444,7 +445,8 @@ test("stalled session operations time out without reporting success", async () =
     const requests = Promise.all([
       unavailable.handle(callback(attempt.state, attempt.transaction)),
       unavailable.handle(sessionRequest),
-      unavailable.readPrincipal(request("/v1/pools", { headers: { Cookie: session } })),
+      unavailable.readPrincipal(request("/v1/pools", { headers: { Cookie: session } }))
+        .then(() => "resolved", (error: Error) => error.message),
       unavailableLogout.handle(logout),
     ]);
     const responses = await Promise.race([requests, deadline.promise]);
@@ -456,7 +458,8 @@ test("stalled session operations time out without reporting success", async () =
       expect(await response.json()).toEqual({ error: "authentication-unavailable" });
       expect(cookie(response, "__Host-bk-bunny-session")).toBeUndefined();
     }
-    expect(principal).toBeNull();
+    // A timed-out lookup rejects, so a protected route answers 503.
+    expect(principal).toBe("Session store operation timed out");
     expect(signals.every((signal) => signal?.aborted)).toBe(true);
   } finally {
     clearTimeout(timer);

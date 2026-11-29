@@ -10,14 +10,19 @@ import {
 import {
   advanceRevisionSql,
   alreadyDecided,
+  assemblePools,
   bootstrap,
   ControlStoreBusyError,
   databaseTime,
   findSessionSql,
+  IncompatibleMigrationHistoryError,
   insertOperationArgs,
   insertOperationSql,
   insertSessionArgs,
   insertSessionSql,
+  listPoolsArgs,
+  listPoolsSql,
+  listRunnersSql,
   migrations,
   pruneExpiredSessionsSql,
   readSession,
@@ -30,6 +35,9 @@ import {
   type ManagerLease,
   type OperationSubmission,
   type OperationSubmissionResult,
+  type PoolRecord,
+  type PoolSelection,
+  type RunnerRecord,
   type SessionRecord,
   type SessionRow,
   type SessionStore,
@@ -172,8 +180,10 @@ export class BunnyControlStore implements SessionStore {
       ),
     );
     if (!holder.rows.length) return null;
-    if (applied.rows.some(({ version }, index) => migrations[index]?.version !== version)) {
-      throw new Error("The control store migration history is incompatible");
+    // Versions past this binary's list come from a newer manager. Migrations
+    // are additive, so an older image can roll back onto that schema.
+    if (applied.rows.some(({ version }, index) => index < migrations.length && migrations[index]!.version !== version)) {
+      throw new IncompatibleMigrationHistoryError();
     }
     return applied.rows.length;
   }
@@ -236,6 +246,17 @@ export class BunnyControlStore implements SessionStore {
   async revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void> {
     const database = this.#sessionDatabase(signal);
     await immediate(database, database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
+  }
+
+  async listPools(selection: PoolSelection): Promise<PoolRecord[]> {
+    const args = listPoolsArgs(selection);
+    // One batch reads pools and runners from the same primary snapshot.
+    const [pools, runners] = await immediate(
+      this.database,
+      this.database.prepare<Omit<PoolRecord, "runners">>(listPoolsSql).bind(args),
+      this.database.prepare<RunnerRecord & { poolId: string }>(listRunnersSql).bind(args),
+    );
+    return assemblePools(pools.rows, runners.rows);
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.

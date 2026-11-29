@@ -1,0 +1,48 @@
+# Manager server
+
+`main.ts` runs the management container: one `Bun.serve` process on `PORT` (default 3000) that serves the dashboard, GitHub sign-in and the read-only pool and fleet routes from one origin. Provider writes are not available yet, so `BK_BUNNY_WRITES` must be `off`.
+
+## Configuration
+
+The server reads the environment listed in [`templates/manager.json`](../../../templates/manager.json). A missing or invalid variable stops startup with exit status 64 and names the variable, never its value. Set `BK_BUNNY_GRANTS` to an empty string to deny access to every account. `SESSION_KEY` and `SECRETS_KEY` are different 32-byte keys encoded as unpadded base64url, for example from `openssl rand 32 | basenc --base64url | tr -d =`. `BUNNY_DATABASE_URL` must include a host and use HTTPS or `libsql://`. Plain HTTP is accepted only on a loopback address for a local reference server.
+
+## Requests
+
+- The Bunny CDN endpoint terminates TLS and connects to the container over HTTP. Each request's `Host` header must equal the host in `PUBLIC_URL`; any other host, including the endpoint's default Bunny hostname, gets `421`. The handler rebuilds the request URL on `PUBLIC_URL` before sign-in and the fleet routes read it. Confirm during the deployment pilot that the endpoint forwards the public `Host` header.
+- Only `/`, the content-hashed UI files, `/auth/github/start`, `/auth/github/callback`, `/auth/logout`, `/v1/session`, `/v1/fleet`, `/v1/pools` and `/v1/pools/{id}` are routed. Everything else returns `404`.
+- Every response except a content-hashed UI file carries `Cache-Control: private, no-store`. The UI files are immutable. Responses also set `nosniff`, `no-referrer` and `X-Frame-Options: DENY`, and the page sets a same-origin Content Security Policy.
+- Per connecting address, sign-in starts and callbacks are limited to 30 a minute. After 120 denied (`401` or `403`) API requests carrying cookies, subsequent cookie-bearing requests to `/v1/session` and the fleet and pool routes get `429` for the rest of the minute. Behind the CDN the connecting address is the edge server, so one client flooding an edge can lock out API access for signed-in users that edge serves for up to a minute. These limits only protect the session store and GitHub. Add per-client limits with [Bunny Shield rate limiting](https://bunny.net/docs/shield/rate-limiting) on the endpoint. Bodies are capped at 64 KiB.
+- Logout has a separate per-address budget of 120 session lookups a minute. Requests that fail the initial origin, CSRF header or cookie checks use no lookup.
+
+## Lease and schema
+
+On startup the server claims the manager lease in Bunny Database, applies pending migrations while holding it, and renews it every 10 seconds with a 30-second expiry. Sign-in and the fleet routes return `503` until this process has applied or confirmed the schema. The UI files are served at once. If the migration history is incompatible, the server attempts to release the lease, logs `incompatible-migration-history` and exits with status 1. A second manager started during a redeploy waits for the lease. On `SIGTERM` the server releases the lease, so the replacement takes over within one renewal interval, then stops accepting requests and gives in-flight ones up to 20 seconds.
+
+## Fleet observations
+
+`GET /v1/fleet` and the pool routes read pools and their undeleted runners from the database, then read each runner app's overview from Bunny and the pool queue's registrations from Buildkite. Viewers share a finished observation per pool for 10 seconds while its queue and observed runner inputs stay the same. The dashboard gives each request 9 seconds, and the fleet routes answer within 7 seconds of arrival. A request waits for observations up to 6 seconds or until one second before its deadline, whichever comes first, so the route can still return the healthy pools. It answers `503` with `Retry-After` if those two reads use up the seven seconds. A pool whose observation takes longer is reported as unknown with the completion time of its last successful observation. A read that has been pending for 60 seconds can be retried. Its result is still available to viewers if the store inputs still match and it finishes before a newer result is published.
+
+A pod's agent is the single registration on the pool's queue whose `bunny-app-id` and `bunny-pod-id` tags match it. The queue list holds only connected and stopping agents, so a pod with no listed match is unknown. When a registration matched earlier leaves the list, the server reads it directly and shows it offline if Buildkite still returns it for the same app, pod and queue. A `404` proves only that one registration is gone, so the pod stays unknown. Remembered registrations are kept per pool for the pods in the latest observation, so pods that disappear drop out. A runner's release is the `runner-release` tag its registrations agree on, and blank (shown as Unknown) otherwise. A runner whose Bunny app is not found shows no pods. Any other Bunny read failure reports the pool as unknown. A Buildkite failure, or two registrations claiming one pod, reports that pod's registration as unknown. A session store failure answers `503`, so the dashboard keeps polling instead of signing the viewer out. Until the capacity policy lands, a pool's desired count is its number of creating, starting, ready and draining runners.
+
+## Build and run
+
+From the repository root:
+
+```sh
+bun run manager:build
+docker run --rm bk-bunny-manager:dev
+bash scripts/verify.sh manager
+```
+
+The image bundles the server and the UI with Bun and runs them on the Bun distroless image as UID 65532. The verify script builds it, checks that a container without configuration exits 64 with the missing names, and reads the UI and license files as the image's user.
+
+Run the package checks from this directory. The server imports the control store, so install its dependencies too:
+
+```sh
+(cd ../../../packages/control/store && bun install --frozen-lockfile)
+bun install --frozen-lockfile
+bun run check
+bun test
+```
+
+The tests compose the real sign-in, fleet routes and lease with the SQLite control store, and stub GitHub and the providers at their client boundaries.
