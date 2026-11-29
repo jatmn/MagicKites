@@ -1003,6 +1003,21 @@ async function startRetirement(
 }
 
 /** Advance a runner's retirement by one drain decision. */
+/** Whether another live runner in the pool has a connected registration that isn't paused, so it takes jobs. */
+async function anotherRunnerWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<boolean> {
+  const others = new Set(state.runners.filter((runner) => runner.runnerId !== runnerId && runner.state === "ready" && runner.appId)
+    .map((runner) => runner.appId!));
+  if (!others.size) return false;
+  const registrations = await deps.buildkite.listAgents(state.pool.queueId).catch(() => null);
+  for (const registration of registrations ?? []) {
+    if (!registration.bunnyAppId || !others.has(registration.bunnyAppId) || registration.queue !== state.pool.queueKey ||
+        registration.connectionState !== "connected") continue;
+    const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
+    if (status && status.connectionState === "connected" && !status.paused) return true;
+  }
+  return false;
+}
+
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
@@ -1170,6 +1185,16 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const recheck = advanceRetirement(progress.retirement, input(fresh));
       if (recheck.kind !== "mutate" || recheck.command.kind !== command.kind) return skip("dispatch-rechecked");
       // A create-first replacement deletes the original only while its successor is connected.
+      // An automatic retire-first upgrade deletes the original only if the successor would still be admitted
+      // and another runner still takes jobs, so a hold or a lost runner since the drain began keeps it.
+      const retireFirst = state.operation.initiatorType === "system" &&
+        (state.operation.target as { retireFirst?: unknown }).retireFirst === true;
+      if (command.kind === "delete-app" && retireFirst && !progress.successor) {
+        const budgets = await readBudgets(deps.store, [state.pool.poolId]);
+        const { decision: verdict, admission } = admitRunner(budgets.fleet, budgets.pools.get(state.pool.poolId)!, deps.now());
+        if (!admission) return skip(`budget-${verdict.fleet.denial ?? verdict.pool.denial}`);
+        if (!await anotherRunnerWorking(deps, state, progress.runnerId)) return skip("no-other-runner");
+      }
       if (command.kind === "delete-app" && progress.successor) {
         const successor = state.runners.find(({ runnerId }) => runnerId === progress.successor);
         const registrations = successor?.appId

@@ -963,12 +963,52 @@ test("a full account sends a person's replacement retire-first and defers an aut
 });
 
 test("an automatic upgrade that accepted reduced capacity retires first on a full account", async () => {
-  const f = await fixture({ quota: 2 });
-  const [runner] = await poolOf(f, 1);
+  // The unmanaged app and two runners fill the account.
+  const f = await fixture({ quota: 3 });
+  const [runner] = await poolOf(f, 2);
   const outcomes = await run(f, await store_submit_system(f, runner!.id, { retireFirst: true }), true, 80);
   expect(outcomes[0]).toBe("retirement-started");
   expect(outcomes.at(-1)).toBe("done");
-  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
+});
+
+test("an automatic retire-first upgrade keeps the original if no other runner takes jobs when it would delete it", async () => {
+  const f = await fixture({ quota: 3 });
+  const [runner, other] = await poolOf(f, 2);
+  const id = await store_submit_system(f, runner!.id, { retireFirst: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 60; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    // The other runner drops off Buildkite once the original is paused.
+    if (result.outcome === "pause-agent-sent") f.registrations.find(({ bunnyAppId }) => bunnyAppId === other!.appId)!.connectionState = "disconnected";
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("no-other-runner");
+  expect(f.calls.remove).toEqual([]);
+  expect(f.calls.resume).toHaveLength(1);
+});
+
+test("an automatic retire-first upgrade keeps the original if a budget hold lands during its drain", async () => {
+  const f = await fixture({ quota: 3 });
+  const [runner] = await poolOf(f, 2);
+  const id = await store_submit_system(f, runner!.id, { retireFirst: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 60; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.outcome === "pause-agent-sent") {
+      await fleetBudget(f, {
+        limit: 1_000_000, spend: 2_000_000, allowance: 0,
+        hold: { mode: "block", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: f.now },
+      });
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("budget-hold");
+  expect(f.calls.remove).toEqual([]);
 });
 
 test("an automatic retire-first upgrade keeps the original when the budget would refuse its successor", async () => {

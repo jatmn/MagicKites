@@ -814,6 +814,16 @@ test("an upgrade with no room waits, unless the release change accepted reduced 
   expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 2, upgrade: true, digest: nextDigest, retireFirst: true });
 });
 
+test("an approved reduced-capacity upgrade tells the engine it may retire first even with room under the ceilings", async () => {
+  // A full account quota can leave no room to create first, which only the engine sees.
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 3 });
+  f.addRunner();
+  f.addRunner();
+  await release(f, true);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(JSON.parse(f.operations()[0]!.target)).toMatchObject({ retireFirst: true });
+});
+
 test("a one-runner pool never retires first, so a successor that doesn't register can't leave it with none", async () => {
   const f = await fixture({ mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 1 });
   f.addRunner();

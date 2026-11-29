@@ -378,8 +378,9 @@ async function upgrade(
   if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };
   const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
-  // successor that never registers can't leave the pool with none.
-  const retireFirst = !room && pool.reducedCapacityUpgrade &&
+  // successor that never registers can't leave the pool with none. The approval goes to the engine even with
+  // room under the ceilings, since a full account quota can still leave no room to create first.
+  const retireFirst = pool.reducedCapacityUpgrade &&
     [...observed.workingRunners].some((runnerId) => runnerId !== candidate.runnerId);
   if (!room && !retireFirst) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
   // The operation names the release it moves to, so a later release change supersedes it.
