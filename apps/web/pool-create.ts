@@ -87,7 +87,8 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
 
   dialog.setAttribute("aria-labelledby", heading.id);
   dialog.replaceChildren(head, form);
-  const onCancel = (event: Event) => { if (submit.disabled) event.preventDefault(); };
+  dialog.removeAttribute("closedby");
+  const onCancel = (event: Event) => { if (form.isConnected && submit.disabled) event.preventDefault(); };
   dialog.addEventListener("cancel", onCancel);
   dialog.addEventListener("close", () => {
     agentToken.value = "";
