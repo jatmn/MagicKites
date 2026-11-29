@@ -860,6 +860,12 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.lease.step();
   seed(manager.observe);
   write = await sessionWithCsrf(manager.send);
+  const fleet = await manager.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await fleet.json()).toMatchObject({
+    runnerActions: { writesEnabled: false, missingRetirementChecks: ["registration-mapping", "per-agent-pause-barrier",
+      "pause-note-and-expiry", "resume", "scoped-delete"] },
+    pools: [{ id: "pool-a", revision: 0 }],
+  });
   const managerScale = (path: string, init = write(
     { action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" })) =>
     manager.send(path, init);
