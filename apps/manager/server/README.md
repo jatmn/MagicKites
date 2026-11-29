@@ -32,7 +32,9 @@ Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for 
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
 
-Pool archival defaults to off. Deploy an archive-aware manager with the setting off while the previous release is still a rollback target. Enable it only after every manager eligible for takeover or rollback understands archived pools. After the first archive, keep using archive-aware rollback targets even if you turn the setting off again. Turning it off disables new archives and retains all existing ones.
+Pool archival defaults to off. Deploy an archive-aware manager with the setting off while the previous release is still a rollback target. Enable it only after every manager eligible for takeover or rollback understands archived pools. For a template deployment, open the deployed manager in Magic Containers, go to **Container Settings → Edit → Environment Variables**, and add `BK_BUNNY_POOL_ARCHIVE` with the value `on`. Click **Update Container** to apply the change. [Bunny environment variable documentation](https://bunny.net/docs/magic-containers/environment-variables#manual-configuration)
+
+After the first archive, keep using archive-aware rollback targets even if you turn the setting off again. Turning it off disables new archives and retains all existing ones.
 
 | Route | Who | Request and result |
 | --- | --- | --- |
