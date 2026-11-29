@@ -358,6 +358,24 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         $runnerId: change.runnerId, $id: step.operationId,
       },
     }, guard("runner", "changes() = 1"));
+    if (change.state === "deleted") {
+      // A create that never happened (withheld, refused or confirmed absent) gives back its share of the
+      // operation's reservation. Created runners keep theirs until usage covers them.
+      const never = `EXISTS (SELECT 1 FROM runners WHERE runner_id = $runnerId AND app_id IS NULL)`;
+      const live = `(SELECT count(*) FROM runners WHERE create_request_key LIKE $id || ':%' AND state IN (${occupying}))`;
+      statements.push(
+        {
+          sql: `DELETE FROM capacity_reservations WHERE operation_id = $id AND ${never} AND ${live} = 0`,
+          args: { $id: step.operationId, $runnerId: change.runnerId },
+        },
+        {
+          sql: `UPDATE capacity_reservations SET allowance_microdollars = allowance_microdollars / instances * ${live},
+              instances = ${live}
+            WHERE operation_id = $id AND ${never} AND ${live} > 0 AND ${live} < instances`,
+          args: { $id: step.operationId, $runnerId: change.runnerId },
+        },
+      );
+    }
   }
   statements.push({
     sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,

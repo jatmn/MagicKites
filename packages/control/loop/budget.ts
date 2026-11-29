@@ -57,10 +57,12 @@ export async function evaluateBudgets(
     return fallback();
   }
   const verified = deps.verified.has("usage-estimate");
-  const usageOf = (totals: UsageTotals): BudgetUsage =>
-    budgetUsageOf(totals, period, measured.estimate.through, measured.measured, verified);
-  const fleetUsage = usageOf(measured.estimate.totals);
-  const poolUsage = new Map(measured.estimate.pools.map(({ poolId, ...totals }) => [poolId, usageOf(totals)]));
+  // A live runner whose app has never been collected has unknown usage, so its scope isn't complete.
+  const unmeasured = measured.unmeasured;
+  const usageOf = (totals: UsageTotals, complete: boolean): BudgetUsage =>
+    budgetUsageOf(totals, period, measured.estimate.through, measured.measured && complete, verified);
+  const fleetUsage = usageOf(measured.estimate.totals, unmeasured.size === 0);
+  const poolUsage = new Map(measured.estimate.pools.map(({ poolId, ...totals }) => [poolId, usageOf(totals, !unmeasured.has(poolId))]));
   const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };
 
   const evaluations: BudgetEvaluation[] = [];
@@ -70,7 +72,7 @@ export async function evaluateBudgets(
   });
   let fleetDecision: BudgetDecision | null = null;
   for (const [poolId, stored] of pools) {
-    const usage = poolUsage.get(poolId) ?? usageOf(zeroTotals);
+    const usage = poolUsage.get(poolId) ?? usageOf(zeroTotals, !unmeasured.has(poolId));
     const withUsage = (budget: StoredBudget, value: BudgetUsage): StoredBudget => ({ ...budget, usage: value });
     const decision = evaluatePoolBudgets(budgetStateOf(fleet, fleetUsage), budgetStateOf(stored, usage), clock, null);
     fleetDecision ??= decision.fleet;
@@ -92,7 +94,10 @@ export async function evaluateBudgets(
   try {
     await recordBudgetEvaluations(deps.store, lease, evaluations, now);
   } catch {
-    // A release or policy edit raced this pass; the next pass evaluates again. Decisions still apply now.
+    // A release or policy edit raced this pass, so these decisions may be stale: act only on the holds as
+    // stored, and evaluate again next pass. A shutdown never starts from a hold that wasn't saved.
+    result.clear();
+    return fallback();
   }
   return result;
 }

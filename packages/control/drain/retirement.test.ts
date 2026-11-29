@@ -359,3 +359,22 @@ test("defers a deadline, releases only verified ownership, and protects a shutdo
   expect(transition(step(resume.state, evidence(plan.deadline + 20_000))).phase)
     .toEqual({ kind: "deferred", reason: "deadline", pause: "released" });
 });
+
+test("a shutdown drain pauses a busy runner, keeps the pause while its job runs, then deletes it", () => {
+  const shutdown = { ...plan, shutdown: true };
+  const busy = { agent: { activity: "running" as const }, scope: { state: "active" as const, generation: 2 } };
+  // Busy at the start: an elective drain gives up, a shutdown drain pauses anyway.
+  expect(step(beginRetirement(plan), evidence(start, busy))).toMatchObject({ kind: "transition", state: { phase: { kind: "deferred" } } });
+  const proposal = mutation(step(beginRetirement(shutdown), evidence(start, busy)), "pause-agent");
+  if (proposal.command.kind !== "pause-agent") throw new Error("expected a pause proposal");
+  const pause = { state: "paused", note: proposal.command.note, expiresAt: start + proposal.command.timeoutMinutes * 60_000 } satisfies ConnectedAgent["pause"];
+  const drained = transition(step(proposal.state, evidence(start + 20_000, { ...busy, agent: { ...busy.agent, pause } })));
+  expect(drained.phase.kind).toBe("drain");
+  // The job is still running: wait under the pause rather than releasing it.
+  expect(step(drained, evidence(start + 30_000, { ...busy, agent: { ...busy.agent, pause } }))).toMatchObject({ kind: "wait", reason: "job-running" });
+  // The job finished: collect final usage, then delete.
+  const idle = evidence(start + 40_000, { agent: { pause }, scope: { generation: 3 } });
+  expect(step(drained, idle)).toMatchObject({ kind: "collect-final-usage" });
+  const usage = finalUsage({ collectedAt: start + 41_000, activityGeneration: 1 });
+  mutation(step(drained, evidence(start + 42_000, { agent: { pause }, scope: { generation: 3 } }), { usage }), "delete-app");
+});

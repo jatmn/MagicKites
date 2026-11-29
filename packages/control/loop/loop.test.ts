@@ -593,6 +593,8 @@ function seedSpend(f: Awaited<ReturnType<typeof fixture>>, coveredThrough = f.no
     }
   }
   f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${coveredThrough})`);
+  // Every runner's app has been collected, as the metrics job would have done.
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) SELECT 'collected:' || app_id, ${coveredThrough} FROM runners WHERE app_id IS NOT NULL`);
   f.observe.run(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
     VALUES (0, 1000000, 0, 0, '1', 0)`);
 }
@@ -677,4 +679,75 @@ test("a pass that can't read budgets changes nothing, so a shutdown drain isn't 
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "budget-unavailable" });
   expect(f.observe.query("SELECT reason FROM operations").get()).toEqual({ reason: "policy" });
+});
+
+test("a shutdown whose hold can't be saved is not acted on this pass", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "shutdown", 500_000);
+  // An Admin edits the budget while the pass measures usage, so its hold write is refused.
+  const runBatch = f.store.runBatch.bind(f.store);
+  let edited = false;
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      if (!edited && statements.some(({ sql }) => sql.includes("FROM metric_buckets"))) {
+        edited = true;
+        await budget(f, fleetScope, "shutdown", 500_000, 1);
+      }
+      return runBatch(statements);
+    },
+    submitOperation: f.store.submitOperation.bind(f.store),
+  });
+  expect((await runPass(f.deps))[0]!.outcome).not.toBe("submitted");
+  expect(f.operations()).toEqual([]);
+  expect(f.observe.query("SELECT hold_json AS hold FROM budget_state WHERE scope_kind = 'fleet'").get()).toEqual({ hold: null });
+});
+
+test("a shutdown hold drains a pool that has no scaling policy", async () => {
+  const f = await fixture(null);
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "shutdown", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0 });
+  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runners: 0, shutdown: true });
+});
+
+test("an empty, measured fleet admits its first runner, and an app never collected stops growth", async () => {
+  const empty = await fixture(fixed(1));
+  empty.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${empty.now})`);
+  await budget(empty, fleetScope, "block", 10_000_000);
+  expect((await runPass(empty.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+
+  const unmeasured = await fixture(fixed(2));
+  unmeasured.addRunner();
+  unmeasured.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${unmeasured.now})`);
+  await budget(unmeasured, fleetScope, "block", 10_000_000);
+  expect((await runPass(unmeasured.deps))[0]).toMatchObject({ outcome: "steady", budget: "budget-usage-unavailable" });
+});
+
+test("a shutdown retries without backoff, and a policy-less pool's drain winds down once its hold is gone", async () => {
+  const f = await fixture(null);
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "shutdown", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0 });
+  expect(f.observe.query("SELECT deadline - ? AS window FROM operations").get(f.now)).toEqual({ window: 6 * 60 * minute });
+  // The drain ran out of time on a long job: the next pass tries again at once.
+  f.finishAll("deferred");
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 0 });
+  // An Admin releases the hold: the drain is superseded, not left to finish.
+  f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+  f.observe.run("UPDATE budget_policy SET mode = 'warn'");
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded" });
+  expect(f.observe.query("SELECT reason FROM operations ORDER BY rowid DESC LIMIT 1").get()).toEqual({ reason: "superseded" });
+});
+
+test("a runner created moments ago isn't counted as never measured", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  f.observe.run("UPDATE runners SET created_at = ?", [f.now - 60_000]);
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${f.now})`);
+  await budget(f, fleetScope, "block", 10_000_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2 });
 });

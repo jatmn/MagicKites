@@ -340,7 +340,17 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (live.some(({ state: runnerState }) => runnerState === "creating")) {
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
-  if (live.length > target) return chooseRetirement(step, live);
+  if (live.length > target) {
+    // A budget shutdown retires only under a persisted shutdown hold, so a stop computed from a hold that was
+    // released, or never saved, starts nothing.
+    if ((state.operation.target as { shutdown?: unknown }).shutdown === true) {
+      const budgets = await readBudgets(deps.store, [pool.poolId]);
+      const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
+      if (!held) return step.finish("deferred", "budget-shutdown-released");
+      return chooseRetirement(step, live, true);
+    }
+    return chooseRetirement(step, live);
+  }
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
@@ -432,6 +442,12 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
 
   // Nothing was sent if this manager lost the lease or stalled past the dispatch window.
+  // Check the budgets again just before the call: a hold latched since the intent withholds the create.
+  // The intent's own reservation is already counted, so it is judged as no further increase. The lease,
+  // dispatch window and deadline are checked after this read, which takes time too.
+  const recheck = await readBudgets(deps.store, [pool.poolId]);
+  const again = evaluatePoolBudgets(budgetStateOf(recheck.fleet), budgetStateOf(recheck.pools.get(pool.poolId)!),
+    { nowMs: deps.now(), maxUsageAgeMs: budgetUsageMaxAgeMs }, 0);
   const dispatch = await step.dispatchable(intentAt);
   if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (dispatch === "late") {
@@ -445,11 +461,6 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // Withheld at the deadline: nothing was sent, so free the slot and stop.
     return step.finish("deferred", "deadline", { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
   }
-  // Check the budgets again just before the call: a hold latched since the intent withholds the create.
-  // The intent's own reservation is already counted, so it is judged as no further increase.
-  const recheck = await readBudgets(deps.store, [pool.poolId]);
-  const again = evaluatePoolBudgets(budgetStateOf(recheck.fleet), budgetStateOf(recheck.pools.get(pool.poolId)!),
-    { nowMs: deps.now(), maxUsageAgeMs: budgetUsageMaxAgeMs }, 0);
   if (!again.mayProceed) {
     return step.finish("deferred", `budget-${again.fleet.denial ?? again.pool.denial}`,
       { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
@@ -772,7 +783,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
 }
 
 /** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
-async function chooseRetirement(step: Stepper, live: readonly EngineRunner[]): Promise<AdvanceResult> {
+async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], shutdown = false): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
@@ -786,15 +797,20 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[]): P
     return step.later(now + pollMs, "registration-unknown");
   }
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
+  const busy: typeof candidates = [];
   for (const runner of live) {
     if (runner.state !== "ready" || !runner.appId) continue;
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     // A drain binds to the registration's release tag, so one without it can't be retired safely.
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
-    // A busy or paused runner is never chosen.
+    // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.
     const status = await deps.buildkite.getAgentStatus(matches[0]!).catch(() => null);
-    if (status?.activity.kind === "idle" && !status.paused) candidates.push({ runner, registration: matches[0]! });
+    if (!status || status.paused) continue;
+    if (status.activity.kind === "idle") candidates.push({ runner, registration: matches[0]! });
+    else if (status.activity.kind === "busy") busy.push({ runner, registration: matches[0]! });
   }
+  // A shutdown pauses a busy runner so it takes no new job, and deletes it once its job ends.
+  if (!candidates.length && shutdown) candidates.push(...busy);
   if (!candidates.length) return step.later(now + pollMs, "no-idle-runner");
   const outdated = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.runnerRelease === state.pool.desiredVersion ? 1 : 0;
@@ -803,7 +819,7 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[]): P
   candidates.sort((a, b) => outdated(a) - outdated(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
-    const bound = await bindRetirement(step, runner);
+    const bound = await bindRetirement(step, runner, shutdown);
     if (typeof bound !== "string") return commitRetirement(step, runner, bound, (state.operation.progress as ScaleProgress).restoreTo);
   }
   return step.later(now + pollMs, "retirement-identity-unknown");
@@ -878,7 +894,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
  * single pod and its single registration with a release tag. Unknown when
  * that identity can't be read right now; invalid when it never could be.
  */
-async function bindRetirement(step: Stepper, runner: EngineRunner): Promise<RetirementState | "unknown" | "invalid"> {
+async function bindRetirement(step: Stepper, runner: EngineRunner, shutdown = false): Promise<RetirementState | "unknown" | "invalid"> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
   let identity: { repository: string; digest: string | null; pods: string[] };
@@ -917,6 +933,7 @@ async function bindRetirement(step: Stepper, runner: EngineRunner): Promise<Reti
       queueId: state.pool.queueKey,
       activityScope: "runner",
       activityGeneration: runner.activityGeneration,
+      ...(shutdown ? { shutdown: true } : {}),
       earliestAt: now,
       deadline: Math.min(state.operation.deadline, now + retirementWindowMs),
     });
@@ -1045,7 +1062,14 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     return step.later(now + reconcileMs, deleting ? "delete-readback-pending" : "readback-pending");
   }
 
-  const decision = advanceRetirement(progress.retirement, { ...input(observation), now });
+  // A superseded operation's earlier deadline applies to its drain too, so a drain waiting on a running
+  // job (a shutdown) releases its pause as soon as the operation is superseded.
+  const { plan } = progress.retirement;
+  const effectiveDeadline = finished ? plan.deadline
+    : Math.max(plan.earliestAt + 1, Math.min(plan.deadline, state.operation.deadline));
+  const retirement = effectiveDeadline === plan.deadline ? progress.retirement
+    : { ...progress.retirement, plan: { ...plan, deadline: effectiveDeadline } };
+  const decision = advanceRetirement(retirement, { ...input(observation), now });
   switch (decision.kind) {
     case "wait":
       return step.later(decision.nextAt, `drain-${decision.reason}`);

@@ -200,8 +200,16 @@ async function passPool(
   let result: PoolPassResult;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
+  } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
+    // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
+    result = await shutdownWithoutPolicy(deps, lease, pool, now);
   } else if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
-    result = { poolId: pool.poolId, outcome: "no-policy" };
+    // Without a policy nothing else moves the pool, but a shutdown drain whose hold is gone winds down.
+    const active = pool.activeCapacityOperation;
+    const shutdownDrain = active && !active.finished && active.initiatorType === "system" &&
+      (JSON.parse(active.target) as { shutdown?: boolean }).shutdown === true;
+    if (shutdownDrain) await supersedeOperation(deps.store, lease, active.id, now);
+    result = { poolId: pool.poolId, outcome: shutdownDrain ? "superseded" : "no-policy" };
   } else {
     const schedule = scheduleState(pool, now);
     const availability = resolveAvailability(schedule, pool.override, now);
@@ -269,7 +277,9 @@ async function passPool(
     } else if (target !== occupied) {
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
-      result = { ...await submit(deps, lease, pool, intent, "scale", { runners: target }, undefined, now), demand, target };
+      // A budget shutdown says so, and the engine retires only while that hold is persisted.
+      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true } : { runners: target };
+      result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
     } else if (deps.writesEnabled && !missing.length && observed.activity.complete && budget.mayGrow &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
         pool.runners.every(({ state }) => state === "ready") &&
@@ -293,6 +303,22 @@ async function passPool(
       : runner),
   });
   return budget.reason ? { ...result, budget: budget.reason } : result;
+}
+
+/** Drain a pool with no scaling policy to zero under a shutdown hold. */
+async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number): Promise<PoolPassResult> {
+  const occupied = pool.runners.length;
+  const active = pool.activeCapacityOperation;
+  if (active) {
+    const recorded = JSON.parse(active.target) as { runners?: number };
+    const stale = !active.finished && active.initiatorType === "system" && recorded.runners !== 0;
+    if (stale) await supersedeOperation(deps.store, lease, active.id, now);
+    return { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", target: 0, operationId: active.id };
+  }
+  if (occupied === 0) return { poolId: pool.poolId, outcome: "steady", target: 0 };
+  if (!deps.writesEnabled) return { poolId: pool.poolId, outcome: "writes-disabled", target: 0 };
+  if (missingPilotGates(deps.verified).length) return { poolId: pool.poolId, outcome: "retirement-not-verified", target: 0 };
+  return { ...await submit(deps, lease, pool, "scale:0:shutdown-hold:no-policy", "scale", { runners: 0, shutdown: true }, undefined, now), target: 0 };
 }
 
 /** Refresh one used runner whose own idle timer expired, once per idle spell. */
@@ -335,7 +361,8 @@ async function submit(
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
   // Back off after deferrals in a row, whatever their intent, so a deferral
   // that never clears doesn't resubmit every pass.
-  const recent = await recentSystemAttempts(deps.store, pool.poolId);
+  // A budget shutdown must happen, so a drain that ran out of time on a long job is retried at once.
+  const recent = (target as { shutdown?: boolean }).shutdown === true ? [] : await recentSystemAttempts(deps.store, pool.poolId);
   const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
   const streak = deferrals === -1 ? recent.length : deferrals;
   if (streak > 0 && recent[0]!.finishedAt !== null) {
@@ -359,7 +386,8 @@ async function submit(
     reason: kind === "replace-runner" ? "idle-refresh" : "policy",
     intentId,
     policyRevision: pool.policyRevision,
-    deadline: now + (kind === "replace-runner" ? 2 * hour : hour),
+    // A shutdown drain may wait on long jobs, so it gets six hours under one pause.
+    deadline: now + ((target as { shutdown?: boolean }).shutdown === true ? 6 * hour : kind === "replace-runner" ? 2 * hour : hour),
   });
   if (result.status === "accepted") {
     deps.log?.("loop-submitted", { pool: pool.poolId, kind, intent: intentId });

@@ -8,6 +8,7 @@ import {
   readPodMinutes,
   readWatermark,
   recordBuckets,
+  startWatermark,
   recordPodMinutes,
   minuteRetentionMs,
   ramBlockBytes,
@@ -129,6 +130,8 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
     let start = await readWatermark(deps.store, name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
     // A bucket is rolled up only while every minute of it is still kept; an older one is never rewritten.
     start = Math.max(start, Math.ceil((now - minuteRetentionMs) / width) * width);
+    // With nothing stored yet, the history is measured up to now: an empty fleet reads as no usage, not unknown.
+    if (oldest === null && start >= closedUntil) await startWatermark(deps.store, lease, name, closedUntil);
     // Bound each pass's work; the watermark carries the rest to the next pass.
     for (let done = 0; start < closedUntil && done < maxBucketsPerPass; start += width, done++) {
       const rows: BucketRow[] = [];

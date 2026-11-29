@@ -1004,7 +1004,8 @@ test("a superseded retirement sends no new pause or delete", async () => {
   // The control loop supersedes it before the first pause.
   f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
   const outcomes = await run(f, id, false, 30);
-  expect(outcomes).toContain("superseded");
+  // The drain takes the operation's new deadline and gives up before pausing anything.
+  expect(outcomes).toContain("retirement-deadline");
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
   expect(f.runners()[0]!.state).toBe("ready");
@@ -1312,4 +1313,83 @@ test("a hold latched after the create intent withholds the call and frees the sl
   expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-hold"]);
   expect(f.calls.create).toEqual([]);
   expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
+});
+
+const shutdownHold = (now: number) => ({
+  mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
+  spendMicrodollars: 1, coveredThroughMs: now,
+});
+
+test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
+  const released = await fixture();
+  await poolOf(released, 1);
+  expect(await run(released, await released.submit("pool-a", "scale", { runners: 0, shutdown: true }))).toEqual(["budget-shutdown-released"]);
+  expect(released.calls.pause).toEqual([]);
+
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  // The only runner is busy: a shutdown pauses it so it takes no new job, and waits for its job.
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 60; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (outcomes.filter((outcome) => outcome === "drain-job-running").length === 2) f.agentState(f.registrations[0]!.id).busy = false;
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.pause).toHaveLength(1);
+  expect(outcomes).toContain("drain-job-running");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([runner!.appId!]);
+});
+
+test("a create refused outright gives back its reservation, so the retry still fits", async () => {
+  const f = await fixture();
+  // $1 limit, $0.50 spent, $0.30 per runner: room for one.
+  await fleetBudget(f, { limit: 1_000_000, spend: 500_000, allowance: 300_000 });
+  const create = f.behaviour.create;
+  let refusals = 1;
+  f.behaviour.create = (request) => refusals-- > 0
+    ? Promise.reject(new ProviderWriteError("rate-limited", 429, { uncertain: false })) : create(request);
+  expect((await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)).at(-1)).toBe("done");
+  expect(f.calls.create).toHaveLength(2);
+});
+
+test("a final budget read that outlasts the dispatch window sends no create", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  let budgetReads = 0;
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      const rows = await runBatch(statements);
+      if (statements.some(({ sql }) => sql.includes("FROM budget_policy")) && ++budgetReads === 2) f.advanceTime(6_000);
+      return rows;
+    },
+  });
+  expect((await advance(f.deps, await f.submit("pool-a", "scale", { runners: 1 }))).outcome).toBe("dispatch-late");
+  expect(f.calls.create).toEqual([]);
+});
+
+test("a shutdown superseded while it waits on a busy runner releases the pause at once", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    // The control loop supersedes it once the drain is waiting on the job.
+    if (result.outcome === "drain-job-running") f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes.filter((outcome) => outcome === "drain-job-running")).toHaveLength(1);
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
 });

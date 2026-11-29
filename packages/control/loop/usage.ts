@@ -3,7 +3,7 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 import { loadLoopState } from "../store/loop.ts";
 import { readWatermark } from "../store/metrics.ts";
 import {
-  lastCostSnapshotAttempt, readPodUsage, readRateCards, readUsagePods, recordCostSnapshots, type CostSnapshot, type RateCard,
+  lastCostSnapshotAttempt, readPodUsage, unmeasuredApps, readRateCards, readUsagePods, recordCostSnapshots, type CostSnapshot, type RateCard,
 } from "../store/usage.ts";
 import { estimateUsage, type UsageEstimate } from "../budget/usage.ts";
 import type { BudgetPeriod } from "../budget/budget.ts";
@@ -20,7 +20,11 @@ const hour = 60 * 60_000;
 export async function measurePeriod(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; period: BudgetPeriod; now: number },
-): Promise<{ estimate: UsageEstimate; measured: boolean; lastCollectedAt: number | null; rateCards: RateCard[] }> {
+): Promise<{
+  estimate: UsageEstimate; measured: boolean; lastCollectedAt: number | null; rateCards: RateCard[];
+  /** Per pool, runners whose app has never been collected. */
+  unmeasured: Map<string, number>;
+}> {
   const { period, poolIds } = query;
   const fiveMinuteMark = await readWatermark(store, "rollup:five-minute");
   const hourlyMark = await readWatermark(store, "rollup:hourly") ?? period.startMs;
@@ -34,7 +38,7 @@ export async function measurePeriod(
   const rateCards = await readRateCards(store);
   const { pods, lastCollectedAt } = await readUsagePods(store, { poolIds, from: period.startMs, to: through });
   const estimate = estimateUsage({ buckets, pods, rateCards, from: period.startMs, through, periodEnd: period.endMs });
-  return { estimate, measured: fiveMinuteMark !== null, lastCollectedAt, rateCards };
+  return { estimate, measured: fiveMinuteMark !== null, lastCollectedAt, rateCards, unmeasured: await unmeasuredApps(store, poolIds, query.now) };
 }
 
 export interface UsageDependencies {
