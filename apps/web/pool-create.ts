@@ -49,6 +49,7 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
     if (submit.disabled) return;
     submit.disabled = true;
     close.disabled = true;
+    dialog.setAttribute("closedby", "none");
     status.textContent = "Creating pool…";
     try {
       const response = await send("/v1/pools", session, "POST", {
@@ -63,12 +64,12 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
         image: { namespace: namespace.value.trim(), name: imageName.value.trim(), tag: tag.value.trim(), digest: digest.value.trim() },
         adminCeiling: adminCeiling.valueAsNumber,
       });
-      if (!dialog.open || !form.isConnected) return;
       if (response.status === 201) {
-        dialog.close();
+        if (dialog.open && form.isConnected) dialog.close();
         refresh();
         return;
       }
+      if (!dialog.open || !form.isConnected) return;
       const problem = await response.json().catch(() => null) as { error?: string; field?: string } | null;
       if (problem?.error === "pool-exists") status.textContent = "That pool ID is already in use.";
       else if (problem?.error === "name-pattern-overlaps") status.textContent = "This runner name pattern overlaps another pool.";
@@ -80,6 +81,7 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
     } finally {
       submit.disabled = false;
       close.disabled = false;
+      if (form.isConnected) dialog.removeAttribute("closedby");
     }
   });
 
