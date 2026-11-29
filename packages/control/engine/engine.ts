@@ -32,7 +32,7 @@ import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
 const second = 1_000;
 const minute = 60 * second;
-/** How long an uncertain create may stay unconfirmed before the app is presumed never made. */
+/** Time before an uncertain create needs operator attention. Inventory can still be stale. */
 const createReadbackMs = 2 * minute;
 /** Time after a send before reading back its effect. */
 const readbackDelayMs = 15 * second;
@@ -292,10 +292,12 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // The create may or may not have reached Bunny. Look for the planned name.
     if (now < progress.sentAt + readbackDelayMs) return step.later(progress.sentAt + readbackDelayMs, "readback-pending");
+    const readbackExpired = now >= progress.sentAt + createReadbackMs;
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
       apps = (await deps.bunny.listApps()).filter(({ name }) => name === runner.plannedName);
     } catch (error) {
+      if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
       return step.later(now + pollMs, `inventory-${errorKind(error)}`);
     }
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
@@ -308,15 +310,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       if (!adopted) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
       return { nextAt: now, outcome: "app-found" };
     }
-    if (now < progress.sentAt + createReadbackMs) {
-      return step.wait("apply", progress, now + pollMs, "readback-pending", true);
-    }
-    // Nothing appeared, so the create never took effect. Free the slot and start again.
-    await step.commit({
-      phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "create-absent",
-      updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
-    });
-    return { nextAt: now, outcome: "create-absent" };
+    // An empty list cannot prove the create failed. Keep its reservation and keep reading back.
+    if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
+    return step.later(now + pollMs, "readback-pending");
   }
 
   if (progress.step === "verify") {
@@ -630,12 +626,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
       });
       return adopted ? { nextAt: now + reconcileMs, outcome: "app-found" } : step.reconciled(true, "app-claimed-elsewhere");
     }
-    const progress = operation.progress as ScaleProgress;
-    const sentAt = progress.step === "create" && progress.runnerId === pending.runnerId ? progress.sentAt : operation.finishedAt!;
-    if (now < sentAt + createReadbackMs) return step.reconciled(true, "readback-pending");
-    return step.reconciled(true, "create-absent", {
-      updateRunner: { runnerId: pending.runnerId, state: "deleted", deletedAt: now },
-    });
+    return step.later(now + reconcileMs, "readback-pending");
   }
 
   if (operation.kind === "pause-agent" || operation.kind === "resume-agent") {

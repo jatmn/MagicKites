@@ -249,20 +249,35 @@ test("reads back a lost create response instead of sending it again", async () =
   expect(f.runners()).toEqual([{ id: "runner-1", slot: 1, name: "pool-a-01", appId: "app-lost", state: "ready" }]);
 });
 
-test("a create that never landed frees its slot after the readback window and is retried", async () => {
-  const f = await fixture();
-  let attempts = 0;
-  const create = f.behaviour.create;
-  f.behaviour.create = (request) => ++attempts === 1
-    ? Promise.reject(new ProviderWriteError("unavailable", 504, { uncertain: true }))
-    : create(request);
+test("a stale inventory keeps a lost create fenced across lease takeover until the app appears", async () => {
+  const f = await fixture({ quota: 2 });
+  const listApps = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => (await listApps()).filter(({ id }) => id !== "app-lost");
+  f.behaviour.create = async (request) => {
+    f.apps.push({ id: "app-lost", name: request.name, status: "active" });
+    throw new ProviderWriteError("unavailable", 504, { uncertain: true });
+  };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
-  const outcomes = await run(f, id);
-  expect(outcomes[0]).toBe("create-uncertain-unavailable");
-  expect(outcomes).toContain("create-absent");
-  expect(outcomes.slice(-3)).toEqual(["created", "registered", "done"]);
-  expect(f.calls.create.map(({ name }) => name)).toEqual(["pool-a-01", "pool-a-01"]);
-  expect(f.runners().map(({ state }) => state)).toEqual(["deleted", "ready"]);
+  expect((await advance(f.deps, id)).outcome).toBe("create-uncertain-unavailable");
+  f.takeLease();
+  expect((await advance(f.deps, id)).outcome).toBe("create-unconfirmed");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("readback-pending");
+  expect(await f.view(id)).toMatchObject({ phase: "needs_attention", errorCode: "create-unconfirmed", uncertain: true });
+  expect(f.runners()).toEqual([{ id: "runner-1", slot: 1, name: "pool-a-01", appId: null, state: "creating" }]);
+  await expect(f.submit("pool-a", "scale", { runners: 2 })).rejects.toThrow("submission conflict");
+  const other = await f.submit("pool-b", "scale", { runners: 1 });
+  expect((await advance(f.deps, other)).outcome).toBe("application-quota");
+  expect(f.calls.create).toHaveLength(1);
+
+  f.deps.bunny.listApps = listApps;
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("app-found");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("resolved");
+  const next = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await run(f, next)).toEqual(["verify-existing", "registered", "done"]);
+  expect(f.calls.create).toHaveLength(1);
 });
 
 test("a provider quota refusal releases the slot and defers the operation", async () => {
