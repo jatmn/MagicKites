@@ -1402,6 +1402,30 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
   expect(deadlines[1]).toBe(deadlines[0]);
 });
 
+test("a hold released during a shutdown's final provider reads stops the delete", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (appId) => {
+    // The delete is proposed and recorded, then the providers are read once more just before sending:
+    // the Admin releases the hold during that last read.
+    const last = f.observe.query("SELECT outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence DESC LIMIT 1").get(id) as { outcome: string } | null;
+    if (last?.outcome === "delete-app-proposed") f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+    return getApp(appId);
+  };
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("superseded");
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a shutdown whose hold is released while it waits on a busy runner releases the pause and deletes nothing", async () => {
   const f = await fixture();
   await poolOf(f, 1);

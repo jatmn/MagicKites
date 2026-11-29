@@ -1066,11 +1066,11 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   // job (a shutdown) releases its pause as soon as the operation is superseded. A shutdown drain whose
   // hold has since been released ends the same way: it releases its pause and sends nothing new.
   const { plan } = progress.retirement;
-  let holdReleased = false;
-  if (!finished && plan.shutdown) {
+  const shutdownHeld = async () => {
     const budgets = await readBudgets(deps.store, [state.pool.poolId]);
-    holdReleased = budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown";
-  }
+    return budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(state.pool.poolId)?.hold?.mode === "shutdown";
+  };
+  const holdReleased = !finished && plan.shutdown === true && !await shutdownHeld();
   const effectiveDeadline = finished ? plan.deadline
     : Math.max(plan.earliestAt + 1, Math.min(plan.deadline, state.operation.deadline, holdReleased ? now : Infinity));
   const retirement = effectiveDeadline === plan.deadline ? progress.retirement
@@ -1130,6 +1130,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       }
       // Check the lease after the reads, which can outlast it; a new holder reads the proposal back.
       if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      // A hold released during the reads above stops a shutdown's pause or delete; its own resume still goes out.
+      if (!finished && plan.shutdown === true && command.kind !== "resume-agent" && !await shutdownHeld()) return skip("superseded");
       if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
       try {
         if (command.kind === "pause-agent") {
