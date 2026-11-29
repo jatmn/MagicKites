@@ -231,9 +231,10 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     // names the recorded release exactly, which may be a tag such as `v0.1.0` the pool was created with.
     if (!rollingBack && (!versionPattern.test(version) || version.includes("+"))) throw new RequestError(400, "invalid-field", "version");
     if (!options.grants.allows(user.githubUserId, rollingBack ? "rollback" : "upgrade", where)) throw new RequestError(403, "forbidden");
-    // The published release's image can be pulled only through the registry and repository it was offered for.
+    // Changing a release requires an existing image pin. Published releases also require a matching registry and repository.
     const published = options.watcher.state.release;
-    if (!rollingBack && published !== null && digest === published.manifest.digest && !sameImage(current, published, options.releaseRegistryId)) {
+    if (current.image === null ||
+        (!rollingBack && published !== null && digest === published.manifest.digest && !sameImage(current, published, options.releaseRegistryId))) {
       return reply({ error: "release-not-pullable", pool: presentPool(current, published, options.releaseRegistryId) }, 409);
     }
     if (current.digest === digest && current.version === version) {

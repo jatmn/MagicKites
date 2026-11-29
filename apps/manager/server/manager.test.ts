@@ -1575,7 +1575,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   await viewer.lease.step();
   seed(viewer.observe);
   // Pool A runs the project's runner image; pool B another, which a project release can't replace.
-  viewer.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-a'");
+  viewer.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ? WHERE pool_id = 'pool-a'", [digest("a")]);
   viewer.providers.release = async () => published;
   await viewer.releaseWatcher.check();
   const viewerWrite = await sessionWithCsrf(viewer.send);
@@ -1583,7 +1583,7 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   expect(listed).toMatchObject({
     latest: { version: "0.2.0", notes: "<b>Faster</b> starts", digest: digest("b") },
     checkedAt: 1_800_000_000_000, error: null, manager: { version: "dev", updateAvailable: false },
-    pools: [{ poolId: "pool-a", version: "0.1.0", digest: null, runners: 1, outdated: 1, upgradeAvailable: true, previous: null }],
+    pools: [{ poolId: "pool-a", version: "0.1.0", digest: digest("a"), runners: 1, outdated: 1, upgradeAvailable: true, previous: null }],
   });
   const change = { revision: 0, version: "0.2.0", digest: digest("b") };
   expect((await viewer.send("/v1/pools/pool-a/release", viewerWrite(change, "PUT"))).status).toBe(403);
@@ -1592,11 +1592,9 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   const f = await fixture({ grants: "1234:admin:*" });
   await f.lease.step();
   seed(f.observe);
-  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-a'");
-  // Pool B has the same repository path but pulls through another registry, which a project release can't replace.
-  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', registry_id = 'private' WHERE pool_id = 'pool-b'");
   // Pool A was created with a tag that isn't SemVer.
-  f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_digest = '${digest("a")}' WHERE pool_id = 'pool-a'`);
+  f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_namespace = 'jatmn', image_name = 'runner',
+    image_digest = ? WHERE pool_id = 'pool-a'`, [digest("a")]);
   await f.loop.stop();
   const write = await sessionWithCsrf(f.send);
   const put = (value: unknown, headers?: Record<string, string>) => f.send("/v1/pools/pool-a/release", { ...write(value, "PUT"), ...(headers ? { headers: { ...write(value, "PUT").headers, ...headers } } : {}) });
@@ -1605,6 +1603,13 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   const failed = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
   expect(failed).toMatchObject({ latest: null, error: "no-release" });
   expect(failed.pools.map(({ poolId }: { poolId: string }) => poolId)).toEqual(["pool-a", "pool-b"]);
+
+  const unpinned = await f.send("/v1/pools/pool-b/release", write({ ...change, digest: digest("c") }, "PUT"));
+  expect(unpinned.status).toBe(409);
+  expect(await unpinned.json()).toMatchObject({ error: "release-not-pullable" });
+  // Pool B has the same repository path but pulls through another registry.
+  f.observe.run(`UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?,
+    registry_id = 'private' WHERE pool_id = 'pool-b'`, [digest("a")]);
 
   f.providers.release = async () => published;
   await f.releaseWatcher.check();
