@@ -1027,3 +1027,111 @@ test("a replacement that hits Bunny's rate limit keeps its restore target", asyn
   expect(outcomes.at(-1)).toBe("done");
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
 });
+
+test("a latched quota defers a person's replacement before the original is touched", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const fleet = await readFleetCapacity(f.store);
+  await setFleetCapacity(f.store, { applicationQuota: 0, fleetCeiling: 5, expectedRevision: fleet!.revision, actorId: "bunny-quota-error", now: f.now });
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  expect(await run(f, id)).toEqual(["application-quota"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners()[0]!.state).toBe("ready");
+});
+
+test("a replacement waits while the original's pause state can't be read and creates nothing", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const status = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = () => Promise.reject(new ProviderError("unavailable", 503));
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  expect((await advance(f.deps, id)).outcome).toBe("replacement-preflight-unknown");
+  expect(f.calls.create).toHaveLength(1);
+  // Once readable, an operator's pause still stops it.
+  f.deps.buildkite.getAgentStatus = status;
+  f.agentState(f.registrations[0]!.id).paused = true;
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("retirement-pre-existing-pause");
+});
+
+test("a create-first replacement keeps the original while its successor is paused", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  const outcomes: string[] = [];
+  for (let step = 0; step < 60; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    for (const r of f.runners()) if (r.appId && !f.registrations.some(({ bunnyAppId }) => bunnyAppId === r.appId)) f.register(r.appId);
+    if (result.outcome === "retirement-started") {
+      // An operator pauses the successor during the drain.
+      const successor = f.runners().find(({ id: runnerId, state }) => runnerId !== runner!.id && state === "ready")!;
+      f.agentState(f.registrations.find(({ bunnyAppId }) => bunnyAppId === successor.appId)!.id).paused = true;
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("successor-unhealthy");
+  expect(f.calls.remove).toEqual([]);
+  expect(f.apps.some(({ id: appId }) => appId === runner!.appId)).toBe(true);
+});
+
+test("a delete still unsettled past its window, with no agent left, is sent again once per window", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  // Bunny accepts the delete uncertainly but keeps the app; the agent is gone.
+  let keep = true;
+  const remove = f.behaviour.remove;
+  f.behaviour.remove = (appId) => {
+    if (!keep) return remove(appId);
+    for (const registration of f.registrations) if (registration.bunnyAppId === appId) registration.connectionState = "disconnected";
+    return Promise.reject(new ProviderWriteError("unavailable", undefined, { uncertain: true }));
+  };
+  const id = await f.submit("pool-a", "scale", { runners: 0 });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 1000; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.outcome === "delete-app-sent") keep = false;
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes.filter((outcome) => outcome === "delete-resent")).toHaveLength(1);
+  expect(outcomes.at(-1)).toBe("retired");
+  expect(f.calls.remove).toEqual([runner!.appId!, runner!.appId!]);
+  expect(f.runners()[0]!.state).toBe("deleted");
+  // The pool is no longer fenced.
+  await f.submit("pool-a", "scale", { runners: 1 });
+});
+
+test("a ceiling lowered below the pool's size defers a person's replacement instead of shrinking the pool", async () => {
+  const f = await fixture();
+  const ready = await poolOf(f, 3);
+  const fleet = await readFleetCapacity(f.store);
+  await setFleetCapacity(f.store, { applicationQuota: 10, fleetCeiling: 1, expectedRevision: fleet!.revision, actorId: "1234", now: f.now });
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: ready[0]!.id }, ready[0]!.id);
+  expect(await run(f, id)).toEqual(["fleet-ceiling"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(3);
+});
+
+test("a create-first replacement superseded once its successor is ready keeps both runners", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    for (const r of f.runners()) if (r.appId && !f.registrations.some(({ bunnyAppId }) => bunnyAppId === r.appId)) f.register(r.appId);
+    // The control loop supersedes it as soon as the successor registers.
+    if (result.outcome === "registered") f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes.at(-1)).toBe("deadline");
+  expect(await f.view(id)).toMatchObject({ phase: "deferred" });
+  expect(f.calls.pause).toEqual([]);
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
+});

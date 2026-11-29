@@ -91,6 +91,8 @@ type RetireProgress = {
   restoreTo?: number;
   /** A create-first replacement's successor, which must still be connected before the original is deleted. */
   successor?: string;
+  /** When a delete still unsettled past its window was sent again. */
+  deleteResentAt?: number;
 };
 
 /**
@@ -333,6 +335,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
+    // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
+    if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
     return startRetirement(step, old, undefined, progress.successor);
   }
   if (live.length === target) {
@@ -804,10 +808,12 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     } catch {
       return step.later(now + pollMs, "replacement-preflight-unknown");
     }
-    if (registrations.length === 1) {
-      const status = await deps.buildkite.getAgentStatus(registrations[0]!).catch(() => null);
-      if (status?.paused) return step.finish("deferred", "retirement-pre-existing-pause");
-    }
+    // The original must be identifiable and its pause state known before a successor is created;
+    // otherwise both apps could be left running when the drain later declines.
+    if (registrations.length !== 1) return step.later(now + pollMs, "replacement-preflight-unknown");
+    const status = await deps.buildkite.getAgentStatus(registrations[0]!).catch(() => null);
+    if (!status) return step.later(now + pollMs, "replacement-preflight-unknown");
+    if (status.paused) return step.finish("deferred", "retirement-pre-existing-pause");
     const occupied = state.runners.filter(occupying).length;
     const { limits } = state;
     const poolLimit = Math.min(limits.poolCeiling ?? 0, limits.operatingMaximum ?? limits.poolCeiling ?? 0);
@@ -823,6 +829,14 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     }
     // An automatic refresh never dips below the pool's size; it waits for headroom.
     if (state.operation.initiatorType === "system") return step.finish("deferred", "replacement-headroom");
+    // Retiring first helps only if the original's slot then admits the successor under every limit a
+    // create checks. A latched quota or a ceiling lowered below the pool's size wouldn't, and the pool
+    // would just lose the runner.
+    if (limits.applicationQuota === null || apps.length - 1 + limits.pendingCreates >= limits.applicationQuota) {
+      return step.finish("deferred", "application-quota");
+    }
+    if (limits.fleetCeiling === null || limits.fleetOccupied - 1 >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
+    if (occupied - 1 >= poolLimit) return step.finish("deferred", "pool-ceiling");
     // Without headroom, a person's replacement retires first and creates after: capacity dips by one meanwhile.
     return startRetirement(step, runner, occupied);
   }
@@ -962,6 +976,31 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     if (kept && (!deleting || now >= progress.retirement.plan.deadline + deleteSettleMs)) {
       return step.reconciled(false, "retirement-expired", { updateRunner: { runnerId: progress.runnerId, state: "ready" } });
     }
+    // Past the settle window, an app still present with no registration shows the delete didn't
+    // take. That readback is definite, so send the delete again, at most once per window, and keep
+    // reading back until the app is gone.
+    const stranded = deleting && app.state === "present" && membership.complete && membership.matchingAgentIds.length === 0 &&
+      (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
+      missingPilotGates(deps.verified).length === 0 &&
+      now >= progress.retirement.plan.deadline + deleteSettleMs &&
+      (progress.deleteResentAt === undefined || now >= progress.deleteResentAt + deleteSettleMs);
+    if (stranded) {
+      await step.commit({
+        phase: state.operation.phase, progress: { ...progress, deleteResentAt: now }, nextAt: now + reconcileMs,
+        uncertain: true, outcome: "delete-resend-proposed",
+        finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode,
+      });
+      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      try {
+        await deps.bunnyWrite.deleteApp(progress.retirement.plan.appId);
+      } catch (error) {
+        // Either way the next readback decides; a refusal is worth seeing in the log.
+        if (error instanceof ProviderWriteError && !error.details.uncertain && error.kind !== "not-found") {
+          return { nextAt: now + reconcileMs, outcome: "delete-resend-refused" };
+        }
+      }
+      return { nextAt: now + reconcileMs, outcome: "delete-resent" };
+    }
     return step.later(now + reconcileMs, deleting ? "delete-readback-pending" : "readback-pending");
   }
 
@@ -1007,9 +1046,11 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         const registrations = successor?.appId
           ? await deps.buildkite.listAgents(state.pool.queueId).catch(() => null)
           : null;
-        const healthy = registrations?.some((registration) => registration.bunnyAppId === successor!.appId &&
-          registration.queue === state.pool.queueKey && registration.connectionState === "connected");
-        if (!healthy) return skip("successor-unhealthy");
+        const registration = registrations?.find((candidate) => candidate.bunnyAppId === successor!.appId &&
+          candidate.queue === state.pool.queueKey && candidate.connectionState === "connected");
+        // The successor must also be taking work: a paused successor, or one whose status can't be read, keeps the original.
+        const status = registration ? await deps.buildkite.getAgentStatus(registration).catch(() => null) : null;
+        if (!status || status.connectionState !== "connected" || status.paused) return skip("successor-unhealthy");
       }
       // Check the lease after the reads, which can outlast it; a new holder reads the proposal back.
       if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
