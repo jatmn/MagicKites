@@ -3,9 +3,15 @@ import {
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
+import { openPoolSettings, renderFleetCapacity } from "./settings.ts";
 
 type FleetAccess = FleetResponse["access"];
-type Session = FleetAccess & { login: string; role: "read-only" | "manager" | "admin" };
+type Session = FleetAccess & {
+  login: string;
+  role: "read-only" | "manager" | "admin";
+  csrfToken: string;
+  capabilities: { pool: string[]; installation: string[] };
+};
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
@@ -66,6 +72,10 @@ let inFlight: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
+let currentSession: Session | null = null;
+let capacityShownFor: number | null = null;
+const settingsDialog = byId<HTMLDialogElement>("settings");
+const fleetCapacity = byId("fleet-capacity");
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
   if (!first || first.githubUserId !== second.githubUserId) return false;
@@ -79,6 +89,15 @@ function renderNotice(message = "", tone?: "warning") {
   if (notice.textContent !== message) notice.textContent = message;
   if (tone) notice.dataset.tone = tone;
   else delete notice.dataset.tone;
+}
+
+/** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
+function resetAccountViews() {
+  currentSession = null;
+  capacityShownFor = null;
+  fleetCapacity.replaceChildren();
+  fleetCapacity.hidden = true;
+  if (settingsDialog.open) settingsDialog.close();
 }
 
 function clearFleet() {
@@ -101,6 +120,7 @@ function clearFleet() {
 }
 
 function showSignedOut() {
+  resetAccountViews();
   signedOut = true;
   clearFleet();
   search.value = "";
@@ -164,6 +184,13 @@ function renderPool(pool: Pool) {
     stat("Last observed", localTime(pool.lastObservedAt)),
   );
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
+  const session = currentSession;
+  if (session?.capabilities.pool.includes("view-policy")) {
+    const settings = node("button", "button secondary", "Settings");
+    settings.type = "button";
+    settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
+    panel.append(settings);
+  }
   return panel;
 }
 
@@ -372,9 +399,11 @@ async function poll() {
     if (!sessionResponse.ok) throw new Error("session-unavailable");
     const session = await sessionResponse.json() as Session;
     if (controller.signal.aborted) return;
+    currentSession = session;
     signIn.hidden = true;
     accountLoaded = true;
     if (!sameAccess(displayedAccess, session)) {
+      resetAccountViews();
       clearFleet();
       search.value = "";
       renderNotice("Loading fleet observations…");
@@ -395,6 +424,11 @@ async function poll() {
     }
     renderFleet(data);
     displayedAccess = data.access;
+    // Render the fleet capacity form once per account so a poll doesn't clear what is being typed.
+    if (capacityShownFor !== session.githubUserId) {
+      capacityShownFor = session.githubUserId;
+      void renderFleetCapacity(fleetCapacity, session);
+    }
     accountName.textContent = session.login;
     accountRole.textContent = roleLabels[session.role];
     identity.hidden = false;

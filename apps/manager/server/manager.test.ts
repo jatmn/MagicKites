@@ -349,6 +349,8 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/policies/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/policies/fleet", { peer: "198.51.100.9" })).status).toBe(401);
+  expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -921,5 +923,92 @@ test("the control loop turns a stored scaling policy into a system operation the
   expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
   expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: 1_800_000_000_000 });
   await f.loop.stop();
+  await f.pump.stop();
+});
+
+test("pool settings editors check role, revision and limits, and a lower ceiling clamps saved targets", async () => {
+  const admin = await fixture({ grants: "1234:admin:*", writes: false });
+  await admin.lease.step();
+  let write = await sessionWithCsrf(admin.send);
+  await admin.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await admin.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const first = await settings();
+  expect(first).toMatchObject({ policyRevision: 1, adminCeiling: 3, operatingMaximum: 3, schedule: null, history: [] });
+
+  const put = (setting: string, body: unknown) => admin.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  const version = async () => (await settings()).settingsVersion as string;
+  // Weekdays 08:00-18:00 in Berlin, opening with two runners.
+  const schedule = { timeZone: "Europe/Berlin", weekdays: [1, 2, 3, 4, 5], startMinute: 480, endMinute: 1080, openingTarget: 2 };
+  const stale = first.settingsVersion;
+  const saved = await put("schedule", { schedule, settingsVersion: stale });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings).toMatchObject({
+    schedule, nextTransition: { kind: expect.any(String) },
+    history: [{ kind: "schedule", actor: "github:1234" }],
+  });
+  // An editor that read the settings before that change gets a conflict, not a silent overwrite.
+  expect((await put("schedule", { schedule, settingsVersion: stale })).status).toBe(409);
+  expect(await (await put("schedule", { schedule: { ...schedule, endMinute: 480 }, settingsVersion: await version() })).json())
+    .toMatchObject({ error: "invalid-field", field: "endMinute" });
+  expect((await put("schedule", { schedule: { ...schedule, openingTarget: 4 }, settingsVersion: await version() })).status).toBe(422);
+
+  const opened = await (await put("override", { override: { kind: "open", count: 1 }, settingsVersion: await version() })).json();
+  expect(opened.settings.override).toEqual({ kind: "open", count: 1, until: opened.settings.nextTransition.at });
+  expect((await put("override", { override: { kind: "open", count: 9 }, settingsVersion: await version() })).status).toBe(400);
+
+  // Operations advance the pool revision; they don't make a settings edit conflict.
+  admin.observe.run("UPDATE pools SET revision = revision + 5 WHERE pool_id = 'pool-c'");
+  expect((await put("override", { override: null, settingsVersion: await version() })).status).toBe(200);
+
+  expect((await put("operating-limit", { operatingMaximum: 4, revision: 1 })).status).toBe(400);
+  expect((await (await put("operating-limit", { operatingMaximum: 2, revision: 1 })).json()).settings)
+    .toMatchObject({ policyRevision: 2, operatingMaximum: 2 });
+  // A stale capacity revision is a conflict.
+  expect((await put("operating-limit", { operatingMaximum: 1, revision: 1 })).status).toBe(409);
+  const busy = { mode: "activity", idleMin: 1, busyTarget: 3, poolIdleMinutes: 60, shutdownQuietMinutes: 10, runnerRefreshMinutes: null };
+  expect(await (await put("scaling-policy", { policy: busy, revision: 2 })).json()).toMatchObject({ field: "busyTarget" });
+  expect((await (await put("scaling-policy", { policy: { ...busy, busyTarget: 2 }, revision: 2 })).json()).settings)
+    .toMatchObject({ policyRevision: 3, scaling: { busyTarget: 2 }, changedBy: "github:1234" });
+
+  // An Admin may lower the ceiling below saved values; they are kept and shown clamped.
+  const lowered = (await (await put("ceiling", { adminCeiling: 1, revision: 3 })).json()).settings;
+  expect(lowered).toMatchObject({
+    policyRevision: 4, adminCeiling: 1, operatingMaximum: 1, scaling: { busyTarget: 2 }, effectiveScaling: { busyTarget: 1 },
+  });
+  expect(admin.observe.query("SELECT count(*) AS n FROM capacity_policy WHERE scope_id = 'pool-c'").get()).toEqual({ n: 4 });
+
+  // Turning the schedule off keeps the pool open or stopped as it is now.
+  const off = (await (await put("schedule", { schedule: null, settingsVersion: await version() })).json()).settings;
+  expect(off.schedule).toBeNull();
+  expect(off.override).toMatchObject({ until: null });
+  expect(off.override.kind).toBe(off.availability.open ? "open" : "stop");
+  await admin.pump.stop();
+
+  const manager = await fixture({ grants: "1234:manager:pool-a", writes: false });
+  await manager.lease.step();
+  seed(manager.observe);
+  write = await sessionWithCsrf(manager.send);
+  expect((await manager.send("/v1/pools/pool-a/ceiling", write({ adminCeiling: 5, revision: 0 }, "PUT"))).status).toBe(403);
+  expect((await manager.send("/v1/pools/pool-b/schedule", write({ schedule: null, settingsVersion: "x" }, "PUT"))).status).toBe(404);
+  await manager.pump.stop();
+});
+
+test("an expired manual stop isn't revived when the schedule is saved", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: false });
+  await f.lease.step();
+  let write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const put = (setting: string, body: unknown) => f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  const schedule = { timeZone: "UTC", weekdays: [1, 2, 3, 4, 5, 6, 7], startMinute: 0, endMinute: 1439, openingTarget: 1 };
+  await put("schedule", { schedule, settingsVersion: (await settings()).settingsVersion });
+  const stopped = (await (await put("override", { override: { kind: "stop" }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
+  // Past the override's end, the schedule decides again.
+  f.advance(stopped.override.until - 1_800_000_000_000 + 60_000);
+  // Sessions last an hour, so sign in again after the jump.
+  write = await sessionWithCsrf(f.send);
+  expect(await settings()).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
+  const resaved = (await (await put("schedule", { schedule: { ...schedule, openingTarget: 2 }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
+  expect(resaved).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
   await f.pump.stop();
 });
