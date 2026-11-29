@@ -89,7 +89,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       else if (!connected) hint.textContent = "A connected agent is required.";
       else hint.textContent = "";
       retry.hidden = state.pending === null || state.submitting;
-      status.textContent = state.message;
+      if (status.textContent !== state.message) status.textContent = state.message;
     }
 
     async function readProgress(id: string) {
