@@ -326,6 +326,7 @@ export function createFleetReader(sources: FleetSources) {
       const { current: observed, lastObservedAt } = await current(observation, pool);
       return {
         id: pool.poolId,
+        revision: pool.revision,
         name: pool.poolId,
         queue: pool.queueKey,
         region: pool.region,

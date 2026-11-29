@@ -32,7 +32,8 @@ test("reads the manager template's environment with the default port and asset d
   expect(config).toMatchObject({ publicUrl: environment.PUBLIC_URL, port: 3000, assetsDirectory: "/app/web" });
   expect(config.grants.roleFor(1234)).toBe("admin");
   expect(readConfig({ ...environment, PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" }))
-    .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui" });
+    .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui", writesEnabled: false });
+  expect(readConfig({ ...environment, BK_BUNNY_WRITES: "on" }).writesEnabled).toBe(true);
 });
 
 test("an explicitly empty allowlist denies every account", () => {
@@ -64,7 +65,7 @@ test.each([
   ["BUNNY_DATABASE_URL", "http://database.example.test"],
   ["BUNNY_DATABASE_URL", "libsql:foo"],
   ["BUILDKITE_ORG", "org/other"],
-  ["BK_BUNNY_WRITES", "on"],
+  ["BK_BUNNY_WRITES", "yes"],
 ])("rejects %s=%s", (name, value) => {
   expect(failure({ [name]: value }).invalid).toEqual([name]);
 });

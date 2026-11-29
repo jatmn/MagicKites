@@ -43,6 +43,7 @@ import {
   type SessionStore,
   type SubmissionState,
 } from "./contracts";
+import { GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 
 const activeLease = "id = 1 AND holder_id = $holderId AND fence = $fence";
 const unexpired = `lease_until > ${databaseTime}`;
@@ -104,12 +105,13 @@ async function immediate<T extends readonly Statement<unknown>[]>(
       if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
         throw new BunnyControlStoreError("constraint", error.batchIndex);
       }
+      throw new BunnyControlStoreError("database", error.batchIndex);
     }
     throw new BunnyControlStoreError("database");
   }
 }
 
-export class BunnyControlStore implements SessionStore {
+export class BunnyControlStore implements SessionStore, BatchRunner {
   private constructor(
     private readonly database: Database,
     private readonly config: Config,
@@ -246,6 +248,23 @@ export class BunnyControlStore implements SessionStore {
   async revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void> {
     const database = this.#sessionDatabase(signal);
     await immediate(database, database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
+  }
+
+  async runBatch(statements: readonly BatchStatement[]): Promise<BatchRow[][]> {
+    const prepared = statements.map(({ sql, args }) => {
+      const statement = this.database.prepare<BatchRow>(sql.replaceAll("{{now}}", databaseTime));
+      return args && Object.keys(args).length ? statement.bind({ ...args }) : statement;
+    });
+    try {
+      const results = await immediate(this.database, ...prepared);
+      return results.map((result) => result.rows as BatchRow[]);
+    } catch (error) {
+      // Statement indexes count the foreign-key check that precedes the batch.
+      const failed = error instanceof BunnyControlStoreError && error.statement !== undefined
+        ? statements[error.statement - 1] : undefined;
+      if (failed?.guard) throw new GuardFailedError(failed.guard);
+      throw error;
+    }
   }
 
   async listPools(selection: PoolSelection): Promise<PoolRecord[]> {

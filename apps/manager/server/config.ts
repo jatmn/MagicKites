@@ -14,6 +14,8 @@ export interface ManagerConfig {
   buildkiteOrg: string;
   databaseUrl: string;
   databaseAuthToken: string;
+  /** BK_BUNNY_WRITES=on. Provider mutations are rejected while it is off. */
+  writesEnabled: boolean;
   assetsDirectory: string;
 }
 
@@ -96,8 +98,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("BUILDKITE_ORG", (slug) => /^[a-z0-9][a-z0-9_-]*$/i.test(slug));
   check("BUNNY_DATABASE_URL", isDatabaseUrl);
   check("BUNNY_DATABASE_AUTH_TOKEN", (token) => printable.test(token));
-  // This release has no provider mutations, so writes can only be off.
-  check("BK_BUNNY_WRITES", (writes) => writes === "off");
+  check("BK_BUNNY_WRITES", (writes) => writes === "off" || writes === "on");
   if (value("SESSION_KEY") !== "" && value("SESSION_KEY") === value("SECRETS_KEY")) {
     invalid.push("SECRETS_KEY");
   }
@@ -129,6 +130,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     buildkiteOrg: value("BUILDKITE_ORG"),
     databaseUrl: value("BUNNY_DATABASE_URL"),
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
+    writesEnabled: value("BK_BUNNY_WRITES") === "on",
     assetsDirectory: environment.MANAGER_ASSETS_DIR?.trim() || "/app/web",
   };
 }

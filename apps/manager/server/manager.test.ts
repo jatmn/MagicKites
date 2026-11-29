@@ -43,7 +43,7 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function fixture(options: { grants?: string } = {}) {
+async function fixture(options: { grants?: string; writes?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
@@ -56,6 +56,7 @@ async function fixture(options: { grants?: string } = {}) {
   cleanup.push(() => observe.close(), () => store.close());
 
   const calls = { overview: 0, agents: 0, status: 0, direct: 0 };
+  const created: Array<{ id: string; name: string; status: string }> = [];
   const providers = {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
@@ -74,7 +75,10 @@ async function fixture(options: { grants?: string } = {}) {
       githubClientId: "fixture-client",
       githubClientSecret: "fixture-secret",
       sessionKey: Buffer.alloc(32, 7).toString("base64url"),
+      secretsKey: Buffer.alloc(32, 8).toString("base64url"),
       grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
+      writesEnabled: options.writes ?? false,
+      buildkiteOrg: "example-org",
     },
     store: {
       claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
@@ -82,6 +86,8 @@ async function fixture(options: { grants?: string } = {}) {
       releaseLease: (lease) => store.releaseLease(lease),
       applyMigrations: (lease) => store.applyMigrations(lease),
       listPools: (selection) => store.listPools(selection),
+      runBatch: (statements) => store.runBatch(statements),
+      submitOperation: (command) => store.submitOperation(command),
       create: (record) => store.create(record),
       revoke: (tokenHash, revokedAt) => store.revoke(tokenHash, revokedAt),
       find: (tokenHash) => {
@@ -89,7 +95,18 @@ async function fixture(options: { grants?: string } = {}) {
         return providers.sessionFailure ? Promise.reject(new Error("store unavailable")) : store.find(tokenHash);
       },
     },
-    bunny: { getOverview: async (appId) => (calls.overview++, providers.overview(appId)) },
+    bunny: {
+      getOverview: async (appId) => (calls.overview++, providers.overview(appId)),
+      listApps: async () => created.map((app) => ({ ...app })),
+    },
+    bunnyWrite: {
+      createRunnerApp: async (request) => {
+        const app = { id: `app-${created.length + 1}`, name: request.name, status: "active" };
+        created.push(app);
+        return { id: app.id };
+      },
+    },
+    buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
@@ -112,7 +129,7 @@ async function fixture(options: { grants?: string } = {}) {
     return manager.app(new Request(`http://10.0.0.5:3000${path}`, { ...init, headers }), init.peer ?? "203.0.113.1");
   };
   return {
-    ...manager, parts, store, observe, calls, providers, send, directory,
+    ...manager, parts, store, observe, calls, providers, send, directory, created,
     advance(ms: number) { now += ms; },
   };
 }
@@ -159,14 +176,14 @@ test("serves the UI before the schema is ready and holds sign-in and fleet route
   const asset = await send("/index-abcd1234.js");
   expect(asset.headers.get("Cache-Control")).toBe("public, max-age=31536000, immutable");
   expect(await asset.text()).toBe("console.log(1)");
-  for (const path of ["/notes.txt", "/index.html", "/v1/policies/fleet"]) {
+  for (const path of ["/notes.txt", "/index.html", "/v1/policies/pool-a"]) {
     const response = await send(path);
     expect(response.status).toBe(404);
     isPrivate(response);
   }
   expect((await send("/", { method: "POST" })).status).toBe(405);
 
-  for (const path of ["/v1/session", "/auth/github/start", "/v1/fleet"]) {
+  for (const path of ["/v1/session", "/auth/github/start", "/v1/fleet", "/v1/policies/fleet"]) {
     const response = await send(path);
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("5");
@@ -326,6 +343,8 @@ test("rate-limits sign-in starts and repeated denials per client address", async
     expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(401);
   }
   expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/policies/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/policies/fleet", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -704,4 +723,140 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
   expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(503);
   providers.sessionFailure = false;
   expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);
+});
+
+async function sessionWithCsrf(send: Awaited<ReturnType<typeof fixture>>["send"]) {
+  const cookie = await signIn(send);
+  const { csrfToken } = await (await send("/v1/session", { headers: { Cookie: cookie } })).json();
+  return (body: unknown, method = "POST", extra: Record<string, string> = {}) => ({
+    method,
+    headers: {
+      Cookie: cookie, "X-CSRF-Token": csrfToken, Origin: publicUrl, "Content-Type": "application/json", ...extra,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+const newPool = {
+  id: "pool-c", clusterId: "1f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b", queueId,
+  queueKey: "ci-linux", region: "DE", registryId: "4821", namePattern: "ci-linux-%02d",
+  agentToken: "fixture-private-agent-token", adminCeiling: 3,
+  image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
+};
+
+test("an Admin creates a pool, sets the fleet capacity and scales it through the engine", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+
+  const created = await f.send("/v1/pools", write(newPool));
+  expect(created.status).toBe(201);
+  expect(await created.json()).toEqual({ poolId: "pool-c", revision: 0 });
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+  const stored = f.observe.query("SELECT encrypted_agent_token AS token FROM pools WHERE pool_id = 'pool-c'").get() as { token: Uint8Array };
+  expect(Buffer.from(stored.token).toString()).not.toContain("fixture-private-agent-token");
+
+  expect(await (await f.send("/v1/policies/fleet", { headers: write(null).headers })).json()).toMatchObject({ revision: 0 });
+  const policy = await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  expect(await policy.json()).toEqual({ revision: 1 });
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(409);
+
+  const scale = () => f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" }));
+  const accepted = await scale();
+  expect(accepted.status).toBe(202);
+  const { operationId } = await accepted.json();
+  // The same key and payload return the original operation, even after the revision moved.
+  expect(await (await scale()).json()).toEqual({ operationId, replayed: true });
+  const stale = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 2, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-2" }));
+  expect(stale.status).toBe(409);
+
+  // Above the pool's operating maximum is refused, not clamped.
+  const tooMany = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 4, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-3" }));
+  expect(tooMany.status).toBe(422);
+  expect(await tooMany.json()).toEqual({ error: "exceeds-operating-maximum", field: "runners" });
+  // A pool whose name prefix overlaps another's could plan the same app name.
+  const overlapping = await f.send("/v1/pools", write({ ...newPool, id: "pool-d", namePattern: "ci-linux-1%d" }));
+  expect(overlapping.status).toBe(409);
+  expect(await overlapping.json()).toEqual({ error: "name-pattern-overlaps", field: "namePattern" });
+
+  await f.pump.pass();
+  expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
+  // Retirement arrives with the drain path, so a reduction is refused before it becomes an operation.
+  const fewer = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 0, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-4" }));
+  expect(fewer.status).toBe(409);
+  expect(await fewer.json()).toEqual({ error: "retirement-unavailable", field: "runners" });
+  const status = await (await f.send(`/v1/operations/${operationId}`, { headers: { Cookie: write(null).headers.Cookie } })).json();
+  expect(status.operation).toMatchObject({ id: operationId, poolId: "pool-c", kind: "scale", phase: "verify", finishedAt: null });
+  await f.pump.stop();
+});
+
+test("operation routes enforce role, pool grant, CSRF and staged writes before the store", async () => {
+  const readOnly = await fixture({ grants: "1234:read-only:pool-a", writes: true });
+  await readOnly.lease.step();
+  seed(readOnly.observe);
+  let write = await sessionWithCsrf(readOnly.send);
+  const scale = (body: object, init = write) => readOnly.send("/v1/pools/pool-a/operations",
+    init({ action: "scale", runners: 1, revision: 0, ...body }, "POST", { "Idempotency-Key": "scale-request-1" }));
+  expect((await scale({})).status).toBe(403);
+  expect((await readOnly.send("/v1/pools", write(newPool))).status).toBe(403);
+  await readOnly.pump.stop();
+
+  const manager = await fixture({ grants: "1234:manager:pool-a", writes: false });
+  await manager.lease.step();
+  seed(manager.observe);
+  write = await sessionWithCsrf(manager.send);
+  const managerScale = (path: string, init = write(
+    { action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" })) =>
+    manager.send(path, init);
+  expect(await (await managerScale("/v1/pools/pool-a/operations")).json()).toEqual({ error: "writes-disabled" });
+  expect((await managerScale("/v1/pools/pool-b/operations")).status).toBe(403);
+  const withoutCsrf = write({ action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" });
+  delete (withoutCsrf.headers as Record<string, string>)["X-CSRF-Token"];
+  expect((await managerScale("/v1/pools/pool-a/operations", withoutCsrf)).status).toBe(401);
+  expect((await managerScale("/v1/pools/pool-a/operations",
+    write({ action: "scale", runners: 1, revision: 0 }, "POST"))).status).toBe(400);
+  expect((await manager.send("/v1/pools/pool-a/operations",
+    write({ action: "delete-everything", revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" }))).status).toBe(400);
+  expect(manager.observe.query("SELECT count(*) AS n FROM operations").get()).toEqual({ n: 0 });
+
+  // An operation in a pool outside the grant is reported as missing.
+  const other = manager.store.submitOperation({
+    poolId: "pool-b", requestKey: "k", requestHash: "h", expectedRevision: 0, kind: "scale",
+    affectsCapacity: true, targetJson: "{}", initiatorType: "github", initiatorId: "1", reason: "test",
+    policyRevision: 0, deadline: 1,
+  });
+  expect(other.status).toBe("accepted");
+  const hidden = await manager.send(`/v1/operations/${(other as { operationId: string }).operationId}`,
+    { headers: { Cookie: write(null).headers.Cookie } });
+  expect(hidden.status).toBe(404);
+  await manager.pump.stop();
+});
+
+test("an authorized replay returns its operation even after the pool has grown", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  const toZero = () => f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 0, revision: 0 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+  const first = await toZero();
+  expect(first.status).toBe(202);
+  const { operationId } = await first.json();
+  await f.pump.pass();
+  expect((await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "scale-to-one" }))).status).toBe(202);
+  await f.pump.pass();
+  expect(f.created).toHaveLength(1);
+  // The pool now has a runner, so a new scale-to-zero would be refused, but this is the same request.
+  expect(await (await toZero()).json()).toEqual({ operationId, replayed: true });
+  const changed = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 2, revision: 2 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+  expect(changed.status).toBe(409);
+  expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
+  await f.pump.stop();
 });

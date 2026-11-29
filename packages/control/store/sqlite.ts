@@ -34,6 +34,7 @@ import {
   type SessionStore,
   type SubmissionState,
 } from "./contracts";
+import { GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 
 export {
   ControlStoreBusyError,
@@ -74,7 +75,7 @@ function expiry(now: number, ttlMs: number): number {
   return until;
 }
 
-export class SqliteControlStore implements SessionStore {
+export class SqliteControlStore implements SessionStore, BatchRunner {
   readonly #db: Database;
   readonly #clock: () => number;
 
@@ -187,6 +188,22 @@ export class SqliteControlStore implements SessionStore {
   async revoke(tokenHash: string, revokedAt: number): Promise<void> {
     const args = revokeSessionArgs(tokenHash, revokedAt);
     immediate(this.#db, () => this.#db.query(revokeSessionSql).run(...args));
+  }
+
+  async runBatch(statements: readonly BatchStatement[]): Promise<BatchRow[][]> {
+    return immediate(this.#db, () => {
+      const now = this.#now();
+      return statements.map((statement) => {
+        const sql = statement.sql.replaceAll("{{now}}", "$__now");
+        const args = { ...statement.args, ...(sql.includes("$__now") ? { $__now: now } : {}) };
+        try {
+          return this.#db.query<BatchRow, [typeof args]>(sql).all(args);
+        } catch (error) {
+          if (statement.guard) throw new GuardFailedError(statement.guard);
+          throw error;
+        }
+      });
+    });
   }
 
   listPools(selection: PoolSelection): PoolRecord[] {

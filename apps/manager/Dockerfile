@@ -7,6 +7,7 @@ COPY packages/control/store/package.json packages/control/store/bun.lock package
 RUN cd packages/control/store && bun install --frozen-lockfile --production
 COPY packages/control/store packages/control/store
 COPY packages/control/migrations packages/control/migrations
+COPY packages/control/engine packages/control/engine
 COPY packages/providers packages/providers
 COPY apps/manager/auth apps/manager/auth
 COPY apps/manager/fleet apps/manager/fleet
