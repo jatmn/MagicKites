@@ -46,7 +46,7 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[] } = {}) {
+async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[]; streamIntervalMs?: number } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
@@ -84,6 +84,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
     }),
   };
   const parts: ManagerParts = {
+    streamIntervalMs: options.streamIntervalMs,
     config: {
       publicUrl,
       githubClientId: "fixture-client",
@@ -1095,10 +1096,18 @@ test("metric history is scoped to the caller's pools before anything is aggregat
   expect((await f.send("/v1/metrics?metric=cpuCores&preset=1h")).status).toBe(401);
 });
 
-test("the stream sends the caller's fleet snapshot as server-sent events", async () => {
-  const f = await fixture();
+test("the stream sends scoped fleet snapshots and operation progress as server-sent events", async () => {
+  const f = await fixture({ streamIntervalMs: 100 });
   await f.lease.step();
   seed(f.observe);
+  for (const poolId of ["pool-a", "pool-b"]) {
+    const submission = f.store.submitOperation({
+      poolId, requestKey: "stream-key", requestHash: "stream-hash", expectedRevision: 0, kind: "scale",
+      affectsCapacity: true, targetJson: '{"runners":1}', initiatorType: "github", initiatorId: "1234",
+      reason: "test", policyRevision: 0, deadline: 1_800_000_060_000,
+    });
+    expect(submission.status).toBe("accepted");
+  }
   const session = await signIn(f.send);
   expect((await f.send("/v1/stream")).status).toBe(401);
   const response = await f.send("/v1/stream", { headers: { Cookie: session } });
@@ -1111,6 +1120,18 @@ test("the stream sends the caller's fleet snapshot as server-sent events", async
   const data = JSON.parse(text.slice("event: fleet\ndata: ".length).trim());
   expect(data.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
   expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+  const readActivity = async () => {
+    const event = new TextDecoder().decode((await reader.read()).value);
+    expect(event).toStartWith("event: activity\ndata: ");
+    return JSON.parse(event.slice("event: activity\ndata: ".length).trim());
+  };
+  expect(await readActivity()).toMatchObject({
+    access: data.access,
+    activity: [{ poolId: "pool-a", kind: "operation", operation: { phase: "inspect" } }],
+  });
+  f.observe.run("UPDATE operations SET phase = 'apply' WHERE pool_id = 'pool-a'");
+  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("event: fleet\n");
+  expect((await readActivity()).activity).toMatchObject([{ poolId: "pool-a", operation: { phase: "apply" } }]);
   await reader.cancel();
 });
 

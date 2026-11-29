@@ -10,23 +10,27 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 /** A panel that reloads every minute while shown. */
-function panel(container: HTMLElement, title: string, render: (body: HTMLElement) => Promise<string | void>) {
+function panel<T>(container: HTMLElement, title: string, fetchData: () => Promise<T>,
+  render: (body: HTMLElement, data: T) => string | void) {
   const status = el("p", { class: "muted", role: "status" });
   const body = el("div");
   const heading = el("h2", {}, title);
   container.replaceChildren(heading, status, body);
   let timer: ReturnType<typeof setInterval> | undefined;
   let request = 0;
+  const update = (data: T) => {
+    const fresh = el("div");
+    const label = render(fresh, data);
+    heading.textContent = label || title;
+    body.replaceChildren(...fresh.childNodes);
+    status.textContent = "";
+  };
   const load = async () => {
     const current = ++request;
     try {
-      const fresh = el("div");
-      const label = await render(fresh);
+      const data = await fetchData();
       // Only the newest response changes the panel: its heading and its list together.
-      if (current !== request) return;
-      heading.textContent = label || title;
-      body.replaceChildren(...fresh.childNodes);
-      status.textContent = "";
+      if (current === request) update(data);
     } catch {
       if (current === request) status.textContent = `${title} are unavailable right now.`;
     }
@@ -47,13 +51,17 @@ function panel(container: HTMLElement, title: string, render: (body: HTMLElement
       heading.textContent = title;
     },
     refresh: () => { if (!container.hidden) void load(); },
+    receive(data: T) {
+      if (container.hidden) return;
+      request++;
+      update(data);
+    },
   };
 }
 
 /** Alerts for what the session can see: shown here only, never sent anywhere. */
 export function createAlerts(container: HTMLElement) {
-  return panel(container, "Alerts", async (body) => {
-    const { alerts } = await getJson<{ alerts: AlertView[] }>("/v1/alerts");
+  return panel(container, "Alerts", () => getJson<{ alerts: AlertView[] }>("/v1/alerts"), (body, { alerts }) => {
     if (!alerts.length) {
       body.append(el("p", { class: "muted" }, "No alerts."));
       return;
@@ -72,8 +80,7 @@ export function createAlerts(container: HTMLElement) {
 
 /** Recent operations with their progress and who started them, settings changes and budget events. */
 export function createActivity(container: HTMLElement) {
-  return panel(container, "Activity", async (body) => {
-    const { activity } = await getJson<{ activity: ActivityView[] }>("/v1/activity");
+  return panel(container, "Activity", () => getJson<{ activity: ActivityView[] }>("/v1/activity"), (body, { activity }) => {
     if (!activity.length) {
       body.append(el("p", { class: "muted" }, "Nothing has happened yet."));
       return;
