@@ -1,10 +1,11 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
+import { fleetStopPredicate } from "./policy.ts";
 
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
-const stoppedPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND override_kind = 'stop' AND override_until IS NULL)";
+const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 
 export type OperationPhase =
   | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";

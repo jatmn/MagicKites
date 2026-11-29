@@ -1,5 +1,8 @@
 import { guard, GuardFailedError, type BatchRunner } from "./batch";
 
+export const fleetStopReason = "fleet-stop";
+export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
+
 /** A pool's editable settings: schedule, override and the current capacity policy revision. */
 export interface PoolPolicy {
   poolId: string;
@@ -7,6 +10,7 @@ export interface PoolPolicy {
   revision: number;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  fleetStop: boolean;
   /** The capacity policy revision that limit and scaling edits must name. */
   policyRevision: number;
   adminCeiling: number | null;
@@ -22,7 +26,7 @@ export async function readPoolPolicy(store: BatchRunner, poolId: string): Promis
   const [pools, policies] = await store.runBatch([
     {
       sql: `SELECT pool_id AS poolId, revision, schedule_json AS scheduleJson, override_kind AS overrideKind,
-          override_count AS overrideCount, override_until AS overrideUntil
+          override_count AS overrideCount, override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop
         FROM pools WHERE pool_id = $poolId`,
       args: { $poolId: poolId },
     },
@@ -43,6 +47,7 @@ export async function readPoolPolicy(store: BatchRunner, poolId: string): Promis
     override: pool.overrideKind === "open" || pool.overrideKind === "stop"
       ? { kind: pool.overrideKind, count: int(pool.overrideCount), until: int(pool.overrideUntil) }
       : null,
+    fleetStop: Number(pool.fleetStop) === 1,
     policyRevision: policy ? Number(policy.revision) : 0,
     adminCeiling: policy ? int(policy.adminCeiling) : null,
     operatingMaximum: policy ? int(policy.operatingMaximum) : null,
@@ -61,7 +66,7 @@ export async function setPoolAvailability(
   store: BatchRunner,
   change: {
     poolId: string;
-    expected: { scheduleJson: string | null; override: PoolPolicy["override"] };
+    expected: Pick<PoolPolicy, "scheduleJson" | "override" | "fleetStop">;
     scheduleJson: string | null;
     override: PoolPolicy["override"];
     kind: "schedule" | "override";
@@ -74,14 +79,18 @@ export async function setPoolAvailability(
     await store.runBatch([
       {
         sql: `UPDATE pools SET schedule_json = $schedule, override_kind = $kind, override_count = $count,
-            override_until = $until, revision = revision + 1
+            override_until = $until, revision = revision + 1,
+            stop_reason = CASE WHEN $scheduleEdit THEN stop_reason END,
+            stop_intent_at = CASE WHEN $scheduleEdit THEN stop_intent_at END
           WHERE pool_id = $poolId AND schedule_json IS $oldSchedule AND override_kind IS $oldKind
-            AND override_count IS $oldCount AND override_until IS $oldUntil`,
+            AND override_count IS $oldCount AND override_until IS $oldUntil
+            AND (${fleetStopPredicate}) IS $oldFleetStop`,
         args: {
           $poolId: change.poolId, $schedule: change.scheduleJson,
           $kind: change.override?.kind ?? null, $count: change.override?.count ?? null, $until: change.override?.until ?? null,
           $oldSchedule: expected.scheduleJson, $oldKind: expected.override?.kind ?? null,
           $oldCount: expected.override?.count ?? null, $oldUntil: expected.override?.until ?? null,
+          $scheduleEdit: change.kind === "schedule" ? 1 : 0, $oldFleetStop: expected.fleetStop ? 1 : 0,
         },
       },
       guard("settings", "changes() = 1"),

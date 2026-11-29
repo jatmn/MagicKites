@@ -207,8 +207,7 @@ async function passPool(
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
     result = await stopWithoutPolicy(deps, lease, pool, now, true);
-  } else if ((!policy || pool.poolCeiling === null || fleetCeiling === null) && pool.override?.kind === "stop" &&
-      (pool.override.until === null || pool.override.until > now)) {
+  } else if ((!policy || pool.poolCeiling === null || fleetCeiling === null) && pool.fleetStop) {
     result = await stopWithoutPolicy(deps, lease, pool, now, false);
   } else if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
     // Without a policy nothing else moves the pool, but a shutdown drain whose hold is gone winds down.
@@ -249,7 +248,7 @@ async function passPool(
       return { demand, target };
     };
     const { demand } = targetFor(occupied);
-    const fleetStop = !budget.shutdown && pool.override?.kind === "stop" && pool.override.until === null;
+    const fleetStop = !budget.shutdown && pool.fleetStop;
     let { target } = targetFor(occupied);
     // A scheduled close keeps dispatch open for the quiet time, so a late job
     // still runs and restarts the countdown. A manual stop applies at once.

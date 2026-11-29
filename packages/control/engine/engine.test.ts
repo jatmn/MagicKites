@@ -272,7 +272,7 @@ test("fleet stop blocks growth and a cleared fleet stop cannot start a drain", a
   expect((await advance(f.deps, stop)).outcome).toBe("fleet-stop-cleared");
   expect(f.calls.pause).toHaveLength(0);
   const growth = await f.submit("pool-a", "scale", { runners: 2 });
-  f.observe.run("UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'");
+  f.observe.run("UPDATE pools SET override_kind = 'stop', stop_reason = 'fleet-stop', stop_intent_at = ? WHERE pool_id = 'pool-a'", [f.now]);
   expect((await advance(f.deps, growth)).outcome).toBe("fleet-stopped");
   expect(f.calls.create).toHaveLength(1);
 });

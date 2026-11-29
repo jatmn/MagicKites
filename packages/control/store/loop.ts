@@ -1,6 +1,7 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { occupyingStates } from "./operations";
+import { fleetStopPredicate } from "./policy.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const latestPolicy = (column: string, kind: string, id: string) => `
@@ -31,6 +32,7 @@ export interface LoopPool {
   queueKey: string;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  fleetStop: boolean;
   scalingJson: string | null;
   poolCeiling: number | null;
   operatingMaximum: number | null;
@@ -71,7 +73,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
           schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
-          override_until AS overrideUntil,
+          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
@@ -129,6 +131,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       override: row.overrideKind === "open" || row.overrideKind === "stop"
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
         : null,
+      fleetStop: Number(row.fleetStop) === 1,
       scalingJson: optionalText(row.scalingJson),
       poolCeiling: optionalInt(row.poolCeiling),
       operatingMaximum: optionalInt(row.operatingMaximum),

@@ -1,5 +1,6 @@
 import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "./batch.ts";
 import { advanceRevisionSql, insertOperationArgs, insertOperationSql, type OperationSubmission, type PoolRecord } from "./contracts.ts";
+import { fleetStopReason } from "./policy.ts";
 
 export type FleetMaintenanceAction = "pause" | "stop";
 
@@ -59,9 +60,10 @@ export async function applyFleetMaintenance(
           FROM pools WHERE pool_id = $poolId`,
         args: { ...args, $now: now, $actor: actor },
       }, {
-        sql: `UPDATE pools SET override_kind = 'stop', override_count = NULL, override_until = NULL, revision = revision + 1
+        sql: `UPDATE pools SET override_kind = 'stop', override_count = NULL, override_until = NULL, revision = revision + 1,
+            stop_reason = $reason, stop_intent_at = $now
           WHERE pool_id = $poolId`,
-        args,
+        args: { ...args, $reason: fleetStopReason, $now: now },
       });
     }
   }

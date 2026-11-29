@@ -1157,6 +1157,32 @@ test("saving a schedule preserves a fleet stop until an operator clears it", asy
   await f.loop.stop();
   await f.loop.pass();
   expect(f.observe.query("SELECT kind FROM operations WHERE affects_capacity = 1").all()).toEqual([]);
+  expect((await put("override", { override: null, settingsVersion: (await settings()).settingsVersion })).status).toBe(200);
+  expect(f.observe.query("SELECT stop_reason, stop_intent_at FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual({ stop_reason: null, stop_intent_at: null });
+  await f.pump.stop();
+});
+
+test("an ordinary stop expires at the first opening when an operator enables scheduling", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const put = (setting: string, body: unknown) => f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  await put("scaling-policy", { policy: { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, revision: 1 });
+  const stopped = await put("override", { override: { kind: "stop" }, settingsVersion: (await settings()).settingsVersion });
+  expect(stopped.status).toBe(200);
+  expect((await stopped.json()).settings.override).toEqual({ kind: "stop", count: null, until: null });
+  // The fixture clock is 08:00 UTC.
+  const schedule = { timeZone: "UTC", weekdays: [1, 2, 3, 4, 5, 6, 7], startMinute: 481, endMinute: 540, openingTarget: 1 };
+  const saved = await put("schedule", { schedule, settingsVersion: (await settings()).settingsVersion });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings).toMatchObject({
+    override: { kind: "stop", until: 1_800_000_060_000 }, availability: { open: false },
+  });
+  f.advance(60_001);
+  expect(await settings()).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
   await f.pump.stop();
 });
 
