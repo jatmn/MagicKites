@@ -19,6 +19,7 @@ import {
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
 import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
+import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
 import {
   advanceRetirement,
   beginRetirement,
@@ -58,6 +59,7 @@ export interface EngineDependencies {
   bunnyWrite: Pick<BunnyWriteClient, "createRunnerApp" | "deleteApp">;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
   buildkiteWrite: Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAgent">;
+  upgradeSmoke?: UpgradeSmoke;
   /** Decrypt a pool's agent token for a runner's environment. */
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
   /** BK_BUNNY_WRITES. While off, operations finish before any new mutation; readbacks continue. */
@@ -128,7 +130,14 @@ type ScaleProgress =
   | ({ step?: undefined } & Carried)
   | ({ step: "create"; runnerId: string; sentAt: number } & Carried)
   | ({ step: "verify"; runnerId: string; since: number } & Carried)
+  | SmokeProgress
   | RetireProgress;
+
+type SmokeProgress = Carried & { step: "smoke"; runnerId: string; target: UpgradeSmokeTarget };
+
+function isReleaseUpgrade(operation: EngineOperation): boolean {
+  return operation.kind === "replace-runner" && (operation.target as { upgrade?: boolean }).upgrade === true;
+}
 
 type AgentProgress =
   | { step?: undefined }
@@ -282,6 +291,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "invalid-target");
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
+  if (progress.step === "smoke") return verifyUpgradeSmoke(step, progress);
   const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor };
 
   if (progress.step === "create") {
@@ -330,11 +340,27 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     } catch {
       return step.later(now + pollMs, "registration-unknown");
     }
-    const registered = registrations.some((registration) =>
+    const matches = registrations.filter((registration) =>
       registration.bunnyAppId === runner.appId && registration.queue === pool.queueKey &&
       // Verified against the release it was created with: a release change since then doesn't strand it.
       registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion) && registration.connectionState === "connected");
+    const registered = matches[0];
     if (registered) {
+      if (isReleaseUpgrade(state.operation)) {
+        if (matches.length !== 1 || !registered.bunnyPodId) return step.later(now + pollMs, "upgrade-smoke-pod-unknown");
+        const target = {
+          requestId: state.operation.id, appId: runner.appId, podId: registered.bunnyPodId,
+          queue: pool.queueKey, agentId: registered.id,
+        };
+        const smoke: SmokeProgress = { ...carry, step: "smoke", runnerId: runner.runnerId, target };
+        const intentAt = deps.now();
+        const waiting = await step.wait("verify", smoke, intentAt + pollMs, "upgrade-smoke-intent", true);
+        if (!deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(state.operation) ||
+            await step.dispatchable(intentAt) !== "send" || deps.now() >= state.operation.deadline) return waiting;
+        // A dropped response never resends the build. Its operation ID is the durable lookup key.
+        await deps.upgradeSmoke.start(target).catch(() => {});
+        return waiting;
+      }
       await step.commit({
         // A create-first replacement remembers its successor, whose health gates deleting the original.
         phase: "inspect", progress: { ...carry, ...(carry.thenRetire ? { successor: runner.runnerId } : {}) }, nextAt: now, outcome: "registered",
@@ -526,6 +552,39 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   return { nextAt: now + pollMs, outcome: "created" };
 }
 
+async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promise<AdvanceResult> {
+  const { deps, state, now } = step;
+  const { operation } = state;
+  const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
+  const finished = operation.finishedAt !== null;
+  if (!runner || runner.appId !== progress.target.appId || runner.releaseDigest !== state.pool.image?.digest) {
+    return finished ? step.reconciled(false, "upgrade-smoke-superseded") : step.finish("deferred", "upgrade-smoke-superseded");
+  }
+  const result = await deps.upgradeSmoke?.read(progress.target).catch(() => null);
+  if (result === "passed") {
+    const agent = await deps.buildkite.getAgent(progress.target.agentId).catch(() => null);
+    if (agent?.connectionState === "connected" && agent.bunnyAppId === progress.target.appId &&
+        agent.bunnyPodId === progress.target.podId && agent.queue === progress.target.queue &&
+        agent.runnerRelease === (runner.releaseVersion ?? state.pool.desiredVersion)) {
+      const updateRunner = { runnerId: runner.runnerId, state: "ready" as const };
+      if (finished) return step.reconciled(false, "upgrade-smoke-passed", { updateRunner });
+      await step.commit({
+        phase: "inspect", progress: { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire,
+          successor: progress.thenRetire ? runner.runnerId : progress.successor },
+        nextAt: now, outcome: "upgrade-smoke-passed", updateRunner,
+      });
+      return { nextAt: now, outcome: "upgrade-smoke-passed" };
+    }
+  }
+  if (finished) return step.later(now + reconcileMs, "upgrade-smoke-pending");
+  if (result === "failed" || now >= operation.deadline) {
+    // Keep both apps protected from normal scale-down until proof arrives or an Admin changes the release.
+    return step.finish("needs_attention", result === "failed" ? "upgrade-smoke-failed" : "upgrade-smoke-unconfirmed",
+      { uncertain: true });
+  }
+  return step.later(now + pollMs, "upgrade-smoke-pending");
+}
+
 function pauseNote(operationId: string): string {
   return `buildkite-magic-containers/operator/${operationId}`;
 }
@@ -610,6 +669,9 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
   // A retirement that needed attention keeps reading back until it settles.
   if ((operation.progress as { step?: string }).step === "retire") {
     return continueRetirement(step, operation.progress as RetireProgress);
+  }
+  if ((operation.progress as { step?: string }).step === "smoke") {
+    return verifyUpgradeSmoke(step, operation.progress as SmokeProgress);
   }
   if (operation.kind === "scale" || operation.kind === "replace-runner") {
     const pending = state.runners.find((runner) => runner.state === "creating" && runner.appId === null);
@@ -848,7 +910,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const { state, now } = step;
   const progress = state.operation.progress as ScaleProgress;
   if (progress.step === "retire") return continueRetirement(step, progress);
-  if (progress.restoreTo !== undefined || progress.step === "create" || progress.step === "verify") {
+  if (progress.restoreTo !== undefined || progress.step === "create" || progress.step === "verify" || progress.step === "smoke") {
     // A create-first replacement grows the pool by one; a retire-first one grows it back.
     return scale(step, progress.restoreTo);
   }
@@ -860,6 +922,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (isReleaseUpgrade(state.operation) && !step.deps.upgradeSmoke) return step.finish("deferred", "upgrade-smoke-not-configured");
   if (state.operation.kind === "replace-runner") {
     const { deps } = step;
     // Preflight the original before creating anything: a pause someone else

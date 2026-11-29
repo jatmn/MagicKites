@@ -972,6 +972,43 @@ test("an automatic upgrade that accepted reduced capacity retires first on a ful
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
 
+test("a create-first upgrade waits for the successor smoke job before starting retirement", async () => {
+  const f = await fixture();
+  const [original] = await poolOf(f, 1);
+  let status: "pending" | "passed" = "pending";
+  const attempts: import("../../providers/upgrade-smoke.ts").UpgradeSmokeTarget[] = [];
+  f.deps.upgradeSmoke = {
+    start: async (target) => {
+      attempts.push(target);
+      throw new Error("write was accepted but the response was lost");
+    },
+    read: async (target) => {
+      expect(target).toEqual(attempts[0]!);
+      return status;
+    },
+  };
+  const id = await store_submit_system(f, original!.id, { upgrade: true });
+  expect((await advance(f.deps, id)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-intent");
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-pending");
+  expect(attempts).toEqual([expect.objectContaining({ requestId: id, appId: successor.appId,
+    podId: `pod-${successor.appId}`, queue: "queue-pool-a", agentId: f.registrations[1]!.id })]);
+  expect(f.calls.pause).toHaveLength(0);
+  expect(f.calls.remove).toHaveLength(0);
+
+  status = "passed";
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-passed");
+  expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+  expect((await run(f, id, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([original!.appId!]);
+  expect(attempts).toHaveLength(1);
+});
+
 test("an automatic retire-first upgrade keeps the original if no other runner takes jobs when it would delete it", async () => {
   const f = await fixture({ quota: 3 });
   const [runner, other] = await poolOf(f, 2);

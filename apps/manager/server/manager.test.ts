@@ -129,6 +129,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       deleteApp: async () => {},
     },
     buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
+    upgradeSmoke: { start: async () => {}, read: async () => "pending" },
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),

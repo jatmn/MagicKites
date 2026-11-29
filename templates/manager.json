@@ -31,7 +31,8 @@
         "BK_BUNNY_VERIFIED": { "required": false, "secret": false },
         "BK_BUNNY_RELEASE_REPOSITORY": { "required": false, "secret": false },
         "BK_BUNNY_RELEASE_CHANNEL": { "required": false, "secret": false },
-        "BK_BUNNY_RELEASE_REGISTRY_ID": { "required": false, "secret": false }
+        "BK_BUNNY_RELEASE_REGISTRY_ID": { "required": false, "secret": false },
+        "BK_BUNNY_UPGRADE_SMOKE_PIPELINE": { "required": false, "secret": false }
       }
     }
   ],
