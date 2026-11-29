@@ -22,6 +22,7 @@ function fixture(respond: (seen: Seen) => Response | Promise<Response>) {
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    idleTimeout: 0,
     async fetch(request) {
       const text = await request.text();
       const entry = {
@@ -164,10 +165,41 @@ test("reports a lost connection as an uncertain write", async () => {
   });
 });
 
+test("the write deadline covers stalled headers and response bodies", async () => {
+  const silent = Promise.withResolvers<Response>();
+  const { seen, fetch } = fixture(({ method, body }) => {
+    if (method === "DELETE") return silent.promise;
+    const status = (body as RunnerAppRequest).name === "ci-stalled-error" ? 422 : 201;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"id":"app-123"'));
+      },
+    });
+    return new Response(stream, { status, headers: { "Content-Type": "application/json" } });
+  });
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  const startedAt = performance.now();
+  try {
+    const [headers, successBody, errorBody] = await Promise.all([
+      writeFailure(client.deleteApp("app-123")),
+      writeFailure(client.createRunnerApp(runner)),
+      writeFailure(client.createRunnerApp({ ...runner, name: "ci-stalled-error" })),
+    ]);
+    expect(headers).toMatchObject({ kind: "unavailable", status: undefined, details: { uncertain: true } });
+    expect(successBody).toMatchObject({ kind: "invalid-response", status: 201, details: { uncertain: true } });
+    expect(errorBody).toMatchObject({ kind: "invalid-request", status: 422, details: { uncertain: true } });
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(9_500);
+    expect(seen).toHaveLength(3);
+  } finally {
+    silent.resolve(new Response(null, { status: 200 }));
+  }
+}, 15_000);
+
 test.each([
   ["a floating image", { image: { ...runner.image, digest: "" } }],
   ["an uppercase repository", { image: { ...runner.image, name: "Runner" } }],
   ["a name with a dot", { name: "ci.linux" }],
+  ["a numeric registry ID", { registryId: 4821 }],
   ["an invalid variable name", { environment: { "BAD-NAME": "x" } }],
   ["a zero grace period", { terminationGracePeriodSeconds: 0 }],
   ["a grace period above Bunny's 300 seconds", { terminationGracePeriodSeconds: 301 }],
@@ -183,7 +215,7 @@ test.each([
   expect(seen).toEqual([]);
 });
 
-test("accepts the image names and tags Bunny's grammar allows", async () => {
+test("accepts supported lowercase image names and tagged variants", async () => {
   const { seen, fetch } = fixture(() => Response.json({ id: "app-1" }, { status: 201 }));
   const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
   for (const image of [
@@ -203,6 +235,11 @@ test("treats any response that may have saved an app as uncertain", async () => 
   expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
     kind: "invalid-request", status: 422, details: { uncertain: true, appId: "app-partial" },
   });
+
+  for (const id of ["app.123", "a".repeat(129)]) {
+    response = () => Response.json({ id }, { status: 422 });
+    expect((await writeFailure(client.createRunnerApp(runner))).details).toEqual({ uncertain: true });
+  }
 
   response = () => Response.json({}, { status: 200 });
   expect(await writeFailure(client.createRunnerApp(runner))).toMatchObject({
@@ -242,6 +279,8 @@ test("deletes one app by ID and reports an app that is already gone", async () =
   status = 404;
   expect(await writeFailure(client.deleteApp("app-123"))).toMatchObject({ kind: "not-found", details: { uncertain: false } });
   expect(await writeFailure(client.deleteApp("../limits"))).toMatchObject({ kind: "invalid-request" });
+  expect(await writeFailure(client.deleteApp(undefined as unknown as string)))
+    .toMatchObject({ kind: "invalid-request", status: undefined, details: { uncertain: false } });
   expect(seen).toHaveLength(2);
 });
 
@@ -266,6 +305,8 @@ test("pauses and resumes one registration with a finite timeout", async () => {
   status = 503;
   expect(await writeFailure(client.resumeAgent(agentId)))
     .toMatchObject({ kind: "unavailable", details: { uncertain: true } });
+  expect(await writeFailure(client.resumeAgent([agentId] as unknown as string)))
+    .toMatchObject({ kind: "invalid-request", status: undefined, details: { uncertain: false } });
   expect(seen).toHaveLength(4);
 });
 

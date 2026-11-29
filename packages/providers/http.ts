@@ -120,9 +120,8 @@ export async function readProviderJson(options: ReadOptions): Promise<unknown> {
 
 export interface WriteFailureDetails {
   /**
-   * True when the request may have reached the provider: the connection failed
-   * or timed out after sending, or the provider reported a server error. Read
-   * the affected resource back before sending the write again.
+   * True when the write may have taken effect. Read the affected resource
+   * back before sending the write again.
    */
   readonly uncertain: boolean;
   /** Sanitized field names from a validation error. */
@@ -152,8 +151,8 @@ interface WriteOptions {
   body?: unknown;
   /** Map provider-specific statuses, such as a quota response, before the defaults. */
   classify?: (status: number) => ProviderErrorKind | undefined;
-  /** Extract safe details from an error body. The body itself is never kept. */
-  inspectError?: (body: unknown) => Pick<WriteFailureDetails, "fields" | "appId">;
+  /** Extract safe details and check whether the error indicates the write may have applied. */
+  inspectError?: (body: unknown) => Partial<WriteFailureDetails>;
 }
 
 const writeTimeoutMs = 10_000;
@@ -189,15 +188,15 @@ async function readErrorBody(response: Response): Promise<{ body: unknown } | "u
   return readBoundedJson(response, maxErrorBodyBytes).then((body) => ({ body }), () => "unreadable" as const);
 }
 
-/**
- * Send one provider mutation. Writes are never retried here: the caller must
- * read back the resource and decide whether the effect already happened.
- */
 /** A write refused locally before anything was sent. */
 export function invalidWrite(): ProviderWriteError {
   return new ProviderWriteError("invalid-request", undefined, { uncertain: false });
 }
 
+/**
+ * Send one provider mutation. Writes are never retried here: the caller must
+ * read back the resource and decide whether the effect already happened.
+ */
 export async function sendProviderWrite(options: WriteOptions): Promise<{ status: number; data: unknown }> {
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
@@ -238,11 +237,11 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
   const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
   const error = options.inspectError ? await readErrorBody(response) : { body: undefined };
   if (!options.inspectError) void response.body?.cancel().catch(() => {});
-  const details = options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
+  const { uncertain: providerUncertain, ...details } =
+    options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
   // A server error or request timeout says nothing about whether the write
-  // applied. An app ID in an error body means the provider saved one, and an
-  // error body that may carry one but can't be read hides whether it did.
-  const uncertain = response.status >= 500 || response.status === 408 || details.appId !== undefined ||
+  // applied. An unreadable error body can hide evidence that it did.
+  const uncertain = response.status >= 500 || response.status === 408 || providerUncertain === true ||
     error === "unreadable";
   throw new ProviderWriteError(kind, response.status, { uncertain, ...details }, retryAfterMs);
 }

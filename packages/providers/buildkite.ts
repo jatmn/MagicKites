@@ -371,7 +371,7 @@ export class BuildkiteWriteClient {
   }
 
   async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {
-    if (!uuidPattern.test(agentId)) throw invalidWrite();
+    if (typeof agentId !== "string" || !uuidPattern.test(agentId)) throw invalidWrite();
     await sendProviderWrite({
       url: new URL(`${this.#agentsUrl.href}/${agentId}/${action}`),
       method: "PUT",

@@ -355,7 +355,7 @@ export interface RunnerAppRequest {
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-// Bunny's image name and tag grammar, from its public schema.
+// Use Bunny's image grammar with lowercase Docker repository names and namespaces.
 const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
@@ -365,11 +365,13 @@ const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
 function validateRunnerApp(request: RunnerAppRequest): void {
   const { image, environment } = request;
   const valid =
-    appNamePattern.test(request.name) &&
-    /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
-    /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
-    imagePartPattern.test(image.namespace) && imagePartPattern.test(image.name) &&
-    image.tag.length <= 128 && imageTagPattern.test(image.tag) && digestPattern.test(image.digest) &&
+    typeof request.name === "string" && appNamePattern.test(request.name) &&
+    typeof request.region === "string" && /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
+    typeof request.registryId === "string" && /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
+    typeof image.namespace === "string" && imagePartPattern.test(image.namespace) &&
+    typeof image.name === "string" && imagePartPattern.test(image.name) &&
+    typeof image.tag === "string" && image.tag.length <= 128 && imageTagPattern.test(image.tag) &&
+    typeof image.digest === "string" && digestPattern.test(image.digest) &&
     Number.isSafeInteger(request.terminationGracePeriodSeconds) &&
     // Bunny's schema caps the grace period at 300 seconds.
     request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 300 &&
@@ -389,7 +391,8 @@ function inspectBunnyError(body: unknown) {
     })
     : [];
   const appId = typeof error.id === "string" && /^[a-z0-9_-]{1,128}$/i.test(error.id) ? error.id : undefined;
-  return { ...(fields.length ? { fields } : {}), ...(appId ? { appId } : {}) };
+  // An ID still indicates a partial save when its format prevents exposing it.
+  return { uncertain: error.id != null, ...(fields.length ? { fields } : {}), ...(appId ? { appId } : {}) };
 }
 
 /**
@@ -461,7 +464,7 @@ export class BunnyWriteClient {
    * was already gone.
    */
   async deleteApp(appId: string): Promise<void> {
-    if (!/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
+    if (typeof appId !== "string" || !/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
     await sendProviderWrite({
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",
