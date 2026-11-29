@@ -1182,18 +1182,32 @@ test("a stranded delete isn't resent to an app that no longer matches its bindin
   })).not.toContain("delete-resent");
   expect(repodded.calls.remove).toEqual([pod.runner.appId!]);
 
-  // A half-done delete left the app with no pods: still the bound app, so it is resent.
+  // A half-done delete left the app with no pods and no running instance: still the bound app, so it is resent.
   const podless = await fixture();
   const bare = await strandedDelete(podless);
   const overview = podless.deps.bunny.getOverview;
   let emptied = false;
   podless.deps.bunny.getOverview = async (appId) => {
     const value = await overview(appId);
-    return emptied ? { ...value, regions: [{ region: "DE", pods: [] }] } : value;
+    return emptied ? { ...value, activeInstances: 0, regions: [{ region: "DE", pods: [] }] } : value;
   };
   expect(await runUntil(podless, bare.id, podless.now + 6 * 3_600_000, (outcome) => {
     if (outcome === "delete-app-sent") emptied = true;
   })).toContain("delete-resent");
+
+  // No pod listed but an instance counted: it could be a replacement not yet listed, so nothing is resent.
+  const counted = await fixture();
+  const unlisted = await strandedDelete(counted);
+  const countedOverview = counted.deps.bunny.getOverview;
+  let listedNone = false;
+  counted.deps.bunny.getOverview = async (appId) => {
+    const value = await countedOverview(appId);
+    return listedNone ? { ...value, activeInstances: 1, regions: [{ region: "DE", pods: [] }] } : value;
+  };
+  expect(await runUntil(counted, unlisted.id, counted.now + 6 * 3_600_000, (outcome) => {
+    if (outcome === "delete-app-sent") listedNone = true;
+  })).not.toContain("delete-resent");
+  expect(counted.calls.remove).toEqual([unlisted.runner.appId!]);
 
   const revoked = await fixture();
   const two = await strandedDelete(revoked);

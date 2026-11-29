@@ -670,6 +670,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
         app = {
           state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
           digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+          activeInstances: overview.activeInstances,
         };
       } catch {
         // The app exists; without its pods it stays unknown.
@@ -982,12 +983,13 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     // take. That readback is definite, so send the delete again, at most once per window, and keep
     // reading back until the app is gone.
     // The app must still be the one the retirement bound: same ID, name and image, with no pod but the
-    // bound one (a half-done delete may have none left). A renamed, changed or re-podded app stays
-    // fenced for readback or an operator.
+    // bound one (a half-done delete may have none left, but only when Bunny also counts no running
+    // instance: one it counts but doesn't list yet could be a replacement). A renamed, changed or
+    // re-podded app stays fenced for readback or an operator.
     const { plan } = progress.retirement;
     const bound = app.state === "present" && app.appId === plan.appId && app.name === plan.appName &&
       app.repository === plan.imageRepository && app.digest === plan.imageDigest &&
-      app.podIds.every((podId) => podId === plan.podId);
+      app.podIds.every((podId) => podId === plan.podId) && (app.podIds.length > 0 || app.activeInstances === 0);
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
