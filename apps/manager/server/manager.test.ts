@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
@@ -1590,8 +1591,14 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   expect((await viewer.send("/v1/pools/pool-b/release", viewerWrite(change, "PUT"))).status).toBe(404);
 
   const f = await fixture({ grants: "1234:admin:*" });
-  await f.lease.step();
+  // Version 2 originally allowed an image path without a digest.
+  const completePinConstraint = /\nCONSTRAINT pools_image_pin_complete CHECK \(\n[^\n]+\n\)/;
+  f.observe.exec(migrations[0]!.sql);
+  f.observe.exec(migrations[1]!.sql.replace(completePinConstraint, ""));
+  f.observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (1, 1), (2, 1)");
   seed(f.observe);
+  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-b'");
+  await f.lease.step();
   // Pool A was created with a tag that isn't SemVer.
   f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_namespace = 'jatmn', image_name = 'runner',
     image_digest = ? WHERE pool_id = 'pool-a'`, [digest("a")]);
@@ -1604,15 +1611,26 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   expect(failed).toMatchObject({ latest: null, error: "no-release" });
   expect(failed.pools.map(({ poolId }: { poolId: string }) => poolId)).toEqual(["pool-a", "pool-b"]);
 
+  f.providers.release = async () => published;
+  await f.releaseWatcher.check();
+  const withLegacyPool = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
+  const refusedLegacy = await f.send("/v1/pools/pool-b/release", write(change, "PUT"));
+  expect({ pool: withLegacyPool.pools[1], status: refusedLegacy.status, result: await refusedLegacy.json() }).toMatchObject({
+    pool: { poolId: "pool-b", digest: null, upgradeAvailable: false },
+    status: 409,
+    result: { error: "release-not-pullable" },
+  });
   const unpinned = await f.send("/v1/pools/pool-b/release", write({ ...change, digest: digest("c") }, "PUT"));
   expect(unpinned.status).toBe(409);
   expect(await unpinned.json()).toMatchObject({ error: "release-not-pullable" });
+  expect(f.observe.query("SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-b'").get()).toEqual({ n: 0 });
+  expect(f.observe.query("SELECT desired_version, image_digest, revision FROM pools WHERE pool_id = 'pool-b'").get())
+    .toEqual({ desired_version: "0.1.0", image_digest: null, revision: 0 });
+
   // Pool B has the same repository path but pulls through another registry.
   f.observe.run(`UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?,
     registry_id = 'private' WHERE pool_id = 'pool-b'`, [digest("a")]);
 
-  f.providers.release = async () => published;
-  await f.releaseWatcher.check();
   const offered = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
   expect(offered.pools.map(({ poolId, upgradeAvailable }: { poolId: string; upgradeAvailable: boolean }) => [poolId, upgradeAvailable]))
     .toEqual([["pool-a", true], ["pool-b", false]]);

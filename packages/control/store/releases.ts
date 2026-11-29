@@ -50,7 +50,7 @@ export interface PoolRelease {
   /** Live runners, and how many still run another release. */
   runners: number;
   outdated: number;
-  /** The pool's image repository path, `namespace/name`, or null when it has none. */
+  /** The pool's image repository path, `namespace/name`, when pinned to a digest. */
   image: string | null;
   /** The Bunny registry the pool's images are pulled through. */
   registryId: string;
@@ -81,7 +81,8 @@ export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readon
     changedBy: row.actor === null || row.actor === undefined ? null : `github:${String(row.actor)}`,
     changedAt: row.changedAt === null || row.changedAt === undefined ? null : Number(row.changedAt),
     runners: Number(row.runners), outdated: Number(row.outdated),
-    image: typeof row.imageNamespace === "string" && typeof row.imageName === "string" ? `${row.imageNamespace}/${row.imageName}` : null,
+    image: typeof row.digest === "string" && typeof row.imageNamespace === "string" && typeof row.imageName === "string"
+      ? `${row.imageNamespace}/${row.imageName}` : null,
     registryId: String(row.registryId),
   }));
 }
