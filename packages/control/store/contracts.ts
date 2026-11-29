@@ -196,6 +196,12 @@ export const submissionStateSql = `
        WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
          AND (finished_at IS NULL OR provider_effect_uncertain = 1)),
       (SELECT id FROM operations
+       WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
+         AND json_extract(progress_json, '$.pausedForShutdown') = 1
+         AND ($budgetShutdown = 0 OR NOT EXISTS (SELECT 1 FROM budget_state
+           WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
+             AND json_extract(hold_json, '$.mode') = 'shutdown')) LIMIT 1),
+      (SELECT id FROM operations
        WHERE pool_id = $poolId AND runner_id = $runnerId
          AND (finished_at IS NULL OR provider_effect_uncertain = 1))
     ) AS activeId
@@ -210,6 +216,8 @@ export function submissionStateArgs(command: OperationSubmission) {
     $runnerId: command.runnerId ?? null,
     $requestKey: command.requestKey,
     $affectsCapacity: Number(command.affectsCapacity),
+    $budgetShutdown: Number(command.initiatorType === "system" && command.kind === "scale" &&
+      (JSON.parse(command.targetJson) as { shutdown?: boolean } | null)?.shutdown === true),
   };
 }
 

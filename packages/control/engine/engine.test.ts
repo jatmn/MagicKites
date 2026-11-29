@@ -150,7 +150,8 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
     const revision = (observe.query("SELECT revision FROM pools WHERE pool_id = ?").get(poolId) as { revision: number }).revision;
     const result = store.submitOperation({
       poolId, runnerId, requestKey: `key-${++keys}`, requestHash: `hash-${keys}`, expectedRevision: revision, kind,
-      affectsCapacity: kind === "scale" || kind === "retire-runner" || kind === "replace-runner", targetJson: JSON.stringify(target), initiatorType: "github",
+      affectsCapacity: kind === "scale" || kind === "retire-runner" || kind === "replace-runner", targetJson: JSON.stringify(target),
+      initiatorType: kind === "scale" && (target as { shutdown?: boolean })?.shutdown === true ? "system" : "github",
       initiatorId: "1234", reason: "test", policyRevision: 1, deadline: now + 3_600_000,
     });
     if (result.status !== "accepted") throw new Error(`submission ${result.status}`);
@@ -1062,6 +1063,7 @@ test("lifting a shutdown hold lets a verified replacement finish in a full manua
   expect(parked.nextAt).toBe(f.now + 60_000);
   expect(await f.view(upgrade)).toMatchObject({ phase: "deferred", uncertain: false });
   expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
+  await expect(f.submit("pool-a", "scale", { runners: 1 })).rejects.toThrow("submission conflict");
   const shutdown = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   f.observe.run("UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'");
   status = "passed";
@@ -1123,6 +1125,7 @@ test.each(["before dispatch", "during rollback retirement"] as const)(
       expect((await advance(f.deps, upgrade)).outcome).toBe("drain-deferred");
       expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
       expect((await advance(f.deps, upgrade)).outcome).toBe("retirement-released");
+      await expect(f.submit("pool-a", "scale", { runners: 1 })).rejects.toThrow("submission conflict");
     }
     expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pending");
     expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
@@ -1136,6 +1139,40 @@ test.each(["before dispatch", "during rollback retirement"] as const)(
     expect(f.calls.create).toHaveLength(2);
   },
 );
+
+test("a third pin cleans up an unverified successor while retaining the original runner", async () => {
+  const f = await fixture({ poolCeiling: 2 });
+  const [original] = await poolOf(f, 1);
+  const upgraded = `sha256:${"c".repeat(64)}`;
+  const third = `sha256:${"d".repeat(64)}`;
+  f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [upgraded]);
+  const smokeCalls: string[] = [];
+  f.deps.upgradeSmoke = {
+    matchesCluster: async () => true,
+    start: async () => { smokeCalls.push("start"); },
+    read: async () => { smokeCalls.push("read"); return "pending"; },
+  };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
+  await advance(f.deps, upgrade);
+  await advance(f.deps, upgrade);
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!);
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    return appId === successor.appId
+      ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: upgraded })) }
+      : app;
+  };
+  f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [third]);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pin-changed");
+  expect((await run(f, upgrade, true, 80)).at(-1)).toBe("done");
+  expect(smokeCalls).toEqual([]);
+  expect(f.calls.remove).toEqual([successor.appId!]);
+  expect(f.runners().filter(({ state }) => state === "ready").map(({ id }) => id)).toEqual([original!.id]);
+  const scale = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, scale)).outcome).toBe("done");
+});
 
 test("a rejected smoke trigger reports its error and lets a budget shutdown drain the pool", async () => {
   const f = await fixture();
@@ -1157,7 +1194,9 @@ test("a rejected smoke trigger reports its error and lets a budget shutdown drai
   expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-budget-shutdown");
   expect(await f.view(upgrade)).toMatchObject({ phase: "needs_attention", uncertain: false });
   const stop = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  expect((await run(f, stop, true, 100)).at(-1)).toBe("done");
+  const outcomes = await run(f, stop, true, 100);
+  expect(outcomes.at(-1)).toBe("done");
+  expect(outcomes).not.toContain("registered");
   expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);
 });
 

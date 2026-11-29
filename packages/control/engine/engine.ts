@@ -119,6 +119,8 @@ type RetireProgress = {
   rollbackDigest?: string;
   /** If the abandoned successor is kept, it still needs this verification. */
   unverifiedSmoke?: SmokeProgress;
+  /** A cancelled drain restores the runner's registration state. */
+  wasStarting?: true;
   /** When a delete still unsettled past its window was sent again. */
   deleteResentAt?: number;
 };
@@ -307,6 +309,15 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (progress.step === "retire") return continueRetirement(step, progress);
   if (progress.step === "smoke") return verifyUpgradeSmoke(step, progress);
   const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor };
+  const live = state.runners.filter(occupying);
+  const budgetShutdown = live.length > target && (state.operation.target as { shutdown?: boolean }).shutdown === true;
+  if (budgetShutdown && progress.step !== "create") {
+    const budgets = await readBudgets(deps.store, [pool.poolId]);
+    const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
+    if (!held) return step.finish("deferred", "budget-shutdown-released");
+    // Bind registered apps directly during shutdown, including any awaiting smoke proof.
+    if (live.some(({ state }) => state === "ready" || state === "starting")) return chooseRetirement(step, live, true);
+  }
 
   if (progress.step === "create") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
@@ -382,15 +393,6 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.later(now + pollMs, "registration-pending");
   }
 
-  const live = state.runners.filter(occupying);
-  const budgetShutdown = live.length > target && (state.operation.target as { shutdown?: boolean }).shutdown === true;
-  if (budgetShutdown) {
-    const budgets = await readBudgets(deps.store, [pool.poolId]);
-    const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
-    if (!held) return step.finish("deferred", "budget-shutdown-released");
-    // Shut down the registered runners even while another runner awaits verification.
-    if (live.some(({ state }) => state === "ready")) return chooseRetirement(step, live, true);
-  }
   const unverified = live.find(({ state: runnerState }) => runnerState === "starting");
   if (unverified) {
     return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, ...carry }, now, "verify-existing");
@@ -615,6 +617,20 @@ async function deferSmokeReadback(
   return { nextAt, outcome };
 }
 
+async function restoreSmokeReadback(
+  step: Stepper, progress: SmokeProgress, outcome: string, updateRunner: OperationStep["updateRunner"],
+): Promise<AdvanceResult> {
+  const { operation, now } = step;
+  const finished = operation.finishedAt !== null;
+  await step.commit({
+    phase: finished ? operation.phase : "verify",
+    finished, finishedAt: operation.finishedAt ?? undefined, errorCode: operation.errorCode,
+    uncertain: finished || !progress.triggerPending,
+    progress: { ...progress, pausedForShutdown: undefined }, nextAt: now, outcome, updateRunner,
+  });
+  return { nextAt: now, outcome };
+}
+
 async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const { operation } = state;
@@ -680,9 +696,10 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
 function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner, smoke?: SmokeProgress): Promise<AdvanceResult> | null {
   const { deps, state } = step;
   const digest = state.pool.image?.digest;
-  if (!digest || !runner.appId || !original?.appId || original.state !== "ready" || original.releaseDigest !== digest ||
+  if (!digest || !runner.appId || !original?.appId || original.state !== "ready" ||
+      (original.releaseDigest !== digest && !smoke?.triggerPending) ||
       !deps.writesEnabled || !deps.authorized(state.operation) || missingPilotGates(deps.verified).length) return null;
-  // The replacement was temporary. Drain it while retaining the original on the restored pin.
+  // Drain a temporary successor on rollback, or before its first smoke trigger if a third pin superseded it.
   return retireAbandonedSuccessor(step, runner, original, digest, runner.state === "starting" ? smoke : undefined);
 }
 
@@ -992,7 +1009,7 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], sh
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   const busy: typeof candidates = [];
   for (const runner of live) {
-    if (runner.state !== "ready" || !runner.appId) continue;
+    if ((runner.state !== "ready" && !(shutdown && runner.state === "starting")) || !runner.appId) continue;
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     // A drain binds to the registration's release tag, so one without it can't be retired safely.
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
@@ -1011,7 +1028,8 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], sh
       : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
   const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
-  candidates.sort((a, b) => current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
+  candidates.sort((a, b) => Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
+    current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
     const bound = await bindRetirement(step, runner, shutdown);
@@ -1167,6 +1185,7 @@ async function commitRetirement(
     phase: "drain", progress: {
       step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor,
       rollbackDigest: rollback?.digest, unverifiedSmoke: rollback?.unverifiedSmoke,
+      wasStarting: runner.state === "starting" || undefined,
     },
     nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline },
     outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
@@ -1223,7 +1242,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const finished = state.operation.finishedAt !== null;
   const runnerChange = (retirement: RetirementState, at: number) => {
     const lifecycle = runnerStateFor(retirement);
-    const runnerState = lifecycle === "ready" && progress.unverifiedSmoke ? "starting" : lifecycle;
+    const runnerState = lifecycle === "ready" && (progress.wasStarting || progress.unverifiedSmoke) ? "starting" : lifecycle;
     return { runnerId: progress.runnerId, state: runnerState, ...(runnerState === "deleted" ? { deletedAt: at } : {}) };
   };
   // Keep the operation's own phase while it runs, or its finished record while it reads back.
@@ -1276,9 +1295,11 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     // The settle window runs from the latest delete that may have been sent.
     const settleFrom = Math.max(progress.retirement.plan.deadline, progress.deleteResentAt ?? 0);
     if (kept && (!deleting || now >= settleFrom + deleteSettleMs)) {
-      if (progress.unverifiedSmoke) return deferSmokeReadback(step, progress.unverifiedSmoke, "retirement-expired",
+      if (progress.unverifiedSmoke) return restoreSmokeReadback(step, progress.unverifiedSmoke, "retirement-expired",
         { runnerId: progress.runnerId, state: "starting" });
-      return step.reconciled(false, "retirement-expired", { updateRunner: { runnerId: progress.runnerId, state: "ready" } });
+      return step.reconciled(false, "retirement-expired", {
+        updateRunner: { runnerId: progress.runnerId, state: progress.wasStarting ? "starting" : "ready" },
+      });
     }
     // Past the settle window, an app still present with no registration shows the delete didn't
     // take. That readback is definite, so send the delete again, at most once per window, and keep
@@ -1461,7 +1482,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     case "settled": {
       const { phase } = decision.state;
       if (phase.kind !== "done" && progress.unverifiedSmoke) {
-        return deferSmokeReadback(step, progress.unverifiedSmoke, "retirement-released", runnerChange(decision.state, now));
+        return restoreSmokeReadback(step, progress.unverifiedSmoke, "retirement-released", runnerChange(decision.state, now));
       }
       if (finished) {
         // The unresolved effect is resolved: record the runner and lift the fence.
