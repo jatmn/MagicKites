@@ -382,7 +382,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   statements.push({
     sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,
         generation = generation + 1, finished_at = $finishedAt, error_code = $errorCode,
-        provider_effect_uncertain = $uncertain
+        provider_effect_uncertain = $uncertain, activity_at = $now
       WHERE id = $id`,
     args: {
       $id: step.operationId,
@@ -392,6 +392,8 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
       $errorCode: step.errorCode ?? null,
       $uncertain: step.uncertain ? 1 : 0,
+      // The step's time, which the event below records too: the activity feed orders by it.
+      $now: step.now,
     },
   }, {
     sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,

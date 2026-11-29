@@ -1519,7 +1519,8 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
   }
   f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
     VALUES ('op-pool-a', 1, ${now + 5}, 'github', '1234', 'apply', 'drain', 'retirement-started')`);
-  f.observe.run(`UPDATE operations SET phase = 'done', finished_at = ${now + 5} WHERE id = 'op-pool-a'`);
+  // As the engine records it: the step's time is the operation's latest activity.
+  f.observe.run(`UPDATE operations SET phase = 'done', finished_at = ${now + 5}, activity_at = ${now + 5} WHERE id = 'op-pool-a'`);
   // Steps in a pool the caller can't see don't take its place either.
   for (let n = 1; n <= 2_001; n++) {
     f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)

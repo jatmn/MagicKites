@@ -32,37 +32,46 @@ const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json
  */
 export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
-  // The most recently finished operations: the fleet's for a caller with every pool, otherwise each pool's,
-  // read newest first from the finished-at indexes. Twice the feed's length leaves room for steps taken
-  // after finishing, which the final order accounts for.
+  // The most recently active operations, by their latest step: the fleet's for a caller with every pool,
+  // otherwise each pool's, read newest first from the activity indexes. Twice the feed's length per pool is
+  // plenty, since the final order uses the same time. A large grant is read a hundred pools per statement.
   const pools = poolIds === "*" ? [] : [...new Set(poolIds)];
-  const finishedArgs: Record<string, unknown> = poolIds === "*" || pools.length ? { $finishedLimit: limit * 2 } : {};
-  pools.forEach((poolId, index) => { finishedArgs[`$pool${index}`] = poolId; });
-  const finished = poolIds === "*"
-    ? "SELECT rowid FROM operations WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT $finishedLimit"
-    : pools.length === 0 ? "SELECT NULL WHERE 0"
-    : pools.map((_, index) => `SELECT * FROM (SELECT rowid FROM operations WHERE pool_id = $pool${index} AND finished_at IS NOT NULL
-        ORDER BY finished_at DESC LIMIT $finishedLimit)`).join(" UNION ALL ");
+  const recentLimit = limit * 2;
+  const recent: number[] = [];
+  for (let start = 0; start < pools.length; start += 100) {
+    const chunk = pools.slice(start, start + 100);
+    const chunkArgs: Record<string, unknown> = { $recentLimit: recentLimit };
+    chunk.forEach((poolId, index) => { chunkArgs[`$pool${index}`] = poolId; });
+    const [rows] = await store.runBatch([{
+      sql: chunk.map((_, index) => `SELECT * FROM (SELECT rowid AS id FROM operations WHERE pool_id = $pool${index}
+          AND activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit)`).join(" UNION ALL "),
+      args: chunkArgs,
+    }]);
+    recent.push(...rows!.map((row) => Number(row.id)));
+  }
+  const recentCandidates = poolIds === "*"
+    ? { sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit", args: { $recentLimit: recentLimit } }
+    : { sql: "SELECT value FROM json_each($recent)", args: { $recent: JSON.stringify(recent) } };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
-      // Candidates: every operation still running or being confirmed, and the most recently finished ones,
-      // per pool for a caller with some pools and fleet-wide for one with all. Each comes from an index, so the
-      // read stays bounded by what the feed shows however long history grows or however quiet a pool is.
-      // They are then ordered by their latest step.
+      // Candidates: every operation still running or being confirmed, and the most recently active ones by
+      // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
+      // from an index, so the read stays bounded by what the feed shows however long history grows or however
+      // quiet a pool is. They are then ordered by that same latest step.
       sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
           o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
           o.provider_effect_uncertain AS uncertain,
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
-          coalesce((SELECT max(occurred_at) FROM operation_events WHERE operation_id = o.id), o.finished_at, o.next_at) AS at,
+          coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM operations AS o
         WHERE (o.rowid IN (SELECT rowid FROM operations WHERE finished_at IS NULL)
           OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
           OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1))
-          OR o.rowid IN (${finished}))
+          OR o.rowid IN (${recentCandidates.sql}))
           AND ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
-      args: { ...args, ...finishedArgs },
+      args: { ...args, ...recentCandidates.args },
     },
     {
       sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after
