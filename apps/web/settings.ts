@@ -37,15 +37,15 @@ function wholeNumber(input: HTMLInputElement): number | null {
   return input.value.trim() !== "" && Number.isSafeInteger(value) && value >= Number(input.min || 0) ? value : null;
 }
 
-export async function send(path: string, session: EditorSession, method: string, body?: unknown): Promise<Response> {
+export async function send(path: string, session: EditorSession, method: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
   return fetch(path, {
     method,
     credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
     headers: body === undefined
-      ? { "X-CSRF-Token": session.csrfToken }
-      : { "Content-Type": "application/json", "X-CSRF-Token": session.csrfToken },
+      ? { "X-CSRF-Token": session.csrfToken, ...headers }
+      : { "Content-Type": "application/json", "X-CSRF-Token": session.csrfToken, ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(9_000),
   });
