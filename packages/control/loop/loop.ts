@@ -3,6 +3,7 @@ import {
   type PoolActivity, type PoolDemand, type ScalingPolicy,
 } from "../activity/policy.ts";
 import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
+import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity, OperationSubmission, OperationSubmissionResult } from "../store/contracts.ts";
@@ -50,6 +51,8 @@ export interface PoolPassResult {
   operationId?: string;
   /** The runner an idle refresh replaces. */
   refreshRunnerId?: string;
+  /** Why the pool's budgets stop it growing, when they do. */
+  budget?: string;
 }
 
 interface Observed {
@@ -153,10 +156,15 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   if (!lease) return [];
   const now = deps.now();
   const state = await loadLoopState(deps.store);
+  // Budgets first: a hold or missing usage under an enforcing budget applies to this pass's targets.
+  const budgets = await evaluateBudgets(deps, lease).catch(() => null);
   const results: PoolPassResult[] = [];
   for (const pool of state.pools) {
+    // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
+    const budget: PoolBudget = budgets?.get(pool.poolId) ??
+      (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
     try {
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool));
+      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, budget));
     } catch (error) {
       if (error instanceof GuardFailedError) return results;
       results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -172,6 +180,7 @@ async function passPool(
   fleetCeiling: number | null,
   fleetOccupied: number,
   pool: LoopPool,
+  budget: PoolBudget,
 ): Promise<PoolPassResult> {
   const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null;
   const observed = await observe(deps, pool, previous);
@@ -189,7 +198,9 @@ async function passPool(
 
   const occupied = pool.runners.length;
   let result: PoolPassResult;
-  if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
+  if (budget.unavailable) {
+    result = { poolId: pool.poolId, outcome: "budget-unavailable" };
+  } else if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
     result = { poolId: pool.poolId, outcome: "no-policy" };
   } else {
     const schedule = scheduleState(pool, now);
@@ -199,7 +210,9 @@ async function passPool(
     // The target for a given number of managed runners, so a refresh can be judged at its steady size.
     const targetFor = (managedCount: number) => {
       const demand = poolDemand({
-        policy: policy!, availability, activity: observed.activity, now, freshnessMs, managedCount, opening, shutdownHold: false,
+        policy: policy!, availability, activity: observed.activity, now, freshnessMs, managedCount, opening,
+        // A shutdown hold drains the pool to zero through the usual retirement path.
+        shutdownHold: budget.shutdown,
       });
       const target = clampCapacity(demand.count, {
         perPoolAdmin: pool.poolCeiling!,
@@ -208,7 +221,7 @@ async function passPool(
         // The engine checks the account quota against the live inventory before each create.
         appQuotaRemainingForPool: Number.MAX_SAFE_INTEGER,
         managedCount,
-        allowedIncreaseByBudget: null,
+        allowedIncreaseByBudget: budget.mayGrow ? null : 0,
       });
       return { demand, target };
     };
@@ -257,7 +270,7 @@ async function passPool(
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
       result = { ...await submit(deps, lease, pool, intent, "scale", { runners: target }, undefined, now), demand, target };
-    } else if (deps.writesEnabled && !missing.length && observed.activity.complete &&
+    } else if (deps.writesEnabled && !missing.length && observed.activity.complete && budget.mayGrow &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
         pool.runners.every(({ state }) => state === "ready") &&
         // A refresh creates the successor first, so it needs room for one more runner.
@@ -279,7 +292,7 @@ async function passPool(
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
       : runner),
   });
-  return result;
+  return budget.reason ? { ...result, budget: budget.reason } : result;
 }
 
 /** Refresh one used runner whose own idle timer expired, once per idle spell. */

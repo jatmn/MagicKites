@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { commitOperationStep, createPool, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
 import { GuardFailedError } from "../store/batch.ts";
+import { setBudgetPolicy } from "../store/budget.ts";
+import { utcBudgetPeriod } from "../budget/budget.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -1233,4 +1235,81 @@ test("after a resend the app gets a fresh settle window before a reconnected age
   // Not kept until the window from the resend has passed.
   expect(kept === -1 || f.now >= resentAt + 2 * 3_600_000).toBe(true);
   expect(f.runners()[0]!.state).not.toBe("ready");
+});
+
+/** Store a fleet budget and the usage the control loop last evaluated it with. */
+async function fleetBudget(f: Awaited<ReturnType<typeof fixture>>, options: { limit: number; spend: number; allowance: number; hold?: object }) {
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "fleet", id: "*" }, expectedRevision: 0, mode: "block", limitMicrodollars: options.limit, reserveMicrodollars: 0,
+    warningMicrodollars: null, runnerAllowanceMicrodollars: options.allowance, actorId: "1234", now: f.now,
+  });
+  const usage = {
+    periodStartMs: utcBudgetPeriod(f.now).startMs, coveredThroughMs: f.now, spendMicrodollars: options.spend,
+    complete: true, source: "validated-estimate",
+  };
+  f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+    VALUES ('fleet', '*', ?, ?, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET hold_json = excluded.hold_json,
+      hold_generation = excluded.hold_generation, usage_json = excluded.usage_json, version = version + 1`, [options.hold ? JSON.stringify(options.hold) : null, options.hold ? 1 : 0, JSON.stringify(usage), f.now]);
+}
+
+test("a budget hold defers a scale-up before anything is created", async () => {
+  const f = await fixture();
+  await fleetBudget(f, {
+    limit: 1_000_000, spend: 2_000_000, allowance: 0,
+    hold: { mode: "block", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: f.now },
+  });
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-hold"]);
+  expect(f.calls.create).toEqual([]);
+});
+
+test("each new runner reserves its allowance, and the next one waits when the headroom is spent", async () => {
+  const f = await fixture();
+  // $1 limit, $0.50 spent, $0.30 per runner: room for one runner, not two.
+  await fleetBudget(f, { limit: 1_000_000, spend: 500_000, allowance: 300_000 });
+  const outcomes = await run(f, await f.submit("pool-a", "scale", { runners: 2 }));
+  expect(f.calls.create).toHaveLength(1);
+  expect(outcomes.at(-1)).toBe("budget-insufficient-headroom");
+  expect(f.observe.query("SELECT scope_kind AS kind, allowance_microdollars AS allowance FROM capacity_reservations ORDER BY scope_kind").all())
+    .toEqual([{ kind: "fleet", allowance: 300_000 }, { kind: "pool", allowance: 300_000 }]);
+});
+
+test("stale usage under an enforcing budget defers a scale-up", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 0 });
+  f.advanceTime(21 * 60_000);
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-usage-unavailable"]);
+});
+
+test("a create retried after a refusal reserves one allowance, not one per attempt", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
+  const create = f.behaviour.create;
+  let refusals = 2;
+  f.behaviour.create = (request) => refusals-- > 0
+    ? Promise.reject(new ProviderWriteError("rate-limited", 429, { uncertain: false })) : create(request);
+  expect((await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)).at(-1)).toBe("done");
+  expect(f.observe.query("SELECT scope_kind AS kind, instances, allowance_microdollars AS allowance FROM capacity_reservations ORDER BY scope_kind").all())
+    .toEqual([{ kind: "fleet", instances: 1, allowance: 300_000 }, { kind: "pool", instances: 1, allowance: 300_000 }]);
+});
+
+test("a hold latched after the create intent withholds the call and frees the slot", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      const rows = await runBatch(statements);
+      // The control loop latches a shutdown hold right after the intent commits.
+      if (statements.some(({ sql }) => sql.includes("INSERT INTO runners"))) {
+        f.observe.run(`UPDATE budget_state SET version = version + 1, hold_generation = 1, hold_json = ?`, [JSON.stringify({
+          mode: "shutdown", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted",
+          spendMicrodollars: 1, coveredThroughMs: f.now,
+        })]);
+      }
+      return rows;
+    },
+  });
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-hold"]);
+  expect(f.calls.create).toEqual([]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
 });

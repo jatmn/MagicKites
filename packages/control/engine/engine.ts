@@ -1,5 +1,8 @@
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
+import { readBudgets } from "../store/budget.ts";
+import { admitRunner, budgetStateOf, budgetUsageMaxAgeMs } from "../budget/admission.ts";
+import { evaluatePoolBudgets } from "../budget/budget.ts";
 import {
   commitOperationStep,
   latchApplicationQuota,
@@ -394,6 +397,13 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "agent-token-unreadable");
   }
 
+  // Budgets: a hold, stale or missing usage under an enforcing budget, or too
+  // little headroom for the runner's allowance stops the create. The commit
+  // checks the same budget states and reserves the allowance.
+  const budgets = await readBudgets(deps.store, [pool.poolId]);
+  const { decision, admission } = admitRunner(budgets.fleet, budgets.pools.get(pool.poolId)!, deps.now());
+  if (!admission) return step.finish("deferred", `budget-${decision.fleet.denial ?? decision.pool.denial}`);
+
   const runnerId = deps.newId();
   // The dispatch window starts when the intent is recorded, not when the step began reading.
   const intentAt = deps.now();
@@ -401,6 +411,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
   try {
     await step.commit({
+      budget: admission,
       phase: "apply",
       progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
       nextAt: intentAt + readbackDelayMs,
@@ -415,6 +426,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   } catch (error) {
     // The transaction re-read the ceilings and quota, and one no longer allows this runner.
     if (error instanceof GuardFailedError && error.guard === "capacity") return step.finish("deferred", "capacity-limit");
+    // A budget changed since it was read, or reservations used its headroom: evaluate again.
+    if (error instanceof GuardFailedError && error.guard === "budget") return step.later(deps.now() + pollMs, "budget-changed");
     throw error;
   }
 
@@ -431,6 +444,15 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (deps.now() >= state.operation.deadline) {
     // Withheld at the deadline: nothing was sent, so free the slot and stop.
     return step.finish("deferred", "deadline", { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+  }
+  // Check the budgets again just before the call: a hold latched since the intent withholds the create.
+  // The intent's own reservation is already counted, so it is judged as no further increase.
+  const recheck = await readBudgets(deps.store, [pool.poolId]);
+  const again = evaluatePoolBudgets(budgetStateOf(recheck.fleet), budgetStateOf(recheck.pools.get(pool.poolId)!),
+    { nowMs: deps.now(), maxUsageAgeMs: budgetUsageMaxAgeMs }, 0);
+  if (!again.mayProceed) {
+    return step.finish("deferred", `budget-${again.fleet.denial ?? again.pool.denial}`,
+      { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
   }
 
   let appId: string;

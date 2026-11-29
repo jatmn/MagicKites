@@ -144,3 +144,18 @@ test("coverage counts only the minutes all three metrics can share", () => {
   expect(estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd }).totals)
     .toMatchObject({ expectedPodMinutes: 60, completePodMinutes: 51 });
 });
+
+test("budget usage scales measured spend up for missing minutes and is complete only when nearly all is measured and priced", async () => {
+  const { budgetUsageOf } = await import("./admission.ts");
+  const period = { startMs: from, endMs: periodEnd };
+  const totals = (expected: number, complete: number, total: number, unpriced = 0) => ({
+    coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, expectedPodMinutes: expected,
+    completePodMinutes: complete, unpricedPodMinutes: unpriced, cost: { cpu: total, ram: 0, egress: 0, total },
+  });
+  expect(budgetUsageOf(totals(100, 96, 960), period, from + hour, true, true))
+    .toEqual({ periodStartMs: from, coveredThroughMs: from + hour, spendMicrodollars: 1000, complete: true, source: "validated-estimate" });
+  expect(budgetUsageOf(totals(100, 94, 940), period, from + hour, true, true)).toMatchObject({ spendMicrodollars: 1000, complete: false });
+  expect(budgetUsageOf(totals(100, 100, 1000, 1), period, from + hour, true, true).complete).toBe(false);
+  expect(budgetUsageOf(totals(0, 0, 0), period, from + hour, true, false)).toMatchObject({ complete: true, source: "unverified" });
+  expect(budgetUsageOf(totals(0, 0, 0), period, from + hour, false, true).complete).toBe(false);
+});

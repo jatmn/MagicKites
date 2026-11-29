@@ -17,3 +17,12 @@ Resolve the release scope and load its current state on the server. Pass the aut
 The month-end forecast averages the last complete UTC days of the period, up to seven. It is suppressed until a full day is measured, when the month so far or a recent day measured less than 95% of its expected pod-minutes, or when any of the month's usage has no rate card.
 
 The estimate counts as `validated-estimate` only once the operator records the `usage-estimate` pilot check in `BK_BUNNY_VERIFIED`, after comparing it with Bunny's accrued charges. Until then it is `unverified`, which an enforcing budget treats as no usage.
+
+## Enforcement
+
+`admission.ts` connects the policy above to the stored budgets.
+
+- `budgetUsageOf` turns an estimate's totals into the usage a budget reads. Measured spend is scaled up by the share of expected pod-minutes missing. Usage is complete when at least 95% of them were measured and all were priced. It is a `validated-estimate` only once the `usage-estimate` pilot check is recorded.
+- The control loop evaluates every scope each pass with that usage and persists latched holds through `recordBudgetEvaluations`, which refuses a write if the scope changed since it was read, such as by a release or a policy edit. If budgets can't be read at all, the pass submits and supersedes nothing, so a shutdown drain carries on.
+- `admitRunner` judges one more runner against the fleet and pool budgets as stored: holds, the last evaluated usage (stale after 20 minutes) and outstanding reservations. The engine calls it before each create. The create commit re-checks both scopes' versions and the headroom after reservations, and reserves the fleet's per-runner allowance against both for 15 minutes, by when the five-minute roll-up has measured the runner. With no allowance set, nothing is reserved, and the dashboard says so for enforcing budgets.
+- `describeBudget` reports a scope's standing for display without latching anything.

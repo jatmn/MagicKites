@@ -24,6 +24,8 @@ export interface ManagerAppOptions {
   metrics: Handler;
   /** `GET /v1/usage` and `PUT /v1/rate-card`. */
   usage: Handler;
+  /** `GET /v1/budgets`, budget edits and hold release. */
+  budgets: Handler;
   /** `GET /v1/stream`. */
   stream: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
@@ -129,12 +131,13 @@ export function createManagerApp(options: ManagerAppOptions) {
       path === "/v1/policies/fleet";
     const isMetrics = path === "/v1/metrics";
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card";
+    const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isStream = path === "/v1/stream";
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);
     const isFleet = !isOperations && !isPolicy &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isStream) {
+    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isStream) {
       if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
       if (loginRoutes.has(path)) {
         const wait = options.limits.login.blockedFor(peer);
@@ -142,7 +145,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         options.limits.login.hit(peer);
       }
       // Only credentialed API requests can use the denial budget.
-      const credentialedApi = (isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || path === "/v1/session") && request.headers.has("Cookie");
+      const credentialedApi = (isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || isBudget || path === "/v1/session") && request.headers.has("Cookie");
       if (credentialedApi) {
         const wait = options.limits.denied.blockedFor(peer);
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
@@ -153,6 +156,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isMetrics ? options.metrics(canonical)
         : isStream ? options.stream(canonical)
         : isUsage ? options.usage(canonical)
+        : isBudget ? options.budgets(canonical)
         : isFleet ? options.fleet(canonical) : options.auth(canonical, peer));
       if (credentialedApi && (response.status === 401 || response.status === 403)) {
         options.limits.denied.hit(peer);

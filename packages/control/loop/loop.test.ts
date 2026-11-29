@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setPoolCapacity } from "../store/policy.ts";
+import { setBudgetPolicy } from "../store/budget.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -575,4 +576,105 @@ test("a fleet ceiling saved while a pass waits on Buildkite makes that pass's op
   expect((await runPass(f.deps))[0]!.outcome).not.toBe("submitted");
   expect(f.operations()).toEqual([]);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2 });
+});
+
+/**
+ * One core for the hour before now on runner-1's pod, priced at $1 per
+ * core-hour, so the month's spend is exactly $1, measured through now.
+ */
+function seedSpend(f: Awaited<ReturnType<typeof fixture>>, coveredThrough = f.now) {
+  const start = f.now - 60 * minute;
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-u', 'runner-1', 'app-1', 'DE', ${start}, ${f.now - minute})`);
+  for (let at = start; at < f.now; at += 5 * minute) {
+    for (const [metric, value] of [["cpuCores", 1], ["ramBytes", 0], ["outboundBytes", 0]] as const) {
+      f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pod', 'pod-u', '${metric}', ${at}, ${value}, ${value}, NULL, 5, 5, ${f.now})`);
+    }
+  }
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${coveredThrough})`);
+  f.observe.run(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+    VALUES (0, 1000000, 0, 0, '1', 0)`);
+}
+
+async function budget(f: Awaited<ReturnType<typeof fixture>>, scope: { kind: "fleet"; id: "*" } | { kind: "pool"; id: string },
+  mode: "warn" | "block" | "shutdown", limit: number | null, expectedRevision = 0) {
+  const saved = await setBudgetPolicy(f.store, {
+    scope, expectedRevision, mode, limitMicrodollars: limit, reserveMicrodollars: 0, warningMicrodollars: null,
+    runnerAllowanceMicrodollars: 0, actorId: "1234", now: f.now,
+  });
+  if (saved === null) throw new Error("budget conflict");
+}
+
+const fleetScope = { kind: "fleet", id: "*" } as const;
+
+test("a warn budget past its limit warns but never stops growth", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "warn", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2 });
+  expect(f.observe.query("SELECT hold_json AS hold, json_extract(usage_json, '$.spendMicrodollars') AS spend FROM budget_state WHERE scope_kind = 'fleet'").get())
+    .toEqual({ hold: null, spend: 1_000_000 });
+});
+
+test("an exhausted block budget latches a hold that stops growth, keeps running runners and outlasts a raised limit", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "block", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1, budget: "budget-hold" });
+  expect(f.operations()).toEqual([]);
+  const latched = f.observe.query("SELECT kind, actor_id AS actor FROM budget_events WHERE kind = 'hold-latched'").all();
+  expect(latched).toEqual([{ kind: "hold-latched", actor: "control-loop" }]);
+  // Raising the limit doesn't release a latched hold; only an Admin does.
+  await budget(f, fleetScope, "block", 10_000_000, 1);
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ budget: "budget-hold" });
+  expect(f.observe.query("SELECT count(*) AS n FROM budget_events WHERE kind = 'hold-latched'").get()).toEqual({ n: 1 });
+});
+
+test("a shutdown budget drains its pool to zero with one operation across passes", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, { kind: "pool", id: "pool-a" }, "shutdown", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0, demand: { reason: "shutdown-hold" } });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
+  expect(f.operations()).toHaveLength(1);
+});
+
+test("an enforcing budget stops growth on unverified or stale usage but still allows reductions", async () => {
+  const unverified = await fixture(fixed(2));
+  unverified.addRunner();
+  seedSpend(unverified);
+  unverified.deps.verified = new Set(pilotGates.filter((gate) => gate !== "usage-estimate"));
+  await budget(unverified, fleetScope, "block", 10_000_000);
+  expect((await runPass(unverified.deps))[0]).toMatchObject({ outcome: "steady", target: 1, budget: "budget-usage-unavailable" });
+
+  const stale = await fixture(fixed(1));
+  stale.addRunner();
+  stale.addRunner();
+  seedSpend(stale, stale.now - 60 * minute);
+  await budget(stale, fleetScope, "block", 10_000_000);
+  // Too old to admit growth, but the reduction to one runner goes ahead.
+  expect((await runPass(stale.deps))[0]).toMatchObject({ outcome: "submitted", target: 1, budget: "budget-usage-unavailable" });
+});
+
+test("a pass that can't read budgets changes nothing, so a shutdown drain isn't superseded", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "shutdown", 500_000);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0 });
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: (statements: Parameters<typeof runBatch>[0]) => statements.some(({ sql }) => sql.includes("FROM budget_policy"))
+      ? Promise.reject(new Error("unavailable")) : runBatch(statements),
+    submitOperation: f.store.submitOperation.bind(f.store),
+  });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "budget-unavailable" });
+  expect(f.observe.query("SELECT reason FROM operations").get()).toEqual({ reason: "policy" });
 });

@@ -288,3 +288,5 @@ dialog::backdrop { background: #172c39ab; }
 .usage-summary dt { color: var(--muted); font-size: .78rem; font-weight: 650; }
 .usage-summary dd { margin: .15rem 0 0; }
 #usage details { margin-top: .8rem; font-size: .85rem; }
+#usage .budget { border-top: 1px solid var(--border); padding-top: .6rem; }
+#usage .budget h4 { margin: 0 0 .3rem; }

@@ -1,0 +1,98 @@
+import { admitRunner, budgetStateOf, budgetUsageMaxAgeMs, budgetUsageOf, enforces } from "../budget/admission.ts";
+import { evaluatePoolBudgets, utcBudgetPeriod, type BudgetDecision, type BudgetUsage } from "../budget/budget.ts";
+import type { UsageTotals } from "../budget/usage.ts";
+import type { PilotGate } from "../engine/engine.ts";
+import type { BatchRunner } from "../store/batch.ts";
+import { readBudgets, recordBudgetEvaluations, type BudgetEvaluation, type StoredBudget } from "../store/budget.ts";
+import type { LeaseIdentity } from "../store/contracts.ts";
+import { measurePeriod } from "./usage.ts";
+
+/** What a pass may do with a pool under its budgets. */
+export interface PoolBudget {
+  /** False when a hold, missing usage or too little headroom stops new runners. */
+  mayGrow: boolean;
+  /** True under a shutdown hold on the fleet or the pool: drain it to zero. */
+  shutdown: boolean;
+  /** Why growth stops, for the pass's result. */
+  reason: string | null;
+  /** True when budgets couldn't be read: the pass neither submits nor supersedes anything. */
+  unavailable?: boolean;
+}
+
+const zeroTotals: UsageTotals = {
+  coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, expectedPodMinutes: 0, completePodMinutes: 0,
+  unpricedPodMinutes: 0, cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+};
+
+/**
+ * Evaluate the fleet's and every pool's budget against this month's usage,
+ * persist latched holds and the usage they were judged with, and say what
+ * each pool may do. A hold, once latched, stays until an Admin releases it.
+ * If usage can't be measured, stored holds still apply and enforcing
+ * budgets stop growth.
+ */
+export async function evaluateBudgets(
+  deps: { store: BatchRunner; verified: ReadonlySet<PilotGate>; now(): number },
+  lease: LeaseIdentity,
+): Promise<Map<string, PoolBudget>> {
+  const now = deps.now();
+  const { fleet, pools } = await readBudgets(deps.store, "*");
+  const result = new Map<string, PoolBudget>();
+  const fallback = () => {
+    // Without fresh usage, keep stored holds and let only non-enforcing budgets grow.
+    for (const [poolId, pool] of pools) {
+      const shutdown = fleet.hold?.mode === "shutdown" || pool.hold?.mode === "shutdown";
+      const held = fleet.hold !== null || pool.hold !== null;
+      const mayGrow = !held && !enforces(fleet) && !enforces(pool);
+      result.set(poolId, { mayGrow, shutdown, reason: mayGrow ? null : held ? "budget-hold" : "budget-usage-unavailable" });
+    }
+    return result;
+  };
+
+  const period = utcBudgetPeriod(now);
+  let measured;
+  try {
+    measured = await measurePeriod(deps.store, { poolIds: "*", period, now });
+  } catch {
+    return fallback();
+  }
+  const verified = deps.verified.has("usage-estimate");
+  const usageOf = (totals: UsageTotals): BudgetUsage =>
+    budgetUsageOf(totals, period, measured.estimate.through, measured.measured, verified);
+  const fleetUsage = usageOf(measured.estimate.totals);
+  const poolUsage = new Map(measured.estimate.pools.map(({ poolId, ...totals }) => [poolId, usageOf(totals)]));
+  const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };
+
+  const evaluations: BudgetEvaluation[] = [];
+  const record = (stored: StoredBudget, decision: BudgetDecision, usage: BudgetUsage) => evaluations.push({
+    scope: stored.scope, expectedVersion: stored.version, hold: decision.hold, holdGeneration: decision.holdGeneration,
+    usage, latched: decision.holdGeneration > stored.holdGeneration,
+  });
+  let fleetDecision: BudgetDecision | null = null;
+  for (const [poolId, stored] of pools) {
+    const usage = poolUsage.get(poolId) ?? usageOf(zeroTotals);
+    const withUsage = (budget: StoredBudget, value: BudgetUsage): StoredBudget => ({ ...budget, usage: value });
+    const decision = evaluatePoolBudgets(budgetStateOf(fleet, fleetUsage), budgetStateOf(stored, usage), clock, null);
+    fleetDecision ??= decision.fleet;
+    record(stored, decision.pool, usage);
+    // Growth is judged as the engine will judge a create: with the new holds and this usage.
+    const latest = (budget: StoredBudget, scope: BudgetDecision, value: BudgetUsage): StoredBudget =>
+      ({ ...withUsage(budget, value), hold: scope.hold, holdGeneration: scope.holdGeneration });
+    const growth = admitRunner(latest(fleet, decision.fleet, fleetUsage), latest(stored, decision.pool, usage), now);
+    const denial = growth.decision.fleet.denial ?? growth.decision.pool.denial;
+    result.set(poolId, {
+      mayGrow: growth.admission !== null,
+      shutdown: decision.requestShutdown,
+      reason: denial ? `budget-${denial}` : null,
+    });
+  }
+  // With no pools the fleet is still evaluated, so its hold and usage stay current.
+  fleetDecision ??= evaluatePoolBudgets(budgetStateOf(fleet, fleetUsage), budgetStateOf({ ...fleet, scope: { kind: "pool", id: "-" }, policy: { ...fleet.policy, mode: "warn", limitMicrodollars: null }, hold: null, holdGeneration: 0 }, null), clock, null).fleet;
+  record(fleet, fleetDecision, fleetUsage);
+  try {
+    await recordBudgetEvaluations(deps.store, lease, evaluations, now);
+  } catch {
+    // A release or policy edit raced this pass; the next pass evaluates again. Decisions still apply now.
+  }
+  return result;
+}
