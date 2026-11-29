@@ -5,6 +5,7 @@ import {
 } from "./fleet-model.ts";
 import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
 import { createHistory } from "./history.ts";
+import { createUsage } from "./usage.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -79,6 +80,7 @@ let capacityLoading = false;
 const settingsDialog = byId<HTMLDialogElement>("settings");
 const fleetCapacity = byId("fleet-capacity");
 const history = createHistory(byId("history"));
+const usage = createUsage(byId("usage"));
 let historyPools = "";
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
@@ -105,6 +107,7 @@ function resetAccountViews() {
   fleetCapacity.hidden = true;
   if (settingsDialog.open) settingsDialog.close();
   history.hide();
+  usage.hide();
   historyPools = "";
 }
 
@@ -442,6 +445,7 @@ async function poll() {
     if (poolKey !== historyPools) {
       historyPools = poolKey;
       history.setPools(data.pools.map(({ id, name }) => ({ id, name })));
+      usage.show(session, data.pools.map(({ id, name }) => ({ id, name })));
     }
     // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
     const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";

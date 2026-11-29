@@ -17,7 +17,7 @@ export interface ManagerConfig {
   databaseAuthToken: string;
   /** BK_BUNNY_WRITES=on. Provider mutations are rejected while it is off. */
   writesEnabled: boolean;
-  /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs them all. */
+  /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   assetsDirectory: string;
 }

@@ -283,3 +283,8 @@ dialog::backdrop { background: #172c39ab; }
 .history-average { fill: none; stroke: #1d6f8f; stroke-width: 2; }
 .history-peak { fill: none; stroke: #c27a1a; stroke-width: 1.2; stroke-dasharray: 4 3; }
 #history { margin-top: 1rem; }
+#usage { margin-top: 1rem; }
+.usage-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem 1rem; margin: .6rem 0 1rem; }
+.usage-summary dt { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.usage-summary dd { margin: .15rem 0 0; }
+#usage details { margin-top: .8rem; font-size: .85rem; }

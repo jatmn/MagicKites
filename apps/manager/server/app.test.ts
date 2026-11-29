@@ -14,6 +14,7 @@ function app() {
     operations: handler,
     policies: handler,
     metrics: handler,
+    usage: handler,
     stream: handler,
     assets: new Map(),
     ready: () => true,

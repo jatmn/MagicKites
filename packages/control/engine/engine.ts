@@ -61,7 +61,7 @@ export interface EngineDependencies {
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
   authorized(operation: EngineOperation): boolean;
-  /** Pilot checks the operator recorded in BK_BUNNY_VERIFIED. Retirement needs all of them. */
+  /** Pilot checks the operator recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   terminationGracePeriodSeconds: number;
   now(): number;
@@ -69,17 +69,24 @@ export interface EngineDependencies {
 }
 
 /** Operator-recorded pilot checks that retirement depends on. */
-export const pilotGates = [
+export const retirementGates = [
   "registration-mapping",
   "per-agent-pause-barrier",
   "pause-note-and-expiry",
   "resume",
   "scoped-delete",
 ] as const;
+/**
+ * Every pilot check the manager knows. `usage-estimate` records that the
+ * cost estimate was compared against Bunny's accrued charges; until then the
+ * estimate is unverified.
+ */
+export const pilotGates = [...retirementGates, "usage-estimate"] as const;
 export type PilotGate = (typeof pilotGates)[number];
 
+/** The retirement checks the operator hasn't recorded. */
 export function missingPilotGates(verified: ReadonlySet<PilotGate>): PilotGate[] {
-  return pilotGates.filter((gate) => !verified.has(gate));
+  return retirementGates.filter((gate) => !verified.has(gate));
 }
 
 type RetireProgress = {

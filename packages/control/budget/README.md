@@ -9,3 +9,11 @@ Persist each scope's evaluated hold and `holdGeneration` in the admission transa
 Reserve growth against both budgets atomically. Immediately before the provider call, verify the operation still owns its reservation, include it in both outstanding reservation totals, and call `evaluatePoolBudgets` with an incremental amount of `0`. The recheck denies the increase if updated usage leaves too little headroom to cover the outstanding reservations in either scope.
 
 Resolve the release scope and load its current state on the server. Pass the authenticated principal's `release-hold` capability check for that scope as the `releaseBudgetHold` authorization callback. The request supplies the confirmation, expected scope, hold generation and policy revision. In the same transaction, confirm fresh usage for the current month, clear the matching hold, and record the acknowledgement. Re-evaluate both budget scopes before admitting growth.
+
+## Usage estimate
+
+`estimateUsage` in `usage.ts` estimates runner cost over one period from per-pod metric buckets. Each pod hour uses its hourly bucket when there is one and its five-minute buckets otherwise, so nothing is counted twice. It prices consumed core-hours, memory in 64 MB blocks rounded up per bucket, and egress per decimal GB, each with the rate card in effect at the bucket's start, in integer microdollars. Missing minutes are reported as coverage and never priced as zero. Given the pods' lifetimes, a span of a pod's life with no bucket at all, such as a manager outage longer than the roll-up can rebuild, counts as missing too. Minutes without a rate card are reported as unpriced. Totals are broken down by pool, region and UTC day.
+
+The month-end forecast averages the last complete UTC days of the period, up to seven. It is suppressed until a full day is measured, when the month so far or a recent day measured less than 95% of its expected pod-minutes, or when any of the month's usage has no rate card.
+
+The estimate counts as `validated-estimate` only once the operator records the `usage-estimate` pilot check in `BK_BUNNY_VERIFIED`, after comparing it with Bunny's accrued charges. Until then it is `unverified`, which an enforcing budget treats as no usage.

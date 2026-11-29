@@ -106,6 +106,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       listApps: async () => created.map((app) => ({ ...app })),
       getApp: async () => { throw new ProviderError("not-found"); },
       getCharts: async () => providers.charts(),
+      getSummary: async () => ({ monthlyCost: 1.25 }),
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -358,6 +359,7 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/v1/metrics", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/stream", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/usage", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -1165,4 +1167,111 @@ test("a caller with one pool sees that pool's stored history as it is, and memor
   const memory = await get("metric=ramBytes&scope=pod&id=pod-a&preset=24h");
   expect(memory.some(({ average }) => average !== null)).toBe(true);
   expect(memory.every(({ total }) => total === null)).toBe(true);
+});
+
+/** Two pods in two pools, one hour of hourly buckets each, and both roll-ups past them. */
+function seedUsage(observe: Database) {
+  seed(observe);
+  observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'request-b', 1)`);
+  const monthStart = Date.UTC(2027, 0, 1);
+  for (const [pod, runner, cores] of [["pod-a", "runner-a", 1], ["pod-b", "runner-b", 5]] as const) {
+    observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+      VALUES ('${pod}', '${runner}', 'app', 'DE', ${monthStart}, ${monthStart + 3_540_000})`);
+    for (const [metric, value] of [["cpuCores", cores], ["ramBytes", 64 * 1024 * 1024], ["outboundBytes", 0]] as const) {
+      observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at)
+        VALUES ('hourly', 'pod', '${pod}', '${metric}', ${monthStart}, ${value}, ${value}, NULL, 60, 60, ${monthStart + 3_700_000})`);
+    }
+  }
+  for (const [name, position] of [["rollup:five-minute", 1_800_000_000_000 - 300_000], ["rollup:hourly", 1_800_000_000_000 - 3_600_000]] as const) {
+    observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('${name}', ${position})`);
+  }
+  for (const [app, pool, cost] of [["app-a", "pool-a", 1.5], ["app-b", "pool-b", 9]] as const) {
+    observe.run(`INSERT INTO cost_snapshots (app_id, pool_id, observed_at, monthly_cost) VALUES ('${app}', '${pool}', ${monthStart + 1_000}, 0.5)`);
+    observe.run(`INSERT INTO cost_snapshots (app_id, pool_id, observed_at, monthly_cost) VALUES ('${app}', '${pool}', ${monthStart + 2_000}, ${cost})`);
+  }
+}
+
+test("usage is estimated only from the caller's pools, beside Bunny's newest monthlyCost per app", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seedUsage(f.observe);
+  f.observe.run(`INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+    VALUES (0, 20000, 1000, 10000, '1', 0)`);
+  const session = await signIn(f.send);
+  const response = await f.send("/v1/usage", { headers: { Cookie: session } });
+  isPrivate(response);
+  const body = await response.json();
+  expect(body.period).toEqual({ start: Date.UTC(2027, 0, 1), end: Date.UTC(2027, 1, 1), current: true });
+  expect(body.estimate).toMatchObject({
+    source: "unverified", measured: true, through: 1_800_000_000_000 - 300_000,
+    totals: { coreHours: 1, ramBlockHours: 1, cost: { cpu: 20_000, ram: 1_000, egress: 0, total: 21_000 } },
+  });
+  expect(body.estimate.pools.map(({ poolId }: { poolId: string }) => poolId)).toEqual(["pool-a"]);
+  // The provider figure is each app's newest sample, never a sum over samples.
+  expect(body.provider).toMatchObject({ monthlyCost: 1.5, apps: 1 });
+  expect((await f.send("/v1/usage?pool=pool-b", { headers: { Cookie: session } })).status).toBe(404);
+  for (const month of ["2027-02", "2025-12", "2027-13", "january"]) {
+    expect((await f.send(`/v1/usage?month=${month}`, { headers: { Cookie: session } })).status).toBe(400);
+  }
+  expect((await f.send("/v1/usage?month=2026-12", { headers: { Cookie: session } })).status).toBe(200);
+  expect((await f.send("/v1/usage")).status).toBe(401);
+});
+
+test("only an Admin adds a rate card, a card is never replaced, and it prices usage from its start", async () => {
+  const card = { cpuCoreHour: 20_000, ramBlockHour: 1_000, egressGb: 10_000, effectiveFrom: 0 };
+  const readOnly = await fixture({ grants: "1234:manager:*" });
+  await readOnly.lease.step();
+  expect((await readOnly.send("/v1/rate-card", (await sessionWithCsrf(readOnly.send))(card, "PUT"))).status).toBe(403);
+
+  const f = await fixture({ grants: "1234:admin:*", verified: ["usage-estimate"] });
+  await f.lease.step();
+  seedUsage(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const session = write({}).headers.Cookie;
+  expect((await (await f.send("/v1/usage", { headers: { Cookie: session } })).json()).estimate.totals.cost.total).toBe(0);
+  expect((await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: -1 }, "PUT"))).status).toBe(400);
+  expect((await f.send("/v1/rate-card", write(card, "POST"))).status).toBe(405);
+  const added = await f.send("/v1/rate-card", write(card, "PUT"));
+  expect(added.status).toBe(200);
+  expect((await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 1 }, "PUT"))).status).toBe(409);
+  const body = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  // Both pools: 6 core-hours and two memory blocks.
+  expect(body.estimate).toMatchObject({ source: "validated-estimate", totals: { cost: { cpu: 120_000, ram: 2_000 } } });
+  expect(body.rateCards).toEqual([expect.objectContaining({ effectiveFrom: 0, cpuCoreHour: 20_000 })]);
+  expect(body.provider.monthlyCost).toBe(10.5);
+});
+
+test("usage counts the hour being measured from five-minute buckets even when the hourly roll-up is ahead", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  const hourStart = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-a', 'runner-a', 'app-a', 'DE', ${hourStart}, ${hourStart + 34 * 60_000})`);
+  // Seven five-minute buckets of one core; the five-minute roll-up is at 35 minutes, the hourly one past the hour.
+  for (let n = 0; n < 7; n++) {
+    for (const [metric, value] of [["cpuCores", 1], ["ramBytes", 0], ["outboundBytes", 0]] as const) {
+      f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at)
+        VALUES ('five-minute', 'pod', 'pod-a', '${metric}', ${hourStart + n * 300_000}, ${value}, ${value}, NULL, 5, 5, ${now})`);
+    }
+  }
+  for (const [name, position] of [["rollup:five-minute", hourStart + 35 * 60_000], ["rollup:hourly", now], ["collected:app-a", now - 20_000]] as const) {
+    f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('${name}', ${position})`);
+  }
+  const write = await sessionWithCsrf(f.send);
+  const body = await (await f.send("/v1/usage", { headers: { Cookie: write({}).headers.Cookie } })).json();
+  expect(body.estimate).toMatchObject({
+    through: hourStart + 35 * 60_000, lastCollectedAt: now - 20_000,
+    totals: { expectedPodMinutes: 35, completePodMinutes: 35 }, complete: false,
+  });
+  expect(body.estimate.totals.coreHours).toBeCloseTo(35 / 60);
+  // Rate cards start on the hour.
+  const card = { cpuCoreHour: 1, ramBlockHour: 1, egressGb: 1 };
+  expect((await f.send("/v1/rate-card", write({ ...card, effectiveFrom: hourStart + 60_000 }, "PUT"))).status).toBe(400);
+  const added = await (await f.send("/v1/rate-card", write(card, "PUT"))).json();
+  expect(added.rateCards[0].effectiveFrom).toBe(Math.floor(now / 3_600_000) * 3_600_000);
 });

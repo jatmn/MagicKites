@@ -23,7 +23,7 @@ export interface OperationRoutesOptions {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   secrets: SecretBox;
   writesEnabled: boolean;
-  /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs them all. */
+  /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
   now?: () => number;
@@ -218,7 +218,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
       retires = action.runners < capacity.occupied;
     }
-    // Retirement deletes apps, so it stays unavailable until the operator records every pilot check.
+    // Retirement deletes apps, so it stays unavailable until the operator records every retirement pilot check.
     const missing = retires ? missingPilotGates(options.verified) : [];
     if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
 

@@ -10,14 +10,14 @@ export interface EditorSession {
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Record<string, string> = {}, text?: string) {
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, attributes: Record<string, string> = {}, text?: string) {
   const element = document.createElement(tag);
   for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
   if (text !== undefined) element.textContent = text;
   return element;
 }
 
-function field(label: string, input: HTMLElement, hint?: string): HTMLLabelElement {
+export function field(label: string, input: HTMLElement, hint?: string): HTMLLabelElement {
   const wrapper = el("label", { class: "field" }, label);
   wrapper.append(input);
   if (hint) wrapper.append(el("span", { class: "muted field-hint" }, hint));
@@ -37,7 +37,7 @@ function wholeNumber(input: HTMLInputElement): number | null {
   return input.value.trim() !== "" && Number.isSafeInteger(value) && value >= Number(input.min || 0) ? value : null;
 }
 
-async function send(path: string, session: EditorSession, method: string, body?: unknown): Promise<Response> {
+export async function send(path: string, session: EditorSession, method: string, body?: unknown): Promise<Response> {
   return fetch(path, {
     method,
     credentials: "same-origin",
@@ -52,7 +52,7 @@ async function send(path: string, session: EditorSession, method: string, body?:
 }
 
 /** A short message for a failed write, naming the field when the server did. */
-async function failure(response: Response): Promise<string> {
+export async function failure(response: Response): Promise<string> {
   const data = await response.json().catch(() => ({})) as { error?: string; field?: string; message?: string };
   if (response.status === 409) return "Someone else changed these settings. They have been reloaded.";
   if (response.status === 403) return "Your role doesn't allow this change.";

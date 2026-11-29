@@ -1,5 +1,6 @@
 import { runPass, type LoopDependencies } from "../../../packages/control/loop/loop.ts";
 import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
+import { collectCostSnapshots, type UsageDependencies } from "../../../packages/control/loop/usage.ts";
 
 export interface ControlLoopOptions {
   loop: LoopDependencies;
@@ -8,6 +9,8 @@ export interface ControlLoopOptions {
    * started after a pass, so slow provider reads never delay the next pass.
    */
   metrics?: MetricsDependencies;
+  /** Bunny's monthlyCost per runner app, sampled every five minutes after the metrics. */
+  usage?: UsageDependencies;
   /** True only while this manager holds the lease and the schema is ready. */
   holdsLease(): boolean;
   /** Called after a pass submitted an operation, so the engine starts at once. */
@@ -69,6 +72,10 @@ export class ControlLoop {
       }).finally(() => {
         this.#metricsJob = null;
       });
+    }
+    if (this.#options.usage) {
+      const snapshots = await collectCostSnapshots(this.#options.usage);
+      if (snapshots) this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
     }
   }
 

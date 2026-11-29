@@ -1,0 +1,46 @@
+/** Usage figures for display. Amounts arrive as integer USD microdollars. */
+
+const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const smallUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
+
+/** Dollars from microdollars, with sub-cent precision only for amounts under a dollar (such as rates). */
+export function formatMicrodollars(amount: number): string {
+  return (Math.abs(amount) < 1_000_000 ? smallUsd : usd).format(amount / 1_000_000);
+}
+
+/** Microdollars from a dollar amount typed into a form, or null when it isn't one. */
+export function parseDollars(text: string): number | null {
+  const match = /^\s*\$?(\d{1,4})(?:\.(\d{1,6}))?\s*$/.exec(text);
+  if (!match) return null;
+  return Number(match[1]) * 1_000_000 + Number((match[2] ?? "").padEnd(6, "0"));
+}
+
+/** The share of expected pod-minutes that was measured, as a whole percent, or null when nothing ran. */
+export function coveragePercent(totals: { expectedPodMinutes: number; completePodMinutes: number }): number | null {
+  if (totals.expectedPodMinutes === 0) return null;
+  return Math.floor(totals.completePodMinutes / totals.expectedPodMinutes * 100);
+}
+
+export function describeForecast(estimate: {
+  forecast: { monthEndMicrodollars: number; lookbackDays: number } | null;
+  forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
+}): string {
+  if (estimate.forecast) {
+    const { monthEndMicrodollars, lookbackDays } = estimate.forecast;
+    return `${formatMicrodollars(monthEndMicrodollars)} by month end, if the last ${lookbackDays} complete day${lookbackDays === 1 ? "" : "s"} continue`;
+  }
+  switch (estimate.forecastUnavailable) {
+    case "too-early": return "No forecast until a full day of this month is measured";
+    case "unpriced": return "No forecast: some recent usage has no rate card";
+    default: return "No forecast: recent days have too many measurement gaps";
+  }
+}
+
+/** The current and previous twelve UTC months as `YYYY-MM`, newest first. */
+export function recentMonths(now: number): string[] {
+  const date = new Date(now);
+  return Array.from({ length: 13 }, (_, back) => {
+    const month = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - back, 1));
+    return `${month.getUTCFullYear()}-${String(month.getUTCMonth() + 1).padStart(2, "0")}`;
+  });
+}
