@@ -354,6 +354,13 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await second.submitOperation({ ...fenced, fence: initialLease })).toEqual({ status: "lease_lost" });
   expect(await second.submitOperation({ ...fenced, fence: takeover })).toMatchObject({ status: "conflict", reason: "active_operation" });
 
+  // Adopt the app before recording its pod, which references the runner's bound app ID.
+  await commitOperationStep(second, takeover, {
+    operationId: engineOperation.operationId, expectedGeneration: 1, fromPhase: "apply", phase: "verify",
+    nextAt: 3, progress: { step: "register" }, now: 3,
+    updateRunner: { runnerId: "engine-runner", state: "starting", appId: "app-engine" },
+  });
+
   // Metric history binds each statement's own parameters, which Bunny Database requires.
   await recordPodMinutes(second, takeover, [{ podId: "pod-engine", runnerId: "engine-runner", appId: "app-engine", region: "DE", firstSeenAt: 60_000, lastSeenAt: 60_000 }],
     [{ podId: "pod-engine", poolId: "pool-engine", metric: "cpuCores", minuteStart: 60_000, value: 1, partial: false, fetchedAt: 200_000 }],
