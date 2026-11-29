@@ -121,6 +121,8 @@ type RetireProgress = {
   unverifiedSmoke?: SmokeProgress;
   /** A cancelled drain restores the runner's registration state. */
   wasStarting?: true;
+  /** The operator is emptying the pool after interrupted smoke verification. */
+  manualCleanup?: true;
   /** When a delete still unsettled past its window was sent again. */
   deleteResentAt?: number;
 };
@@ -130,7 +132,7 @@ type RetireProgress = {
  * the pool to; `thenRetire` is the runner a create-first replacement retires
  * once its successor is ready.
  */
-type Carried = { restoreTo?: number; thenRetire?: string; successor?: string };
+type Carried = { restoreTo?: number; thenRetire?: string; successor?: string; manualCleanup?: true };
 
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
@@ -308,7 +310,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
   if (progress.step === "smoke") return verifyUpgradeSmoke(step, progress);
-  const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor };
+  const carry: Carried = {
+    restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
+  };
   const live = state.runners.filter(occupying);
   const budgetShutdown = live.length > target && (state.operation.target as { shutdown?: boolean }).shutdown === true;
   if (budgetShutdown && progress.step !== "create") {
@@ -316,16 +320,17 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
     if (!held) return step.finish("deferred", "budget-shutdown-released");
     // Bind registered apps directly during shutdown, including any awaiting smoke proof.
-    if (live.some(({ state }) => state === "ready" || state === "starting")) return chooseRetirement(step, live, true);
+    if (live.some(({ state }) => state === "ready" || state === "starting")) return chooseRetirement(step, live, "shutdown");
   }
   // A person can choose to empty the pool after shutdown removed the original.
   // Drain an unverified app directly instead of promoting it from registration.
-  if (target === 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
-      (progress.step === undefined || progress.step === "verify") && live.some(({ state }) => state === "starting")) {
+  if (target === 0 && live.length > 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
+      (progress.step === undefined || progress.step === "verify") &&
+      (progress.manualCleanup || live.some(({ state }) => state === "starting"))) {
     const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
     if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
     if (check.hold) return step.finish("deferred", "budget-shutdown-active");
-    return chooseRetirement(step, live, false, true);
+    return chooseRetirement(step, live, "manual-cleanup");
   }
 
   if (progress.step === "create") {
@@ -414,7 +419,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
   if (live.length > target) {
-    return chooseRetirement(step, live, budgetShutdown);
+    return chooseRetirement(step, live, budgetShutdown ? "shutdown" : "ordinary");
   }
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
     // The successor is ready: retire the runner being replaced.
@@ -740,7 +745,9 @@ async function retireAbandonedSuccessor(
       : step.finish("needs_attention", "retirement-identity-invalid");
   }
   if (retirement === "unknown") return step.later(step.now + reconcileMs, "upgrade-rollback-identity-unknown");
-  return commitRetirement(step, runner, retirement, undefined, original.runnerId, { digest, deadline, unverifiedSmoke });
+  return commitRetirement(step, runner, retirement, {
+    successor: original.runnerId, rollback: { digest, deadline, unverifiedSmoke },
+  });
 }
 
 function pauseNote(operationId: string): string {
@@ -1015,9 +1022,11 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
 
 /** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
 async function chooseRetirement(
-  step: Stepper, live: readonly EngineRunner[], shutdown = false, includeStarting = shutdown,
+  step: Stepper, live: readonly EngineRunner[], mode: "ordinary" | "shutdown" | "manual-cleanup" = "ordinary",
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
+  const shutdown = mode === "shutdown";
+  const progress = { restoreTo: (state.operation.progress as ScaleProgress).restoreTo, manualCleanup: mode === "manual-cleanup" || undefined } as const;
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
@@ -1032,7 +1041,7 @@ async function chooseRetirement(
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   const busy: typeof candidates = [];
   for (const runner of live) {
-    if ((runner.state !== "ready" && !(includeStarting && runner.state === "starting")) || !runner.appId) continue;
+    if ((runner.state !== "ready" && !(mode !== "ordinary" && runner.state === "starting")) || !runner.appId) continue;
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     if (runner.state === "starting" && matches.every(({ connectionState }) =>
       connectionState === "disconnected" || connectionState === "lost" || connectionState === "stopped")) {
@@ -1042,7 +1051,7 @@ async function chooseRetirement(
       if (absent) {
         const nextAt = deps.now();
         await step.commit({
-          phase: "inspect", progress: { restoreTo: (state.operation.progress as ScaleProgress).restoreTo },
+          phase: "inspect", progress,
           nextAt, outcome: "starting-app-absent",
           updateRunner: { runnerId: runner.runnerId, state: "deleted", expectedState: "starting", deletedAt: nextAt },
         });
@@ -1057,21 +1066,23 @@ async function chooseRetirement(
     if (status.activity.kind === "idle") candidates.push({ runner, registration: matches[0]! });
     else if (status.activity.kind === "busy") busy.push({ runner, registration: matches[0]! });
   }
-  // A shutdown pauses a busy runner so it takes no new job, and deletes it once its job ends.
-  if (!candidates.length && shutdown) candidates.push(...busy);
-  if (!candidates.length) return step.later(now + pollMs, "no-idle-runner");
+  if (!candidates.length && !(shutdown && busy.length)) return step.later(now + pollMs, "no-idle-runner");
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
   const current = (candidate: { runner: EngineRunner; registration: BuildkiteRegistration }) =>
     (state.pool.image ? candidate.runner.releaseDigest === state.pool.image.digest
       : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
   const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
-  candidates.sort((a, b) => Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
-    current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
+  const compare = (a: (typeof candidates)[number], b: (typeof candidates)[number]) =>
+    Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
+    current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot;
+  candidates.sort(compare);
+  // If no idle runner can be bound, shutdown can pause a busy runner while its job finishes.
+  if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
     const bound = await bindRetirement(step, runner, shutdown);
-    if (typeof bound !== "string") return commitRetirement(step, runner, bound, (state.operation.progress as ScaleProgress).restoreTo);
+    if (typeof bound !== "string") return commitRetirement(step, runner, bound, progress);
   }
   return step.later(now + pollMs, "retirement-identity-unknown");
 }
@@ -1108,7 +1119,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     const idleRecovery = (state.operation.target as { recoveryLane?: string }).recoveryLane === "idle";
     const bound = await bindRetirement(step, runner, !idleRecovery);
     if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
-    return commitRetirement(step, runner, bound, undefined);
+    return commitRetirement(step, runner, bound);
   }
   if (state.operation.kind === "replace-runner") {
     const { deps } = step;
@@ -1225,9 +1236,12 @@ async function commitRetirement(
   step: Stepper,
   runner: EngineRunner,
   retirement: RetirementState,
-  restoreTo: number | undefined,
-  successor?: string,
-  rollback?: NonNullable<OperationStep["resumeUpgrade"]> & { unverifiedSmoke?: SmokeProgress },
+  { restoreTo, successor, rollback, manualCleanup }: {
+    restoreTo?: number;
+    successor?: string;
+    rollback?: NonNullable<OperationStep["resumeUpgrade"]> & { unverifiedSmoke?: SmokeProgress };
+    manualCleanup?: true;
+  } = {},
 ): Promise<AdvanceResult> {
   const { now } = step;
   await step.commit({
@@ -1235,6 +1249,7 @@ async function commitRetirement(
       step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor,
       rollbackDigest: rollback?.digest, unverifiedSmoke: rollback?.unverifiedSmoke,
       wasStarting: runner.state === "starting" || undefined,
+      manualCleanup,
     },
     nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline },
     outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
@@ -1257,7 +1272,7 @@ async function startRetirement(
       ? step.finish("deferred", "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  return commitRetirement(step, runner, bound, restoreTo, successor);
+  return commitRetirement(step, runner, bound, { restoreTo, successor });
 }
 
 /** Advance a runner's retirement by one drain decision. */
@@ -1291,7 +1306,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const finished = state.operation.finishedAt !== null;
   const shutdown = progress.retirement.plan.shutdown === true ||
     (state.operation.target as { shutdown?: boolean; recoveryLane?: string }).recoveryLane === "idle";
-  const manualCleanup = progress.wasStarting === true && !shutdown && state.operation.initiatorType !== "system";
+  const manualCleanup = progress.manualCleanup === true ||
+    progress.wasStarting === true && !shutdown && state.operation.initiatorType !== "system";
   const runnerChange = (retirement: RetirementState, at: number) => {
     const lifecycle = runnerStateFor(retirement);
     const runnerState = lifecycle === "ready" && (progress.wasStarting || progress.unverifiedSmoke) ? "starting" : lifecycle;
@@ -1366,8 +1382,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       app.podIds.every((podId) => podId === plan.podId) && (app.podIds.length > 0 || app.activeInstances === 0);
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       // A shutdown's delete is resent only while its hold still stands.
+      // For a manual delete already sent, a renewed hold still permits this bound resend.
       (!shutdown || await shutdownHeld() === true) &&
-      (!manualCleanup || await shutdownHeld() === false) &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
@@ -1386,9 +1402,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const check = progress.rollbackDigest !== undefined
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest)
           .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
-        : shutdown || manualCleanup
+        : shutdown
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
-          .then((check) => check && { lease: check.lease, hold: check.hold === shutdown })
         : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (check === null || !check.hold) {
@@ -1550,7 +1565,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         }
         // Scale and replacement continue from the new pool size.
         await step.commit({
-          phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "retired",
+          phase: "inspect", progress: { restoreTo: progress.restoreTo, manualCleanup: progress.manualCleanup },
+          nextAt: now, outcome: "retired",
           updateRunner: runnerChange(decision.state, now),
         });
         return { nextAt: now, outcome: "retired" };

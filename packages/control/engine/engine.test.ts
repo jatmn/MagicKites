@@ -1196,10 +1196,16 @@ test("a third pin cleans up an unverified successor while retaining the original
   expect((await advance(f.deps, scale)).outcome).toBe("done");
 });
 
-test.each(["complete", "interrupted", "interrupted with a missing app", "interrupted with a renewed hold"] as const)(
+test.each([
+  "complete", "interrupted", "interrupted with a missing app", "interrupted with a renewed hold",
+  "interrupted with a ready runner", "interrupted with a stranded delete",
+] as const)(
   "a rejected smoke trigger can recover when a budget shutdown is %s", async (shutdown) => {
     const f = await fixture();
-    const [original] = await poolOf(f, 1);
+    const keepSpare = shutdown === "interrupted with a ready runner" || shutdown === "interrupted with a stranded delete";
+    const [original, spare] = await poolOf(f, keepSpare ? 2 : 1);
+    const spareAgent = f.registrations.find(({ bunnyAppId }) => bunnyAppId === spare?.appId);
+    if (spareAgent) f.agentState(spareAgent.id).busy = true;
     f.deps.upgradeSmoke = {
       matchesCluster: async () => true,
       start: async () => { throw new ProviderWriteError("forbidden", 403, { uncertain: false }); },
@@ -1208,8 +1214,9 @@ test.each(["complete", "interrupted", "interrupted with a missing app", "interru
     const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
     await advance(f.deps, upgrade);
     await advance(f.deps, upgrade);
-    const successor = f.runners().find(({ id }) => id !== original!.id)!;
+    const successor = f.runners().find(({ id }) => id !== original!.id && id !== spare?.id)!;
     f.register(successor.appId!);
+    const successorRegistration = f.registrations.find(({ bunnyAppId }) => bunnyAppId === successor.appId)!;
     expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-forbidden");
     expect(await f.view(upgrade)).toMatchObject({ phase: "needs_attention", uncertain: true, errorCode: "upgrade-smoke-forbidden" });
     expect(f.calls.remove).toHaveLength(0);
@@ -1240,17 +1247,26 @@ test.each(["complete", "interrupted", "interrupted with a missing app", "interru
       const setHold = (active: boolean) => f.observe.run(
         "UPDATE budget_state SET hold_json = ? WHERE scope_kind = 'fleet'", [active ? JSON.stringify(shutdownHold(f.now)) : null],
       );
-      if (shutdown === "interrupted with a renewed hold") {
+      if (shutdown === "interrupted with a renewed hold" || shutdown === "interrupted with a ready runner") {
         setHold(true);
         await expect(f.submit("pool-a", "scale", { runners: 0 })).rejects.toThrow("submission conflict");
         setHold(false);
+        if (spareAgent) f.agentState(spareAgent.id).busy = false;
         const manual = await f.submit("pool-a", "scale", { runners: 0 });
         expect((await advance(f.deps, manual)).outcome).toBe("retirement-started");
+        const overview = f.deps.bunny.getOverview;
+        if (spare) {
+          expect(f.runners().find(({ id }) => id === spare.id)?.state).toBe("draining");
+          f.deps.bunny.getOverview = async (id) => {
+            if (id === spare.appId) throw new ProviderError("unavailable");
+            return overview(id);
+          };
+        }
         setHold(true);
         f.advanceTime(10_000);
         expect((await run(f, manual)).at(-1)).toBe("retirement-deadline");
         expect(f.calls.pause).toHaveLength(1);
-        const agent = f.agentState(f.registrations[1]!.id);
+        const agent = f.agentState(successorRegistration.id);
         agent.busy = true;
         const [resumedStop] = await runPass({ ...f.deps, store: f.store });
         expect(resumedStop?.outcome).toBe("submitted");
@@ -1258,12 +1274,35 @@ test.each(["complete", "interrupted", "interrupted with a missing app", "interru
         expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe("pause-agent-sent");
         expect(agent.paused).toBe(true);
         agent.busy = false;
+        f.deps.bunny.getOverview = overview;
+        expect((await run(f, resumedStop!.operationId!, true, 100)).at(-1)).toBe("done");
+        setHold(false);
+      } else if (shutdown === "interrupted with a stranded delete") {
+        const cleanup = await f.submit("pool-a", "scale", { runners: 0 });
+        const remove = f.behaviour.remove;
+        f.behaviour.remove = async (appId) => {
+          if (appId !== successor.appId) return remove(appId);
+          f.behaviour.remove = remove;
+          successorRegistration.connectionState = "disconnected";
+          setHold(true);
+          throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+        };
+        const outcomes = await runUntil(f, cleanup, f.now + 6 * 3_600_000);
+        expect(outcomes).toContain("delete-resent");
+        expect(await f.view(cleanup)).toMatchObject({ uncertain: false });
+        const [resumedStop] = await runPass({ ...f.deps, store: f.store });
+        expect(resumedStop?.outcome).toBe("submitted");
+        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe("retirement-started");
+        expect((await advance(f.deps, resumedStop!.operationId!)).outcome).toBe("pause-agent-sent");
+        const agent = f.agentState(spareAgent!.id);
+        expect(agent.paused).toBe(true);
+        agent.busy = false;
         expect((await run(f, resumedStop!.operationId!, true, 100)).at(-1)).toBe("done");
         setHold(false);
       } else {
         const cleanup = await f.submit("pool-a", "scale", { runners: 0 });
         if (shutdown === "interrupted with a missing app") {
-          f.registrations[1]!.connectionState = "disconnected";
+          successorRegistration.connectionState = "disconnected";
           expect((await advance(f.deps, cleanup)).outcome).toBe("no-idle-runner");
           expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
           f.apps.splice(f.apps.findIndex(({ id }) => id === successor.appId), 1);
@@ -1276,8 +1315,11 @@ test.each(["complete", "interrupted", "interrupted with a missing app", "interru
       expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-superseded");
       await expect(f.submit("pool-a", "scale", { runners: 2 })).resolves.toEqual(expect.any(String));
     }
-    expect(f.calls.remove).toEqual(shutdown === "interrupted with a missing app"
-      ? [original!.appId!] : [original!.appId!, successor.appId!]);
+    const removed = [original!.appId!];
+    if (shutdown !== "interrupted with a missing app") removed.push(successor.appId!);
+    if (shutdown === "interrupted with a stranded delete") removed.push(successor.appId!);
+    if (spare) removed.push(spare.appId!);
+    expect(f.calls.remove).toEqual(removed);
   },
 );
 
