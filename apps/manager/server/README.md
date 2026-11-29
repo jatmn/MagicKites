@@ -30,7 +30,7 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
-`POST /v1/fleet/operations` accepts `{action, pools}`, where `pools` is the list of each managed pool's `id` and current `revision`. An installation Manager or Admin can request `pause`, which queues individual one-hour pauses for the managed runners in one transaction. An installation Admin can request `stop`, which sets a stop override across all pools, including those sized by hand. Scale-down uses the normal idle-runner drain checks and the fleet remains stopped until the overrides are cleared. The route refuses stale previews, disabled writes, and stop without the retirement checks.
+`POST /v1/fleet/operations` accepts `{action, pools}`, where each managed pool supplies its `id`, current `revision`, and the `runnerIds` shown in the preview. An installation Manager or Admin can request `pause`, which queues individual one-hour pauses for the managed runners in one transaction. An installation Admin can request `stop`, which sets a stop override across all pools, including those sized by hand. Scale-down uses the normal idle-runner drain checks. While a stop override stands, it blocks new launches. Clearing it also withdraws pending stop drains. The route refuses stale previews, disabled writes, and stop without the retirement checks.
 
 | Route | Who | Request and result |
 | --- | --- | --- |

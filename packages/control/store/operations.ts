@@ -4,6 +4,7 @@ import type { LeaseIdentity } from "./contracts";
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
+const stoppedPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND override_kind = 'stop' AND override_until IS NULL)";
 
 export type OperationPhase =
   | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";
@@ -338,6 +339,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND (SELECT count(*) FROM runners WHERE state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
         < ${latestPolicy("application_quota", "fleet", "'*'")}
+      AND NOT ${stoppedPool}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash)
@@ -473,6 +475,16 @@ export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdent
         EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
         EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+  }]);
+  const row = rows![0]!;
+  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
+}
+
+export async function leaseAndFleetStop(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
+      AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold`,
     args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
   }]);
   const row = rows![0]!;

@@ -6,7 +6,7 @@ import { evaluatePoolBudgets } from "../budget/budget.ts";
 import {
   commitOperationStep,
   latchApplicationQuota,
-  leaseAndShutdownHold, leaseStillHeld,
+  leaseAndFleetStop, leaseAndShutdownHold, leaseStillHeld,
   loadEngineState,
   occupyingStates,
   rescheduleOperation,
@@ -362,6 +362,10 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       if (!held) return step.finish("deferred", "budget-shutdown-released");
       return chooseRetirement(step, live, true);
     }
+    if ((state.operation.target as { fleetStop?: boolean }).fleetStop === true &&
+        !(await leaseAndFleetStop(deps.store, step.lease, pool.poolId)).hold) {
+      return step.finish("deferred", "fleet-stop-cleared");
+    }
     return chooseRetirement(step, live);
   }
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
@@ -381,6 +385,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // Readbacks above still run with writes off. Only new mutations stop here.
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if ((await leaseAndFleetStop(deps.store, step.lease, pool.poolId)).hold) return step.finish("deferred", "fleet-stopped");
 
   // Admission: the request, the pool's Admin ceiling and Manager maximum, the
   // fleet ceiling and the account's application quota all have to allow one more.
@@ -463,9 +468,11 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const recheck = await readBudgets(deps.store, [pool.poolId]);
   const again = evaluatePoolBudgets(budgetStateOf(recheck.fleet), budgetStateOf(recheck.pools.get(pool.poolId)!),
     { nowMs: deps.now(), maxUsageAgeMs: budgetUsageMaxAgeMs }, 0);
-  const dispatch = await step.dispatchable(intentAt);
-  if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-  if (dispatch === "late") {
+  const stop = await leaseAndFleetStop(deps.store, step.lease, pool.poolId);
+  if (!stop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  if (stop.hold) return step.finish("deferred", "fleet-stopped",
+    { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+  if (deps.now() - intentAt >= dispatchWindowMs) {
     await step.commit({
       phase: "inspect", progress: { ...carry }, nextAt: deps.now(), outcome: "dispatch-late",
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
@@ -1048,6 +1055,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       return null;
     }
   };
+  const fleetStop = (state.operation.target as { fleetStop?: boolean }).fleetStop === true;
+  const checkFleetStop = () => leaseAndFleetStop(deps.store, step.lease, state.pool.poolId).catch(() => null);
   const observation = await observeDrain(deps, state, progress.retirement);
   // Decide after observing, so the observation is never newer than the decision.
   const now = deps.now();
@@ -1091,6 +1100,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       // A shutdown's delete is resent only while its hold still stands.
       (plan.shutdown !== true || await shutdownHeld() === true) &&
+      (!fleetStop || (await checkFleetStop())?.hold === true) &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
@@ -1107,7 +1117,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // settle window isn't restarted for a delete that never went out.
       const check = plan.shutdown === true
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
-        : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
+        : fleetStop ? await checkFleetStop() : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (check === null || !check.hold) {
         await step.commit({
@@ -1136,7 +1146,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const { plan } = progress.retirement;
   // Unreadable budgets don't count as released here: readback of what was already sent goes on, and the
   // dispatch check below withholds any new pause or delete.
-  const holdReleased = plan.shutdown === true && await shutdownHeld() === false;
+  const holdReleased = (plan.shutdown === true && await shutdownHeld() === false) ||
+    (fleetStop && (await checkFleetStop())?.hold === false);
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
     ? (holdReleased ? Math.max(plan.earliestAt + 1, Math.min(plan.deadline, now)) : plan.deadline)
@@ -1211,8 +1222,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
-      if (plan.shutdown === true && command.kind !== "resume-agent") {
-        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
+      if ((plan.shutdown === true || fleetStop) && command.kind !== "resume-agent") {
+        const check = fleetStop ? await checkFleetStop()
+          : await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
         if (check === null) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
         if (!check.hold) return skip("superseded");

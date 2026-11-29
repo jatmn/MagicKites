@@ -265,6 +265,18 @@ test("a create that never landed frees its slot after the readback window and is
   expect(f.runners().map(({ state }) => state)).toEqual(["deleted", "ready"]);
 });
 
+test("fleet stop blocks growth and a cleared fleet stop cannot start a drain", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  const stop = await f.submit("pool-a", "scale", { runners: 0, fleetStop: true });
+  expect((await advance(f.deps, stop)).outcome).toBe("fleet-stop-cleared");
+  expect(f.calls.pause).toHaveLength(0);
+  const growth = await f.submit("pool-a", "scale", { runners: 2 });
+  f.observe.run("UPDATE pools SET override_kind = 'stop' WHERE pool_id = 'pool-a'");
+  expect((await advance(f.deps, growth)).outcome).toBe("fleet-stopped");
+  expect(f.calls.create).toHaveLength(1);
+});
+
 test("a provider quota refusal releases the slot and defers the operation", async () => {
   const f = await fixture();
   f.behaviour.create = () => Promise.reject(new ProviderWriteError("quota", 409, { uncertain: false }));

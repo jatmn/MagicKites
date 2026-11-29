@@ -41,7 +41,8 @@ export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogE
         status.textContent = "Submitting fleet operation…";
         try {
           const response = await send("/v1/fleet/operations", confirmed.session, "POST", {
-            action, pools: confirmed.pools.map(({ id, revision }) => ({ id, revision })),
+            action, pools: confirmed.pools.map(({ id, revision, runners }) =>
+              ({ id, revision, runnerIds: (runners ?? []).map(({ id: runnerId }) => runnerId) })),
           });
           if (!head.isConnected || !dialog.open) return;
           if (response.status === 202) {

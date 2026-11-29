@@ -210,15 +210,24 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!Array.isArray(body.pools) || body.pools.length < 1 || body.pools.length > 50) {
       throw new RequestError(400, "invalid-field", "pools");
     }
-    const expected = new Map<string, number>();
+    const expected = new Map<string, { revision: number; runnerIds: Set<string> }>();
     for (const entry of body.pools) {
       const item = object(entry);
       const id = textField(item, "id", poolIdPattern, 63);
       if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
-      expected.set(id, count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1));
+      if (!Array.isArray(item.runnerIds) || item.runnerIds.some((value) => typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))) {
+        throw new RequestError(400, "invalid-field", "runnerIds");
+      }
+      const runnerIds = new Set(item.runnerIds as string[]);
+      if (runnerIds.size !== item.runnerIds.length) throw new RequestError(400, "invalid-field", "runnerIds");
+      expected.set(id, { revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1), runnerIds });
     }
     const pools = await options.store.listPools("*");
-    if (pools.length !== expected.size || pools.some(({ poolId, revision }) => expected.get(poolId) !== revision)) {
+    if (pools.length !== expected.size || pools.some(({ poolId, revision, runners }) => {
+      const preview = expected.get(poolId);
+      return !preview || preview.revision !== revision || preview.runnerIds.size !== runners.length ||
+        runners.some(({ runnerId }) => !preview.runnerIds.has(runnerId));
+    })) {
       return reply({ error: "fleet-changed" }, 409);
     }
     if (body.action === "pause" && pools.reduce((total, pool) => total + pool.runners.length, 0) > 100) {

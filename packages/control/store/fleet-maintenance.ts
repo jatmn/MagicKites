@@ -14,13 +14,18 @@ export async function applyFleetMaintenance(
     )`, { $count: pools.length, $pools: JSON.stringify(pools.map(({ poolId, revision }) => ({ poolId, revision }))) }),
   ];
 
+  for (const { poolId, runners } of pools) {
+    statements.push(guard("fleet-changed", `(SELECT count(*) FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL) = $count
+      AND NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL
+        AND runner_id NOT IN (SELECT value FROM json_each($runnerIds)))`,
+      { $poolId: poolId, $count: runners.length, $runnerIds: JSON.stringify(runners.map(({ runnerId }) => runnerId)) }));
+  }
+
   if (action === "pause") {
     for (const pool of pools) {
-      const args = { $poolId: pool.poolId, $count: pool.runners.length };
       statements.push(
         guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
           AND affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, { $poolId: pool.poolId }),
-        guard("fleet-changed", `(SELECT count(*) FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL) = $count`, args),
       );
       let revision = pool.revision;
       for (const runner of pool.runners) {

@@ -891,7 +891,7 @@ test("fleet pauses require an installation grant and a current full preview", as
   await scoped.lease.step();
   seed(scoped.observe);
   const restricted = await sessionWithCsrf(scoped.send);
-  const preview = [{ id: "pool-a", revision: 0 }, { id: "pool-b", revision: 0 }];
+  const preview = [{ id: "pool-a", revision: 0, runnerIds: ["runner-a"] }, { id: "pool-b", revision: 0, runnerIds: [] }];
   const path = "/v1/fleet/operations";
   expect((await scoped.send(path, restricted({ action: "pause", pools: preview }))).status).toBe(403);
 
@@ -902,6 +902,7 @@ test("fleet pauses require an installation grant and a current full preview", as
   const post = (action: string, pools = preview) => f.send(path, write({ action, pools }));
   expect((await post("stop")).status).toBe(403);
   expect((await post("pause", preview.slice(0, 1))).status).toBe(409);
+  expect((await post("pause", [{ ...preview[0]!, runnerIds: [] }, preview[1]!])).status).toBe(409);
   expect((await post("pause")).status).toBe(202);
   expect((await post("pause")).status).toBe(409);
   expect(f.observe.query("SELECT pool_id, runner_id, kind, reason FROM operations").all()).toEqual([
@@ -916,7 +917,7 @@ test("fleet stop saves persistent overrides and drains a pool with no scaling po
   seed(f.observe);
   const write = await sessionWithCsrf(f.send);
   expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools: [
-    { id: "pool-a", revision: 0 }, { id: "pool-b", revision: 0 },
+    { id: "pool-a", revision: 0, runnerIds: ["runner-a"] }, { id: "pool-b", revision: 0, runnerIds: [] },
   ] }))).status).toBe(202);
   expect(f.observe.query("SELECT override_kind, override_until FROM pools ORDER BY pool_id").all()).toEqual([
     { override_kind: "stop", override_until: null }, { override_kind: "stop", override_until: null },
@@ -924,7 +925,7 @@ test("fleet stop saves persistent overrides and drains a pool with no scaling po
   await f.loop.stop();
   await f.loop.pass();
   expect(f.observe.query("SELECT pool_id, kind, target_json FROM operations").all()).toEqual([
-    { pool_id: "pool-a", kind: "scale", target_json: '{"runners":0}' },
+    { pool_id: "pool-a", kind: "scale", target_json: '{"runners":0,"fleetStop":true}' },
   ]);
   await f.pump.stop();
 });

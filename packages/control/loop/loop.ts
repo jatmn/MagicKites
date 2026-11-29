@@ -249,6 +249,7 @@ async function passPool(
       return { demand, target };
     };
     const { demand } = targetFor(occupied);
+    const fleetStop = !budget.shutdown && pool.override?.kind === "stop" && pool.override.until === null;
     let { target } = targetFor(occupied);
     // A scheduled close keeps dispatch open for the quiet time, so a late job
     // still runs and restarts the countdown. A manual stop applies at once.
@@ -270,7 +271,7 @@ async function passPool(
       // successor doesn't count, but a policy that now wants another runner at
       // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
       // A scheduled close still in its quiet time keeps it, as it keeps the pool.
-      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean };
+      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean; fleetStop?: boolean };
       const steadyTarget = (() => {
         if (recorded.steady === undefined) return null;
         const atSteady = targetFor(recorded.steady);
@@ -280,7 +281,8 @@ async function passPool(
         (active.kind === "replace-runner"
           ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
           // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
-          : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold"));
+          : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold") ||
+            (recorded.fleetStop === true) !== fleetStop);
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
     } else if (stopPending) {
@@ -294,7 +296,8 @@ async function passPool(
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
       // A budget shutdown says so, and the engine retires only while that hold is persisted.
-      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true } : { runners: target };
+      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
+        : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
     } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
         pool.runners.every(({ state }) => state === "ready")) {
@@ -341,7 +344,7 @@ async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, p
   if (!deps.writesEnabled) return { poolId: pool.poolId, outcome: "writes-disabled", target: 0 };
   if (missingPilotGates(deps.verified).length) return { poolId: pool.poolId, outcome: "retirement-not-verified", target: 0 };
   const reason = shutdown ? "shutdown-hold" : "fleet-stop";
-  const target = shutdown ? { runners: 0, shutdown: true } : { runners: 0 };
+  const target = shutdown ? { runners: 0, shutdown: true } : { runners: 0, fleetStop: true };
   return { ...await submit(deps, lease, pool, `scale:0:${reason}:no-policy`, "scale", target, undefined, now), target: 0 };
 }
 
