@@ -15,6 +15,7 @@ import { createMetricsRoutes } from "./metrics.ts";
 import { createStreamRoute } from "./stream.ts";
 import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
+import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
@@ -51,7 +52,10 @@ export function createManager(parts: ManagerParts) {
     now: parts.now,
   });
   const now = parts.now ?? Date.now;
+  // Runners' own reports, kept in memory for the container view only.
+  const telemetry = new TelemetryStore(now);
   const fleetRoutes = createFleetRoutes({
+    reported: (podId) => telemetry.latest(podId),
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
@@ -101,6 +105,7 @@ export function createManager(parts: ManagerParts) {
         config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId })),
       verified: config.verified,
       terminationGracePeriodSeconds: 60,
+      telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -161,6 +166,7 @@ export function createManager(parts: ManagerParts) {
     metrics,
     usage,
     budgets,
+    telemetry: createTelemetryRoute({ store: parts.store, telemetry, now }),
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

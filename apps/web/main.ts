@@ -349,6 +349,18 @@ function renderDetail(row: ContainerRow) {
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
       ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
     ]),
+    // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
+    ...(pod.reported ? [detailSection("Reported by the runner", [
+      ["Reported", localTime(pod.reported.receivedAt)],
+      ["Current job peak RAM", pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
+      ["Current job CPU", pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
+      ["Container memory", pod.reported.memoryBytes === null ? "Unknown" : bytes(pod.reported.memoryBytes)],
+      ["Memory pressure", pod.reported.memoryPressure === null ? "Unknown" : `${pod.reported.memoryPressure}% (10 s)`],
+      ["OOM kills", count(pod.reported.oomKills)],
+      ["CPU throttled", pod.reported.throttledSeconds === null ? "Unknown" : `${pod.reported.throttledSeconds.toFixed(1)} s`],
+      ["Builds directory", pod.reported.buildsBytes === null ? "Unknown" : bytes(pod.reported.buildsBytes)],
+      ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
+    ])] : []),
   );
   if (restoreJobFocus) detailContent.querySelector<HTMLAnchorElement>(".job-link")?.focus({ preventScroll: true });
 }

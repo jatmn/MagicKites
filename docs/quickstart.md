@@ -72,6 +72,12 @@ checkout:
 3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1**. Add capacity with a separate app and agent name for each runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
 4. In the Buildkite queue, confirm that `ci-linux-01` is connected on `ci-linux` and has the expected Bunny tags and `runner-release`. Compare the app and pod IDs with Bunny. If registration fails, check the Bunny container logs, the queue key, and the token's queue access and **Run jobs** permission.
 
+## Runner telemetry
+
+Runners the management container creates also report what only the container knows: memory and its pressure, OOM kills, CPU throttling, the builds directory's size, executables left running after a job, and each job's peak memory, CPU time and checkout and artifact durations. The entrypoint starts `bunny-telemetry-reporter`, a small POSIX shell script, in the background at low priority when `BK_BUNNY_TELEMETRY_URL`, `BK_BUNNY_TELEMETRY_TOKEN` and Bunny's pod ID are set, and removes the token from the agent's environment. The image's global hooks record job phases for it. It posts at most 4 KB every 10 seconds, drops reports the manager doesn't take, and never affects the agent or a job. A runner deployed by hand, without those variables, reports nothing.
+
+Job code runs as the same user and can read or forge these reports, so the manager labels them as reported by the runner and uses them for nothing else.
+
 ## Run the pilot checks
 
 Start each build at the commit with the smoke pipeline. For optional scenarios, set `SMOKE_SCENARIO` under **New Build → Options → Environment Variables**. Keep the image version fixed across the checks. [Start a new build](https://buildkite.com/docs/pipelines/starting-a-new-build)

@@ -1,0 +1,187 @@
+#!/bin/sh
+# Runner telemetry: every ten seconds, report what only the container knows
+# to the manager. It sends numbers, job IDs and executable names only, never
+# environment variables, command lines or file paths. A failing or killed
+# reporter never affects the agent or a job: a report the manager doesn't
+# take is dropped, except finished-job records, which are kept until the
+# manager accepts or refuses them.
+#
+# The agent's hooks (telemetry-mark.sh) keep one file per job under jobs/,
+# named by job ID, and the current job's ID in `current`. A finished job's
+# file gains a `finished=` line and wakes the reporter, so back-to-back and
+# last jobs aren't missed.
+#
+# Environment: BK_BUNNY_TELEMETRY_URL, BK_BUNNY_TELEMETRY_TOKEN and Bunny's
+# BUNNYNET_MC_PODID. The rest are test seams with image defaults.
+set -u
+
+url=${BK_BUNNY_TELEMETRY_URL-}
+token=${BK_BUNNY_TELEMETRY_TOKEN-}
+pod=${BUNNYNET_MC_PODID-}
+state=${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}
+cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
+proc=${BK_BUNNY_TELEMETRY_PROC:-/proc}
+builds=${BK_BUNNY_TELEMETRY_BUILDS:-/var/lib/buildkite-agent/builds}
+interval=${BK_BUNNY_TELEMETRY_INTERVAL:-10}
+# Stop after this many rounds; 0 runs until the container stops.
+rounds=${BK_BUNNY_TELEMETRY_ROUNDS:-0}
+
+[ -n "$url" ] && [ -n "$token" ] && [ -n "$pod" ] || exit 0
+case $pod in *[!A-Za-z0-9._-]*) exit 0 ;; esac
+umask 077
+mkdir -p "$state/jobs" || exit 0
+trap 'exit 0' TERM INT
+# A finished job wakes the reporter early; the signal only ends the wait.
+trap ':' USR1
+printf '%s\n' "$$" > "$state/reporter.pid"
+
+# The token goes in a curl config file, so it never appears on a command line,
+# and leaves the environment of everything the reporter starts.
+config=$state/curl.conf
+printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" > "$config" || exit 0
+unset BK_BUNNY_TELEMETRY_TOKEN token
+
+# A whole number as JSON: digits only, at most 15 of them, no leading zeros, or null.
+whole() {
+    case $1 in ''|*[!0-9]*|????????????????*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac
+}
+
+# A whole number from a file, or null.
+number() {
+    if [ -f "$1" ]; then whole "$(cat "$1" 2>/dev/null)"; else printf 'null'; fi
+}
+
+# The number after a key in "key value" lines, such as cgroup v2 stat files.
+field() {
+    [ -f "$1" ] || { printf 'null'; return; }
+    whole "$(while read -r name rest; do [ "$name" = "$2" ] && printf '%s' "$rest" && break; done < "$1")"
+}
+
+# A key's value in a job file.
+job_value() {
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r name rest; do [ "$name" = "$2" ] && printf '%s' "$rest" && break; done < "$1"
+}
+
+# $1 minus $2 for JSON numbers, or null when either is null.
+difference() {
+    if [ "$1" = null ] || [ "$2" = null ]; then printf 'null'; else printf '%s' $(($1 - $2)); fi
+}
+
+# A non-negative difference, or null: counters that went backwards mean nothing.
+increase() {
+    value=$(difference "$1" "$2")
+    case $value in null|-*) printf 'null' ;; *) printf '%s' "$value" ;; esac
+}
+
+# Microseconds to seconds with three decimals, or null.
+seconds() {
+    case $1 in null|-*) printf 'null' ;; *) printf '%d.%03d' $(($1 / 1000000)) $((($1 / 1000) % 1000)) ;; esac
+}
+
+# The builds directory's size; bounded in time, since a big tree is slow to walk.
+builds_bytes() {
+    kilobytes=$(timeout 5 du -sk "$builds" 2>/dev/null | { read -r size _ && printf '%s' "$size"; }) || kilobytes=
+    case $(whole "$kilobytes") in null) printf 'null' ;; *) printf '%s' $(($(whole "$kilobytes") * 1024)) ;; esac
+}
+
+# Executables still running while no job is: up to ten names, safe characters only.
+leftovers() {
+    for comm in "$proc"/[0-9]*/comm; do
+        name=$(cat "$comm" 2>/dev/null) || continue
+        case $name in
+            # The agent, shells and the reporter's own tools aren't leftovers.
+            buildkite-agent|bash|sh|dash|sleep|cat|du|curl|sort|head|tail|tr|sed|timeout|tini|dumb-init|bunny-*) continue ;;
+            *[!A-Za-z0-9._+-]*|'') continue ;;
+        esac
+        printf '%s\n' "$name"
+    done | sort -u | head -n 10 | {
+        list=
+        while read -r name; do list="$list${list:+,}\"$name\""; done
+        printf '[%s]' "$list"
+    }
+}
+
+uuid_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+
+# The job whose counters are being followed, and their values when it was first seen.
+tracked=
+base_cpu=null base_oom=null base_throttled=null base_builds=null
+peak=null
+size=null
+round=0
+: >> "$state/finished"
+while :; do
+    round=$((round + 1))
+    memory=$(number "$cgroup/memory.current")
+    oom=$(field "$cgroup/memory.events" oom_kill)
+    cpu=$(field "$cgroup/cpu.stat" usage_usec)
+    throttled=$(field "$cgroup/cpu.stat" throttled_usec)
+    pressure=$( [ -f "$cgroup/memory.pressure" ] && while read -r kind avg _; do
+        [ "$kind" = some ] && printf '%s' "${avg#avg10=}" && break
+    done < "$cgroup/memory.pressure")
+    case $pressure in [0-9]*.[0-9]*) case $pressure in *[!0-9.]*|*.*.*) pressure=null ;; esac ;; *) pressure=null ;; esac
+    # Directory sizes are read once a minute, and when a job is first seen or ends.
+    [ $((round % 6)) -eq 1 ] && size=$(builds_bytes)
+
+    current=$(cat "$state/current" 2>/dev/null) || current=
+    # shellcheck disable=SC2254 # the pattern is a glob on purpose
+    case $current in $uuid_pattern) ;; *) current= ;; esac
+    if [ -n "$current" ] && [ "$current" != "$tracked" ] && [ -f "$state/jobs/$current" ]; then
+        # A job seen for the first time: follow its counters from here.
+        tracked=$current
+        base_cpu=$cpu base_oom=$oom base_throttled=$throttled peak=$memory
+        size=$(builds_bytes)
+        base_builds=$size
+    fi
+    if [ -n "$tracked" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then peak=$memory; fi
+
+    # Every finished job becomes one record. A job never seen running gets no measurements.
+    for file in "$state/jobs"/*; do
+        [ -f "$file" ] || continue
+        id=${file##*/}
+        # shellcheck disable=SC2254
+        case $id in $uuid_pattern) ;; *) rm -f "$file"; continue ;; esac
+        finished=$(whole "$(job_value "$file" finished)")
+        [ "$finished" = null ] && continue
+        started=$(whole "$(job_value "$file" started)")
+        checkout=$(increase "$(whole "$(job_value "$file" checkout-end)")" "$(whole "$(job_value "$file" checkout-start)")")
+        artifact=$(increase "$(whole "$(job_value "$file" artifact-end)")" "$(whole "$(job_value "$file" artifact-start)")")
+        if [ "$id" = "$tracked" ]; then
+            size=$(builds_bytes)
+            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"oomKills":%s,"throttledSeconds":%s' \
+                "$peak" "$(seconds "$(increase "$cpu" "$base_cpu")")" "$(difference "$size" "$base_builds")" \
+                "$(increase "$oom" "$base_oom")" "$(seconds "$(increase "$throttled" "$base_throttled")")")
+            tracked=
+        else
+            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"oomKills":null,"throttledSeconds":null'
+        fi
+        if [ "$started" != null ] && [ "$finished" -ge "$started" ]; then
+            printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
+                "$id" "$started" "$finished" "$measured" "$checkout" "$artifact" >> "$state/finished"
+        fi
+        rm -f "$file"
+    done
+    # Keep the three newest unsent records at most.
+    tail -n 3 "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished"
+    finished_records=$(tr '\n' ',' < "$state/finished" | sed 's/,$//')
+
+    job=null
+    if [ -n "$tracked" ]; then
+        job=$(printf '{"id":"%s","peakMemoryBytes":%s,"cpuSeconds":%s}' "$tracked" "$peak" "$(seconds "$(increase "$cpu" "$base_cpu")")")
+    fi
+    left='[]'
+    [ -z "$current" ] && left=$(leftovers)
+    printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s},"job":%s,"finished":[%s]}' \
+        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
+
+    # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
+    # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.
+    status=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --connect-timeout 2 \
+        --config "$config" --data-binary "@$state/report.json" "$url" 2>/dev/null) || status=000
+    case $status in 2??|400|413) : > "$state/finished" ;; esac
+
+    [ "$rounds" -gt 0 ] && [ "$round" -ge "$rounds" ] && exit 0
+    sleep "$interval" & wait $! 2>/dev/null
+    kill $! 2>/dev/null
+done

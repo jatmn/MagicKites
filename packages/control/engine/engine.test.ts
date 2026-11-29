@@ -1589,3 +1589,20 @@ test("a shutdown whose hold is released while it waits on a busy runner releases
   expect(f.calls.resume).toHaveLength(1);
   expect(f.calls.remove).toEqual([]);
 });
+
+test("each created runner gets its own telemetry token, and only the token's hash is stored", async () => {
+  const f = await fixture();
+  f.deps.telemetryUrl = "https://ci-admin.example.test/v1/telemetry";
+  await poolOf(f, 2);
+  const environments = f.calls.create.map(({ environment }) => environment);
+  expect(environments.map(({ BK_BUNNY_TELEMETRY_URL }) => BK_BUNNY_TELEMETRY_URL)).toEqual([f.deps.telemetryUrl, f.deps.telemetryUrl]);
+  const tokens = environments.map(({ BK_BUNNY_TELEMETRY_TOKEN }) => BK_BUNNY_TELEMETRY_TOKEN!);
+  expect(new Set(tokens).size).toBe(2);
+  const hashes = (f.observe.query("SELECT telemetry_token_hash AS hash FROM runners ORDER BY slot").all() as Array<{ hash: Uint8Array }>)
+    .map(({ hash }) => Buffer.from(hash).toString("hex"));
+  expect(hashes).toEqual(tokens.map((token) => new Bun.CryptoHasher("sha256").update(token).digest("hex")));
+  // Without a telemetry URL, runners report nothing.
+  const plain = await fixture();
+  await poolOf(plain, 1);
+  expect(plain.calls.create[0]!.environment).not.toHaveProperty("BK_BUNNY_TELEMETRY_TOKEN");
+});

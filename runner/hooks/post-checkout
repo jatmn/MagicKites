@@ -1,0 +1,3 @@
+#!/bin/sh
+# Records the job phase for runner telemetry; never fails the job.
+/usr/local/bin/bunny-telemetry-mark checkout-end || true

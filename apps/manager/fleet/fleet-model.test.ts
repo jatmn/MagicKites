@@ -20,7 +20,7 @@ function samplePools(): Pool[] {
     ramLimitBytes: 1024,
     ephemeralBytes: null,
     ephemeralLimitBytes: null,
-    egressBytesPerSecond: null,
+    egressBytesPerSecond: null, reported: null,
   };
 
   const pools: Pool[] = [

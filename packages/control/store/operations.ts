@@ -222,6 +222,8 @@ export interface NewRunner {
   target: number;
   /** Apps in the Bunny account when the step listed them. */
   accountApps: number;
+  /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
+  telemetryTokenHash?: Uint8Array;
 }
 
 export interface RunnerChange {
@@ -333,12 +335,12 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         < ${latestPolicy("application_quota", "fleet", "'*'")}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, state,
-          create_request_key, created_at)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, 'creating', $requestKey, $createdAt)`,
+          create_request_key, created_at, telemetry_token_hash)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, 'creating', $requestKey, $createdAt, $tokenHash)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
         $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest,
-        $requestKey: runner.createRequestKey, $createdAt: runner.createdAt,
+        $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
       },
     });
   }

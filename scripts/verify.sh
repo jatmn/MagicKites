@@ -91,6 +91,17 @@ verify_runner() {
         test ! -w "$BUILDKITE_AGENT_CONFIG"
         test ! -w /etc/buildkite-agent/hooks
         test ! -w /usr/local/bin/bunny-buildkite-entrypoint
+        # Runner telemetry: the reporter, its mark script and the hooks are installed read-only, and the
+        # tools the reporter uses are in the image.
+        for file in /usr/local/bin/bunny-telemetry-reporter /usr/local/bin/bunny-telemetry-mark \
+            /etc/buildkite-agent/hooks/environment /etc/buildkite-agent/hooks/pre-exit; do
+            test -x "$file"
+            test ! -w "$file"
+        done
+        sh -n /usr/local/bin/bunny-telemetry-reporter
+        for tool in curl nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
+        # With telemetry unset the reporter exits at once.
+        env -u BK_BUNNY_TELEMETRY_URL /usr/local/bin/bunny-telemetry-reporter
     '
     "${run[@]}" --entrypoint cat "$image" /usr/share/doc/magickites/LICENSE.md | cmp - LICENSE.md
 }
