@@ -581,3 +581,10 @@ test("runner tokens and pod registration history enforce identity", () => {
       .toEqual([{ agent_name: "ci-01" }, { agent_name: "ci-02" }]);
   });
 });
+
+test("a statement given a parameter it doesn't use is refused, as Bunny Database refuses it", async () => {
+  await withStore(async ({ first }) => {
+    expect(await first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1 } }])).toEqual([[{ a: 1 }]]);
+    await expect(first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1, $ab: 2 } }])).rejects.toThrow("no parameter $ab");
+  });
+});

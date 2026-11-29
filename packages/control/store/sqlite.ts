@@ -196,6 +196,9 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
       return statements.map((statement) => {
         const sql = statement.sql.replaceAll("{{now}}", "$__now");
         const args = { ...statement.args, ...(sql.includes("$__now") ? { $__now: now } : {}) };
+        // Bunny Database refuses a parameter its statement doesn't use, so refuse it here too.
+        const unused = Object.keys(args).find((name) => !new RegExp(`\\${name}\\b`).test(sql));
+        if (unused) throw new RangeError(`Statement has no parameter ${unused}`);
         try {
           return this.#db.query<BatchRow, [typeof args]>(sql).all(args);
         } catch (error) {

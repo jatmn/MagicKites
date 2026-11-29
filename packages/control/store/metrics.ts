@@ -123,9 +123,10 @@ export async function readPodMinutes(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; metric: StoredMetric; from: number; to: number },
 ): Promise<{ pods: PodLifetime[]; rows: PodMinuteRow[] }> {
-  const args = {
+  // Bunny Database refuses parameters a statement doesn't use, so each statement gets its own.
+  const pools = {
     $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
-    $metric: query.metric, $from: query.from, $to: query.to, $confirm: confirmAfterMs,
+    $from: query.from, $to: query.to,
   };
   const selected = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
   const unconfirmed = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
@@ -139,13 +140,13 @@ export async function readPodMinutes(
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id
         WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
           AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
-      args,
+      args: { ...pools, $confirm: confirmAfterMs },
     },
     {
       sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
           fetched_at AS fetchedAt
         FROM pod_minutes WHERE metric = $metric AND minute_start >= $from - 60000 AND minute_start < $to AND ${selected}`,
-      args,
+      args: { ...pools, $metric: query.metric },
     },
   ]);
   return {
