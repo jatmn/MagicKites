@@ -318,8 +318,9 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   })).toBe("prefix-overlap");
   expect(await setFleetCapacity(second, { applicationQuota: 5, fleetCeiling: 5, expectedRevision: 0, actorId: "1234", now: 1 })).toBe(1);
   expect(await setFleetCapacity(second, { applicationQuota: 5, fleetCeiling: 5, expectedRevision: 0, actorId: "1234", now: 1 })).toBeNull();
+  // Saving the fleet capacity advanced every pool's revision.
   const engineOperation = await second.submitOperation({
-    ...command, poolId: "pool-engine", requestKey: "engine", expectedRevision: 0, deadline: Number.MAX_SAFE_INTEGER,
+    ...command, poolId: "pool-engine", requestKey: "engine", expectedRevision: 1, deadline: Number.MAX_SAFE_INTEGER,
   });
   if (engineOperation.status !== "accepted") throw new Error("expected an accepted operation");
   const loaded = (await loadEngineState(second, engineOperation.operationId))!;
@@ -348,7 +349,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     .toMatchObject({ phase: "apply", generation: 1, uncertain: true, progress: { step: "create" } });
 
   // A fenced submission from a stale lease commits nothing; the current fence is accepted.
-  const fenced = { ...command, poolId: "pool-engine", requestKey: "fenced", requestHash: "fenced", expectedRevision: 1, deadline: Number.MAX_SAFE_INTEGER };
+  const fenced = { ...command, poolId: "pool-engine", requestKey: "fenced", requestHash: "fenced", expectedRevision: 2, deadline: Number.MAX_SAFE_INTEGER };
   expect(await second.submitOperation({ ...fenced, fence: initialLease })).toEqual({ status: "lease_lost" });
   expect(await second.submitOperation({ ...fenced, fence: takeover })).toMatchObject({ status: "conflict", reason: "active_operation" });
 
