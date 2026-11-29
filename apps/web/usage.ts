@@ -106,8 +106,13 @@ export function createUsage(container: HTMLElement) {
   /** Someone is typing in, or has focused, a form in the panel. */
   const editing = () => container.dataset.dirty === "1" || body.contains(document.activeElement);
 
+  /** The request number of a load someone asked for, while it is pending. A background refresh never supersedes it. */
+  let foreground = 0;
+
   async function load(message = "", background = false) {
+    if (background && foreground) return;
     const current = ++request;
+    if (!background) foreground = current;
     const params = new URLSearchParams({ month: month.value });
     if (pool.value) params.set("pool", pool.value);
     const previous = status.textContent;
@@ -164,6 +169,8 @@ export function createUsage(container: HTMLElement) {
       status.textContent = message || (estimate.lastCollectedAt ? `Last collected ${dateTime.format(estimate.lastCollectedAt)}` : "");
     } catch {
       if (current === request) status.textContent = "Usage is unavailable right now.";
+    } finally {
+      if (foreground === current) foreground = 0;
     }
   }
 
