@@ -332,7 +332,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     const registered = registrations.some((registration) =>
       registration.bunnyAppId === runner.appId && registration.queue === pool.queueKey &&
-      registration.runnerRelease === pool.desiredVersion && registration.connectionState === "connected");
+      // Verified against the release it was created with: a release change since then doesn't strand it.
+      registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion) && registration.connectionState === "connected");
     if (registered) {
       await step.commit({
         // A create-first replacement remembers its successor, whose health gates deleting the original.
@@ -442,7 +443,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       uncertain: true,
       outcome: "create-intent",
       insertRunner: {
-        runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest,
+        runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
         createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
         target, accountApps: apps.length, telemetryTokenHash: telemetry?.hash,
       },
@@ -827,11 +828,13 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], sh
   // A shutdown pauses a busy runner so it takes no new job, and deletes it once its job ends.
   if (!candidates.length && shutdown) candidates.push(...busy);
   if (!candidates.length) return step.later(now + pollMs, "no-idle-runner");
-  const outdated = (candidate: { registration: BuildkiteRegistration }) =>
-    candidate.registration.runnerRelease === state.pool.desiredVersion ? 1 : 0;
+  // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
+  const current = (candidate: { runner: EngineRunner; registration: BuildkiteRegistration }) =>
+    (state.pool.image ? candidate.runner.releaseDigest === state.pool.image.digest
+      : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
   const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
-  candidates.sort((a, b) => outdated(a) - outdated(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
+  candidates.sort((a, b) => current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
     const bound = await bindRetirement(step, runner, shutdown);
@@ -888,8 +891,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       });
       return { nextAt: now, outcome: "replacement-first" };
     }
-    // An automatic refresh never dips below the pool's size; it waits for headroom.
-    if (state.operation.initiatorType === "system") return step.finish("deferred", "replacement-headroom");
+    // An automatic refresh never dips below the pool's size; it waits for headroom. An upgrade whose release
+    // change accepted reduced capacity retires first instead.
+    const retireFirst = (state.operation.target as { retireFirst?: unknown }).retireFirst === true;
+    if (state.operation.initiatorType === "system" && !retireFirst) return step.finish("deferred", "replacement-headroom");
     // Retiring first helps only if the original's slot then admits the successor under every limit a
     // create checks. A latched quota or a ceiling lowered below the pool's size wouldn't, and the pool
     // would just lose the runner.

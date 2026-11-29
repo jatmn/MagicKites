@@ -209,7 +209,13 @@ async function passPool(
     const shutdownDrain = active && !active.finished && active.initiatorType === "system" &&
       (JSON.parse(active.target) as { shutdown?: boolean }).shutdown === true;
     if (shutdownDrain) await supersedeOperation(deps.store, lease, active.id, now);
-    result = { poolId: pool.poolId, outcome: shutdownDrain ? "superseded" : "no-policy" };
+    // A pool sized by hand still moves to its new release, one replacement at a time.
+    const upgradable = !active && outdatedRunners(pool).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
+      observed.activity.complete && pool.runners.every(({ state }) => state === "ready") &&
+      pool.poolCeiling !== null && fleetCeiling !== null;
+    result = shutdownDrain ? { poolId: pool.poolId, outcome: "superseded" }
+      : upgradable ? await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling!, fleetOccupied, now)
+      : { poolId: pool.poolId, outcome: "no-policy" };
   } else {
     const schedule = scheduleState(pool, now);
     const availability = resolveAvailability(schedule, pool.override, now);
@@ -281,6 +287,11 @@ async function passPool(
       // A budget shutdown says so, and the engine retires only while that hold is persisted.
       const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
+    } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
+        pool.runners.every(({ state }) => state === "ready")) {
+      // A pool on a new release replaces its runners one at a time: create on the new release, verify it registers,
+      // then drain one idle runner on the old release. Only one replacement holds the pool at a time.
+      result = { ...await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, now), demand, target };
     } else if (deps.writesEnabled && !missing.length && observed.activity.complete && budget.mayGrow &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
         pool.runners.every(({ state }) => state === "ready") &&
@@ -323,6 +334,40 @@ async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentit
   return { ...await submit(deps, lease, pool, "scale:0:shutdown-hold:no-policy", "scale", { runners: 0, shutdown: true }, undefined, now), target: 0 };
 }
 
+/** Ready runners created from a release other than the pool's current one. */
+function outdatedRunners(pool: LoopPool) {
+  return pool.imageDigest === null ? [] : pool.runners.filter(({ releaseDigest }) => releaseDigest !== pool.imageDigest);
+}
+
+/**
+ * Replace one idle runner that still runs an old release. With room for one
+ * more runner the engine creates its successor first; without, it retires
+ * first only when the release change allowed reduced capacity, and otherwise
+ * the upgrade waits for room.
+ */
+async function upgrade(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  steady: number,
+  budget: PoolBudget,
+  fleetCeiling: number,
+  fleetOccupied: number,
+  now: number,
+): Promise<PoolPassResult> {
+  const candidate = outdatedRunners(pool).find(({ runnerId }) => observed.idleRunners.has(runnerId));
+  if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+  // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
+  if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };
+  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  if (!room && !pool.reducedCapacityUpgrade) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
+  const submitted = await submit(deps, lease, pool, `upgrade:${candidate.runnerId}:${pool.imageDigest}`, "replace-runner",
+    { runnerId: candidate.runnerId, steady, upgrade: true, ...(pool.reducedCapacityUpgrade ? { retireFirst: true } : {}) },
+    candidate.runnerId, now, "upgrade");
+  return submitted;
+}
+
 /** Refresh one used runner whose own idle timer expired, once per idle spell. */
 async function refresh(
   deps: LoopDependencies,
@@ -358,6 +403,7 @@ async function submit(
   target: Record<string, unknown>,
   runnerId: string | undefined,
   now: number,
+  reason = kind === "replace-runner" ? "idle-refresh" : "policy",
 ): Promise<PoolPassResult> {
   const last = await lastIntentAttempt(deps.store, pool.poolId, intentId);
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
@@ -385,7 +431,7 @@ async function submit(
     targetJson: JSON.stringify(target),
     initiatorType: "system",
     initiatorId: "control-loop",
-    reason: kind === "replace-runner" ? "idle-refresh" : "policy",
+    reason,
     intentId,
     policyRevision: pool.policyRevision,
     // A shutdown drain may wait on long jobs, so it gets six hours under one pause.

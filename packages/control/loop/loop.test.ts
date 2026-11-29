@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setPoolCapacity } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -763,4 +764,76 @@ test("a runner created moments ago isn't counted as never measured", async () =>
   f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${f.now})`);
   await budget(f, fleetScope, "block", 10_000_000);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2 });
+});
+
+const nextDigest = `sha256:${"c".repeat(64)}`;
+
+async function release(f: Awaited<ReturnType<typeof fixture>>, reducedCapacity = false) {
+  const { revision } = f.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-a'").get() as { revision: number };
+  expect(await setPoolRelease(f.store, {
+    poolId: "pool-a", expectedRevision: revision, version: "0.3.0", digest: nextDigest, reducedCapacity, actorId: "1234", now: f.now,
+  })).toBe("saved");
+}
+
+test("a new release replaces one idle runner at a time, creating its successor first", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  const first = f.addRunner();
+  f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  await release(f);
+  // The busy runner keeps its job; the idle one is replaced.
+  f.status.set(first.agentId, { busy: job(1), paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2 });
+  expect(f.operations()).toEqual([expect.objectContaining({
+    kind: "replace-runner", runner: "runner-2", intent: `upgrade:runner-2:${nextDigest}`,
+    target: JSON.stringify({ runnerId: "runner-2", steady: 2, upgrade: true }),
+  })]);
+  expect(f.observe.query("SELECT reason FROM operations").get()).toEqual({ reason: "upgrade" });
+  // One replacement holds the pool at a time.
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
+  // Once both are on the new release, nothing more is replaced.
+  f.finishAll();
+  f.observe.run("UPDATE runners SET release_digest = ?", [nextDigest]);
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(f.operations()).toHaveLength(1);
+});
+
+test("an upgrade with no room waits, unless the release change accepted reduced capacity", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 2 });
+  f.addRunner();
+  f.addRunner();
+  await release(f);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "upgrade-waiting-for-room" });
+  expect(f.operations()).toEqual([]);
+  await release(f, true);
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 2, upgrade: true, retireFirst: true });
+});
+
+test("a budget that stops growth stops an upgrade, even one that may retire first", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 1 });
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, fleetScope, "block", 500_000);
+  await release(f, true);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "upgrade-waiting-for-budget", budget: "budget-hold" });
+  expect(f.operations()).toEqual([]);
+});
+
+test("a pool without a scaling policy upgrades too, but only idle runners and only with writes and pilot checks", async () => {
+  const f = await fixture(null);
+  const only = f.addRunner();
+  await release(f);
+  f.status.set(only.agentId, { busy: job(2), paused: false });
+  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "upgrade-waiting-for-idle" }]);
+  f.status.set(only.agentId, { busy: null, paused: false });
+  f.advance(minute);
+  expect(await runPass({ ...f.deps, writesEnabled: false })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
+  expect(await runPass({ ...f.deps, verified: new Set() })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 1, upgrade: true });
 });

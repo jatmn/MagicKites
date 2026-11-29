@@ -329,6 +329,18 @@ test("a registration on another release or queue does not verify the runner", as
   expect((await advance(f.deps, id)).outcome).toBe("registration-pending");
 });
 
+test("a runner is verified against the release it was created with, even after the pool's release changes", async () => {
+  const f = await fixture();
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  await advance(f.deps, id);
+  // An Admin moves the pool to another release while the new runner is starting.
+  f.observe.run("UPDATE pools SET desired_version = '0.3.0'");
+  const outcomes = await run(f, id);
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready"]);
+  expect(f.observe.query("SELECT release_version AS version FROM runners").get()).toEqual({ version: "0.2.0" });
+});
+
 test("an app the database doesn't know blocks reuse of its name", async () => {
   const f = await fixture();
   f.apps.push({ id: "hand-made", name: "pool-a-01", status: "active" });
@@ -537,7 +549,7 @@ test("the commit guards reject a fleet overrun and a runner from another pool", 
   const base = { operationId: id, expectedGeneration: 0, fromPhase: "inspect" as const, phase: "apply" as const, nextAt: 1, progress: {}, now: 1 };
   await expect(commitOperationStep(f.store, lease, {
     ...base,
-    insertRunner: { runnerId: "r", poolId: "pool-a", slot: 1, plannedName: "pool-a-01", releaseDigest: "d", createRequestKey: "k2", createdAt: 1, target: 1, accountApps: 0 },
+    insertRunner: { runnerId: "r", poolId: "pool-a", slot: 1, plannedName: "pool-a-01", releaseDigest: "d", releaseVersion: "0.1.0", createRequestKey: "k2", createdAt: 1, target: 1, accountApps: 0 },
   })).rejects.toMatchObject({ guard: "capacity" });
   await expect(commitOperationStep(f.store, lease, { ...base, updateRunner: { runnerId: "other", state: "deleting" } }))
     .rejects.toBeInstanceOf(GuardFailedError);
@@ -950,11 +962,20 @@ test("a full account sends a person's replacement retire-first and defers an aut
   expect(await run(f, await automatic)).toEqual(["replacement-headroom"]);
 });
 
-async function store_submit_system(f: Awaited<ReturnType<typeof fixture>>, runnerId: string) {
+test("an automatic upgrade that accepted reduced capacity retires first on a full account", async () => {
+  const f = await fixture({ quota: 2 });
+  const [runner] = await poolOf(f, 1);
+  const outcomes = await run(f, await store_submit_system(f, runner!.id, { retireFirst: true }), true, 80);
+  expect(outcomes[0]).toBe("retirement-started");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
+});
+
+async function store_submit_system(f: Awaited<ReturnType<typeof fixture>>, runnerId: string, extra: object = {}) {
   const revision = (f.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-a'").get() as { revision: number }).revision;
   const result = f.store.submitOperation({
     poolId: "pool-a", runnerId, requestKey: `system-${runnerId}`, requestHash: "h", expectedRevision: revision,
-    kind: "replace-runner", affectsCapacity: true, targetJson: JSON.stringify({ runnerId }), initiatorType: "system",
+    kind: "replace-runner", affectsCapacity: true, targetJson: JSON.stringify({ runnerId, ...extra }), initiatorType: "system",
     initiatorId: "control-loop", reason: "idle-refresh", policyRevision: 1, deadline: f.now + 3_600_000,
   });
   if (result.status !== "accepted") throw new Error(result.status);
@@ -986,14 +1007,30 @@ test("a create-first replacement keeps the original if its successor disconnects
 test("a scale-down tries the next idle runner when the best one can't be bound", async () => {
   const f = await fixture();
   const ready = await poolOf(f, 2);
-  // Both are idle; the first ranked has no readable Bunny app.
+  // Both are idle; the first ranked, on an older image, has no readable Bunny app.
   const getApp = f.deps.bunny.getApp;
-  f.registrations[0]!.runnerRelease = "0.1.0";
+  f.observe.run("UPDATE runners SET release_digest = ? WHERE runner_id = ?", [`sha256:${"0".repeat(64)}`, ready[0]!.id]);
   f.deps.bunny.getApp = async (appId) => appId === ready[0]!.appId ? Promise.reject(new ProviderError("unavailable", 503)) : getApp(appId);
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
   expect(f.runners().find(({ id: runnerId }) => runnerId === ready[1]!.id)!.state).toBe("draining");
   expect(f.runners().find(({ id: runnerId }) => runnerId === ready[0]!.id)!.state).toBe("ready");
+});
+
+test("a scale-down retires a runner on an older image before a current one", async () => {
+  const f = await fixture();
+  const ready = await poolOf(f, 2);
+  const older = `sha256:${"0".repeat(64)}`;
+  // The lower slot, which would otherwise go last, runs an older image.
+  f.observe.run("UPDATE runners SET release_digest = ? WHERE runner_id = ?", [older, ready[0]!.id]);
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    return appId === ready[0]!.appId ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: older })) } : app;
+  };
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+  expect(f.runners().find(({ id: runnerId }) => runnerId === ready[0]!.id)!.state).toBe("draining");
 });
 
 test("a superseded retirement sends no new pause or delete", async () => {

@@ -32,6 +32,8 @@ export interface ManagerAppOptions {
   activity: Handler;
   /** `GET /v1/stream`. */
   stream: Handler;
+  /** `GET /v1/releases` and `PUT /v1/pools/{id}/release`. */
+  releases: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
   ready(): boolean;
@@ -139,11 +141,12 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isTelemetry = path === "/v1/telemetry";
     const isActivity = path === "/v1/activity" || path === "/v1/alerts" || /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
+    const isRelease = path === "/v1/releases" || /^\/v1\/pools\/[^/]+\/release$/.test(path);
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);
-    const isFleet = !isOperations && !isPolicy &&
+    const isFleet = !isOperations && !isPolicy && !isRelease &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isTelemetry || isActivity || isStream) {
+    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isTelemetry || isActivity || isStream || isRelease) {
       if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
       if (loginRoutes.has(path)) {
         const wait = options.limits.login.blockedFor(peer);
@@ -151,7 +154,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         options.limits.login.hit(peer);
       }
       // Only credentialed API requests can use the denial budget.
-      const credentialedApi = (isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || isBudget || isActivity || path === "/v1/session") && request.headers.has("Cookie");
+      const credentialedApi = (isFleet || isOperations || isPolicy || isMetrics || isStream || isUsage || isBudget || isActivity || isRelease || path === "/v1/session") && request.headers.has("Cookie");
       if (credentialedApi) {
         const wait = options.limits.denied.blockedFor(peer);
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
@@ -165,6 +168,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isBudget ? options.budgets(canonical)
         : isTelemetry ? options.telemetry(canonical)
         : isActivity ? options.activity(canonical)
+        : isRelease ? options.releases(canonical)
         : isFleet ? options.fleet(canonical) : options.auth(canonical, peer));
       if (credentialedApi && (response.status === 401 || response.status === 403)) {
         options.limits.denied.hit(peer);

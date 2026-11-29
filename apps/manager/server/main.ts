@@ -29,7 +29,7 @@ try {
   process.exit(1);
 }
 const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
-const { app, lease, pump, loop } = createManager({
+const { app, lease, pump, loop, releaseWatcher } = createManager({
   config,
   store,
   bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
@@ -54,6 +54,7 @@ lease.start(() => {
 });
 pump.start();
 loop.start();
+releaseWatcher.start();
 log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off" });
 
 let stopping = false;
@@ -66,6 +67,7 @@ async function shutdown(signal: string): Promise<void> {
   // Give the pass and the operation step in flight a bounded wait, so the
   // lease is released well inside Bunny's 30-second grace period. A step cut
   // short leaves its intent recorded for the next holder to read back.
+  releaseWatcher.stop();
   await loop.stop(5_000).catch(() => log("loop-stop-failed"));
   await pump.stop(12_000).catch(() => log("pump-stop-failed"));
   await lease.stop().catch(() => log("lease-release-failed"));
