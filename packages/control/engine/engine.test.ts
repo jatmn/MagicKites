@@ -971,6 +971,18 @@ test("an automatic upgrade that accepted reduced capacity retires first on a ful
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(1);
 });
 
+test("an automatic retire-first upgrade keeps the original when the budget would refuse its successor", async () => {
+  const f = await fixture({ quota: 2 });
+  const [runner] = await poolOf(f, 1);
+  await fleetBudget(f, {
+    limit: 1_000_000, spend: 2_000_000, allowance: 0,
+    hold: { mode: "block", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: f.now },
+  });
+  expect(await run(f, await store_submit_system(f, runner!.id, { retireFirst: true }))).toEqual(["budget-hold"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+});
+
 async function store_submit_system(f: Awaited<ReturnType<typeof fixture>>, runnerId: string, extra: object = {}) {
   const revision = (f.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-a'").get() as { revision: number }).revision;
   const result = f.store.submitOperation({

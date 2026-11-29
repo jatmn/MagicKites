@@ -93,6 +93,8 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       writesEnabled: options.writes ?? false,
       buildkiteOrg: "example-org",
       verified: new Set(options.verified ?? []),
+      // The seeded pools pull through this registry.
+      releaseRegistryId: "registry",
     },
     store: {
       claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
@@ -1591,7 +1593,10 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   await f.lease.step();
   seed(f.observe);
   f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-a'");
-  f.observe.run("UPDATE pools SET image_namespace = 'acme', image_name = 'runner' WHERE pool_id = 'pool-b'");
+  // Pool B has the same repository path but pulls through another registry, which a project release can't replace.
+  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', registry_id = 'private' WHERE pool_id = 'pool-b'");
+  // Pool A was created with a tag that isn't SemVer.
+  f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_digest = '${digest("a")}' WHERE pool_id = 'pool-a'`);
   await f.loop.stop();
   const write = await sessionWithCsrf(f.send);
   const put = (value: unknown, headers?: Record<string, string>) => f.send("/v1/pools/pool-a/release", { ...write(value, "PUT"), ...(headers ? { headers: { ...write(value, "PUT").headers, ...headers } } : {}) });
@@ -1607,6 +1612,9 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   expect(offered.pools.map(({ poolId, upgradeAvailable }: { poolId: string; upgradeAvailable: boolean }) => [poolId, upgradeAvailable]))
     .toEqual([["pool-a", true], ["pool-b", false]]);
 
+  // Pool B pulls through another registry, so the published digest is refused there.
+  expect(await (await f.send("/v1/pools/pool-b/release", write(change, "PUT"))).json()).toMatchObject({ error: "release-not-pullable" });
+
   for (const [field, value] of [["version", "v0.2.0"], ["version", "0.2.0+build.1"], ["digest", "sha256:B"], ["revision", -1], ["reducedCapacity", "yes"]] as const) {
     const refused = await put({ ...change, [field]: value });
     expect(refused.status).toBe(400);
@@ -1615,23 +1623,30 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   expect((await put(change, { "X-CSRF-Token": "wrong" })).status).toBe(401);
   const upgraded = await (await put({ ...change, reducedCapacity: true })).json();
   expect(upgraded.pool).toMatchObject({
-    revision: 1, version: "0.2.0", digest: digest("b"), previous: null, reducedCapacity: true, changedBy: "github:1234", outdated: 1,
+    revision: 1, version: "0.2.0", digest: digest("b"), previous: { version: "v0.1.0", digest: digest("a") }, reducedCapacity: true,
+    changedBy: "github:1234", outdated: 1,
   });
+  // The recorded tag isn't SemVer, but rolling back to it exactly is allowed; a new release must be SemVer.
+  expect((await put({ revision: 1, version: "v0.4.0", digest: digest("c") })).status).toBe(400);
+  expect((await put({ revision: 1, version: "v0.1.0", digest: digest("c") })).status).toBe(400);
+  const rolled = await (await put({ revision: 1, version: "v0.1.0", digest: digest("a") })).json();
+  expect(rolled.pool).toMatchObject({ revision: 2, version: "v0.1.0", digest: digest("a"), previous: { version: "0.2.0", digest: digest("b") } });
+  expect((await put({ ...change, revision: 2 })).status).toBe(200);
   expect(f.observe.query("SELECT desired_version AS v, image_digest AS d, revision FROM pools WHERE pool_id = 'pool-a'").get())
-    .toEqual({ v: "0.2.0", d: digest("b"), revision: 1 });
+    .toEqual({ v: "0.2.0", d: digest("b"), revision: 3 });
   // The revision moved, so the same request now conflicts; the same release again is refused as unchanged.
   expect(await (await put(change)).json()).toMatchObject({ error: "unchanged" });
   expect(await (await put({ ...change, version: "0.3.0", digest: digest("c") })).json()).toMatchObject({ error: "revision-conflict" });
-  const third = await (await put({ revision: 1, version: "0.3.0", digest: digest("c") })).json();
+  const third = await (await put({ revision: 3, version: "0.3.0", digest: digest("c") })).json();
   expect(third.pool).toMatchObject({ version: "0.3.0", previous: { version: "0.2.0", digest: digest("b") }, reducedCapacity: false });
 
   // Going back to the replaced release takes the rollback capability; an Admin has it, and the history keeps both moves.
-  const back = await (await put({ revision: 2, version: "0.2.0", digest: digest("b") })).json();
+  const back = await (await put({ revision: 4, version: "0.2.0", digest: digest("b") })).json();
   expect(back.pool).toMatchObject({ version: "0.2.0", previous: { version: "0.3.0", digest: digest("c") } });
-  expect(f.observe.query("SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-a'").get()).toEqual({ n: 3 });
+  expect(f.observe.query("SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-a'").get()).toEqual({ n: 5 });
   const activity = (await (await f.send("/v1/activity", { headers: { Cookie: write({}).headers.Cookie } })).json()).activity;
   expect(activity.filter(({ kind }: { kind: string }) => kind === "release").map(({ detail }: { detail: { version: string } }) => detail.version))
-    .toEqual(["0.2.0", "0.3.0", "0.2.0"]);
+    .toEqual(["0.2.0", "0.3.0", "0.2.0", "v0.1.0", "0.2.0"]);
 });
 
 test("the release check keeps the last release it found when a later check fails, and flags a newer manager release", async () => {

@@ -895,6 +895,13 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     // change accepted reduced capacity retires first instead.
     const retireFirst = (state.operation.target as { retireFirst?: unknown }).retireFirst === true;
     if (state.operation.initiatorType === "system" && !retireFirst) return step.finish("deferred", "replacement-headroom");
+    if (state.operation.initiatorType === "system") {
+      // An automatic upgrade that retires first must be able to create the successor afterwards: a budget
+      // that would refuse it now keeps the original instead of deleting it.
+      const budgets = await readBudgets(deps.store, [state.pool.poolId]);
+      const { decision, admission } = admitRunner(budgets.fleet, budgets.pools.get(state.pool.poolId)!, deps.now());
+      if (!admission) return step.finish("deferred", `budget-${decision.fleet.denial ?? decision.pool.denial}`);
+    }
     // Retiring first helps only if the original's slot then admits the successor under every limit a
     // create checks. A latched quota or a ceiling lowered below the pool's size wouldn't, and the pool
     // would just lose the runner.

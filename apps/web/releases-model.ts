@@ -21,6 +21,8 @@ export interface ReleasesView {
   checkedAt: number | null;
   error: string | null;
   manager: { version: string; updateAvailable: boolean };
+  /** Whether the operator named the registry that pulls published images; without it no pool is offered one. */
+  registryConfigured: boolean;
   pools: PoolReleaseView[];
 }
 
@@ -35,6 +37,12 @@ export function describePoolRelease(pool: PoolReleaseView): string {
 export function managerNotice(view: ReleasesView): string | null {
   if (!view.latest || !view.manager.updateAvailable) return null;
   return `Release ${view.latest.version} is out; this manager runs ${view.manager.version}. Update the manager container's image to the release's digest.`;
+}
+
+/** Why no pool is offered the published release, when that's the operator's to set up. */
+export function registryNotice(view: ReleasesView): string | null {
+  if (!view.latest || view.registryConfigured) return null;
+  return "Pools aren't offered published releases until BK_BUNNY_RELEASE_REGISTRY_ID names the Bunny registry that pulls the project's runner images.";
 }
 
 /** Why the last check failed, while a release found earlier may still be shown. */

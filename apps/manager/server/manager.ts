@@ -24,7 +24,7 @@ export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease">>;
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
@@ -191,7 +191,7 @@ export function createManager(parts: ManagerParts) {
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", now,
+      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
       onChanged: () => loop.kick(),
     }),
     assets: parts.assets,

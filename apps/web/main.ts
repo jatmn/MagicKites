@@ -492,7 +492,7 @@ async function poll() {
       alerts.show();
       activity.show();
       releases.show(session);
-    }
+    } else releases.poll();
     // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
     const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
     if (!capacityLoading && (capacityShownFor !== session.githubUserId || !editing)) {

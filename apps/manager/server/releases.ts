@@ -122,6 +122,11 @@ export interface ReleaseRoutesOptions {
   watcher: Pick<ReleaseWatcher, "state">;
   /** The manager image's own release. */
   managerRelease: string;
+  /**
+   * The Bunny registry ID that pulls the project's published images. Bunny's API can't list registries, so
+   * only a pool pulling through this registry is offered a published release; unset, none is.
+   */
+  releaseRegistryId?: string;
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
   onChanged?: () => void;
@@ -149,12 +154,16 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   return body as Record<string, unknown>;
 }
 
-/** A release's runner image can replace a pool's only when the pool runs that same image repository. */
-function sameImage(pool: PoolRelease, release: PublishedRelease): boolean {
-  return pool.image !== null && release.manifest.repository.endsWith(`/${pool.image}`);
+/**
+ * A release's runner image can replace a pool's only when the pool pulls that same repository: through the
+ * registry the operator named for the project's images, with the same repository path.
+ */
+function sameImage(pool: PoolRelease, release: PublishedRelease, registryId: string | undefined): boolean {
+  return registryId !== undefined && pool.registryId === registryId && pool.image !== null &&
+    release.manifest.repository.endsWith(`/${pool.image}`);
 }
 
-function presentPool(pool: PoolRelease, latest: PublishedRelease | null) {
+function presentPool(pool: PoolRelease, latest: PublishedRelease | null, registryId: string | undefined) {
   return {
     poolId: pool.poolId,
     revision: pool.revision,
@@ -166,7 +175,7 @@ function presentPool(pool: PoolRelease, latest: PublishedRelease | null) {
     changedAt: pool.changedAt,
     runners: pool.runners,
     outdated: pool.outdated,
-    upgradeAvailable: latest !== null && sameImage(pool, latest) && latest.manifest.digest !== pool.digest && !latest.manifest.version.includes("+") &&
+    upgradeAvailable: latest !== null && sameImage(pool, latest, registryId) && latest.manifest.digest !== pool.digest && !latest.manifest.version.includes("+") &&
       (!versionPattern.test(pool.version) || compareVersions(latest.manifest.version, pool.version) >= 0),
   };
 }
@@ -198,7 +207,9 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         version: manager,
         updateAvailable: release !== null && versionPattern.test(manager) && compareVersions(release.manifest.version, manager) > 0,
       },
-      pools: pools.map((pool) => presentPool(pool, release)),
+      // Whether published releases can be offered to pools at all.
+      registryConfigured: options.releaseRegistryId !== undefined,
+      pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId)),
     });
   }
 
@@ -209,28 +220,33 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     const body = await readJson(request);
     const { revision, version, digest, reducedCapacity } = body;
     if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new RequestError(400, "invalid-field", "revision");
-    // The version is also the image tag, and tags can't hold SemVer build metadata.
-    if (typeof version !== "string" || version.length > 128 || !versionPattern.test(version) || version.includes("+")) {
-      throw new RequestError(400, "invalid-field", "version");
-    }
+    if (typeof version !== "string" || version.length > 128) throw new RequestError(400, "invalid-field", "version");
     if (typeof digest !== "string" || !digestPattern.test(digest)) throw new RequestError(400, "invalid-field", "digest");
     if (reducedCapacity !== undefined && typeof reducedCapacity !== "boolean") throw new RequestError(400, "invalid-field", "reducedCapacity");
     const [current] = await readPoolReleases(options.store, [poolId]);
     if (!current) throw new RequestError(404, "not-found");
     // Going back to the release the last change replaced is a rollback; anything else is an upgrade.
     const rollingBack = current.previous !== null && current.previous.digest === digest && current.previous.version === version;
+    // A new release is SemVer without build metadata, since the version is also the image tag. A rollback
+    // names the recorded release exactly, which may be a tag such as `v0.1.0` the pool was created with.
+    if (!rollingBack && (!versionPattern.test(version) || version.includes("+"))) throw new RequestError(400, "invalid-field", "version");
     if (!options.grants.allows(user.githubUserId, rollingBack ? "rollback" : "upgrade", where)) throw new RequestError(403, "forbidden");
+    // The published release's image can be pulled only through the registry and repository it was offered for.
+    const published = options.watcher.state.release;
+    if (!rollingBack && published !== null && digest === published.manifest.digest && !sameImage(current, published, options.releaseRegistryId)) {
+      return reply({ error: "release-not-pullable", pool: presentPool(current, published, options.releaseRegistryId) }, 409);
+    }
     if (current.digest === digest && current.version === version) {
-      return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release) }, 409);
+      return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId) }, 409);
     }
     const saved = await setPoolRelease(options.store, {
       poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,
       actorId: String(user.githubUserId), now: now(),
     });
     const [latest] = await readPoolReleases(options.store, [poolId]);
-    if (saved !== "saved") return reply({ error: saved, pool: latest && presentPool(latest, options.watcher.state.release) }, 409);
+    if (saved !== "saved") return reply({ error: saved, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
     options.onChanged?.();
-    return reply({ pool: latest && presentPool(latest, options.watcher.state.release) });
+    return reply({ pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) });
   }
 
   return async function route(request: Request): Promise<Response> {

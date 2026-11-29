@@ -52,12 +52,14 @@ export interface PoolRelease {
   outdated: number;
   /** The pool's image repository path, `namespace/name`, or null when it has none. */
   image: string | null;
+  /** The Bunny registry the pool's images are pulled through. */
+  registryId: string;
 }
 
 export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
   const [rows] = await store.runBatch([{
     sql: `SELECT p.pool_id AS poolId, p.revision, p.desired_version AS version, p.image_digest AS digest,
-        p.image_namespace AS imageNamespace, p.image_name AS imageName,
+        p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
         r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
         r.actor_id AS actor, r.changed_at AS changedAt,
         (SELECT count(*) FROM runners WHERE pool_id = p.pool_id AND state IN (${occupying})) AS runners,
@@ -80,5 +82,6 @@ export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readon
     changedAt: row.changedAt === null || row.changedAt === undefined ? null : Number(row.changedAt),
     runners: Number(row.runners), outdated: Number(row.outdated),
     image: typeof row.imageNamespace === "string" && typeof row.imageName === "string" ? `${row.imageNamespace}/${row.imageName}` : null,
+    registryId: String(row.registryId),
   }));
 }

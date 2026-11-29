@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { checkProblem, describePoolRelease, managerNotice, type ReleasesView } from "../../web/releases-model.ts";
+import { checkProblem, describePoolRelease, managerNotice, registryNotice, type ReleasesView } from "../../web/releases-model.ts";
 import { describeActivity } from "../../web/activity-model.ts";
 
 const pool = { poolId: "pool-a", revision: 1, version: "0.2.0", digest: null, previous: null, reducedCapacity: false, changedBy: null, changedAt: null, upgradeAvailable: true };
 const view = (overrides: Partial<ReleasesView>): ReleasesView => ({
   latest: { version: "0.3.0", tag: "v0.3.0", prerelease: false, publishedAt: null, url: "https://github.com/x/y", notes: "", digest: "d", agentVersion: "3" },
-  checkedAt: 1, error: null, manager: { version: "0.2.0", updateAvailable: true }, pools: [], ...overrides,
+  checkedAt: 1, error: null, manager: { version: "0.2.0", updateAvailable: true }, registryConfigured: true, pools: [], ...overrides,
 });
 
 test("describes each pool's release and how many runners still run an older one", () => {
@@ -19,6 +19,8 @@ test("the manager's update notice and a failed check are worded for the reader",
   expect(managerNotice(view({ manager: { version: "0.3.0", updateAvailable: false } }))).toBeNull();
   expect(checkProblem(view({}))).toBeNull();
   expect(checkProblem(view({ error: "unavailable" }))).toBe("The last update check failed: GitHub couldn't be reached.");
+  expect(registryNotice(view({}))).toBeNull();
+  expect(registryNotice(view({ registryConfigured: false }))).toContain("BK_BUNNY_RELEASE_REGISTRY_ID");
 });
 
 test("describes a release change in the activity feed", () => {

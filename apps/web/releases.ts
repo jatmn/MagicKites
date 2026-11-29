@@ -1,5 +1,5 @@
 import { el, failure, send, type EditorSession } from "./settings.ts";
-import { checkProblem, describePoolRelease, managerNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
+import { checkProblem, describePoolRelease, managerNotice, registryNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -16,6 +16,7 @@ export function createReleases(container: HTMLElement) {
   container.replaceChildren(heading, status, body);
   let session: EditorSession | null = null;
   let request = 0;
+  let loadedAt = 0;
 
   async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
     if (!session || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
@@ -30,6 +31,8 @@ export function createReleases(container: HTMLElement) {
     if (notice) target.append(el("p", { class: "notice", "data-tone": "warning" }, notice));
     const problem = checkProblem(view);
     if (problem) target.append(el("p", { class: "muted" }, problem));
+    const registry = registryNotice(view);
+    if (registry) target.append(el("p", { class: "muted" }, registry));
     const { latest } = view;
     if (latest) {
       const line = el("p");
@@ -77,6 +80,7 @@ export function createReleases(container: HTMLElement) {
 
   async function load() {
     const current = ++request;
+    loadedAt = Date.now();
     try {
       const response = await fetch("/v1/releases", { credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(9_000) });
       if (!response.ok) throw new Error("unavailable");
@@ -85,6 +89,7 @@ export function createReleases(container: HTMLElement) {
       const fresh = el("div");
       render(view, fresh);
       body.replaceChildren(...fresh.childNodes);
+      if (status.textContent === "Releases are unavailable right now.") status.textContent = "";
     } catch {
       if (current === request) status.textContent = "Releases are unavailable right now.";
     }
@@ -105,5 +110,11 @@ export function createReleases(container: HTMLElement) {
       status.textContent = "";
     },
     refresh: () => { if (!container.hidden) void load(); },
+    /** Called on each fleet poll: reload once a minute, so runner counts and a newly found release show up. */
+    // Not while someone is choosing an option in the panel, which a reload would reset.
+    poll: () => {
+      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null;
+      if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000) void load();
+    },
   };
 }

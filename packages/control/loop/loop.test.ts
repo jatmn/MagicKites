@@ -787,7 +787,7 @@ test("a new release replaces one idle runner at a time, creating its successor f
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2 });
   expect(f.operations()).toEqual([expect.objectContaining({
     kind: "replace-runner", runner: "runner-2", intent: `upgrade:runner-2:${nextDigest}`,
-    target: JSON.stringify({ runnerId: "runner-2", steady: 2, upgrade: true }),
+    target: JSON.stringify({ runnerId: "runner-2", steady: 2, upgrade: true, digest: nextDigest }),
   })]);
   expect(f.observe.query("SELECT reason FROM operations").get()).toEqual({ reason: "upgrade" });
   // One replacement holds the pool at a time.
@@ -811,7 +811,53 @@ test("an upgrade with no room waits, unless the release change accepted reduced 
   await release(f, true);
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
-  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 2, upgrade: true, retireFirst: true });
+  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 2, upgrade: true, digest: nextDigest, retireFirst: true });
+});
+
+test("a one-runner pool never retires first, so a successor that doesn't register can't leave it with none", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 1 });
+  f.addRunner();
+  await release(f, true);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "upgrade-waiting-for-room" });
+  expect(f.operations()).toEqual([]);
+});
+
+test("a release change supersedes an upgrade in a pool with a policy, and lets one finish in a pool without", async () => {
+  for (const scaling of [{ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, null]) {
+    const f = await fixture(scaling);
+    f.addRunner();
+    f.addRunner();
+    await release(f);
+    expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+    // The Admin rolls back while the replacement is in flight.
+    const { revision } = f.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-a'").get() as { revision: number };
+    expect(await setPoolRelease(f.store, {
+      poolId: "pool-a", expectedRevision: revision, version: "0.2.0", digest, reducedCapacity: false, actorId: "1234", now: f.now,
+    })).toBe("saved");
+    f.advance(minute);
+    const [result] = await runPass(f.deps);
+    if (scaling) {
+      // The policy then scales back to its size, retiring the runner on the release left first.
+      expect(result).toMatchObject({ outcome: "superseded" });
+      expect(f.observe.query("SELECT deadline FROM operations").get()).toEqual({ deadline: f.now });
+    } else {
+      // Nothing would restore a hand-sized pool after a superseded replacement, so it finishes and is replaced later.
+      expect(result).toMatchObject({ outcome: "no-policy" });
+      expect((f.observe.query("SELECT deadline FROM operations").get() as { deadline: number }).deadline).toBeGreaterThan(f.now);
+    }
+  }
+});
+
+test("retire-first needs another runner that takes jobs: a paused one doesn't count", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, { ceiling: 2 });
+  f.addRunner();
+  const other = f.addRunner();
+  await release(f, true);
+  f.status.set(other.agentId, { busy: null, paused: true });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "upgrade-waiting-for-room" });
+  f.status.set(other.agentId, { busy: null, paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
 });
 
 test("a budget that stops growth stops an upgrade, even one that may retire first", async () => {
@@ -835,5 +881,5 @@ test("a pool without a scaling policy upgrades too, but only idle runners and on
   expect(await runPass({ ...f.deps, writesEnabled: false })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
   expect(await runPass({ ...f.deps, verified: new Set() })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
-  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 1, upgrade: true });
+  expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 1, upgrade: true, digest: nextDigest });
 });

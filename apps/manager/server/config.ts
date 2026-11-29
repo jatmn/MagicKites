@@ -26,6 +26,8 @@ export interface ManagerConfig {
   releaseChannel: "stable" | "prerelease";
   /** The manager image's own release, baked in at build time. */
   managerRelease: string;
+  /** BK_BUNNY_RELEASE_REGISTRY_ID: the Bunny registry that pulls the project's published images, if any. */
+  releaseRegistryId?: string;
 }
 
 const required = [
@@ -120,6 +122,9 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   const releaseChannel = environment.BK_BUNNY_RELEASE_CHANNEL?.trim() || "stable";
   if (releaseChannel !== "stable" && releaseChannel !== "prerelease") invalid.push("BK_BUNNY_RELEASE_CHANNEL");
 
+  const releaseRegistryId = environment.BK_BUNNY_RELEASE_REGISTRY_ID?.trim() || undefined;
+  if (releaseRegistryId !== undefined && !/^[\x21-\x7e]{1,128}$/.test(releaseRegistryId)) invalid.push("BK_BUNNY_RELEASE_REGISTRY_ID");
+
   const rawPort = environment.PORT?.trim() || "3000";
   const port = Number(rawPort);
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
@@ -153,5 +158,6 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     releaseRepository,
     releaseChannel: releaseChannel as "stable" | "prerelease",
     managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
+    ...(releaseRegistryId ? { releaseRegistryId } : {}),
   };
 }
