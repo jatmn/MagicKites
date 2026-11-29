@@ -204,6 +204,18 @@ async function passPool(
   let result: PoolPassResult;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
+  } else if (pool.shutdownRecovery) {
+    result = { poolId: pool.poolId, outcome: "operation-active", operationId: pool.shutdownRecovery };
+  } else if (budget.shutdown && pool.activeCapacityOperation?.unresolvedCreate) {
+    // The ambiguous runner has no safely bound app. Keep its original operation fenced,
+    // while retiring one independently verified runner under the same shutdown hold.
+    const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
+    const candidate = ready.find(({ runnerId }) => observed.idleRunners.has(runnerId))
+      ?? ready.find(({ runnerId }) => observed.workingRunners.has(runnerId));
+    result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
+      ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runnerId}`, "retire-runner",
+        { runnerId: candidate.runnerId, shutdown: true }, candidate.runnerId, now, "budget-shutdown-recovery")
+      : { poolId: pool.poolId, outcome: "operation-active", operationId: pool.activeCapacityOperation.id };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
     result = await shutdownWithoutPolicy(deps, lease, pool, now);
@@ -449,7 +461,7 @@ async function submit(
     requestHash: requestKey,
     expectedRevision: pool.revision,
     kind,
-    affectsCapacity: true,
+    affectsCapacity: reason !== "budget-shutdown-recovery",
     targetJson: JSON.stringify(target),
     initiatorType: "system",
     initiatorId: "control-loop",

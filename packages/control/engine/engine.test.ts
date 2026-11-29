@@ -8,6 +8,7 @@ import { commitOperationStep, createPool, readFleetCapacity, readOperationView, 
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
+import { runPass } from "../loop/loop.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -595,9 +596,15 @@ test("an intent is never sent after the lease moved or the dispatch window passe
   const moved = await fixture();
   await stall(moved, () => moved.takeLease());
   const stale = moved.deps.lease()!;
+  const currentLease = moved.deps.lease;
   moved.deps.lease = () => stale;
   const movedId = await moved.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(moved.deps, movedId)).outcome).toBe("lease-lost-before-dispatch");
+  expect(moved.calls.create).toHaveLength(0);
+  moved.deps.lease = currentLease;
+  expect((await advance(moved.deps, movedId)).outcome).toBe("create-unsent");
+  expect(moved.runners()[0]!.state).toBe("deleted");
+  expect((await advance(moved.deps, movedId)).outcome).toBe("deadline");
   expect(moved.calls.create).toHaveLength(0);
 });
 
@@ -1466,6 +1473,39 @@ test("a hold latched after the create intent withholds the call and frees the sl
 const shutdownHold = (now: number) => ({
   mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
   spendMicrodollars: 1, coveredThroughMs: now,
+});
+
+test("a budget shutdown drains a known runner while a lost create is still fenced", async () => {
+  const f = await fixture();
+  const [known] = await poolOf(f, 1);
+  const listApps = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => (await listApps()).filter(({ id }) => id !== "app-late");
+  f.behaviour.create = async ({ name }) => {
+    f.apps.push({ id: "app-late", name, status: "active" });
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+  f.advanceTime(120_000);
+  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+
+  const [recovery] = await runPass({ ...f.deps, store: f.store });
+  expect(recovery).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+  expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([known!.appId!]);
+  expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+
+  f.deps.bunny.listApps = listApps;
+  expect((await advance(f.deps, create)).outcome).toBe("app-found");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, create)).outcome).toBe("resolved");
+  f.register("app-late");
+  const [shutdown] = await runPass({ ...f.deps, store: f.store });
+  expect(shutdown?.outcome).toBe("submitted");
+  expect((await run(f, shutdown!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
+  expect(f.calls.create).toHaveLength(2);
 });
 
 test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {

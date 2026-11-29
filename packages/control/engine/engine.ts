@@ -126,7 +126,7 @@ type Carried = { restoreTo?: number; thenRetire?: string; successor?: string };
 
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
-  | ({ step: "create"; runnerId: string; sentAt: number } & Carried)
+  | ({ step: "create"; runnerId: string; sentAt: number; dispatchPending?: true } & Carried)
   | ({ step: "verify"; runnerId: string; since: number } & Carried)
   | RetireProgress;
 
@@ -290,6 +290,14 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     if (runner.appId) {
       return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, ...carry }, now, "app-recorded");
     }
+    if (progress.dispatchPending) {
+      // The previous step never committed permission to dispatch. Its old generation can no longer do so.
+      await step.commit({
+        phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "create-unsent",
+        updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
+      });
+      return { nextAt: now, outcome: "create-unsent" };
+    }
     // The create may or may not have reached Bunny. Look for the planned name.
     if (now < progress.sentAt + readbackDelayMs) return step.later(progress.sentAt + readbackDelayMs, "readback-pending");
     const readbackExpired = now >= progress.sentAt + createReadbackMs;
@@ -434,7 +442,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     await step.commit({
       budget: admission,
       phase: "apply",
-      progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
+      progress: { step: "create", runnerId, sentAt: intentAt, dispatchPending: true, ...carry },
       nextAt: intentAt + readbackDelayMs,
       uncertain: true,
       outcome: "create-intent",
@@ -474,6 +482,19 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   if (!again.mayProceed) {
     return step.finish("deferred", `budget-${again.fleet.denial ?? again.pool.denial}`,
+      { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+  }
+
+  // Persist the transition before a write can leave the process. Older create intents without
+  // dispatchPending already mean a request could have been sent and still require readback.
+  await step.commit({
+    phase: "apply", progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
+    nextAt: intentAt + readbackDelayMs, uncertain: true, outcome: "create-dispatch",
+  });
+  const send = await step.dispatchable(intentAt);
+  if (send === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  if (send === "late" || deps.now() >= state.operation.deadline) {
+    return step.finish("deferred", send === "late" ? "dispatch-late" : "deadline",
       { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
   }
 
@@ -851,6 +872,16 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  if (state.operation.initiatorType === "system" && state.operation.kind === "retire-runner" &&
+      (state.operation.target as { shutdown?: boolean }).shutdown === true) {
+    const budgets = await readBudgets(step.deps.store, [state.pool.poolId]);
+    if (budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown") {
+      return step.finish("deferred", "budget-shutdown-released");
+    }
+    const bound = await bindRetirement(step, runner, true);
+    if (typeof bound === "string") return step.later(now + pollMs, "retirement-identity-unknown");
+    return commitRetirement(step, runner, bound, undefined);
+  }
   if (state.operation.kind === "replace-runner") {
     const { deps } = step;
     // Preflight the original before creating anything: a pause someone else

@@ -8,7 +8,7 @@ Before a mutation goes out, the engine commits its intent: the runner row it is 
 
 An operation can finish, for example as needing attention, while a provider effect is still unresolved. It keeps `provider_effect_uncertain`, so its pool or runner stays fenced from new operations, and the pump reads it back every minute until the effect resolves:
 
-- **Create.** The engine looks for the pending runner's planned name. One app is recorded, and the next scale operation verifies it. If inventory still cannot confirm the create after two minutes, it needs attention. The slot and capacity reservation stay held while readback continues. Several apps with that name wait for an operator to delete the extras.
+- **Create.** A new manager releases an intent that never reached the stored dispatch step. Otherwise it looks for the pending runner's planned name. One app is recorded, and the next scale operation verifies it. If inventory still cannot confirm the create after two minutes, it needs attention. The slot and capacity reservation stay held while readback continues. A latched budget shutdown can still retire a known runner under the normal drain checks. Several apps with that name wait for an operator to delete the extras.
 - **Pause or resume.** The engine reads the agent's pause state and note. An effect that hasn't shown up within 15 minutes is taken as not applied.
 
 The operation keeps its terminal phase, error code and finish time.

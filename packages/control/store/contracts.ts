@@ -195,6 +195,10 @@ export const submissionStateSql = `
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
          AND (finished_at IS NULL OR provider_effect_uncertain = 1)),
+      (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
+       WHERE candidate.pool_id = $poolId AND candidate.deleted_at IS NULL AND $affectsCapacity = 1
+         AND recovery.reason = 'budget-shutdown-recovery'
+         AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1) LIMIT 1),
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND runner_id = $runnerId
          AND (finished_at IS NULL OR provider_effect_uncertain = 1))
