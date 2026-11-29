@@ -360,6 +360,7 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/metrics", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/stream", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/usage", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/budgets", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -1291,4 +1292,65 @@ test("a live runner's pod unseen since last month still counts as missing this m
   expect(estimate.totals.expectedPodMinutes).toBeGreaterThan(14 * 24 * 60);
   expect(estimate.totals.completePodMinutes).toBe(0);
   expect(estimate.complete).toBe(false);
+});
+
+test("budgets: Admins edit them, only all-pool callers see the fleet's, and a hold is released only with fresh usage", async () => {
+  const viewer = await fixture({ grants: "1234:read-only:pool-a" });
+  await viewer.lease.step();
+  seed(viewer.observe);
+  const viewerWrite = await sessionWithCsrf(viewer.send);
+  const listed = await (await viewer.send("/v1/budgets", { headers: { Cookie: viewerWrite({}).headers.Cookie } })).json();
+  expect(listed.budgets.map(({ scope }: { scope: object }) => scope)).toEqual([{ kind: "pool", poolId: "pool-a" }]);
+  const body = { revision: 0, mode: "block", limitMicrodollars: 1_000_000, reserveMicrodollars: 0, warningMicrodollars: null };
+  expect((await viewer.send("/v1/budgets/pools/pool-a", viewerWrite(body, "PUT"))).status).toBe(403);
+  expect((await viewer.send("/v1/budgets/pools/pool-b", viewerWrite(body, "PUT"))).status).toBe(404);
+
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const put = (path: string, value: unknown) => f.send(path, write(value, "PUT"));
+  expect((await put("/v1/budgets/fleet", { ...body, runnerAllowanceMicrodollars: -1 })).status).toBe(400);
+  expect((await put("/v1/budgets/pools/pool-a", { ...body, runnerAllowanceMicrodollars: 5 })).status).toBe(400);
+  const saved = await (await put("/v1/budgets/fleet", { ...body, runnerAllowanceMicrodollars: 100_000 })).json();
+  expect(saved.budget).toMatchObject({
+    scope: { kind: "fleet" }, policy: { revision: 1, mode: "block", limitMicrodollars: 1_000_000, runnerAllowanceMicrodollars: 100_000 },
+    usageStatus: "missing", history: [{ kind: "policy-changed", actor: "github:1234" }],
+  });
+  expect((await put("/v1/budgets/fleet", { ...body, runnerAllowanceMicrodollars: 0 })).status).toBe(409);
+
+  // A latched hold, judged on usage the control loop measured a minute ago. Stop the loop the saves kicked,
+  // so it doesn't re-measure the empty test store over this state.
+  await f.loop.stop();
+  const now = 1_800_000_000_000;
+  const usage = (spend: number, at = now - 60_000) => JSON.stringify({
+    periodStartMs: Date.UTC(2027, 0, 1), coveredThroughMs: at, spendMicrodollars: spend, complete: true, source: "validated-estimate",
+  });
+  const hold = JSON.stringify({ mode: "block", latchedAtMs: now - 3_600_000, periodStartMs: Date.UTC(2027, 0, 1), policyRevision: 1,
+    reason: "exhausted", spendMicrodollars: 1_200_000, coveredThroughMs: now - 3_600_000 });
+  f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+    VALUES ('fleet', '*', ?, 3, ?, ?, 7) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET hold_json = excluded.hold_json,
+      hold_generation = excluded.hold_generation, usage_json = excluded.usage_json, version = excluded.version`, [hold, usage(1_200_000), now]);
+  const release = (value: unknown) => f.send("/v1/budgets/fleet/release-hold", write(value, "POST"));
+  const ack = { confirmed: true, policyRevision: 1, holdGeneration: 3 };
+  expect((await release({ ...ack, confirmed: false })).status).toBe(400);
+  expect(await (await release({ ...ack, holdGeneration: 2 })).json()).toMatchObject({ error: "conflict" });
+  // Still over the limit: the hold stays.
+  expect(await (await release(ack)).json()).toMatchObject({ error: "still-exhausted" });
+  // Raising the limit doesn't release it either; the release then needs the new revision.
+  await put("/v1/budgets/fleet", { ...body, revision: 1, limitMicrodollars: 5_000_000, runnerAllowanceMicrodollars: 0 });
+  expect(await (await release(ack)).json()).toMatchObject({ error: "conflict" });
+  // Stale usage can't release a hold.
+  f.observe.run("UPDATE budget_state SET usage_json = ?", [usage(1_200_000, now - 30 * 60_000)]);
+  expect(await (await release({ ...ack, policyRevision: 2 })).json()).toMatchObject({ error: "usage-unavailable" });
+  f.observe.run("UPDATE budget_state SET usage_json = ?", [usage(1_200_000)]);
+  const released = await (await release({ ...ack, policyRevision: 2 })).json();
+  expect(released.budget).toMatchObject({ hold: null, holdGeneration: 3, history: [{ kind: "hold-released", actor: "github:1234" }, expect.anything(), expect.anything()] });
+  expect((await release({ ...ack, policyRevision: 2 })).status).toBe(409);
+
+  const manager = await fixture({ grants: "1234:manager:*" });
+  await manager.lease.step();
+  const managerWrite = await sessionWithCsrf(manager.send);
+  expect((await manager.send("/v1/budgets/fleet", managerWrite({ ...body, runnerAllowanceMicrodollars: 0 }, "PUT"))).status).toBe(403);
+  expect((await manager.send("/v1/budgets/fleet/release-hold", managerWrite(ack, "POST"))).status).toBe(403);
 });

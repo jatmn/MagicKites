@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { commitOperationStep, createPool, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
 import { GuardFailedError } from "../store/batch.ts";
+import { setBudgetPolicy } from "../store/budget.ts";
+import { utcBudgetPeriod } from "../budget/budget.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -1002,7 +1004,8 @@ test("a superseded retirement sends no new pause or delete", async () => {
   // The control loop supersedes it before the first pause.
   f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
   const outcomes = await run(f, id, false, 30);
-  expect(outcomes).toContain("superseded");
+  // The drain takes the operation's new deadline and gives up before pausing anything.
+  expect(outcomes).toContain("retirement-deadline");
   expect(f.calls.pause).toEqual([]);
   expect(f.calls.remove).toEqual([]);
   expect(f.runners()[0]!.state).toBe("ready");
@@ -1233,4 +1236,356 @@ test("after a resend the app gets a fresh settle window before a reconnected age
   // Not kept until the window from the resend has passed.
   expect(kept === -1 || f.now >= resentAt + 2 * 3_600_000).toBe(true);
   expect(f.runners()[0]!.state).not.toBe("ready");
+});
+
+/** Store a fleet budget and the usage the control loop last evaluated it with. */
+async function fleetBudget(f: Awaited<ReturnType<typeof fixture>>, options: { limit: number; spend: number; allowance: number; hold?: object }) {
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "fleet", id: "*" }, expectedRevision: 0, mode: "block", limitMicrodollars: options.limit, reserveMicrodollars: 0,
+    warningMicrodollars: null, runnerAllowanceMicrodollars: options.allowance, actorId: "1234", now: f.now,
+  });
+  const usage = {
+    periodStartMs: utcBudgetPeriod(f.now).startMs, coveredThroughMs: f.now, spendMicrodollars: options.spend,
+    complete: true, source: "validated-estimate",
+  };
+  f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+    VALUES ('fleet', '*', ?, ?, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET hold_json = excluded.hold_json,
+      hold_generation = excluded.hold_generation, usage_json = excluded.usage_json, version = version + 1`, [options.hold ? JSON.stringify(options.hold) : null, options.hold ? 1 : 0, JSON.stringify(usage), f.now]);
+}
+
+test("a budget hold defers a scale-up before anything is created", async () => {
+  const f = await fixture();
+  await fleetBudget(f, {
+    limit: 1_000_000, spend: 2_000_000, allowance: 0,
+    hold: { mode: "block", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: f.now },
+  });
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-hold"]);
+  expect(f.calls.create).toEqual([]);
+});
+
+test("each new runner reserves its allowance, and the next one waits when the headroom is spent", async () => {
+  const f = await fixture();
+  // $1 limit, $0.50 spent, $0.30 per runner: room for one runner, not two.
+  await fleetBudget(f, { limit: 1_000_000, spend: 500_000, allowance: 300_000 });
+  const outcomes = await run(f, await f.submit("pool-a", "scale", { runners: 2 }));
+  expect(f.calls.create).toHaveLength(1);
+  expect(outcomes.at(-1)).toBe("budget-insufficient-headroom");
+  expect(f.observe.query("SELECT scope_kind AS kind, allowance_microdollars AS allowance FROM capacity_reservations ORDER BY scope_kind").all())
+    .toEqual([{ kind: "fleet", allowance: 300_000 }, { kind: "pool", allowance: 300_000 }]);
+});
+
+test("stale usage under an enforcing budget defers a scale-up", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 0 });
+  f.advanceTime(21 * 60_000);
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-usage-unavailable"]);
+});
+
+test("a create retried after a refusal reserves one allowance, not one per attempt", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
+  const create = f.behaviour.create;
+  let refusals = 2;
+  f.behaviour.create = (request) => refusals-- > 0
+    ? Promise.reject(new ProviderWriteError("rate-limited", 429, { uncertain: false })) : create(request);
+  expect((await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)).at(-1)).toBe("done");
+  expect(f.observe.query("SELECT scope_kind AS kind, instances, allowance_microdollars AS allowance FROM capacity_reservations ORDER BY scope_kind").all())
+    .toEqual([{ kind: "fleet", instances: 1, allowance: 300_000 }, { kind: "pool", instances: 1, allowance: 300_000 }]);
+});
+
+test("a hold latched after the create intent withholds the call and frees the slot", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      const rows = await runBatch(statements);
+      // The control loop latches a shutdown hold right after the intent commits.
+      if (statements.some(({ sql }) => sql.includes("INSERT INTO runners"))) {
+        f.observe.run(`UPDATE budget_state SET version = version + 1, hold_generation = 1, hold_json = ?`, [JSON.stringify({
+          mode: "shutdown", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted",
+          spendMicrodollars: 1, coveredThroughMs: f.now,
+        })]);
+      }
+      return rows;
+    },
+  });
+  expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-hold"]);
+  expect(f.calls.create).toEqual([]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
+});
+
+const shutdownHold = (now: number) => ({
+  mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
+  spendMicrodollars: 1, coveredThroughMs: now,
+});
+
+test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
+  const released = await fixture();
+  await poolOf(released, 1);
+  expect(await run(released, await released.submit("pool-a", "scale", { runners: 0, shutdown: true }))).toEqual(["budget-shutdown-released"]);
+  expect(released.calls.pause).toEqual([]);
+
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  // The only runner is busy: a shutdown pauses it so it takes no new job, and waits for its job.
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 60; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (outcomes.filter((outcome) => outcome === "drain-job-running").length === 2) f.agentState(f.registrations[0]!.id).busy = false;
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.pause).toHaveLength(1);
+  expect(outcomes).toContain("drain-job-running");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([runner!.appId!]);
+});
+
+test("a create refused outright gives back its reservation, so the retry still fits", async () => {
+  const f = await fixture();
+  // $1 limit, $0.50 spent, $0.30 per runner: room for one.
+  await fleetBudget(f, { limit: 1_000_000, spend: 500_000, allowance: 300_000 });
+  const create = f.behaviour.create;
+  let refusals = 1;
+  f.behaviour.create = (request) => refusals-- > 0
+    ? Promise.reject(new ProviderWriteError("rate-limited", 429, { uncertain: false })) : create(request);
+  expect((await run(f, await f.submit("pool-a", "scale", { runners: 1 }), true, 40)).at(-1)).toBe("done");
+  expect(f.calls.create).toHaveLength(2);
+});
+
+test("a final budget read that outlasts the dispatch window sends no create", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 0 });
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  let budgetReads = 0;
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      const rows = await runBatch(statements);
+      if (statements.some(({ sql }) => sql.includes("FROM budget_policy")) && ++budgetReads === 2) f.advanceTime(6_000);
+      return rows;
+    },
+  });
+  expect((await advance(f.deps, await f.submit("pool-a", "scale", { runners: 1 }))).outcome).toBe("dispatch-late");
+  expect(f.calls.create).toEqual([]);
+});
+
+test("a shutdown superseded while it waits on a busy runner releases the pause at once", async () => {
+  const f = await fixture();
+  const deadlines: number[] = [];
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    // The control loop supersedes it once the drain is waiting on the job.
+    if (result.outcome === "drain-job-running") f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
+    if (result.outcome === "retirement-started" || result.outcome === "resume-agent-sent") {
+      deadlines.push((f.observe.query("SELECT json_extract(progress_json, '$.retirement.plan.deadline') AS deadline FROM operations WHERE id = ?").get(id) as { deadline: number }).deadline);
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes.filter((outcome) => outcome === "drain-job-running")).toHaveLength(1);
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
+  // The shortened deadline stopped new mutations, but the resume's stored plan kept the pause's own lifetime,
+  // so a resume left unconfirmed isn't read back as an expired pause.
+  expect(deadlines).toHaveLength(2);
+  expect(deadlines[1]).toBe(deadlines[0]);
+});
+
+test("a hold released during a shutdown's final provider reads stops the delete", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const getApp = f.deps.bunny.getApp;
+  f.deps.bunny.getApp = async (appId) => {
+    // The delete is proposed and recorded, then the providers are read once more just before sending:
+    // the Admin releases the hold during that last read.
+    const last = f.observe.query("SELECT outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence DESC LIMIT 1").get(id) as { outcome: string } | null;
+    if (last?.outcome === "delete-app-proposed") f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+    return getApp(appId);
+  };
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("superseded");
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("a finished shutdown reading back a busy runner's pause releases it once its hold is released", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const listAgents = f.deps.buildkite.listAgents;
+  for (let step = 0; step < 20; step++) {
+    const result = await advance(f.deps, id);
+    if (result.outcome === "pause-agent-sent") f.deps.buildkite.listAgents = async () => { throw new Error("unavailable"); };
+    if (result.outcome === "retirement-needs-attention") break;
+    if (result.nextAt && result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(await f.view(id)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  // The hold is released while the runner is still busy; Buildkite recovers.
+  f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+  f.deps.buildkite.listAgents = listAgents;
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("a finished shutdown still reading back its pause deletes nothing once its hold is released", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const listAgents = f.deps.buildkite.listAgents;
+  for (let step = 0; step < 20; step++) {
+    const result = await advance(f.deps, id);
+    // Buildkite becomes unreadable right after the pause goes out, so the operation finishes needing attention.
+    if (result.outcome === "pause-agent-sent") f.deps.buildkite.listAgents = async () => { throw new Error("unavailable"); };
+    if (result.outcome === "retirement-needs-attention") break;
+    if (result.nextAt && result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(await f.view(id)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  // The Admin releases the hold; Buildkite recovers and shows the pause.
+  f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+  f.deps.buildkite.listAgents = listAgents;
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.remove).toEqual([]);
+});
+
+/** Run a hook after each store batch, so a test can change the world between an engine's reads and its send. */
+function afterBatch(f: Awaited<ReturnType<typeof fixture>>, hook: (statements: Array<{ sql: string; args?: Record<string, unknown> }>) => void) {
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      const rows = await runBatch(statements);
+      hook(statements as Array<{ sql: string; args?: Record<string, unknown> }>);
+      return rows;
+    },
+  });
+}
+
+const lastOutcome = (f: Awaited<ReturnType<typeof fixture>>, id: string) =>
+  (f.observe.query("SELECT outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence DESC LIMIT 1").get(id) as { outcome: string } | null)?.outcome;
+
+test("a shutdown's pause isn't sent if the lease moves during the reads before it", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const held = f.deps.lease()!;
+  f.deps.lease = () => held;
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      // Another manager takes the lease just before the final check before the pause would go out.
+      if (statements.some(({ sql }) => sql.includes("FROM manager_lease")) && lastOutcome(f, id) === "pause-agent-proposed") f.takeLease();
+      return runBatch(statements);
+    },
+  });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 6; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toEqual(["retirement-started", "lease-lost-before-dispatch"]);
+  expect(f.calls.pause).toEqual([]);
+});
+
+test("a stranded shutdown delete isn't resent once the hold is released while its resend is being saved", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.behaviour.remove = (appId) => {
+    for (const registration of f.registrations) if (registration.bunnyAppId === appId) registration.connectionState = "disconnected";
+    return Promise.reject(new ProviderWriteError("unavailable", undefined, { uncertain: true }));
+  };
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  afterBatch(f, (statements) => {
+    if (statements.some(({ args }) => args && Object.values(args).includes("delete-resend-proposed"))) {
+      f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+    }
+  });
+  const outcomes = await runUntil(f, id, f.now + 6 * 3_600_000);
+  expect(outcomes).toContain("delete-resend-withheld");
+  expect(outcomes).not.toContain("delete-resent");
+  expect(f.calls.remove).toHaveLength(1);
+  // The withheld resend didn't restart the settle window for a delete that never went out.
+  const progress = JSON.parse((f.observe.query("SELECT progress_json AS p FROM operations WHERE id = ?").get(id) as { p: string }).p);
+  expect(progress.deleteResentAt).toBeUndefined();
+});
+
+test("a shutdown's delete readback carries on while budgets can't be read", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  let failing = false;
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      if (failing && statements.some(({ sql }) => sql.includes("FROM budget_policy"))) throw new Error("database unavailable");
+      return runBatch(statements);
+    },
+  });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    // Budgets become unreadable once the delete has gone out.
+    if (result.outcome === "delete-app-sent") failing = true;
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toContain("delete-app-sent");
+  expect(outcomes).toContain("drain-done");
+});
+
+test("a shutdown whose hold is released while it waits on a busy runner releases the pause and deletes nothing", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.outcome === "drain-job-running") {
+      // An Admin releases the hold; the job then finishes.
+      f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+      f.agentState(f.registrations[0]!.id).busy = false;
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.pause).toHaveLength(1);
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
 });

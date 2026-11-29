@@ -22,4 +22,6 @@ bun test
 
 Keep mutation gates disabled until the operator verifies scoped Bunny read and delete on disposable apps, exact app and pod tags on Buildkite registrations, and that an observed per-agent pause prevents new dispatch while existing work finishes. Confirm pause note and expiry can be read reliably, that externally paused agents stay paused, and that ownership can be rechecked before resume. The provider calls span two services and the pause preflight and delete cannot be atomic. A failed or ambiguous pilot leaves automatic retirement disabled.
 
-The manager supplies durable storage, the fenced dispatcher, authorization, provider readbacks and usage collection. Persistent shutdown intent, pause transfer or renewal, and replacement creation use separate control-loop behavior.
+A plan with `shutdown: true` is a shutdown drain: it pauses the runner even while a job runs, so the agent takes no new work, keeps that pause while the job finishes (`wait`, reason `job-running`), and deletes the runner once it is idle. At its deadline it releases its pause like any drain; the control loop's next attempt pauses again. An elective drain still takes only an idle runner and gives up when work arrives.
+
+The manager supplies durable storage, the fenced dispatcher, authorization, provider readbacks and usage collection. Persistent shutdown intent and replacement creation use separate control-loop behavior.

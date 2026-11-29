@@ -2,10 +2,10 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import type { PilotGate } from "../../../packages/control/engine/engine.ts";
 import { utcBudgetPeriod } from "../../../packages/control/budget/budget.ts";
-import { estimateUsage, ramBlockBytes } from "../../../packages/control/budget/usage.ts";
+import { ramBlockBytes } from "../../../packages/control/budget/usage.ts";
+import { measurePeriod } from "../../../packages/control/loop/usage.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import { readWatermark } from "../../../packages/control/store/metrics.ts";
-import { addRateCard, latestCostSnapshots, readPodUsage, readRateCards, readUsagePods } from "../../../packages/control/store/usage.ts";
+import { addRateCard, latestCostSnapshots, readRateCards } from "../../../packages/control/store/usage.ts";
 
 export interface UsageRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
@@ -71,19 +71,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       poolIds = [pool];
     }
 
-    // Measured through the last rolled-up five-minute bucket; hourly buckets cover what the hourly roll-up has closed.
-    const fiveMinuteMark = await readWatermark(options.store, "rollup:five-minute");
-    const hourlyMark = await readWatermark(options.store, "rollup:hourly") ?? period.startMs;
-    const through = Math.max(period.startMs, Math.min(fiveMinuteMark ?? period.startMs, period.endMs, time));
-    // Hourly buckets cover whole hours only, so the hour holding `through` always comes from five-minute buckets.
-    const split = Math.max(period.startMs, Math.min(hourlyMark, Math.floor(through / hour) * hour));
-    const buckets = [
-      ...await readPodUsage(options.store, { tier: "hourly", poolIds, from: period.startMs, to: split }),
-      ...await readPodUsage(options.store, { tier: "five-minute", poolIds, from: split, to: through }),
-    ];
-    const rateCards = await readRateCards(options.store);
-    const { pods, lastCollectedAt } = await readUsagePods(options.store, { poolIds, from: period.startMs, to: through });
-    const estimate = estimateUsage({ buckets, pods, rateCards, from: period.startMs, through, periodEnd: period.endMs });
+    const { estimate, measured, lastCollectedAt, rateCards } = await measurePeriod(options.store, { poolIds, period, now: time });
     const snapshots = await latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs });
     return reply({
       period: { start: period.startMs, end: period.endMs, current: period.startMs === current.startMs },
@@ -92,7 +80,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         ...estimate,
         // Until the operator records the usage-estimate pilot check, the estimate is unverified.
         source: options.verified.has("usage-estimate") ? "validated-estimate" : "unverified",
-        measured: fiveMinuteMark !== null,
+        measured,
         // The newest successful read of a runner app in these pools.
         lastCollectedAt,
       },

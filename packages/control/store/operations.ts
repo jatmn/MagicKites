@@ -250,6 +250,59 @@ export interface OperationStep {
   outcome?: string;
   insertRunner?: NewRunner & { poolId: string };
   updateRunner?: RunnerChange;
+  /** A create's budget admission, checked and reserved in the same transaction. */
+  budget?: BudgetAdmission;
+}
+
+/**
+ * The fleet and pool budget states a create was admitted against, and the
+ * allowance it reserves. The commit fails with guard "budget" if either
+ * scope changed since, or if outstanding reservations plus this allowance
+ * no longer fit an enforcing scope's headroom.
+ */
+export interface BudgetAdmission {
+  poolId: string;
+  fleetVersion: number;
+  poolVersion: number;
+  allowance: number;
+  coveredUntil: number;
+  /** Spendable amount before reservations, or null for a scope that doesn't enforce. */
+  fleetGross: number | null;
+  poolGross: number | null;
+}
+
+function budgetStatements(operationId: string, now: number, admission: BudgetAdmission): BatchStatement[] {
+  const scopes = [
+    { kind: "fleet", id: "*", version: admission.fleetVersion, gross: admission.fleetGross },
+    { kind: "pool", id: admission.poolId, version: admission.poolVersion, gross: admission.poolGross },
+  ];
+  const statements: BatchStatement[] = [];
+  for (const scope of scopes) {
+    const args = { $kind: scope.kind, $id: scope.id, $version: scope.version, $gross: scope.gross, $allowance: admission.allowance };
+    statements.push(guard("budget", `
+      coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version
+      AND ($gross IS NULL OR (SELECT coalesce(sum(allowance_microdollars), 0) FROM capacity_reservations
+        WHERE scope_kind = $kind AND scope_id = $id AND released_at IS NULL
+          AND covered_until > coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
+            WHERE scope_kind = $kind AND scope_id = $id), 0)) + $allowance <= $gross)`, args));
+    if (admission.allowance > 0) {
+      // One allowance per runner this operation still has, the new one included, so a create that
+      // failed and was retried doesn't reserve twice.
+      statements.push({
+        sql: `INSERT INTO capacity_reservations (operation_id, scope_kind, scope_id, instances, allowance_microdollars,
+            reserved_at, covered_until)
+          SELECT $operationId, $kind, $id, live, live * $allowance, $now, $until
+          FROM (SELECT max(1, count(*)) AS live FROM runners
+            WHERE create_request_key LIKE $operationId || ':%' AND state IN (${occupying}))
+          WHERE true
+          ON CONFLICT (operation_id, scope_kind, scope_id) DO UPDATE SET instances = excluded.instances,
+            allowance_microdollars = excluded.allowance_microdollars,
+            covered_until = max(covered_until, excluded.covered_until)`,
+        args: { $operationId: operationId, $kind: scope.kind, $id: scope.id, $allowance: admission.allowance, $now: now, $until: admission.coveredUntil },
+      });
+    }
+  }
+  return statements;
 }
 
 /**
@@ -289,6 +342,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       },
     });
   }
+  if (step.budget) statements.push(...budgetStatements(step.operationId, step.now, step.budget));
   const change = step.updateRunner;
   if (change) {
     // An app ID belongs to one runner. Recording one another runner holds aborts.
@@ -304,6 +358,24 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         $runnerId: change.runnerId, $id: step.operationId,
       },
     }, guard("runner", "changes() = 1"));
+    if (change.state === "deleted") {
+      // A create that never happened (withheld, refused or confirmed absent) gives back its share of the
+      // operation's reservation. Created runners keep theirs until usage covers them.
+      const never = `EXISTS (SELECT 1 FROM runners WHERE runner_id = $runnerId AND app_id IS NULL)`;
+      const live = `(SELECT count(*) FROM runners WHERE create_request_key LIKE $id || ':%' AND state IN (${occupying}))`;
+      statements.push(
+        {
+          sql: `DELETE FROM capacity_reservations WHERE operation_id = $id AND ${never} AND ${live} = 0`,
+          args: { $id: step.operationId, $runnerId: change.runnerId },
+        },
+        {
+          sql: `UPDATE capacity_reservations SET allowance_microdollars = allowance_microdollars / instances * ${live},
+              instances = ${live}
+            WHERE operation_id = $id AND ${never} AND ${live} > 0 AND ${live} < instances`,
+          args: { $id: step.operationId, $runnerId: change.runnerId },
+        },
+      );
+    }
   }
   statements.push({
     sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,
@@ -381,6 +453,23 @@ export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): 
     args: { $holder: lease.holderId, $fence: lease.fence },
   }]);
   return rows!.length === 1;
+}
+
+/**
+ * The lease and the pool's shutdown hold, read in one statement so both describe the same moment: a
+ * shutdown's pause or delete goes out only if this manager still holds the lease and a shutdown hold on the
+ * fleet or the pool still stands.
+ */
+export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT
+        EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
+        EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
+          AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+  }]);
+  const row = rows![0]!;
+  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
 }
 
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */

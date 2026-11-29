@@ -250,6 +250,14 @@ export async function recordBuckets(
   ]);
 }
 
+/** Start a watermark at a position if it has none, so an empty history still says how far it is measured. */
+export async function startWatermark(store: BatchRunner, lease: LeaseIdentity, name: string, position: number): Promise<void> {
+  await store.runBatch([
+    leaseGuard(lease),
+    { sql: "INSERT INTO metric_watermarks (name, position) VALUES ($name, $position) ON CONFLICT (name) DO NOTHING", args: { $name: name, $position: position } },
+  ]);
+}
+
 export async function readWatermark(store: BatchRunner, name: string): Promise<number | null> {
   const [rows] = await store.runBatch([{ sql: "SELECT position FROM metric_watermarks WHERE name = $name", args: { $name: name } }]);
   return rows![0] ? Number(rows![0].position) : null;

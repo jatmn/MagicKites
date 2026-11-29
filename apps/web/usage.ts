@@ -1,5 +1,7 @@
 import { el, failure, field, send, type EditorSession } from "./settings.ts";
-import { coveragePercent, describeForecast, formatMicrodollars, parseDollars, recentMonths } from "./usage-model.ts";
+import {
+  coveragePercent, describeBudgetStanding, describeForecast, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
+} from "./usage-model.ts";
 
 interface Totals {
   coreHours: number;
@@ -103,6 +105,99 @@ export function createUsage(container: HTMLElement) {
     return section;
   }
 
+  /** Dollars for a form field, blank for none. */
+  const dollars = (value: number | null) => value === null ? "" : String(value / 1_000_000);
+
+  async function budgetsSection(message = ""): Promise<HTMLElement> {
+    const section = el("div", { class: "settings-form" });
+    section.append(el("h3", {}, "Budgets"));
+    const response = await fetch("/v1/budgets", { credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(9_000) })
+      .catch(() => null);
+    if (!response?.ok) {
+      section.append(el("p", { class: "muted" }, "Budgets are unavailable right now."));
+      return section;
+    }
+    const data = await response.json() as { budgets: BudgetView[] };
+    if (message) section.append(el("p", { class: "muted", role: "status" }, message));
+    const visible = data.budgets.filter(({ scope }) => scope.kind === "fleet" || !pool.value || scope.poolId === pool.value);
+    for (const budget of visible) {
+      const poolId = budget.scope.kind === "pool" ? budget.scope.poolId : null;
+      const fleet = poolId === null;
+      const path = fleet ? "/v1/budgets/fleet" : `/v1/budgets/pools/${poolId}`;
+      const caps = fleet ? session?.capabilities.installation ?? [] : session?.capabilities.pool ?? [];
+      const block = el("div", { class: "budget" });
+      const name = fleet ? "Fleet (every pool)" : `Pool ${poolId}`;
+      const state = budget.hold ? `${budget.hold.mode} hold` : budget.policy.limitMicrodollars === null ? "no budget" : budget.policy.mode;
+      block.append(el("h4", {}, `${name} · ${state}`),
+        el("p", {}, describeBudgetStanding(budget)));
+      const status = el("p", { class: "muted", role: "status" });
+      if (budget.hold && caps.includes("release-hold")) {
+        const confirm = el("input", { type: "checkbox" });
+        const release = el("button", { class: "button secondary", type: "button" }, "Release hold");
+        release.addEventListener("click", async () => {
+          if (!confirm.checked) {
+            status.textContent = "Tick the box to confirm you have checked the spend and the schedule.";
+            return;
+          }
+          const sent = await send(`${path}/release-hold`, session!, "POST", {
+            confirmed: true, policyRevision: budget.policy.revision, holdGeneration: budget.holdGeneration,
+          }).catch(() => null);
+          const reasons: Record<string, string> = {
+            "still-exhausted": "Spend is still at the limit; raise the budget first.",
+            "usage-unavailable": "Usage isn't current yet; try again once it is measured.",
+            conflict: "The budget changed; it has been reloaded.",
+          };
+          if (sent?.ok) return void load("Hold released. The next pass resumes the schedule.");
+          const error = sent ? (await sent.json().catch(() => ({})) as { error?: string }).error : undefined;
+          if (error === "conflict") return void load(reasons.conflict);
+          status.textContent = (error && reasons[error]) ?? (sent ? await failure(sent) : "The manager didn't answer.");
+        });
+        block.append(field("I checked the spend and the runners that will start", confirm), release);
+      }
+      if (caps.includes("edit-budget-policy")) {
+        const mode = el("select", { name: "mode" });
+        for (const [value, label] of [["warn", "Warn only"], ["block", "Block new runners"], ["shutdown", "Drain and shut down"]]) {
+          const item = el("option", { value }, label);
+          item.selected = budget.policy.mode === value;
+          mode.append(item);
+        }
+        const limit = el("input", { name: "limit", inputmode: "decimal", value: dollars(budget.policy.limitMicrodollars), placeholder: "none" });
+        const reserve = el("input", { name: "reserve", inputmode: "decimal", value: dollars(budget.policy.reserveMicrodollars) });
+        const warning = el("input", { name: "warning", inputmode: "decimal", value: dollars(budget.policy.warningMicrodollars), placeholder: "at the limit" });
+        const allowance = el("input", { name: "allowance", inputmode: "decimal", value: dollars(budget.policy.runnerAllowanceMicrodollars) });
+        const form = el("form", { class: "settings-actions" });
+        form.append(field("When exhausted", mode), field("Monthly limit (USD)", limit, "Blank for no limit."),
+          field("Safety reserve (USD)", reserve), field("Warn at (USD)", warning, "Blank warns at the limit."));
+        if (fleet) form.append(field("Reserve per new runner (USD)", allowance, "Held until usage measures the runner."));
+        form.append(el("button", { class: "button primary", type: "submit" }, "Save budget"));
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const optional = (input: HTMLInputElement) => input.value.trim() === "" ? null : parseDollars(input.value);
+          const values = {
+            limitMicrodollars: optional(limit), reserveMicrodollars: parseDollars(reserve.value || "0"),
+            warningMicrodollars: optional(warning), runnerAllowanceMicrodollars: fleet ? parseDollars(allowance.value || "0") : 0,
+          };
+          const bad = ([["limit", limit], ["warning", warning]] as const).some(([, input]) => input.value.trim() !== "" && parseDollars(input.value) === null)
+            || values.reserveMicrodollars === null || values.runnerAllowanceMicrodollars === null;
+          if (bad) {
+            status.textContent = "Enter amounts in dollars, for example 250 or 0.05.";
+            return;
+          }
+          const saved = await send(path, session!, "PUT", { revision: budget.policy.revision, mode: mode.value, ...values }).catch(() => null);
+          if (saved?.ok) return void load("Budget saved. The control loop evaluates it now.");
+          status.textContent = saved?.status === 409 ? "Someone else changed this budget; it has been reloaded."
+            : saved ? await failure(saved) : "The manager didn't answer.";
+          if (saved?.status === 409) void load();
+        });
+        block.append(form);
+      }
+      block.append(status);
+      section.append(block);
+    }
+    if (!visible.length) section.append(el("p", { class: "muted" }, "No budgets you can see."));
+    return section;
+  }
+
   /** Someone is typing in, or has focused, a form in the panel. */
   const editing = () => container.dataset.dirty === "1" || body.contains(document.activeElement);
 
@@ -160,12 +255,14 @@ export function createUsage(container: HTMLElement) {
       const list = el("ul");
       for (const text of data.assumptions) list.append(el("li", {}, text));
       notes.append(list);
+      const budgets = await budgetsSection();
+      if (current !== request) return;
       // A background refresh that finds someone editing leaves the panel, and its status, as they are.
       if (background && editing()) {
         status.textContent = previous;
         return;
       }
-      body.replaceChildren(summary, wrap, notes, rateCardForm(data.rateCards, data.period.start));
+      body.replaceChildren(summary, wrap, budgets, notes, rateCardForm(data.rateCards, data.period.start));
       delete container.dataset.dirty;
       status.textContent = message || (estimate.lastCollectedAt ? `Last collected ${dateTime.format(estimate.lastCollectedAt)}` : "");
     } catch {

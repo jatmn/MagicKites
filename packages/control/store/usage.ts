@@ -153,6 +153,24 @@ export async function readUsagePods(
   };
 }
 
+/**
+ * Per pool, how many runners with an app have never had a successful collection: their usage is unknown,
+ * so it can't count as zero.
+ */
+export async function unmeasuredApps(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<Map<string, number>> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT r.pool_id AS poolId, count(*) AS apps FROM runners AS r
+      WHERE r.app_id IS NOT NULL AND r.state IN ('starting', 'ready', 'draining')
+        AND NOT EXISTS (SELECT 1 FROM metric_watermarks WHERE name = 'collected:' || r.app_id)
+        -- A runner created in the last few minutes simply hasn't had its first collection yet.
+        AND r.created_at < $settled
+        AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))
+      GROUP BY r.pool_id`,
+    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $settled: now - 5 * 60_000 },
+  }]);
+  return new Map(rows!.map((row) => [String(row.poolId), Number(row.apps)]));
+}
+
 export interface PodUsageRow {
   /** For memory, the pod's 64 MB block-minutes. */
   total: number | null;

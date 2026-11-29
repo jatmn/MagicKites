@@ -14,6 +14,7 @@ import { createPolicyRoutes } from "./policies.ts";
 import { createMetricsRoutes } from "./metrics.ts";
 import { createStreamRoute } from "./stream.ts";
 import { createUsageRoutes } from "./usage.ts";
+import { createBudgetRoutes } from "./budgets.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
@@ -143,6 +144,10 @@ export function createManager(parts: ManagerParts) {
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
     verified: config.verified, now,
   });
+  const budgets = createBudgetRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
+    onChanged: () => loop.kick(),
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -155,6 +160,7 @@ export function createManager(parts: ManagerParts) {
     policies,
     metrics,
     usage,
+    budgets,
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

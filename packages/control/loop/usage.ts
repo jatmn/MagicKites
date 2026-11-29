@@ -1,10 +1,45 @@
 import type { BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
 import { loadLoopState } from "../store/loop.ts";
-import { lastCostSnapshotAttempt, recordCostSnapshots, type CostSnapshot } from "../store/usage.ts";
+import { readWatermark } from "../store/metrics.ts";
+import {
+  lastCostSnapshotAttempt, readPodUsage, unmeasuredApps, readRateCards, readUsagePods, recordCostSnapshots, type CostSnapshot, type RateCard,
+} from "../store/usage.ts";
+import { estimateUsage, type UsageEstimate } from "../budget/usage.ts";
+import type { BudgetPeriod } from "../budget/budget.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const snapshotIntervalMs = 5 * 60_000;
+const hour = 60 * 60_000;
+
+/**
+ * Estimate one period's runner cost for the given pools from stored metric
+ * buckets: hourly buckets for hours the hourly roll-up closed, five-minute
+ * buckets after that, measured through the five-minute roll-up.
+ */
+export async function measurePeriod(
+  store: BatchRunner,
+  query: { poolIds: "*" | readonly string[]; period: BudgetPeriod; now: number },
+): Promise<{
+  estimate: UsageEstimate; measured: boolean; lastCollectedAt: number | null; rateCards: RateCard[];
+  /** Per pool, runners whose app has never been collected. */
+  unmeasured: Map<string, number>;
+}> {
+  const { period, poolIds } = query;
+  const fiveMinuteMark = await readWatermark(store, "rollup:five-minute");
+  const hourlyMark = await readWatermark(store, "rollup:hourly") ?? period.startMs;
+  const through = Math.max(period.startMs, Math.min(fiveMinuteMark ?? period.startMs, period.endMs, query.now));
+  // Hourly buckets cover whole hours only, so the hour holding `through` always comes from five-minute buckets.
+  const split = Math.max(period.startMs, Math.min(hourlyMark, Math.floor(through / hour) * hour));
+  const buckets = [
+    ...await readPodUsage(store, { tier: "hourly", poolIds, from: period.startMs, to: split }),
+    ...await readPodUsage(store, { tier: "five-minute", poolIds, from: split, to: through }),
+  ];
+  const rateCards = await readRateCards(store);
+  const { pods, lastCollectedAt } = await readUsagePods(store, { poolIds, from: period.startMs, to: through });
+  const estimate = estimateUsage({ buckets, pods, rateCards, from: period.startMs, through, periodEnd: period.endMs });
+  return { estimate, measured: fiveMinuteMark !== null, lastCollectedAt, rateCards, unmeasured: await unmeasuredApps(store, poolIds, query.now) };
+}
 
 export interface UsageDependencies {
   store: BatchRunner;

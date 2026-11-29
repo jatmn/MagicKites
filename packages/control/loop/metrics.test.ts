@@ -307,3 +307,10 @@ test("catch-up still writes a bucket whose every minute is kept, and keeps a liv
   // runner-1 is still ready, so its app's three-day-old collection mark survives pruning; an app no runner has loses its.
   expect(f.observe.query("SELECT name FROM metric_watermarks WHERE name LIKE 'collected:%'").all()).toEqual([{ name: "collected:app-1" }]);
 });
+
+test("with nothing stored, the roll-up still records how far it has measured", async () => {
+  const f = await fixture();
+  f.observe.run("DELETE FROM runners");
+  await rollupTiers(f.deps);
+  expect(f.observe.query("SELECT count(*) AS n FROM metric_watermarks WHERE name LIKE 'rollup:%'").get()).toEqual({ n: 3 });
+});

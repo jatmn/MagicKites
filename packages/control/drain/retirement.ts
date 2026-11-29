@@ -23,6 +23,13 @@ export type RetirementPlan = {
   activityGeneration: number;
   earliestAt: number;
   deadline: number;
+  /**
+   * A shutdown drain. It pauses the runner even while a job runs, so the
+   * agent takes no new work, and waits for that job to finish under the pause
+   * before deleting. An elective drain only takes an idle runner and gives up
+   * when work arrives.
+   */
+  shutdown?: boolean;
 };
 
 type AppObservation =
@@ -117,7 +124,7 @@ type Mutation =
 
 export type RetirementDecision =
   | { kind: "transition"; state: RetirementState }
-  | { kind: "wait"; reason: "quiet-period" | "observation" | "usage-readback" | "mutation-readback"; nextAt: number }
+  | { kind: "wait"; reason: "quiet-period" | "observation" | "usage-readback" | "mutation-readback" | "job-running"; nextAt: number }
   | { kind: "collect-final-usage"; appId: string; podId: string; agentId: string; activityGeneration: number; after: number }
   | { kind: "mutate"; state: RetirementState; command: Mutation; observedAt: number; sendBefore: number; timeoutMs: number }
   | { kind: "settled"; state: RetirementState };
@@ -133,6 +140,7 @@ function validatePlan(plan: RetirementPlan) {
     || typeof plan.release !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9.+_-]*$/.test(plan.release) || /\s/.test(plan.release)) {
     throw new RangeError("retirement app or release identity is invalid");
   }
+  if (plan.shutdown !== undefined && typeof plan.shutdown !== "boolean") throw new RangeError("retirement shutdown flag is invalid");
   if ((plan.activityScope !== "pool" && plan.activityScope !== "runner")
     || !Number.isSafeInteger(plan.activityGeneration) || plan.activityGeneration < 0
     || !Number.isSafeInteger(plan.earliestAt) || plan.earliestAt < 0
@@ -424,7 +432,16 @@ export function advanceRetirement(state: RetirementState, input: DrainInput): Re
     || activity.state === "unknown" || agent.activity === "unknown") {
     return wait(now, plan.deadline, "observation");
   }
-  if (activity.generation !== plan.activityGeneration || activity.state !== "idle" || agent.activity !== "idle") {
+  const busy = activity.state !== "idle" || agent.activity !== "idle";
+  if (plan.shutdown === true) {
+    // A shutdown drain keeps its pause while a job runs: no new job starts, and the running one finishes.
+    // The wait holds only while that pause is still the one it set; a lost or changed pause goes through
+    // the usual cleanup, since the agent could take another job when this one ends.
+    if (busy && phase.kind === "drain") {
+      if (!samePause(plan, phase.pause, agent.pause, now)) return defer(state, input, "pause-changed");
+      return wait(now, plan.deadline, "job-running");
+    }
+  } else if (activity.generation !== plan.activityGeneration || busy) {
     return defer(state, input, "activity-changed");
   }
   if (now < plan.earliestAt) return wait(now, plan.earliestAt, "quiet-period");
