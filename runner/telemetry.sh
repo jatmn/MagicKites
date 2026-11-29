@@ -127,9 +127,15 @@ while :; do
     current=$(cat "$state/current" 2>/dev/null) || current=
     # shellcheck disable=SC2254 # the pattern is a glob on purpose
     case $current in $uuid_pattern) ;; *) current= ;; esac
-    # This round's numbers belong to the tracked job only while no newer job has started.
+    # This round's numbers belong to the tracked job only while no newer job has started, including one
+    # that started and finished since the last round and so left only its job file.
     quiet=
     if [ -z "$current" ] || [ "$current" = "$tracked" ]; then quiet=1; fi
+    for file in "$state/jobs"/*; do
+        id=${file##*/}
+        # shellcheck disable=SC2254
+        case $id in $uuid_pattern) [ -f "$file" ] && [ "$id" != "$tracked" ] && quiet= ;; esac
+    done
     if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
         peak=$memory
     fi

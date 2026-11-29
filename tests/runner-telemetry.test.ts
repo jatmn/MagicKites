@@ -101,7 +101,8 @@ exit 0
   expect(first).toMatchObject({ job: null, finished: [] });
   expect(second).toMatchObject({ job: { id: job, peakMemoryBytes: 1000, cpuSeconds: 0 }, sample: { leftovers: [] } });
   const records = [
-    expect.objectContaining({ id: job, peakMemoryBytes: 6000000, cpuSeconds: 0, oomKills: 0, checkoutSeconds: expect.any(Number) }),
+    // The memory sample after the other job ran isn't this job's, so its peak is the one seen while it ran.
+    expect.objectContaining({ id: job, peakMemoryBytes: 1000, cpuSeconds: 0, oomKills: 0, diskGrowthBytes: null, checkoutSeconds: expect.any(Number) }),
     // Started and finished between two reports: recorded, but with no measurements.
     expect.objectContaining({ id: other, peakMemoryBytes: null, cpuSeconds: null, diskGrowthBytes: null }),
   ];
@@ -127,6 +128,21 @@ exit 0
   // Two seconds of CPU were the first job's; the next job's are its own, and the builds directory is now the next job's.
   expect(third.finished).toEqual([expect.objectContaining({ id: job, cpuSeconds: 2, diskGrowthBytes: null })]);
   expect(third.job).toMatchObject({ id: next, cpuSeconds: 0 });
+});
+
+test("a short job between two reports keeps the builds directory out of the previous job's record", () => {
+  const f = fixture();
+  const short = "3f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  const step = join(f.root, "step.sh");
+  writeFileSync(step, `case $1 in
+  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
+  2) ${f.marks(job, "finished").replaceAll("\n", "; ")}; ${f.marks(short, "job-start", "finished").replaceAll("\n", "; ")} ;;
+esac
+exit 0
+`);
+  expect(f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode).toBe(0);
+  const records = f.payloads()[2].finished as Array<{ id: string; diskGrowthBytes: number | null; cpuSeconds: number | null }>;
+  expect(records.find(({ id }) => id === job)).toMatchObject({ diskGrowthBytes: null, cpuSeconds: 0 });
 });
 
 test("a hook's temporary job file is left for the hook to rename", () => {
