@@ -909,6 +909,14 @@ test("an Admin can remove an empty settled pool and its credential while keeping
   expect(f.observe.query("SELECT archived_by AS actor, hex(encrypted_agent_token) AS token FROM pools WHERE pool_id = 'pool-c'").get())
     .toEqual({ actor: "1234", token: "00" });
   expect(f.observe.query("SELECT phase FROM operations WHERE pool_id = 'pool-c'").get()).toEqual({ phase: "done" });
+  const fleet = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await fleet.json()).toMatchObject({ archivedPools: ["pool-c"] });
+  const replayOldManager = () => f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash,
+    expected_revision, kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision,
+    phase, next_at, deadline)
+    VALUES ('old-manager', 'pool-c', 'old-manager', 'old-manager', 2, 'scale', 1, '{}', 'system',
+      'control-loop', 'test', 0, 'inspect', 0, 0)`);
+  expect(replayOldManager).toThrow("pool is archived");
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
 });
 

@@ -582,6 +582,15 @@ export async function archivePool(
   }
 }
 
+export async function readArchivedPools(store: BatchRunner, poolIds: "*" | readonly string[]) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT pool_id FROM pools WHERE archived_at IS NOT NULL
+      AND ($all OR pool_id IN (SELECT value FROM json_each($ids))) ORDER BY pool_id`,
+    args: { $all: poolIds === "*" ? 1 : 0, $ids: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+  }]);
+  return rows!.map(({ pool_id }) => String(pool_id));
+}
+
 export interface FleetCapacity {
   applicationQuota: number;
   fleetCeiling: number;

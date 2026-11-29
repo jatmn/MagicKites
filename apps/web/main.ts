@@ -53,6 +53,8 @@ const totals = byId("totals");
 const poolCoverage = byId("pool-coverage");
 const poolsList = byId("pools");
 const poolEmpty = byId("pool-empty");
+const poolActionStatus = byId("pool-action-status");
+const deletingPools = new Set<string>();
 const rowCount = byId("row-count");
 const rowEmpty = byId("row-empty");
 const tableBody = byId("containers");
@@ -106,6 +108,8 @@ function renderNotice(message = "", tone?: "warning") {
 /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
 function resetAccountViews() {
   currentSession = null;
+  deletingPools.clear();
+  poolActionStatus.textContent = "";
   capacityShownFor = null;
   cancelFleetCapacity(fleetCapacity);
   fleetCapacity.replaceChildren();
@@ -216,28 +220,35 @@ function renderPool(pool: Pool) {
   if (session?.capabilities.pool.includes("delete-pool") && pool.observed === 0 && pool.revision !== null) {
     const remove = node("button", "button secondary", "Delete empty pool");
     remove.type = "button";
-    const status = node("p", "notice");
-    status.setAttribute("role", "status");
+    remove.disabled = deletingPools.has(pool.id);
     remove.addEventListener("click", async () => {
-      if (currentSession !== session || !window.confirm(`Remove empty pool ${pool.name} from management? Its history is kept.`)) return;
+      if (!sameAccess(currentSession, session) || deletingPools.has(pool.id) ||
+          !window.confirm(`Remove empty pool ${pool.name} from management? Its history is kept.`)) return;
+      deletingPools.add(pool.id);
       remove.disabled = true;
-      status.textContent = "Deleting pool…";
+      poolActionStatus.textContent = "Deleting pool…";
       try {
         const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}`, session, "DELETE", { revision: pool.revision });
+        if (!sameAccess(currentSession, session)) return;
         if (response.status === 204) {
+          poolActionStatus.textContent = `Pool ${pool.name} was deleted.`;
           await poll();
           return;
         }
-        status.textContent = response.status === 409
+        poolActionStatus.textContent = response.status === 409
           ? "The pool changed or still has work in progress. Review it before trying again."
           : "The pool could not be deleted.";
       } catch {
-        status.textContent = "The manager did not answer. Refresh before trying again.";
+        if (sameAccess(currentSession, session)) poolActionStatus.textContent = "The manager did not answer. Refresh before trying again.";
       } finally {
-        remove.disabled = false;
+        if (sameAccess(currentSession, session)) {
+          deletingPools.delete(pool.id);
+          if (remove.isConnected) remove.disabled = false;
+          else void poll();
+        }
       }
     });
-    panel.append(remove, status);
+    panel.append(remove);
   }
   return panel;
 }
@@ -510,11 +521,14 @@ async function poll() {
     renderFleet(data);
     displayedAccess = data.access;
     // Refresh the history chart only when the set of visible pools changes.
-    const poolKey = JSON.stringify(data.pools.map(({ id, name }) => [id, name]));
+    const historyChoices = [...data.pools.map(({ id, name }) => ({ id, name })),
+      ...(data.archivedPools ?? []).filter((id) => !data.pools.some((pool) => pool.id === id))
+        .map((id) => ({ id, name: `${id} (archived)` }))];
+    const poolKey = JSON.stringify(historyChoices);
     if (poolKey !== historyPools) {
       historyPools = poolKey;
-      history.setPools(data.pools.map(({ id, name }) => ({ id, name })));
-      usage.show(session, data.pools.map(({ id, name }) => ({ id, name })));
+      history.setPools(historyChoices);
+      usage.show(session, historyChoices);
       alerts.show();
       activity.show();
       releases.show(session);

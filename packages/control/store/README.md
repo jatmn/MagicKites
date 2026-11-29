@@ -33,6 +33,11 @@ indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release
 migrated. A history that differs from its own list stops startup.
 
+After migration 10, a manager older than the pool archive feature can still
+display archived rows. The database rejects new operations for an archived
+pool even during such a rollback. A manager with archive support lists the
+pool only as a history and usage choice.
+
 `listPools` takes `"*"` or a list of pool IDs and returns each pool's settings,
 without its agent token, with the runners that are not yet deleted.
 
