@@ -183,6 +183,26 @@ async function passEvery(f: Awaited<ReturnType<typeof fixture>>, minutes: number
   return last!;
 }
 
+test("a job finishing during the registration poll is recorded for its pool and runner", async () => {
+  const f = await fixture(activity());
+  const finishedAt = f.now + 1_000;
+  f.addRunner(finishedAt);
+  f.addRunner(f.now + 3_000);
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (queue) => {
+    f.advance(2_000);
+    return listAgents(queue);
+  };
+
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2, demand: { reason: "cooldown" } });
+  expect(f.observe.query("SELECT observed_at, json_extract(snapshot_json, '$.latestFinish') AS finish FROM pool_activity").get())
+    .toEqual({ observed_at: f.now, finish: finishedAt });
+  expect(f.observe.query("SELECT observed_at, last_finished_at FROM runner_activity ORDER BY runner_id").all()).toEqual([
+    { observed_at: f.now, last_finished_at: finishedAt },
+    { observed_at: f.now, last_finished_at: null },
+  ]);
+});
+
 const job = (n: number) => `9f8e7d6c-5b4a-4c3d-8e2f-${String(n).padStart(12, "0")}`;
 
 test("a scheduled close waits for the quiet time, and a late job restarts it", async () => {

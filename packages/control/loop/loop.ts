@@ -64,13 +64,15 @@ interface Observed {
  * every runner app has exactly one connected registration whose job state
  * could be read.
  */
-async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolActivity | null, now: number): Promise<Observed> {
+async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolActivity | null): Promise<Observed> {
   let registrations: BuildkiteRegistration[] | null = null;
   try {
     registrations = (await deps.buildkite.listAgents(pool.queueId)).filter(({ queue }) => queue === pool.queueKey);
   } catch {
     registrations = null;
   }
+  // The list can include a job that finished while the request was in flight.
+  const observedAt = deps.now();
   let complete = registrations !== null;
   let hiddenActiveJob = false;
   const activeJobIds: string[] = [];
@@ -95,8 +97,11 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
       complete = false;
       continue;
     }
-    const finishedAt = registration.lastJobFinishedAt ? Date.parse(registration.lastJobFinishedAt) : null;
-    if (finishedAt !== null && Number.isFinite(finishedAt) && finishedAt <= now) {
+    const reportedFinish = registration.lastJobFinishedAt ? Date.parse(registration.lastJobFinishedAt) : NaN;
+    const finishedAt = Number.isFinite(reportedFinish) && reportedFinish >= 0 && reportedFinish <= observedAt
+      ? reportedFinish
+      : null;
+    if (finishedAt !== null) {
       latestFinish = Math.max(latestFinish ?? 0, finishedAt);
     }
     const busyJob = status.activity.kind === "busy" ? status.activity.jobId : null;
@@ -109,7 +114,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
 
     // A new finish time starts a new idle spell for that runner, which may then be refreshed once.
     const previousActivity = runner.activity;
-    const lastFinishedAt = finishedAt !== null && Number.isFinite(finishedAt) ? finishedAt : previousActivity?.lastFinishedAt ?? null;
+    const lastFinishedAt = finishedAt ?? previousActivity?.lastFinishedAt ?? null;
     const newSpell = lastFinishedAt !== null && lastFinishedAt !== previousActivity?.lastFinishedAt;
     const newJob = busyJob !== null && busyJob !== previousActivity?.activeJobId;
     const generation = (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
@@ -125,7 +130,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     });
   }
   const activity = observePool(previous, {
-    observedAt: now, complete, activeJobIds, hiddenActiveJob, latestFinish,
+    observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, freshnessMs);
   return { activity, runners, idleRunners };
 }
@@ -151,7 +156,7 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   const results: PoolPassResult[] = [];
   for (const pool of state.pools) {
     try {
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, now));
+      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool));
     } catch (error) {
       if (error instanceof GuardFailedError) return results;
       results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -167,10 +172,10 @@ async function passPool(
   fleetCeiling: number | null,
   fleetOccupied: number,
   pool: LoopPool,
-  now: number,
 ): Promise<PoolPassResult> {
   const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null;
-  const observed = await observe(deps, pool, previous, now);
+  const observed = await observe(deps, pool, previous);
+  const now = deps.now();
 
   let policy: ScalingPolicy | null = null;
   if (pool.scalingJson && pool.poolCeiling !== null) {
