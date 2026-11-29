@@ -16,6 +16,15 @@ interface Submission {
   readonly revision: number;
 }
 
+interface ActionState {
+  pending: Submission | null;
+  operationId: string | null;
+  submitting: boolean;
+  reading: boolean;
+  message: string;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
   const heading = el("h3", {}, "Runner actions");
   const controls = el("div", { class: "settings-actions" });
@@ -23,10 +32,19 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
   const hint = el("p", { class: "muted" });
   const retry = el("button", { type: "button", class: "button secondary", hidden: "" }, "Retry submission");
   let show: ((row: ContainerRow, session: EditorSession, gates: RunnerActionGates | undefined) => void) | null = null;
+  let renderSelected: (() => void) | null = null;
   let selected = "";
+  const states = new Map<string, ActionState>();
 
   function clear() {
+    const state = states.get(selected);
+    if (state) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+      if (state.pending === null && state.operationId === null) states.delete(selected);
+    }
     show = null;
+    renderSelected = null;
     selected = "";
     panel.hidden = true;
     controls.replaceChildren();
@@ -39,19 +57,20 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
   function create(initial: ContainerRow, initialSession: EditorSession) {
     let row = initial;
     let session = initialSession;
-    let pending: Submission | null = null;
-    let operationId: string | null = null;
-    let submitting = false;
     let gates: RunnerActionGates | undefined;
     const key = selected;
+    const state: ActionState = states.get(key) ?? { pending: null, operationId: null, submitting: false, reading: false, message: "" };
+    states.set(key, state);
     const buttons = new Map<Action, HTMLButtonElement>();
-    const current = () => show === update && selected === key;
+    const current = () => selected === key && states.get(key) === state;
+    const redraw = () => { if (current()) renderSelected?.(); };
 
     function update(next: ContainerRow, latest: EditorSession, available: RunnerActionGates | undefined) {
       row = next;
       session = latest;
       gates = available;
       render();
+      if (state.operationId && !state.timer) void readProgress(state.operationId);
     }
 
     function render() {
@@ -62,77 +81,84 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
           : action === "resume-agent" ? row.agent?.paused === true
           : row.agent?.paused === false && row.agent.activity === "idle" && retirementChecks.length === 0;
-        button.disabled = submitting || pending !== null || operationId !== null ||
+        button.disabled = state.submitting || state.pending !== null || state.operationId !== null ||
           !gates?.writesEnabled || row.pool.revision === null || row.runner.state !== "ready" || !connected || !agentReady;
       }
       if (!gates?.writesEnabled) hint.textContent = "Provider writes are disabled or unavailable.";
       else if (retirementChecks.length) hint.textContent = "Replacement and retirement require verified provider checks.";
       else if (!connected) hint.textContent = "A connected agent is required.";
       else hint.textContent = "";
-      retry.hidden = pending === null || submitting;
+      retry.hidden = state.pending === null || state.submitting;
+      status.textContent = state.message;
     }
 
     async function readProgress(id: string) {
-      if (!current() || operationId !== id) return;
+      if (!current() || state.operationId !== id || state.reading) return;
+      state.reading = true;
       try {
         const response = await send(`/v1/operations/${encodeURIComponent(id)}`, session, "GET");
-        if (!current()) return;
         if (response.status === 401 || response.status === 403 || response.status === 404) {
-          status.textContent = "This operation is no longer available here.";
-          operationId = null;
-          render();
+          state.message = "This operation is no longer available here.";
+          state.operationId = null;
           return;
         }
         if (!response.ok) throw new Error("operation-unavailable");
         const { operation } = await response.json() as { operation: {
           phase: string; finishedAt: number | null; errorCode: string | null; uncertain: boolean;
         } };
-        if (!current()) return;
         const phase = operation.phase.replaceAll("_", " ");
-        status.textContent = `Operation ${phase}${operation.errorCode ? ` (${operation.errorCode})` : ""}.`;
+        state.message = `Operation ${phase}${operation.errorCode ? ` (${operation.errorCode})` : ""}.`;
         if (operation.finishedAt !== null && !operation.uncertain) {
-          operationId = null;
-          render();
-          onChanged();
-          return;
+          state.operationId = null;
+          if (states.get(key) === state) onChanged();
         }
       } catch {
-        if (current()) status.textContent = "Operation accepted. Waiting for a status update…";
+        state.message = "Operation accepted. Waiting for a status update…";
+      } finally {
+        state.reading = false;
+        if (current() && state.operationId === id) {
+          state.timer = setTimeout(() => {
+            state.timer = undefined;
+            void readProgress(id);
+          }, 3_000);
+        }
+        redraw();
       }
-      if (current()) setTimeout(() => { void readProgress(id); }, 3_000);
     }
 
     async function submit() {
-      if (!current() || pending === null || submitting) return;
-      const { action, key: requestKey, revision } = pending;
-      submitting = true;
-      render();
-      status.textContent = "Submitting operation…";
+      if (!current() || state.pending === null || state.submitting) return;
+      const { action, key: requestKey, revision } = state.pending;
+      state.submitting = true;
+      state.message = "Submitting operation…";
+      redraw();
       try {
         const response = await send(`/v1/pools/${encodeURIComponent(row.pool.id)}/operations`, session, "POST",
           { action, runnerId: row.runner.id, revision }, { "Idempotency-Key": requestKey });
-        if (!current()) return;
+        if (response.status === 429) {
+          state.message = "The manager is rate limiting requests. Retry to check the same request.";
+          return;
+        }
         const data = await response.json() as { error?: string; operationId?: string };
-        if (!current()) return;
         if (response.status === 202 && data.operationId) {
-          operationId = data.operationId;
-          pending = null;
-          status.textContent = "Operation accepted.";
-          onChanged();
-          void readProgress(operationId);
+          state.operationId = data.operationId;
+          state.pending = null;
+          state.message = "Operation accepted.";
+          if (states.get(key) === state) onChanged();
+          void readProgress(state.operationId);
         } else if (response.status < 500) {
-          pending = null;
-          status.textContent = data.error === "writes-disabled" ? "Provider writes are disabled."
+          state.pending = null;
+          state.message = data.error === "writes-disabled" ? "Provider writes are disabled."
             : data.error === "retirement-not-verified" ? "Retirement checks are still pending."
             : response.status === 409 ? "The pool changed or another operation is active. Review the refreshed runner."
             : "The manager refused this operation.";
-          onChanged();
+          if (states.get(key) === state) onChanged();
         } else throw new Error("submit-unavailable");
       } catch {
-        if (current()) status.textContent = "The result is unknown. Retry to check the same request.";
+        state.message = "The result is unknown. Retry to check the same request.";
       } finally {
-        submitting = false;
-        if (current()) render();
+        state.submitting = false;
+        redraw();
       }
     }
 
@@ -144,19 +170,24 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         const job = row.agent?.job;
         const detail = job ? ` Current job: ${job.label}.` : "";
         if (!window.confirm(`${label} for ${row.runner.name} in ${row.pool.name}?${detail}`)) return;
-        pending = { action, key: crypto.randomUUID(), revision: row.pool.revision };
+        state.pending = { action, key: crypto.randomUUID(), revision: row.pool.revision };
         void submit();
       });
       buttons.set(action, button);
       controls.append(button);
     }
     retry.onclick = () => { void submit(); };
+    renderSelected = render;
     return update;
   }
 
   panel.append(heading, hint, controls, retry, status);
   return {
     clear,
+    reset() {
+      clear();
+      states.clear();
+    },
     update(row: ContainerRow, session: EditorSession | null, gates: RunnerActionGates | undefined) {
       if (!session || !session.capabilities.pool.some((capability) => Object.hasOwn(actions, capability))) return clear();
       const key = JSON.stringify([row.pool.id, row.runner.id, session.csrfToken]);

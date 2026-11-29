@@ -109,7 +109,7 @@ function renderNotice(message = "", tone?: "warning") {
 /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
 function resetAccountViews() {
   currentSession = null;
-  runnerActions.clear();
+  runnerActions.reset();
   capacityShownFor = null;
   cancelFleetCapacity(fleetCapacity);
   fleetCapacity.replaceChildren();
