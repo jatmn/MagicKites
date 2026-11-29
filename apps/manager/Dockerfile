@@ -5,9 +5,8 @@ FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3
 WORKDIR /src
 COPY packages/control/store/package.json packages/control/store/bun.lock packages/control/store/
 RUN cd packages/control/store && bun install --frozen-lockfile --production
-# The server imports several control packages; node_modules stay out through the .dockerignore.
-COPY packages/control packages/control
-COPY packages/providers packages/providers
+# The server imports most packages; node_modules stay out through the .dockerignore.
+COPY packages packages
 COPY apps/manager/auth apps/manager/auth
 COPY apps/manager/fleet apps/manager/fleet
 COPY apps/manager/server apps/manager/server

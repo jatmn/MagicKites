@@ -119,7 +119,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }]);
   });
 });
 
@@ -133,7 +133,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }]);
   });
 });
 
@@ -452,7 +452,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -579,5 +579,16 @@ test("runner tokens and pod registration history enforce identity", () => {
     expect(() => register.run("agent-3", "ci-03", 5, 4)).toThrow("last_seen_at >= first_seen_at");
     expect(observe.query("SELECT agent_name FROM pod_registrations ORDER BY first_seen_at").all())
       .toEqual([{ agent_name: "ci-01" }, { agent_name: "ci-02" }]);
+  });
+});
+
+test("a statement given a parameter it doesn't use is refused, as Bunny Database refuses it", async () => {
+  await withStore(async ({ first }) => {
+    expect(await first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1 } }])).toEqual([[{ a: 1 }]]);
+    await expect(first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1, $ab: 2 } }])).rejects.toThrow("no parameter $ab");
+    // A name inside a string or a comment isn't a parameter; SQLite's extended names are.
+    await expect(first.runBatch([{ sql: "SELECT '$b' AS a -- $c", args: { $b: 1 } }])).rejects.toThrow("no parameter $b");
+    await expect(first.runBatch([{ sql: "SELECT 1 AS a /* $c */", args: { $c: 1 } }])).rejects.toThrow("no parameter $c");
+    expect(await first.runBatch([{ sql: "SELECT $scope::name(tag) AS a", args: { "$scope::name(tag)": 3 } }])).toEqual([[{ a: 3 }]]);
   });
 });

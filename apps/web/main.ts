@@ -4,6 +4,7 @@ import {
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
 import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
+import { createHistory } from "./history.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -77,6 +78,8 @@ let capacityShownFor: number | null = null;
 let capacityLoading = false;
 const settingsDialog = byId<HTMLDialogElement>("settings");
 const fleetCapacity = byId("fleet-capacity");
+const history = createHistory(byId("history"));
+let historyPools = "";
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
   if (!first || first.githubUserId !== second.githubUserId) return false;
@@ -101,6 +104,8 @@ function resetAccountViews() {
   delete fleetCapacity.dataset.dirty;
   fleetCapacity.hidden = true;
   if (settingsDialog.open) settingsDialog.close();
+  history.hide();
+  historyPools = "";
 }
 
 /** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
@@ -425,10 +430,19 @@ async function poll() {
     if (controller.signal.aborted) return;
     if (!sameAccess(session, data.access)) {
       search.value = "";
+      // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
+      history.hide();
+      historyPools = "";
       throw new Error("fleet-access-changed");
     }
     renderFleet(data);
     displayedAccess = data.access;
+    // Refresh the history chart only when the set of visible pools changes.
+    const poolKey = JSON.stringify(data.pools.map(({ id, name }) => [id, name]));
+    if (poolKey !== historyPools) {
+      historyPools = poolKey;
+      history.setPools(data.pools.map(({ id, name }) => ({ id, name })));
+    }
     // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
     const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
     if (!capacityLoading && (capacityShownFor !== session.githubUserId || !editing)) {

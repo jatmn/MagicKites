@@ -11,13 +11,15 @@ import { createOperationRoutes, type OperationRoutesOptions } from "./operations
 import { OperationPump } from "./pump.ts";
 import { ControlLoop } from "./loop.ts";
 import { createPolicyRoutes } from "./policies.ts";
+import { createMetricsRoutes } from "./metrics.ts";
+import { createStreamRoute } from "./stream.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified">;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
-  bunny: FleetSources["bunny"] & EngineDependencies["bunny"];
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
@@ -30,6 +32,7 @@ export interface ManagerParts {
   fleetResponseBudgetMs?: number;
   /** The whole fleet request's budget. Seven seconds by default. */
   fleetBudgetMs?: number;
+  streamIntervalMs?: number;
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
@@ -108,6 +111,7 @@ export function createManager(parts: ManagerParts) {
       store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite, now, log: parts.log,
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
+    metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
     log: parts.log,
@@ -130,6 +134,9 @@ export function createManager(parts: ManagerParts) {
     now,
     onChanged: () => loop.kick(),
   });
+  const metrics = createMetricsRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -140,6 +147,8 @@ export function createManager(parts: ManagerParts) {
     fleet,
     operations,
     policies,
+    metrics,
+    stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,
     ready: () => lease.schemaReady,
     limits: {

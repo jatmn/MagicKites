@@ -1,0 +1,171 @@
+import { cpuPercentToCores, rollupMinuteSeries, type MetricScope, type PodMinute } from "../../metrics/rollup.ts";
+import type { BatchRunner } from "../store/batch.ts";
+import type { LeaseIdentity } from "../store/contracts.ts";
+import { loadLoopState } from "../store/loop.ts";
+import {
+  oldestMinute,
+  pruneMetrics,
+  readPodMinutes,
+  readWatermark,
+  recordBuckets,
+  recordPodMinutes,
+  minuteRetentionMs,
+  ramBlockBytes,
+  tierWidths,
+  type BucketRow,
+  type BucketTier,
+  type PodMinuteRow,
+  type PodRecord,
+  type StoredMetric,
+} from "../store/metrics.ts";
+import type { BunnyClient } from "../../providers/bunny.ts";
+
+const minute = 60_000;
+/** Each pass re-reads this much before the app's last collection, so a revised or late minute replaces the stored one. */
+const overlapMs = 10 * minute;
+/** After an outage, an app's minutes are read back this far at most. */
+const backfillMs = 2 * 60 * minute;
+const metrics: StoredMetric[] = ["cpuCores", "ramBytes", "ephemeralStorageBytes", "outboundBytes"];
+const maxBucketsPerPass = 48;
+
+export interface MetricsDependencies {
+  store: BatchRunner;
+  lease(): LeaseIdentity | null;
+  bunny: Pick<BunnyClient, "getOverview" | "getCharts">;
+  now(): number;
+}
+
+/**
+ * Read each runner app's minute charts since its last successful collection,
+ * less an overlap and at most two hours back, and store them per pod. CPU
+ * arrives as a percent of the pod's allocation and is stored in cores. The
+ * newest minute is partial until it closes, and a pod counts as seen only
+ * through its last closed minute.
+ */
+export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps: number; minutes: number; failed: number }> {
+  const lease = deps.lease();
+  if (!lease) return { apps: 0, minutes: 0, failed: 0 };
+  const now = deps.now();
+  const state = await loadLoopState(deps.store);
+  let apps = 0;
+  let stored = 0;
+  let failed = 0;
+  for (const pool of state.pools) {
+    for (const runner of pool.runners) {
+      if (!runner.appId) continue;
+      try {
+        const collected = await readWatermark(deps.store, `collected:${runner.appId}`);
+        const from = Math.max(now - backfillMs, Math.min(now, collected ?? now) - overlapMs);
+        const overview = await deps.bunny.getOverview(runner.appId);
+        const charts = await deps.bunny.getCharts(runner.appId, {
+          from: new Date(from), to: new Date(now), granularity: "Minute",
+        });
+        const allocation = overview.limits.cpuCores;
+        const rows: PodMinuteRow[] = [];
+        const seen = new Map<string, PodRecord>();
+        const add = (metric: StoredMetric, series: typeof charts.ramBytes, convert: (value: number) => number | null) => {
+          for (const { pod, region, buckets } of series) {
+            for (const { at, value } of buckets) {
+              const minuteStart = Math.floor(Date.parse(at) / minute) * minute;
+              if (!Number.isFinite(minuteStart) || minuteStart > now) continue;
+              rows.push({
+                podId: pod, poolId: pool.poolId, metric, minuteStart,
+                value: value === null ? null : convert(value),
+                // A minute that hasn't closed yet is overwritten until it does.
+                partial: minuteStart + minute > now,
+                fetchedAt: now,
+              });
+              // Only closed minutes mark a pod as seen: if the app is deleted before an open minute closes, it stays partial
+              // and outside the pod's life. A pod with only an open minute is recorded once that minute closes.
+              if (minuteStart + minute > now) continue;
+              const known = seen.get(pod);
+              seen.set(pod, {
+                podId: pod, runnerId: runner.runnerId, appId: runner.appId!, region,
+                firstSeenAt: Math.min(known?.firstSeenAt ?? minuteStart, minuteStart),
+                lastSeenAt: Math.max(known?.lastSeenAt ?? minuteStart, minuteStart),
+              });
+            }
+          }
+        };
+        // Without a usable allocation the CPU percent can't be converted, so it stays missing rather than zero.
+        add("cpuCores", charts.cpuPercent, (value) => {
+          try {
+            return allocation === null ? null : cpuPercentToCores(value, allocation);
+          } catch {
+            return null;
+          }
+        });
+        add("ramBytes", charts.ramBytes, (value) => value);
+        add("ephemeralStorageBytes", charts.ephemeralStorageBytes, (value) => value);
+        add("outboundBytes", charts.trafficBytes, (value) => value);
+        await recordPodMinutes(deps.store, lease, [...seen.values()], rows, { appId: runner.appId, through: now });
+        apps++;
+        stored += rows.length;
+      } catch {
+        failed++;
+      }
+    }
+  }
+  return { apps, minutes: stored, failed };
+}
+
+/**
+ * Roll closed buckets of each coarser tier up from complete minutes, for the
+ * fleet, each pool and each pod, then prune expired history. Each tier keeps
+ * a watermark, so a restart resumes where it stopped.
+ */
+export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
+  const lease = deps.lease();
+  if (!lease) return 0;
+  const now = deps.now();
+  let written = 0;
+  for (const tier of Object.keys(tierWidths) as BucketTier[]) {
+    const width = tierWidths[tier];
+    // Leave two minutes for the last minute of a bucket to close.
+    const closedUntil = Math.floor((now - 2 * minute) / width) * width;
+    const name = `rollup:${tier}`;
+    // A tier with no watermark starts at the oldest stored minute.
+    const oldest = await oldestMinute(deps.store);
+    let start = await readWatermark(deps.store, name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
+    // A bucket is rolled up only while every minute of it is still kept; an older one is never rewritten.
+    start = Math.max(start, Math.ceil((now - minuteRetentionMs) / width) * width);
+    // Bound each pass's work; the watermark carries the rest to the next pass.
+    for (let done = 0; start < closedUntil && done < maxBucketsPerPass; start += width, done++) {
+      const rows: BucketRow[] = [];
+      for (const metric of metrics) {
+        const { pods, rows: stored } = await readPodMinutes(deps.store, { poolIds: "*", metric, from: start, to: start + width });
+        const samples: PodMinute[] = stored.map((row) => ({ ...row, source: "bunny-minute" as const }));
+        const scopes: Array<{ kind: "fleet" | "pool" | "pod"; id: string; scope: MetricScope }> = [
+          { kind: "fleet", id: "*", scope: { kind: "fleet" } },
+          ...[...new Set(pods.map(({ poolId }) => poolId))].map((id) => ({ kind: "pool" as const, id, scope: { kind: "pool" as const, poolId: id } })),
+          ...pods.map(({ podId }) => ({ kind: "pod" as const, id: podId, scope: { kind: "pod" as const, podId } })),
+        ];
+        for (const { kind, id, scope } of scopes) {
+          const { points } = rollupMinuteSeries({
+            metric, scope, allowedPoolIds: new Set(pods.map(({ poolId }) => poolId)),
+            pods, samples, from: start, to: start + width, now, bucketMilliseconds: width,
+          });
+          const point = points.find(({ bucketStart }) => bucketStart === start);
+          if (!point || point.expectedMinutes === 0) continue;
+          // A pod's memory total is its block-minutes, which add up the same in every tier.
+          const blocks = kind === "pod" && metric === "ramBytes"
+            ? samples.filter((sample) => sample.podId === id && !sample.partial && sample.value !== null &&
+                sample.minuteStart >= start && sample.minuteStart < start + width)
+            : [];
+          // Without a measured minute the block-minutes are unknown, not zero.
+          const total = kind === "pod" && metric === "ramBytes"
+            ? blocks.length ? blocks.reduce((sum, sample) => sum + Math.ceil(sample.value! / ramBlockBytes), 0) : null
+            : point.total;
+          rows.push({
+            tier, scopeKind: kind, scopeId: id, metric, bucketStart: start, average: point.average, peak: point.peak,
+            total, expectedMinutes: point.expectedMinutes, completeMinutes: point.completeMinutes, fetchedAt: now,
+          });
+        }
+      }
+      await recordBuckets(deps.store, lease, rows, { name, position: start + width }, { tier, start });
+      written += rows.length;
+    }
+  }
+  await pruneMetrics(deps.store, lease, now);
+  return written;
+}

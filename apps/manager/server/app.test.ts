@@ -13,6 +13,8 @@ function app() {
     fleet: handler,
     operations: handler,
     policies: handler,
+    metrics: handler,
+    stream: handler,
     assets: new Map(),
     ready: () => true,
     limits: { login: new RateLimiter(30, 60_000), denied: new RateLimiter(120, 60_000) },
