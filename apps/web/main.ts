@@ -9,6 +9,7 @@ import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
 import type { ActivityView } from "./activity-model.ts";
+import { openPoolCreation } from "./pool-create.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -54,6 +55,8 @@ const totals = byId("totals");
 const poolCoverage = byId("pool-coverage");
 const poolsList = byId("pools");
 const poolEmpty = byId("pool-empty");
+const createPoolButton = byId<HTMLButtonElement>("create-pool");
+const poolCreation = byId<HTMLDialogElement>("pool-create");
 const rowCount = byId("row-count");
 const rowEmpty = byId("row-empty");
 const tableBody = byId("containers");
@@ -75,6 +78,7 @@ let logsView: { key: string; section: HTMLElement } | null = null;
 let sortField: SortField = "worker";
 let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
+let refreshAfterPoll = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
@@ -93,6 +97,16 @@ let fleetStream: EventSource | null = null;
 let streamTimeout: ReturnType<typeof setTimeout> | undefined;
 let nextStreamAttempt = 0;
 let streamedFleet: { data: FleetResponse; at: number } | null = null;
+
+createPoolButton.addEventListener("click", () => {
+  const session = currentSession;
+  if (session?.capabilities.installation.includes("create-pool")) {
+    openPoolCreation(poolCreation, session, () => {
+      if (inFlight) refreshAfterPoll = true;
+      else void poll();
+    });
+  }
+});
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
   if (!first || first.githubUserId !== second.githubUserId) return false;
@@ -170,6 +184,7 @@ function resetAccountViews() {
   delete fleetCapacity.dataset.dirty;
   fleetCapacity.hidden = true;
   if (settingsDialog.open) settingsDialog.close();
+  if (poolCreation.open) poolCreation.close();
   history.hide();
   usage.hide();
   alerts.hide();
@@ -457,6 +472,8 @@ function renderFleet(data: FleetResponse) {
   renderTotals(data.totals);
 
   poolsList.replaceChildren(...data.pools.map(renderPool));
+  createPoolButton.hidden = !currentSession?.capabilities.installation.includes("create-pool");
+  if (createPoolButton.hidden && poolCreation.open) poolCreation.close();
   poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
   poolEmpty.hidden = data.pools.length !== 0;
   poolEmpty.textContent = "No pools are available to this account.";
@@ -582,7 +599,9 @@ async function poll(force = false) {
     inFlight = null;
     refresh.hidden = signedOut;
     refresh.removeAttribute("aria-disabled");
-    if (!document.hidden && !signedOut) schedule(controller.signal.aborted ? 0 : 10_000);
+    const refreshNow = refreshAfterPoll || controller.signal.aborted;
+    refreshAfterPoll = false;
+    if (!document.hidden && !signedOut) schedule(refreshNow ? 0 : 10_000);
   }
 }
 
