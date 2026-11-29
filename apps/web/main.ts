@@ -8,6 +8,7 @@ import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
+import { openPoolCreation } from "./pool-create.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -53,6 +54,8 @@ const totals = byId("totals");
 const poolCoverage = byId("pool-coverage");
 const poolsList = byId("pools");
 const poolEmpty = byId("pool-empty");
+const createPoolButton = byId<HTMLButtonElement>("create-pool");
+const poolCreation = byId<HTMLDialogElement>("pool-create");
 const rowCount = byId("row-count");
 const rowEmpty = byId("row-empty");
 const tableBody = byId("containers");
@@ -89,6 +92,13 @@ const activity = createActivity(byId("activity"));
 const releases = createReleases(byId("releases"));
 let historyPools = "";
 
+createPoolButton.addEventListener("click", () => {
+  const session = currentSession;
+  if (session?.capabilities.installation.includes("create-pool")) {
+    openPoolCreation(poolCreation, session, () => { void poll(); });
+  }
+});
+
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
   if (!first || first.githubUserId !== second.githubUserId) return false;
   if (first.pools === "*" || second.pools === "*") return first.pools === second.pools;
@@ -112,6 +122,7 @@ function resetAccountViews() {
   delete fleetCapacity.dataset.dirty;
   fleetCapacity.hidden = true;
   if (settingsDialog.open) settingsDialog.close();
+  if (poolCreation.open) poolCreation.close();
   history.hide();
   usage.hide();
   alerts.hide();
@@ -399,6 +410,8 @@ function renderFleet(data: FleetResponse) {
   renderTotals(data.totals);
 
   poolsList.replaceChildren(...data.pools.map(renderPool));
+  createPoolButton.hidden = !currentSession?.capabilities.installation.includes("create-pool");
+  if (createPoolButton.hidden && poolCreation.open) poolCreation.close();
   poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
   poolEmpty.hidden = data.pools.length !== 0;
   poolEmpty.textContent = "No pools are available to this account.";
