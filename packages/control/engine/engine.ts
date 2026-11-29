@@ -6,7 +6,7 @@ import { evaluatePoolBudgets } from "../budget/budget.ts";
 import {
   commitOperationStep,
   latchApplicationQuota,
-  leaseStillHeld,
+  leaseAndShutdownHold, leaseStillHeld,
   loadEngineState,
   occupyingStates,
   rescheduleOperation,
@@ -1060,10 +1060,21 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         uncertain: true, outcome: "delete-resend-proposed",
         finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode,
       });
-      // A hold released while the proposal was saved stops the resend; readback carries on.
-      if (plan.shutdown === true && await shutdownHeld() !== true) return { nextAt: now + reconcileMs, outcome: "delete-resend-withheld" };
-      // The lease check comes last, so no read after it can outlast the lease.
-      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
+      // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
+      // settle window isn't restarted for a delete that never went out.
+      const check = plan.shutdown === true
+        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
+        : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
+      if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      if (check === null || !check.hold) {
+        await step.commit({
+          phase: state.operation.phase, progress, nextAt: now + reconcileMs,
+          uncertain: true, outcome: "delete-resend-withheld",
+          finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode,
+        });
+        return { nextAt: now + reconcileMs, outcome: "delete-resend-withheld" };
+      }
       try {
         await deps.bunnyWrite.deleteApp(progress.retirement.plan.appId);
       } catch (error) {
@@ -1143,14 +1154,17 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         const status = registration ? await deps.buildkite.getAgentStatus(registration).catch(() => null) : null;
         if (!status || status.connectionState !== "connected" || status.paused) return skip("successor-unhealthy");
       }
-      // A hold released during the reads above stops a shutdown's pause or delete, and one that can't be read
-      // withholds them too; its own resume still goes out.
+      // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
+      // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
+      // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
       if (plan.shutdown === true && command.kind !== "resume-agent") {
-        const held = await shutdownHeld();
-        if (held !== true) return skip(held === null ? "budget-unknown" : "superseded");
+        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
+        if (check === null) return skip("budget-unknown");
+        if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+        if (!check.hold) return skip("superseded");
+      } else if (!await leaseStillHeld(deps.store, step.lease)) {
+        return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       }
-      // Check the lease after every read, which can outlast it; a new holder reads the proposal back.
-      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
       try {
         if (command.kind === "pause-agent") {

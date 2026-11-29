@@ -455,6 +455,23 @@ export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): 
   return rows!.length === 1;
 }
 
+/**
+ * The lease and the pool's shutdown hold, read in one statement so both describe the same moment: a
+ * shutdown's pause or delete goes out only if this manager still holds the lease and a shutdown hold on the
+ * fleet or the pool still stands.
+ */
+export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT
+        EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
+        EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
+          AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+  }]);
+  const row = rows![0]!;
+  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
+}
+
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */
 export async function findOperationByKey(store: BatchRunner, poolId: string, requestKey: string) {
   const [rows] = await store.runBatch([{

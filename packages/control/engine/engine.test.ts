@@ -1492,16 +1492,20 @@ function afterBatch(f: Awaited<ReturnType<typeof fixture>>, hook: (statements: A
 const lastOutcome = (f: Awaited<ReturnType<typeof fixture>>, id: string) =>
   (f.observe.query("SELECT outcome_code AS outcome FROM operation_events WHERE operation_id = ? ORDER BY sequence DESC LIMIT 1").get(id) as { outcome: string } | null)?.outcome;
 
-test("a shutdown's pause isn't sent if the lease moves during the hold read before it", async () => {
+test("a shutdown's pause isn't sent if the lease moves during the reads before it", async () => {
   const f = await fixture();
   await poolOf(f, 1);
   await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
   const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
   const held = f.deps.lease()!;
   f.deps.lease = () => held;
-  afterBatch(f, (statements) => {
-    // Another manager takes the lease while this one reads the hold just before sending the pause.
-    if (statements.some(({ sql }) => sql.includes("FROM budget_policy")) && lastOutcome(f, id) === "pause-agent-proposed") f.takeLease();
+  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      // Another manager takes the lease just before the final check before the pause would go out.
+      if (statements.some(({ sql }) => sql.includes("FROM manager_lease")) && lastOutcome(f, id) === "pause-agent-proposed") f.takeLease();
+      return runBatch(statements);
+    },
   });
   const outcomes: string[] = [];
   for (let step = 0; step < 6; step++) {
@@ -1532,6 +1536,9 @@ test("a stranded shutdown delete isn't resent once the hold is released while it
   expect(outcomes).toContain("delete-resend-withheld");
   expect(outcomes).not.toContain("delete-resent");
   expect(f.calls.remove).toHaveLength(1);
+  // The withheld resend didn't restart the settle window for a delete that never went out.
+  const progress = JSON.parse((f.observe.query("SELECT progress_json AS p FROM operations WHERE id = ?").get(id) as { p: string }).p);
+  expect(progress.deleteResentAt).toBeUndefined();
 });
 
 test("a shutdown's delete readback carries on while budgets can't be read", async () => {

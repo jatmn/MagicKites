@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
-import { commitOperationStep, createPool, loadEngineState, setFleetCapacity } from "./operations";
+import { commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
@@ -368,6 +368,10 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   const history = await readPodMinutes(second, { poolIds: ["pool-engine"], metric: "cpuCores", from: 0, to: 180_000 });
   expect(history.rows).toEqual([expect.objectContaining({ podId: "pod-engine", minuteStart: 60_000, value: 1 })]);
   expect(history.pods).toEqual([expect.objectContaining({ podId: "pod-engine", poolId: "pool-engine" })]);
+
+  // The lease and a pool's shutdown hold come back from one statement.
+  expect(await leaseAndShutdownHold(second, takeover, "pool-engine")).toEqual({ lease: true, hold: false });
+  expect(await leaseAndShutdownHold(second, initialLease, "pool-engine")).toEqual({ lease: false, hold: false });
 
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);
