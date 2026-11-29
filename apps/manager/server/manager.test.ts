@@ -333,6 +333,37 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/fleet", { peer: "198.51.100.10", headers: junk })).status).toBe(401);
 });
 
+test("bounds logout session lookups independently of login and API requests", async () => {
+  const { send, lease, providers, advance } = await fixture();
+  await lease.step();
+  let lookups = 0;
+  providers.slowSession = () => { lookups++; };
+  const logout = {
+    method: "POST",
+    headers: {
+      Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}`,
+      Origin: publicUrl,
+      "X-CSRF-Token": "B".repeat(43),
+    },
+  };
+
+  for (let attempt = 0; attempt < 120; attempt++) {
+    expect((await send("/auth/logout", logout)).status).toBe(401);
+  }
+  const limited = await send("/auth/logout", logout);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("Retry-After")).toBe("60");
+  expect((await send("/auth/logout", { ...logout, headers: { Cookie: logout.headers.Cookie } })).status).toBe(403);
+  expect((await send("/auth/logout", { ...logout, headers: { ...logout.headers, Cookie: "other=value" } })).status).toBe(401);
+  expect(lookups).toBe(120);
+
+  expect((await send("/auth/github/start")).status).toBe(302);
+  expect((await send("/v1/session", { headers: { Cookie: logout.headers.Cookie } })).status).toBe(401);
+  expect((await send("/auth/logout", { ...logout, peer: "198.51.100.9" })).status).toBe(401);
+  advance(60_000);
+  expect((await send("/auth/logout", logout)).status).toBe(401);
+});
+
 test("a second manager waits for the lease and applies nothing until the first releases it", async () => {
   const first = await fixture();
   await first.lease.step();
@@ -447,6 +478,38 @@ test("replaces a stalled observation and ignores its late registration updates",
   providers.agents = async () => [];
   providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
   expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId, connection: "offline" });
+});
+
+test("publishes repeated slow refreshes while their replacements are pending", async () => {
+  const { send, lease, observe, providers, advance, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const first = Promise.withResolvers<ReturnType<typeof overview>>();
+  const second = Promise.withResolvers<ReturnType<typeof overview>>();
+  providers.overview = () => first.promise;
+  expect((await pool()).status).toBe("unknown");
+
+  advance(60_000);
+  providers.overview = () => second.promise;
+  expect((await pool()).status).toBe("unknown");
+  expect(calls.overview).toBe(2);
+  advance(5_000);
+  first.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ status: "observed", lastObservedAt: 1_800_000_065_000 });
+
+  advance(55_000);
+  providers.overview = () => new Promise(() => {});
+  expect((await pool()).status).toBe("unknown");
+  expect(calls.overview).toBe(3);
+  advance(5_000);
+  second.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ status: "observed", lastObservedAt: 1_800_000_125_000 });
+  expect(calls.overview).toBe(3);
 });
 
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {

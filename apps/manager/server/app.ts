@@ -13,7 +13,7 @@ export interface StaticAsset {
 export interface ManagerAppOptions {
   publicUrl: string;
   /** GitHub sign-in, logout and `GET /v1/session`. */
-  auth: Handler;
+  auth(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/fleet`, `GET /v1/pools` and `GET /v1/pools/{id}`. */
   fleet: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
@@ -130,7 +130,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
       }
 
-      const response = await (isFleet ? options.fleet : options.auth)(canonical);
+      const response = isFleet ? await options.fleet(canonical) : await options.auth(canonical, peer);
       if (credentialedApi && (response.status === 401 || response.status === 403)) {
         options.limits.denied.hit(peer);
       }

@@ -14,6 +14,14 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
+interface PoolObservation {
+  attempt: number;
+  refresh: { startedAt: number; pending: Promise<void> } | null;
+  result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
+  lastObservedAt: number | null;
+  registrations: ReadonlyMap<string, string>;
+}
+
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
@@ -98,18 +106,7 @@ export function createFleetReader(sources: FleetSources) {
   const maxAgeMs = sources.maxAgeMs ?? 10_000;
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
-  const observations = new Map<string, {
-    startedAt: number;
-    settledAt: number | null;
-    pending: Promise<void>;
-    lastObservedAt: number | null;
-    current: PoolSnapshot["current"];
-  }>();
-  // Per pool, the registration matched to each current pod, by app and pod.
-  // The queue list omits disconnected agents, so a known one is read directly
-  // when it vanishes. Each successful observation replaces its pool's map, so
-  // pods that are gone drop out.
-  const knownRegistrations = new Map<string, Map<string, string>>();
+  const observations = new Map<string, PoolObservation>();
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
 
   async function observeAgents(pool: PoolRecord) {
@@ -165,7 +162,7 @@ export function createFleetReader(sources: FleetSources) {
     }
   }
 
-  async function observe(pool: PoolRecord, known: ReadonlyMap<string, string>) {
+  async function observe(pool: PoolRecord, observation: PoolObservation) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
@@ -177,6 +174,7 @@ export function createFleetReader(sources: FleetSources) {
           throw error;
         }))),
     ]);
+    const known = observation.registrations;
     const keep = new Map<string, string>();
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
@@ -197,49 +195,55 @@ export function createFleetReader(sources: FleetSources) {
     return { runners, registrations: keep };
   }
 
-  function entryFor(pool: PoolRecord) {
-    const time = now();
-    const entry = observations.get(pool.poolId);
-    // Age an observation from when it finished, so a slow read isn't stale on arrival.
-    if (entry && (entry.settledAt === null
-      ? time - entry.startedAt < observationLifetimeMs
-      : time - entry.settledAt < maxAgeMs)) return entry;
-    const next = {
-      startedAt: time,
-      settledAt: null as number | null,
-      pending: Promise.resolve(),
-      lastObservedAt: entry?.lastObservedAt ?? null,
-      current: null as PoolSnapshot["current"],
-    };
-    next.pending = observe(pool, knownRegistrations.get(pool.poolId) ?? new Map()).then(({ runners, registrations }) => {
-      if (observations.get(pool.poolId) !== next) return;
+  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
+    const attempt = ++observation.attempt;
+    const pending = observe(pool, observation).then(({ runners, registrations }) => {
+      // A replacement can still be pending when an older read finishes.
+      // Publish the finished result unless a newer one already took its place.
+      if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      next.current = { runners };
-      next.lastObservedAt = completedAt;
-      next.settledAt = completedAt;
-      knownRegistrations.set(pool.poolId, registrations);
+      observation.result = { attempt, completedAt, current: { runners } };
+      observation.lastObservedAt = completedAt;
+      observation.registrations = registrations;
     }, () => {
-      next.settledAt = now();
+      if (observation.attempt === attempt) {
+        observation.result = { attempt, completedAt: now(), current: null };
+      }
+    }).finally(() => {
+      if (observation.attempt === attempt) observation.refresh = null;
     });
-    observations.set(pool.poolId, next);
-    return next;
+    return { startedAt, pending };
   }
 
   async function current(pool: PoolRecord) {
-    const entry = entryFor(pool);
+    let observation = observations.get(pool.poolId);
+    if (!observation) {
+      observation = { attempt: 0, refresh: null, result: null, lastObservedAt: null, registrations: new Map() };
+      observations.set(pool.poolId, observation);
+    }
+    const time = now();
+    const cached = observation.result;
+    if (cached && time - cached.completedAt < maxAgeMs) {
+      return { current: cached.current, lastObservedAt: observation.lastObservedAt };
+    }
+    if (!observation.refresh || time - observation.refresh.startedAt >= observationLifetimeMs) {
+      observation.refresh = startRefresh(pool, observation, time);
+    }
+
     const deadline = requestDeadline.getStore();
     // Stop waiting a little before the request deadline, so the route can
     // still build and send a partial response with the healthy pools.
     const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const settled = await Promise.race([
-      entry.pending.then(() => true),
-      new Promise<false>((resolve) => { timer = setTimeout(resolve, wait, false); }),
+    await Promise.race([
+      observation.refresh.pending,
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, wait); }),
     ]);
     clearTimeout(timer);
-    return settled
-      ? { current: entry.current, lastObservedAt: entry.lastObservedAt }
-      : { current: null, lastObservedAt: entry.lastObservedAt };
+    return {
+      current: observation.result !== cached ? observation.result?.current ?? null : null,
+      lastObservedAt: observation.lastObservedAt,
+    };
   }
 
   return async function readPools(scope: PoolScope): Promise<PoolSnapshot[]> {
@@ -247,7 +251,6 @@ export function createFleetReader(sources: FleetSources) {
     const known = new Set(pools.map(({ poolId }) => poolId));
     if ("allPools" in scope) {
       for (const id of observations.keys()) if (!known.has(id)) observations.delete(id);
-      for (const id of knownRegistrations.keys()) if (!known.has(id)) knownRegistrations.delete(id);
     }
     return Promise.all(pools.map(async (pool) => {
       const { current: observed, lastObservedAt } = await current(pool);
