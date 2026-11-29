@@ -519,6 +519,9 @@ export async function setFleetCapacity(store: BatchRunner, change: FleetCapacity
           $ceiling: change.fleetCeiling, $actor: change.actorId, $now: change.now,
         },
       },
+      // Every pool's target is clamped by the fleet ceiling, so advance every pool revision: an
+      // operation a control-loop pass computed from the old ceiling then fails admission.
+      { sql: "UPDATE pools SET revision = revision + 1" },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError) return null;

@@ -349,6 +349,8 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/policies/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/policies/fleet", { peer: "198.51.100.9" })).status).toBe(401);
+  expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -766,19 +768,19 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(409);
 
   const scale = () => f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 1, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-1" }));
+    write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-1" }));
   const accepted = await scale();
   expect(accepted.status).toBe(202);
   const { operationId } = await accepted.json();
   // The same key and payload return the original operation, even after the revision moved.
   expect(await (await scale()).json()).toEqual({ operationId, replayed: true });
   const stale = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 2, revision: 0 }, "POST", { "Idempotency-Key": "scale-request-2" }));
+    write({ action: "scale", runners: 2, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-2" }));
   expect(stale.status).toBe(409);
 
   // Above the pool's operating maximum is refused, not clamped.
   const tooMany = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 4, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-3" }));
+    write({ action: "scale", runners: 4, revision: 2 }, "POST", { "Idempotency-Key": "scale-request-3" }));
   expect(tooMany.status).toBe(422);
   expect(await tooMany.json()).toEqual({ error: "exceeds-operating-maximum", field: "runners" });
   // A pool whose name prefix overlaps another's could plan the same app name.
@@ -790,7 +792,7 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
   // Retirement deletes apps, so it waits until the operator records every pilot check.
   const fewer = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 0, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-4" }));
+    write({ action: "scale", runners: 0, revision: 2 }, "POST", { "Idempotency-Key": "scale-request-4" }));
   expect(fewer.status).toBe(409);
   expect(await fewer.json()).toEqual({
     error: "retirement-not-verified",
@@ -799,7 +801,7 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   const runnerId = (f.observe.query("SELECT runner_id AS id FROM runners").get() as { id: string }).id;
   for (const action of ["retire-runner", "replace-runner"]) {
     const refused = await f.send("/v1/pools/pool-c/operations",
-      write({ action, runnerId, revision: 1 }, "POST", { "Idempotency-Key": `${action}-request` }));
+      write({ action, runnerId, revision: 2 }, "POST", { "Idempotency-Key": `${action}-request` }));
     expect(refused.status).toBe(409);
   }
   const status = await (await f.send(`/v1/operations/${operationId}`, { headers: { Cookie: write(null).headers.Cookie } })).json();
@@ -856,19 +858,19 @@ test("an authorized replay returns its operation even after the pool has grown",
   await f.send("/v1/pools", write(newPool));
   await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
   const toZero = () => f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 0, revision: 0 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+    write({ action: "scale", runners: 0, revision: 1 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
   const first = await toZero();
   expect(first.status).toBe(202);
   const { operationId } = await first.json();
   await f.pump.pass();
   expect((await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "scale-to-one" }))).status).toBe(202);
+    write({ action: "scale", runners: 1, revision: 2 }, "POST", { "Idempotency-Key": "scale-to-one" }))).status).toBe(202);
   await f.pump.pass();
   expect(f.created).toHaveLength(1);
   // The pool now has a runner, so a new scale-to-zero would be refused, but this is the same request.
   expect(await (await toZero()).json()).toEqual({ operationId, replayed: true });
   const changed = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 2, revision: 2 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
+    write({ action: "scale", runners: 2, revision: 3 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
   expect(changed.status).toBe(409);
   expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
   await f.pump.stop();
@@ -883,16 +885,16 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
   f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
     VALUES ('runner-1', 'pool-c', 1, 'ci-linux-01', 'app-9', 'd', 'ready', 'k', 1)`);
   const down = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "scale", runners: 0, revision: 0 }, "POST", { "Idempotency-Key": "scale-down-1" }));
+    write({ action: "scale", runners: 0, revision: 1 }, "POST", { "Idempotency-Key": "scale-down-1" }));
   expect(down.status).toBe(202);
   // The capacity fence lets one capacity operation run at a time.
   const retire = await f.send("/v1/pools/pool-c/operations",
-    write({ action: "retire-runner", runnerId: "runner-1", revision: 1 }, "POST", { "Idempotency-Key": "retire-1" }));
+    write({ action: "retire-runner", runnerId: "runner-1", revision: 2 }, "POST", { "Idempotency-Key": "retire-1" }));
   expect(retire.status).toBe(409);
   expect(await retire.json()).toMatchObject({ error: "conflict-active_operation" });
   // Once the pool is free, retire and replace are accepted.
   f.observe.run("UPDATE operations SET phase = 'deferred', finished_at = 1");
-  for (const [action, key, revision] of [["retire-runner", "retire-2", 1], ["replace-runner", "replace-1", 2]] as const) {
+  for (const [action, key, revision] of [["retire-runner", "retire-2", 2], ["replace-runner", "replace-1", 3]] as const) {
     const accepted = await f.send("/v1/pools/pool-c/operations",
       write({ action, runnerId: "runner-1", revision }, "POST", { "Idempotency-Key": key }));
     expect(accepted.status).toBe(202);
@@ -921,5 +923,102 @@ test("the control loop turns a stored scaling policy into a system operation the
   expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
   expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: 1_800_000_000_000 });
   await f.loop.stop();
+  await f.pump.stop();
+});
+
+test("pool settings editors check role, revision and limits, and a lower ceiling clamps saved targets", async () => {
+  const admin = await fixture({ grants: "1234:admin:*", writes: false });
+  await admin.lease.step();
+  let write = await sessionWithCsrf(admin.send);
+  await admin.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await admin.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const first = await settings();
+  expect(first).toMatchObject({ policyRevision: 1, adminCeiling: 3, operatingMaximum: 3, schedule: null, history: [] });
+
+  const put = (setting: string, body: unknown) => admin.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  const version = async () => (await settings()).settingsVersion as string;
+  // Weekdays 08:00-18:00 in Berlin, opening with two runners.
+  const schedule = { timeZone: "Europe/Berlin", weekdays: [1, 2, 3, 4, 5], startMinute: 480, endMinute: 1080, openingTarget: 2 };
+  const stale = first.settingsVersion;
+  // Schedules and manual starts act through the scaling policy, so they wait for one.
+  expect(await (await put("schedule", { schedule, settingsVersion: stale })).json()).toEqual({ error: "scaling-policy-required" });
+  expect((await put("override", { override: { kind: "stop" }, settingsVersion: stale })).status).toBe(422);
+  const fixedOne = { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null };
+  const poolRevision = () => (admin.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-c'").get() as { revision: number }).revision;
+  const before = poolRevision();
+  expect((await (await put("scaling-policy", { policy: fixedOne, revision: 1 })).json()).settings).toMatchObject({ policyRevision: 2 });
+  // A capacity change also advances the pool revision, so an operation computed from the old policy is refused.
+  expect(poolRevision()).toBe(before + 1);
+  const saved = await put("schedule", { schedule, settingsVersion: stale });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings).toMatchObject({
+    schedule, nextTransition: { kind: expect.any(String) },
+    history: [{ kind: "schedule", actor: "github:1234" }],
+  });
+  // An editor that read the settings before that change gets a conflict, not a silent overwrite.
+  expect((await put("schedule", { schedule, settingsVersion: stale })).status).toBe(409);
+  expect(await (await put("schedule", { schedule: { ...schedule, endMinute: 480 }, settingsVersion: await version() })).json())
+    .toMatchObject({ error: "invalid-field", field: "endMinute" });
+  expect((await put("schedule", { schedule: { ...schedule, openingTarget: 4 }, settingsVersion: await version() })).status).toBe(422);
+
+  const opened = await (await put("override", { override: { kind: "open", count: 1 }, settingsVersion: await version() })).json();
+  expect(opened.settings.override).toEqual({ kind: "open", count: 1, until: opened.settings.nextTransition.at });
+  expect((await put("override", { override: { kind: "open", count: 9 }, settingsVersion: await version() })).status).toBe(400);
+
+  // Operations advance the pool revision; they don't make a settings edit conflict.
+  admin.observe.run("UPDATE pools SET revision = revision + 5 WHERE pool_id = 'pool-c'");
+  expect((await put("override", { override: null, settingsVersion: await version() })).status).toBe(200);
+
+  expect((await put("operating-limit", { operatingMaximum: 4, revision: 2 })).status).toBe(400);
+  expect((await (await put("operating-limit", { operatingMaximum: 2, revision: 2 })).json()).settings)
+    .toMatchObject({ policyRevision: 3, operatingMaximum: 2 });
+  // A stale capacity revision is a conflict.
+  expect((await put("operating-limit", { operatingMaximum: 1, revision: 2 })).status).toBe(409);
+  const busy = { mode: "activity", idleMin: 1, busyTarget: 3, poolIdleMinutes: 60, shutdownQuietMinutes: 10, runnerRefreshMinutes: null };
+  expect(await (await put("scaling-policy", { policy: busy, revision: 3 })).json()).toMatchObject({ field: "busyTarget" });
+  expect((await (await put("scaling-policy", { policy: { ...busy, busyTarget: 2 }, revision: 3 })).json()).settings)
+    .toMatchObject({ policyRevision: 4, scaling: { busyTarget: 2 }, changedBy: "github:1234" });
+
+  // An Admin may lower the ceiling below saved values; they are kept and shown clamped.
+  const lowered = (await (await put("ceiling", { adminCeiling: 1, revision: 4 })).json()).settings;
+  expect(lowered).toMatchObject({
+    policyRevision: 5, adminCeiling: 1, operatingMaximum: 1, scaling: { busyTarget: 2 }, effectiveScaling: { busyTarget: 1 },
+  });
+  expect(admin.observe.query("SELECT count(*) AS n FROM capacity_policy WHERE scope_id = 'pool-c'").get()).toEqual({ n: 5 });
+
+  // Turning the schedule off keeps the pool open or stopped as it is now.
+  const off = (await (await put("schedule", { schedule: null, settingsVersion: await version() })).json()).settings;
+  expect(off.schedule).toBeNull();
+  expect(off.override).toMatchObject({ until: null });
+  expect(off.override.kind).toBe(off.availability.open ? "open" : "stop");
+  await admin.pump.stop();
+
+  const manager = await fixture({ grants: "1234:manager:pool-a", writes: false });
+  await manager.lease.step();
+  seed(manager.observe);
+  write = await sessionWithCsrf(manager.send);
+  expect((await manager.send("/v1/pools/pool-a/ceiling", write({ adminCeiling: 5, revision: 0 }, "PUT"))).status).toBe(403);
+  expect((await manager.send("/v1/pools/pool-b/schedule", write({ schedule: null, settingsVersion: "x" }, "PUT"))).status).toBe(404);
+  await manager.pump.stop();
+});
+
+test("an expired manual stop isn't revived when the schedule is saved", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: false });
+  await f.lease.step();
+  let write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const put = (setting: string, body: unknown) => f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  const schedule = { timeZone: "UTC", weekdays: [1, 2, 3, 4, 5, 6, 7], startMinute: 0, endMinute: 1439, openingTarget: 1 };
+  await put("scaling-policy", { policy: { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, revision: 1 });
+  await put("schedule", { schedule, settingsVersion: (await settings()).settingsVersion });
+  const stopped = (await (await put("override", { override: { kind: "stop" }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
+  // Past the override's end, the schedule decides again.
+  f.advance(stopped.override.until - 1_800_000_000_000 + 60_000);
+  // Sessions last an hour, so sign in again after the jump.
+  write = await sessionWithCsrf(f.send);
+  expect(await settings()).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
+  const resaved = (await (await put("schedule", { schedule: { ...schedule, openingTarget: 2 }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
+  expect(resaved).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
   await f.pump.stop();
 });

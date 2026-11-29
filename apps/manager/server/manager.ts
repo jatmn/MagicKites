@@ -10,6 +10,7 @@ import { createFleetReader, withFleetDeadline, type FleetSources } from "./obser
 import { createOperationRoutes, type OperationRoutesOptions } from "./operations.ts";
 import { OperationPump } from "./pump.ts";
 import { ControlLoop } from "./loop.ts";
+import { createPolicyRoutes } from "./policies.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
@@ -122,6 +123,13 @@ export function createManager(parts: ManagerParts) {
     now,
     onSubmitted: () => pump.kick(),
   });
+  const policies = createPolicyRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request),
+    grants: config.grants,
+    store: parts.store,
+    now,
+    onChanged: () => loop.kick(),
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -131,6 +139,7 @@ export function createManager(parts: ManagerParts) {
     }),
     fleet,
     operations,
+    policies,
     assets: parts.assets,
     ready: () => lease.schemaReady,
     limits: {

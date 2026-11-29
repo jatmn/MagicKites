@@ -3,9 +3,15 @@ import {
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
+import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
 
 type FleetAccess = FleetResponse["access"];
-type Session = FleetAccess & { login: string; role: "read-only" | "manager" | "admin" };
+type Session = FleetAccess & {
+  login: string;
+  role: "read-only" | "manager" | "admin";
+  csrfToken: string;
+  capabilities: { pool: string[]; installation: string[] };
+};
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
@@ -66,6 +72,11 @@ let inFlight: AbortController | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
+let currentSession: Session | null = null;
+let capacityShownFor: number | null = null;
+let capacityLoading = false;
+const settingsDialog = byId<HTMLDialogElement>("settings");
+const fleetCapacity = byId("fleet-capacity");
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
   if (!first || first.githubUserId !== second.githubUserId) return false;
@@ -81,8 +92,19 @@ function renderNotice(message = "", tone?: "warning") {
   else delete notice.dataset.tone;
 }
 
+/** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
+function resetAccountViews() {
+  currentSession = null;
+  capacityShownFor = null;
+  cancelFleetCapacity(fleetCapacity);
+  fleetCapacity.replaceChildren();
+  delete fleetCapacity.dataset.dirty;
+  fleetCapacity.hidden = true;
+  if (settingsDialog.open) settingsDialog.close();
+}
+
+/** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
 function clearFleet() {
-  displayedAccess = null;
   identity.hidden = true;
   accountName.replaceChildren();
   accountRole.replaceChildren();
@@ -101,6 +123,8 @@ function clearFleet() {
 }
 
 function showSignedOut() {
+  resetAccountViews();
+  displayedAccess = null;
   signedOut = true;
   clearFleet();
   search.value = "";
@@ -164,6 +188,13 @@ function renderPool(pool: Pool) {
     stat("Last observed", localTime(pool.lastObservedAt)),
   );
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
+  const session = currentSession;
+  if (session?.capabilities.pool.includes("view-policy")) {
+    const settings = node("button", "button secondary", "Settings");
+    settings.type = "button";
+    settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
+    panel.append(settings);
+  }
   return panel;
 }
 
@@ -375,10 +406,13 @@ async function poll() {
     signIn.hidden = true;
     accountLoaded = true;
     if (!sameAccess(displayedAccess, session)) {
+      resetAccountViews();
       clearFleet();
       search.value = "";
       renderNotice("Loading fleet observations…");
     }
+    // Set after any reset, so the first render's pool cards offer Settings.
+    currentSession = session;
 
     const response = await fetch("/v1/fleet", init());
     if (response.status === 401 || response.status === 403) {
@@ -395,6 +429,15 @@ async function poll() {
     }
     renderFleet(data);
     displayedAccess = data.access;
+    // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
+    const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
+    if (!capacityLoading && (capacityShownFor !== session.githubUserId || !editing)) {
+      const account = session.githubUserId;
+      capacityLoading = true;
+      void renderFleetCapacity(fleetCapacity, session, undefined, true).then((loaded) => {
+        if (loaded && currentSession?.githubUserId === account) capacityShownFor = account;
+      }).finally(() => { capacityLoading = false; });
+    }
     accountName.textContent = session.login;
     accountRole.textContent = roleLabels[session.role];
     identity.hidden = false;
