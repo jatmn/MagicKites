@@ -3,6 +3,7 @@ import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
 import {
@@ -28,6 +29,7 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
+  queueKey(clusterId: string, queueId: string): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
@@ -203,7 +205,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
     const body = await readJson(request);
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
-    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision };
+    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision, actor: String(user.githubUserId), now: now() };
     if (Object.hasOwn(body, "namePattern")) {
       require(user, "set-runner-name-pattern", poolId);
       const pattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
@@ -228,6 +230,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       change.token = await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
     }
     if (!change.name && !change.region && !change.queue && !change.token) throw new RequestError(400, "empty-configuration-change");
+    if (change.queue) {
+      const queue = change.queue;
+      let key: string;
+      try {
+        key = await options.queueKey(queue.clusterId, queue.queueId);
+      } catch (error) {
+        if (error instanceof ProviderError && error.kind === "not-found") throw new RequestError(422, "queue-identity-mismatch", "queueId");
+        throw new RequestError(503, "queue-verification-unavailable");
+      }
+      if (key !== queue.queueKey) throw new RequestError(422, "queue-identity-mismatch", "queueKey");
+    }
     const result = await setEmptyPoolConfiguration(options.store, change);
     if (result === "saved") return reply({ configuration: await readPoolConfiguration(options.store, poolId) });
     return reply({ error: result }, result === "not-found" ? 404 : 409);

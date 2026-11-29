@@ -231,6 +231,16 @@ export class BuildkiteReadClient {
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
   }
 
+  async getQueueKey(clusterId: string, queueId: string): Promise<string> {
+    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
+    const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`, restOrigin);
+    const queue = object(await readProviderJson({
+      url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+    }));
+    if (text(queue.id).toLowerCase() !== queueId.toLowerCase()) throw new ProviderError("invalid-response");
+    return text(queue.key);
+  }
+
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
   async listAgents(queueId: string): Promise<BuildkiteRegistration[]> {
     if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");

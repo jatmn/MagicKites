@@ -130,6 +130,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
     },
     buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
     buildkite: {
+      getQueueKey: async () => "changed",
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
       getAgentStatus: async () => (calls.status++, providers.status()),
@@ -897,6 +898,8 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   const token = "rotated-private-queue-token";
   const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
   expect((await edit("pool-c", { revision: 0, queue, agentToken: token })).status).toBe(400);
+  expect(await (await edit("pool-c", { revision: 0, queue: { ...queue, queueKey: "different" },
+    agentToken: token, confirmedQueueToken: true })).json()).toEqual({ error: "queue-identity-mismatch", field: "queueKey" });
   expect(await (await edit("pool-a", { revision: 0, region: "UK" })).json()).toEqual({ error: "pool-not-empty" });
   const updated = await edit("pool-c", { revision: 0, region: "UK", namePattern: "worker-%02d",
     queue, agentToken: token, confirmedQueueToken: true });
@@ -905,6 +908,9 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
   const result = await f.send(path, { headers: { Cookie: write(null).headers.Cookie } });
   expect(await result.text()).not.toContain(token);
+  const audit = f.observe.query("SELECT kind, initiator_id AS actor, target_json AS target FROM operations WHERE pool_id = 'pool-c'").get();
+  expect(audit).toMatchObject({ kind: "pool-configuration", actor: "1234" });
+  expect(JSON.stringify(audit)).not.toContain(token);
 
   const manager = await fixture({ grants: "1234:manager:pool-a" });
   await manager.lease.step();

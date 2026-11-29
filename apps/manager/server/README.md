@@ -30,7 +30,7 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
-`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token and explicit confirmation of its scope. The pool must be empty with no active or unresolved operations. The next runner uses the saved settings.
+`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token and explicit confirmation of its scope. The manager verifies the cluster, queue ID and key through Buildkite using `read_clusters`. The pool must be empty with no active or unresolved operations. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
 
 | Route | Who | Request and result |
 | --- | --- | --- |

@@ -568,6 +568,8 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   poolId: string;
   revision: number;
+  actor: string;
+  now: number;
   name?: { pattern: string; prefix: string };
   queue?: { clusterId: string; queueId: string; queueKey: string };
   token?: Uint8Array;
@@ -575,6 +577,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
 }): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
   const args = { $poolId: change.poolId };
   const prefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
+  const auditId = crypto.randomUUID();
   try {
     await store.runBatch([
       guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
@@ -594,6 +597,14 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
         args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
           $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
           $token: change.token ?? null, $region: change.region ?? null },
+      },
+      {
+        sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
+          affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+          VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
+            $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now)`,
+        args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
+          $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region, tokenRotated: !!change.token }) },
       },
     ]);
     return "saved";

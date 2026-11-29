@@ -49,6 +49,7 @@ export function openPoolConfiguration(dialog: HTMLDialogElement, poolId: string,
     const queueKey = input(current.queueKey, !can("change-pool-queue"));
     const token = el("input", { type: "password", autocomplete: "new-password", maxlength: "512" });
     const confirm = el("input", { type: "checkbox" });
+    for (const field of [cluster, queue, queueKey, token]) field.addEventListener("input", () => { confirm.checked = false; });
     const save = el("button", { type: "submit", class: "button primary" }, "Save configuration");
     form.append(
       el("p", { class: "muted" }, "Stop the pool and wait for all runners and operations to finish before saving."),
