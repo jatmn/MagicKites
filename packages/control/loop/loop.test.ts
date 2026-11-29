@@ -438,3 +438,15 @@ test("an Activity pool's refresh survives its own overlap while the successor ha
     create_request_key, created_at) VALUES ('runner-new', 'pool-a', 9, 'ci-9', 'app-new', ?, 'starting', 'k-new', 1)`).run(digest);
   expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
 });
+
+test("a job on the successor supersedes the refresh when the Activity policy wants both runners", async () => {
+  const f = await fixture(activity({ idleMin: 1, busyTarget: 2, poolIdleMinutes: 1, runnerRefreshMinutes: 60 }), { ceiling: 3 });
+  f.addRunner(f.now - 61 * minute);
+  let submitted;
+  for (let n = 0; n < 5 && submitted?.outcome !== "submitted"; n++) submitted = await passEvery(f, 1);
+  expect(submitted).toMatchObject({ outcome: "submitted" });
+  // The successor registers and takes a job: at the steady size of one, the busy target asks for two.
+  const successor = f.addRunner();
+  f.status.set(successor.agentId, { busy: job(7), paused: false });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded", target: 2 });
+});

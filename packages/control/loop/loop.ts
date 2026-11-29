@@ -191,18 +191,24 @@ async function passPool(
     const availability = resolveAvailability(schedule, pool.override, now);
     const opening = availability.open && availability.source === "schedule" && schedule !== null &&
       schedule.currentTransition.kind === "open" && now - schedule.currentTransition.at < openingWindowMs;
-    const demand = poolDemand({
-      policy, availability, activity: observed.activity, now, freshnessMs, managedCount: occupied, opening, shutdownHold: false,
-    });
-    let target = clampCapacity(demand.count, {
-      perPoolAdmin: pool.poolCeiling,
-      perPoolOperating: pool.operatingMaximum ?? pool.poolCeiling,
-      fleetRemainingForPool: Math.max(0, fleetCeiling - (fleetOccupied - occupied)),
-      // The engine checks the account quota against the live inventory before each create.
-      appQuotaRemainingForPool: Number.MAX_SAFE_INTEGER,
-      managedCount: occupied,
-      allowedIncreaseByBudget: null,
-    });
+    // The target for a given number of managed runners, so a refresh can be judged at its steady size.
+    const targetFor = (managedCount: number) => {
+      const demand = poolDemand({
+        policy: policy!, availability, activity: observed.activity, now, freshnessMs, managedCount, opening, shutdownHold: false,
+      });
+      const target = clampCapacity(demand.count, {
+        perPoolAdmin: pool.poolCeiling!,
+        perPoolOperating: pool.operatingMaximum ?? pool.poolCeiling!,
+        fleetRemainingForPool: Math.max(0, fleetCeiling - (fleetOccupied - occupied)),
+        // The engine checks the account quota against the live inventory before each create.
+        appQuotaRemainingForPool: Number.MAX_SAFE_INTEGER,
+        managedCount,
+        allowedIncreaseByBudget: null,
+      });
+      return { demand, target };
+    };
+    const { demand } = targetFor(occupied);
+    let { target } = targetFor(occupied);
     // A scheduled close keeps dispatch open for the quiet time, so a late job
     // still runs and restarts the countdown. A manual stop applies at once.
     let stopPending = false;
@@ -218,16 +224,20 @@ async function passPool(
     const missing = missingPilotGates(deps.verified);
     if (active) {
       // A control-loop operation that no longer matches the target winds down so the pass can recompute.
-      // A refresh keeps the pool at the steady size it recorded. During its
-      // create-first overlap the successor counts as managed, so a target that
-      // merely holds the current count (unknown evidence, cooldown or busy)
-      // isn't a change; a Fixed or manual count off the steady size is.
+      // A refresh keeps the pool at the steady size it recorded, so it is
+      // judged by the target with that many runners managed: its own temporary
+      // successor doesn't count, but a policy that now wants another runner at
+      // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
+      // A scheduled close still in its quiet time keeps it, as it keeps the pool.
       const recorded = JSON.parse(active.target) as { runners?: number; steady?: number };
-      const holdsOverlap = recorded.steady !== undefined && occupied === recorded.steady + 1 && target === occupied &&
-        demand.reason !== "fixed" && demand.reason !== "manual";
+      const steadyTarget = (() => {
+        if (recorded.steady === undefined) return null;
+        const atSteady = targetFor(recorded.steady);
+        return stopPending && atSteady.demand.reason === "closed" ? recorded.steady : atSteady.target;
+      })();
       const stale = !active.finished && active.initiatorType === "system" &&
         (active.kind === "replace-runner"
-          ? (recorded.steady === undefined ? target < occupied - 1 || target > occupied : recorded.steady !== target && !holdsOverlap)
+          ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
           : recorded.runners !== target);
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
