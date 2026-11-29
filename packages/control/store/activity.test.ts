@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +16,8 @@ async function fixture(poolCount = 2) {
   const directory = mkdtempSync(join(tmpdir(), "activity-store-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
-  const store = new SqliteControlStore(join(directory, "store.sqlite"), () => now);
+  const filename = join(directory, "store.sqlite");
+  const store = new SqliteControlStore(filename, () => now);
   cleanup.push(() => store.close());
   const lease = store.claimLease("activity-test", 86_400_000)!;
   store.applyMigrations(lease);
@@ -41,7 +43,7 @@ async function fixture(poolCount = 2) {
     });
     return result.operationId;
   };
-  return { store, lease, finishedOperation, advance(ms: number) { now += ms; }, get now() { return now; } };
+  return { store, lease, filename, finishedOperation, advance(ms: number) { now += ms; }, get now() { return now; } };
 }
 
 test("an operation confirmed by a later readback is ordered by that readback, not by when it finished", async () => {
@@ -78,4 +80,25 @@ test("a step written by an older manager, without the activity time, still moves
     args: { $id: old, $now: f.now },
   }]);
   expect((await readActivity(f.store, ["pool-0"]))[0]).toMatchObject({ operation: { id: old } });
+});
+
+test("a scoped feed is driven by the grant even once the planner has statistics", async () => {
+  const f = await fixture();
+  for (let n = 0; n < 300; n++) await f.finishedOperation(n % 30 === 0 ? "pool-0" : "pool-1");
+  const observe = new Database(f.filename);
+  cleanup.push(() => observe.close());
+  observe.run("ANALYZE");
+  // Capture the feed's operations statement and ask SQLite how it would run it, for a scoped caller and one
+  // with every pool.
+  for (const scope of [["pool-0"], "*"] as const) {
+    const statements: Array<{ sql: string; args?: Record<string, unknown> }> = [];
+    await readActivity({
+      runBatch: (batch) => { statements.push(...(batch as typeof statements)); return f.store.runBatch(batch); },
+    }, scope);
+    const feed = statements.find(({ sql }) => sql.includes("WITH candidates"))!;
+    const plan = (observe.query(`EXPLAIN QUERY PLAN ${feed.sql}`).all(feed.args as never) as Array<{ detail: string }>).map(({ detail }) => detail);
+    if (scope !== "*") expect(plan).toContain("SCAN granted VIRTUAL TABLE INDEX 1:");
+    // Every read of operations is an index search, apart from the small partial index of capacity operations.
+    expect(plan.filter((detail) => /^SCAN (o|recent|nth|operations)\b/.test(detail) && !detail.includes("operations_pool_capacity"))).toEqual([]);
+  }
 });

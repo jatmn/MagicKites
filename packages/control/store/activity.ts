@@ -41,7 +41,8 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   const recentCandidates = poolIds === "*"
     ? { sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit", args: { $recentLimit: recentLimit } }
     : {
-      sql: `SELECT recent.rowid FROM json_each($pools) AS granted JOIN operations AS recent ON recent.pool_id = granted.value
+      // CROSS JOIN fixes the order in SQLite: the grant drives the lookup, whatever the planner's statistics say.
+      sql: `SELECT recent.rowid FROM json_each($pools) AS granted CROSS JOIN operations AS recent ON recent.pool_id = granted.value
           AND recent.activity_at >= coalesce((SELECT nth.activity_at FROM operations AS nth WHERE nth.pool_id = granted.value
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
@@ -52,18 +53,22 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
       // from an index, so the read stays bounded by what the feed shows however long history grows or however
       // quiet a pool is. They are then ordered by that same latest step.
-      sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
+      // The candidates are gathered first and drive the read through CROSS JOIN, which fixes the join order
+      // in SQLite, so planner statistics can't turn it into a scan of every operation.
+      sql: `WITH candidates (id) AS (
+          SELECT rowid FROM operations WHERE finished_at IS NULL
+          UNION SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1)
+          UNION SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1)
+          UNION SELECT * FROM (${recentCandidates.sql})
+        )
+        SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
           o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
           o.provider_effect_uncertain AS uncertain,
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
           coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
-        FROM operations AS o
-        WHERE (o.rowid IN (SELECT rowid FROM operations WHERE finished_at IS NULL)
-          OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
-          OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1))
-          OR o.rowid IN (${recentCandidates.sql}))
-          AND ${scope("o.pool_id")}
+        FROM candidates AS c CROSS JOIN operations AS o ON o.rowid = c.id
+        WHERE ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
       args: { ...args, ...recentCandidates.args },
     },
