@@ -73,6 +73,10 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
     }) as ReturnType<import("../../../packages/providers/bunny.ts").BunnyClient["getCharts"]>,
     /** Runs on each session lookup, for example to move the clock. */
     slowSession: () => {},
+    logs: async (_appId: string, _query: import("../../../packages/providers/bunny.ts").BunnyLogsQuery) => ({
+      items: [{ id: "log-1", timestamp: "2027-01-15T07:59:00.000Z", pod: "pod-1", container: "runner", message: "agent started" }],
+      nextOffset: null as number | null,
+    }),
   };
   const parts: ManagerParts = {
     config: {
@@ -107,6 +111,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       getApp: async () => { throw new ProviderError("not-found"); },
       getCharts: async () => providers.charts(),
       getSummary: async () => ({ monthlyCost: 1.25 }),
+      getLogs: async (appId, query) => providers.logs(appId, query),
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -362,6 +367,7 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/usage", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/budgets", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/telemetry", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(400);
+  expect((await send("/v1/activity", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -443,18 +449,26 @@ test("uses detailed agent connection state and reports failed status reads as un
   seed(observe);
   const session = await signIn(send);
   const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const alertKinds = async () => {
+    const response = await send("/v1/alerts", { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    const { alerts } = await response.json() as { alerts: Array<{ kind: string }> };
+    return alerts.map(({ kind }) => kind);
+  };
 
   const status = await providers.status();
   providers.status = async () => ({ ...status, connectionState: "disconnected", activity: { kind: "offline" } });
   const disconnected = await fleet();
   expect(disconnected.pools[0].runners[0].pods[0].agent).toMatchObject({ connection: "offline" });
   expect(disconnected.totals.connectedAgents).toBe(0);
+  expect(await alertKinds()).toContain("agent-disconnected");
 
   advance(10_000);
   providers.status = async () => { throw new ProviderError("unavailable"); };
   const unavailable = await fleet();
   expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
   expect(unavailable.totals.connectedAgents).toBeNull();
+  expect(await alertKinds()).not.toContain("unregistered-pod");
 });
 
 test("reports a runner's release from its registrations, not the pool's target", async () => {
@@ -1444,4 +1458,103 @@ test("a flood of made-up telemetry tokens is limited before it loads the databas
     statuses.add(response.status);
   }
   expect([...statuses].sort()).toEqual([401, 429]);
+});
+
+test("logs need the pool's view-logs grant, are bounded, and are passed through uncached", async () => {
+  const readOnly = await fixture({ grants: "1234:read-only:pool-a" });
+  await readOnly.lease.step();
+  seed(readOnly.observe);
+  const viewer = await signIn(readOnly.send);
+  expect((await readOnly.send("/v1/runners/runner-a/logs", { headers: { Cookie: viewer } })).status).toBe(403);
+
+  const f = await fixture({ grants: "1234:manager:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'request-b', 1)`);
+  const queries: unknown[] = [];
+  const logs = f.providers.logs;
+  f.providers.logs = async (appId, query) => (queries.push({ appId, ...query }), logs(appId, query));
+  const session = await signIn(f.send);
+  const get = (query: string) => f.send(`/v1/runners/runner-a/logs${query}`, { headers: { Cookie: session } });
+  const response = await get("?pod=pod-1&search=error&limit=50");
+  isPrivate(response);
+  expect(await response.json()).toEqual({ items: [expect.objectContaining({ message: "agent started" })], nextOffset: null });
+  expect(queries).toEqual([expect.objectContaining({ appId: "app-a", pod: "pod-1", search: "error", limit: 50, offset: 0 })]);
+  expect((await get("?limit=1001")).status).toBe(400);
+  // Filters Bunny would refuse are refused here, never passed on.
+  for (const bad of ["?pod=a,b", "?container=%20", "?offset=3000000000", "?limit=1e3", "?from=0x10", `?search=${"x".repeat(300)}`]) {
+    expect((await get(bad)).status).toBe(400);
+  }
+  expect(queries).toHaveLength(1);
+  expect((await get(`?from=0&to=${2 * 86_400_000}`)).status).toBe(400);
+  expect((await f.send("/v1/runners/runner-b/logs", { headers: { Cookie: session } })).status).toBe(404);
+  expect((await f.send("/v1/runners/runner-a/logs")).status).toBe(401);
+});
+
+test("activity and alerts show only the caller's pools, and the fleet budget only to callers with every pool", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  await f.loop.stop();
+  const now = 1_800_000_000_000;
+  for (const pool of ["pool-a", "pool-b"]) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+      VALUES ('op-${pool}', '${pool}', 'k-${pool}', 'h', 0, 'scale', 1, '{"runners":1}', 'github', '1234', 'manual', 0, 'apply', ${now}, ${now - 30 * 60_000})`);
+  }
+  f.observe.run(`INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
+    VALUES ('fleet', '*', ${now}, 'system', 'control-loop', 'hold-latched', '{}')`);
+  f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+    VALUES ('fleet', '*', '{"mode":"block","latchedAtMs":1,"periodStartMs":1,"policyRevision":1,"reason":"exhausted","spendMicrodollars":1,"coveredThroughMs":1}', 1, NULL, ${now}, 1)`);
+  const session = await signIn(f.send);
+  for (const [kind, id] of [["pool", "pool-a"], ["pool", "pool-b"], ["fleet", "*"]]) {
+    f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, actor_type, actor_id, changed_at)
+      VALUES ('${kind}', '${id}', 1, 3, 'github', '1234', ${now - 1})`);
+  }
+  const activity = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
+  expect(activity.map(({ kind, poolId }: { kind: string; poolId: string }) => [kind, poolId])).toEqual([["operation", "pool-a"], ["capacity", "pool-a"]]);
+  expect(activity[0]).toMatchObject({ actor: "github:1234", action: "scale", operation: { id: "op-pool-a", phase: "apply", finished: false } });
+  const alerts = (await (await f.send("/v1/alerts", { headers: { Cookie: session } })).json()).alerts as Array<{ kind: string; poolId?: string }>;
+  expect(alerts.some(({ kind, poolId }) => kind === "operation-overdue" && poolId === "pool-a")).toBe(true);
+  expect(alerts.some(({ poolId }) => poolId === "pool-b")).toBe(false);
+  expect(alerts.some(({ kind }) => kind === "budget-hold")).toBe(false);
+  // Over five hundred newer submissions don't crowd out an older operation that just finished.
+  for (let n = 0; n < 510; n++) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+      VALUES ('op-old-${n}', 'pool-a', 'k-old-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, 1)`);
+  }
+  f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+    VALUES ('op-pool-a', 1, ${now + 5}, 'github', '1234', 'apply', 'drain', 'retirement-started')`);
+  // As the engine records it: the step's time is the operation's latest activity.
+  f.observe.run(`UPDATE operations SET phase = 'done', finished_at = ${now + 5}, activity_at = ${now + 5} WHERE id = 'op-pool-a'`);
+  // Steps in a pool the caller can't see don't take its place either.
+  for (let n = 1; n <= 2_001; n++) {
+    f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+      VALUES ('op-pool-b', ${n}, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending')`);
+  }
+  // Nor do over five thousand newer submissions in a pool the caller can't see.
+  for (let n = 0; n < 5_001; n++) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+      VALUES ('op-b-${n}', 'pool-b', 'k-b-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, ${now + 10})`);
+  }
+  // And over twenty thousand newer steps there.
+  f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 2002 UNION ALL SELECT i + 1 FROM n WHERE i < 22100)
+    INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+    SELECT 'op-pool-b', i, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending' FROM n`);
+  const crowded = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
+  expect(crowded[0]).toMatchObject({ kind: "operation", operation: { id: "op-pool-a" } });
+});
+
+test("a pod two registrations claim raises an ambiguous-agent alert rather than an unregistered one", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  f.providers.agents = async () => [registration(), registration({ id: "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d", name: "ci-99" })];
+  const session = await signIn(f.send);
+  const alerts = (await (await f.send("/v1/alerts", { headers: { Cookie: session } })).json()).alerts as Array<{ kind: string }>;
+  expect(alerts.map(({ kind }) => kind)).toContain("agent-ambiguous");
+  expect(alerts.map(({ kind }) => kind)).not.toContain("unregistered-pod");
 });

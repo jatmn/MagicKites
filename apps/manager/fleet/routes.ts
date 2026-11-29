@@ -37,6 +37,10 @@ interface PodSnapshot {
   readonly containers: readonly ContainerSnapshot[];
   /** Null means the lookup confirmed that the pod has no registration. */
   readonly agent: AgentSnapshot | "unknown" | null;
+  /** True when more than one registration claims the pod, so none can be attributed to it. */
+  readonly agentAmbiguous?: boolean;
+  /** A registration matched this pod in the queue, but its live status could not be read. */
+  readonly agentStatusUnavailable?: boolean;
   readonly cpuCores: number | null;
   readonly cpuLimitCores: number | null;
   readonly ramBytes: number | null;
@@ -76,7 +80,11 @@ export interface PoolSnapshot {
   readonly region: string;
   readonly desired: number;
   readonly lastObservedAt: number | null;
-  readonly current: { readonly runners: readonly RunnerSnapshot[] } | null;
+  readonly current: {
+    readonly runners: readonly RunnerSnapshot[];
+    /** Whether Buildkite's queue list was read for this observation; false during a Buildkite outage. */
+    readonly agentsReadable?: boolean;
+  } | null;
 }
 
 interface FleetRoutesOptions {

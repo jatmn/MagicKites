@@ -114,7 +114,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }]);
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -337,6 +337,9 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     },
   };
   await commitOperationStep(second, takeover, runnerStep);
+  // The database keeps each operation's latest step for the activity feed, whatever wrote it.
+  expect(await observer.prepare(`SELECT activity_at FROM operations WHERE id = '${engineOperation.operationId}'`).all())
+    .toEqual([{ activity_at: 2 }]);
   // A stale generation, an exhausted pool limit and a stale fence each abort the whole batch.
   await expect(commitOperationStep(second, takeover, runnerStep)).rejects.toMatchObject({ guard: "operation" });
   await expect(commitOperationStep(second, takeover, {

@@ -290,3 +290,11 @@ dialog::backdrop { background: #172c39ab; }
 #usage details { margin-top: .8rem; font-size: .85rem; }
 #usage .budget { border-top: 1px solid var(--border); padding-top: .6rem; }
 #usage .budget h4 { margin: 0 0 .3rem; }
+
+#alerts, #activity { margin-top: 1rem; }
+.alerts, .activity { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .35rem; font-size: .88rem; }
+.alert { padding: .35rem .5rem; border-radius: .35rem; background: var(--surface, #f6f9fa); }
+.alert-critical strong { color: #a3261d; }
+.alert-warning strong { color: #8a5a00; }
+.activity time { color: var(--muted); margin-right: .3rem; }
+pre.logs { max-height: 24rem; overflow: auto; font-size: .78rem; white-space: pre-wrap; word-break: break-word; }

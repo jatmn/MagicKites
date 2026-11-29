@@ -14,6 +14,13 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
+interface PodAgentObservation {
+  agent: AgentSnapshot;
+  release: string | null;
+  ambiguous?: boolean;
+  statusUnavailable?: boolean;
+}
+
 interface PoolObservation {
   pool: PoolRecord;
   storeRead: number;
@@ -74,7 +81,7 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentSnapshot) {
+function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambiguous, statusUnavailable }: PodAgentObservation) {
   return {
     id: pod.name,
     region,
@@ -84,6 +91,8 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentS
       id, name, ready: status.toLowerCase() === "running", restarts, exitCode,
     })),
     agent,
+    ...(ambiguous ? { agentAmbiguous: true } : {}),
+    ...(statusUnavailable ? { agentStatusUnavailable: true } : {}),
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
     ramBytes: pod.ramBytes,
@@ -139,7 +148,7 @@ export function createFleetReader(sources: FleetSources) {
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
     keep: Map<string, string>,
-  ): Promise<{ agent: AgentSnapshot; release: string | null }> {
+  ): Promise<PodAgentObservation> {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
@@ -148,13 +157,13 @@ export function createFleetReader(sources: FleetSources) {
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
       if (knownId) keep.set(key, knownId);
-      return { agent: "unknown", release: null };
+      return { agent: "unknown", release: null, ambiguous: (matches?.length ?? 0) > 1 };
     }
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
       const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
-      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease };
+      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease, statusUnavailable: status === null };
     }
 
     // The queue list holds only connected and stopping agents, so its silence
@@ -203,20 +212,20 @@ export function createFleetReader(sources: FleetSources) {
         state: runner.state,
         release: releases.size === 1 && release ? release : "",
         digest: runner.releaseDigest,
-        pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
+        pods: pods.map((observation) => podSnapshot(observation.pod, observation.region, overview!, observation)),
       };
     }));
-    return { runners, registrations: keep };
+    return { runners, registrations: keep, agentsReadable: registrations !== null };
   }
 
   function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
     const attempt = ++observation.attempt;
-    const pending = observe(pool, observation).then(({ runners, registrations }) => {
+    const pending = observe(pool, observation).then(({ runners, registrations, agentsReadable }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      observation.result = { attempt, completedAt, current: { runners } };
+      observation.result = { attempt, completedAt, current: { runners, agentsReadable } };
       observation.lastObservedAt = completedAt;
       observation.registrations = registrations;
     }, () => {

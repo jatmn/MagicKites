@@ -16,13 +16,14 @@ import { createStreamRoute } from "./stream.ts";
 import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
 import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
+import { createActivityRoutes } from "./activity.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified">;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
-  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary">;
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
@@ -54,6 +55,11 @@ export function createManager(parts: ManagerParts) {
   const now = parts.now ?? Date.now;
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
+  // One fleet reader, so the dashboard and the alerts share provider observations.
+  const readPools = createFleetReader({
+    store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
+    responseBudgetMs: parts.fleetResponseBudgetMs,
+  });
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),
     async authorize(request) {
@@ -63,10 +69,7 @@ export function createManager(parts: ManagerParts) {
       const grant = principal && config.grants.summarize(principal.githubUserId);
       return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
     },
-    readPools: createFleetReader({
-      store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
-      responseBudgetMs: parts.fleetResponseBudgetMs,
-    }),
+    readPools,
   });
   // The dashboard gives each request nine seconds. Answer within seven:
   // provider waits shrink to what the session lookup and pool read left, and
@@ -169,6 +172,10 @@ export function createManager(parts: ManagerParts) {
     telemetry: createTelemetryRoute({
       store: parts.store, telemetry, now,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+    }),
+    activity: createActivityRoutes({
+      readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
+      readPools, bunny: parts.bunny, now,
     }),
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,

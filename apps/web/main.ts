@@ -6,6 +6,7 @@ import {
 import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
 import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
+import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -68,6 +69,7 @@ const detailContent = byId("detail-content");
 let completeCoverage = false;
 let rows: ContainerRow[] = [];
 let detailKey: string | null = null;
+let logsView: { key: string; section: HTMLElement } | null = null;
 let sortField: SortField = "worker";
 let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
@@ -81,6 +83,8 @@ const settingsDialog = byId<HTMLDialogElement>("settings");
 const fleetCapacity = byId("fleet-capacity");
 const history = createHistory(byId("history"));
 const usage = createUsage(byId("usage"));
+const alerts = createAlerts(byId("alerts"));
+const activity = createActivity(byId("activity"));
 let historyPools = "";
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
@@ -108,6 +112,8 @@ function resetAccountViews() {
   if (settingsDialog.open) settingsDialog.close();
   history.hide();
   usage.hide();
+  alerts.hide();
+  activity.hide();
   historyPools = "";
 }
 
@@ -118,6 +124,7 @@ function clearFleet() {
   accountRole.replaceChildren();
   if (detail.open) detail.close();
   detailKey = null;
+  logsView = null;
   detailHeading.textContent = "Runner container";
   detailContent.replaceChildren();
   completeCoverage = false;
@@ -362,6 +369,23 @@ function renderDetail(row: ContainerRow) {
       ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   );
+  // Container logs, read on request for roles that may see them; they can include agent and hook output.
+  // They are this row's pod and container only. The section is kept across the view's refreshes, so
+  // loaded lines stay until another runner, pod or container is shown.
+  if (currentSession?.capabilities.pool.includes("view-logs")) {
+    const where = { runnerId: runner.id, pod: pod.id, container: container.name };
+    const key = JSON.stringify(where);
+    if (logsView?.key !== key) {
+      const section = node("section", "dialog-section");
+      const button = node("button", "button secondary", "Show recent logs") as HTMLButtonElement;
+      button.type = "button";
+      const output = node("div");
+      button.addEventListener("click", () => void loadLogs(where, output));
+      section.append(node("h3", undefined, "Logs"), button, output);
+      logsView = { key, section };
+    }
+    detailContent.append(logsView.section);
+  }
   if (restoreJobFocus) detailContent.querySelector<HTMLAnchorElement>(".job-link")?.focus({ preventScroll: true });
 }
 
@@ -448,6 +472,8 @@ async function poll() {
       // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
       history.hide();
       usage.hide();
+      alerts.hide();
+      activity.hide();
       historyPools = "";
       throw new Error("fleet-access-changed");
     }
@@ -459,6 +485,8 @@ async function poll() {
       historyPools = poolKey;
       history.setPools(data.pools.map(({ id, name }) => ({ id, name })));
       usage.show(session, data.pools.map(({ id, name }) => ({ id, name })));
+      alerts.show();
+      activity.show();
     }
     // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
     const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
@@ -511,6 +539,8 @@ detail.addEventListener("close", () => {
 refresh.addEventListener("click", () => {
   void poll();
   usage.refresh();
+  alerts.refresh();
+  activity.refresh();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
