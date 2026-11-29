@@ -34,7 +34,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
-      // Candidates: the newest few hundred submissions, the operations behind the newest few thousand steps
+      // Candidates: the newest few hundred submissions, the operations behind the caller's newest few thousand steps
       // (so a long drain that just finished stays), and every operation still running or being confirmed,
       // all found through the row order or indexes, so the read stays bounded as history grows. They are
       // then ordered by their latest step.
@@ -46,7 +46,8 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM operations AS o
         WHERE (o.rowid IN (SELECT rowid FROM operations WHERE ${scope("pool_id")} ORDER BY rowid DESC LIMIT $candidates)
-          OR o.id IN (SELECT operation_id FROM operation_events ORDER BY rowid DESC LIMIT $recentSteps)
+          OR o.id IN (SELECT e.operation_id FROM operation_events AS e JOIN operations AS p ON p.id = e.operation_id
+            WHERE ${scope("p.pool_id")} ORDER BY e.rowid DESC LIMIT $recentSteps)
           OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
           OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1)))
           AND ${scope("o.pool_id")}
