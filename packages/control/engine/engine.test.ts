@@ -9,6 +9,7 @@ import { supersedeOperation } from "../store/loop.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
+import { runPass } from "../loop/loop.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
@@ -251,20 +252,35 @@ test("reads back a lost create response instead of sending it again", async () =
   expect(f.runners()).toEqual([{ id: "runner-1", slot: 1, name: "pool-a-01", appId: "app-lost", state: "ready" }]);
 });
 
-test("a create that never landed frees its slot after the readback window and is retried", async () => {
-  const f = await fixture();
-  let attempts = 0;
-  const create = f.behaviour.create;
-  f.behaviour.create = (request) => ++attempts === 1
-    ? Promise.reject(new ProviderWriteError("unavailable", 504, { uncertain: true }))
-    : create(request);
+test("a stale inventory keeps a lost create fenced across lease takeover until the app appears", async () => {
+  const f = await fixture({ quota: 2 });
+  const listApps = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => (await listApps()).filter(({ id }) => id !== "app-lost");
+  f.behaviour.create = async (request) => {
+    f.apps.push({ id: "app-lost", name: request.name, status: "active" });
+    throw new ProviderWriteError("unavailable", 504, { uncertain: true });
+  };
   const id = await f.submit("pool-a", "scale", { runners: 1 });
-  const outcomes = await run(f, id);
-  expect(outcomes[0]).toBe("create-uncertain-unavailable");
-  expect(outcomes).toContain("create-absent");
-  expect(outcomes.slice(-3)).toEqual(["created", "registered", "done"]);
-  expect(f.calls.create.map(({ name }) => name)).toEqual(["pool-a-01", "pool-a-01"]);
-  expect(f.runners().map(({ state }) => state)).toEqual(["deleted", "ready"]);
+  expect((await advance(f.deps, id)).outcome).toBe("create-uncertain-unavailable");
+  f.takeLease();
+  expect((await advance(f.deps, id)).outcome).toBe("create-unconfirmed");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("readback-pending");
+  expect(await f.view(id)).toMatchObject({ phase: "needs_attention", errorCode: "create-unconfirmed", uncertain: true });
+  expect(f.runners()).toEqual([{ id: "runner-1", slot: 1, name: "pool-a-01", appId: null, state: "creating" }]);
+  await expect(f.submit("pool-a", "scale", { runners: 2 })).rejects.toThrow("submission conflict");
+  const other = await f.submit("pool-b", "scale", { runners: 1 });
+  expect((await advance(f.deps, other)).outcome).toBe("application-quota");
+  expect(f.calls.create).toHaveLength(1);
+
+  f.deps.bunny.listApps = listApps;
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("app-found");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("resolved");
+  const next = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await run(f, next)).toEqual(["verify-existing", "registered", "done"]);
+  expect(f.calls.create).toHaveLength(1);
 });
 
 test("a provider quota refusal releases the slot and defers the operation", async () => {
@@ -582,9 +598,15 @@ test("an intent is never sent after the lease moved or the dispatch window passe
   const moved = await fixture();
   await stall(moved, () => moved.takeLease());
   const stale = moved.deps.lease()!;
+  const currentLease = moved.deps.lease;
   moved.deps.lease = () => stale;
   const movedId = await moved.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(moved.deps, movedId)).outcome).toBe("lease-lost-before-dispatch");
+  expect(moved.calls.create).toHaveLength(0);
+  moved.deps.lease = currentLease;
+  expect((await advance(moved.deps, movedId)).outcome).toBe("create-unsent");
+  expect(moved.runners()[0]!.state).toBe("deleted");
+  expect((await advance(moved.deps, movedId)).outcome).toBe("deadline");
   expect(moved.calls.create).toHaveLength(0);
 });
 
@@ -1680,6 +1702,105 @@ const shutdownHold = (now: number) => ({
   mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
   spendMicrodollars: 1, coveredThroughMs: now,
 });
+
+test("a budget shutdown drains a known runner while a lost create is still fenced", async () => {
+  const f = await fixture();
+  const [known] = await poolOf(f, 1);
+  const listApps = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => (await listApps()).filter(({ id }) => id !== "app-late");
+  f.behaviour.create = async ({ name }) => {
+    f.apps.push({ id: "app-late", name, status: "active" });
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+  f.advanceTime(120_000);
+  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+
+  const [recovery] = await runPass({ ...f.deps, store: f.store });
+  expect(recovery).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+  expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([known!.appId!]);
+  expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+
+  f.deps.bunny.listApps = listApps;
+  expect((await advance(f.deps, create)).outcome).toBe("app-found");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, create)).outcome).toBe("resolved");
+  f.register("app-late");
+  const [shutdown] = await runPass({ ...f.deps, store: f.store });
+  expect(shutdown?.outcome).toBe("submitted");
+  expect((await run(f, shutdown!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
+  expect(f.calls.create).toHaveLength(2);
+});
+
+test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries", "recovered idle amid busy drain"] as const)(
+  "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {
+    const atCutoff = scenario === "busy amid idle retries" || scenario === "recovered idle amid busy drain";
+    const idleCount = atCutoff ? 65 : 5;
+    const ceiling = idleCount + 2;
+    const f = await fixture({ poolCeiling: ceiling, fleetCeiling: ceiling, quota: ceiling + 1 });
+    const fill = await f.submit("pool-a", "scale", { runners: ceiling - 1 });
+    expect((await run(f, fill, true, ceiling * 5)).at(-1)).toBe("done");
+    const ready = f.runners();
+    const unavailable = new Set(ready.slice(0, idleCount).map(({ appId }) => appId));
+    const healthy = ready[idleCount]!;
+    if (scenario !== "untried idle") f.agentState(f.registrations[idleCount]!.id).busy = true;
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: ceiling });
+    await advance(f.deps, create);
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const overview = f.deps.bunny.getOverview;
+    f.deps.bunny.getOverview = async (appId) => {
+      if (unavailable.has(appId)) throw new ProviderError("unavailable");
+      return overview(appId);
+    };
+    for (let pass = 0; pass < unavailable.size; pass++) {
+      const [recovery] = await runPass({ ...f.deps, store: f.store });
+      expect(await run(f, recovery!.operationId!)).toEqual(["retirement-identity-unknown"]);
+      if (scenario !== "busy fallback" || pass < unavailable.size - 1) f.advanceTime(60_000);
+    }
+    const recovered = ready[0]!;
+    if (scenario === "recovered idle") unavailable.delete(recovered.appId);
+    if (atCutoff) {
+      for (let retry = 0; retry < 6; retry++) {
+        const [failed] = await runPass({ ...f.deps, store: f.store });
+        expect(await run(f, failed!.operationId!)).toEqual(["retirement-identity-unknown"]);
+        f.advanceTime(60_000);
+      }
+    }
+    const recoveredAtCutoff = ready[6];
+    if (scenario === "recovered idle amid busy drain") unavailable.delete(recoveredAtCutoff!.appId);
+    const [recovery] = await runPass({ ...f.deps, store: f.store });
+    if (scenario === "busy fallback" || atCutoff) {
+      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("retirement-started");
+      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("pause-agent-sent");
+      expect(f.calls.remove).toEqual([]);
+      if (scenario === "recovered idle amid busy drain") {
+        f.advanceTime(15_000);
+        let busyDrain = await advance(f.deps, recovery!.operationId!);
+        for (let step = 0; step < 8 && busyDrain.outcome !== "drain-job-running" && busyDrain.nextAt !== null; step++) {
+          f.advanceTime(Math.max(0, busyDrain.nextAt - f.now));
+          busyDrain = await advance(f.deps, recovery!.operationId!);
+        }
+        expect(busyDrain.outcome).toBe("drain-job-running");
+        const [idle] = await runPass({ ...f.deps, store: f.store });
+        expect(idle?.outcome).toBe("submitted");
+        expect((await run(f, idle!.operationId!, true, 80)).at(-1)).toBe("done");
+        expect(f.calls.remove).toEqual([recoveredAtCutoff!.appId!]);
+        expect(f.agentState(f.registrations[idleCount]!.id)).toMatchObject({ busy: true, paused: true });
+      }
+    } else {
+      expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
+      expect(f.calls.remove).toEqual([scenario === "recovered idle" ? recovered.appId! : healthy.appId!]);
+    }
+    expect(await f.view(create)).toMatchObject({ uncertain: true });
+  },
+);
 
 test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
   const released = await fixture();

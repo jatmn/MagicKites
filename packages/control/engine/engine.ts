@@ -33,7 +33,7 @@ import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
 const second = 1_000;
 const minute = 60 * second;
-/** How long an uncertain create may stay unconfirmed before the app is presumed never made. */
+/** Time before an uncertain create needs operator attention. Inventory can still be stale. */
 const createReadbackMs = 2 * minute;
 /** Time after a send before reading back its effect. */
 const readbackDelayMs = 15 * second;
@@ -134,7 +134,7 @@ type Carried = { restoreTo?: number; thenRetire?: string; successor?: string };
 
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
-  | ({ step: "create"; runnerId: string; sentAt: number } & Carried)
+  | ({ step: "create"; runnerId: string; sentAt: number; dispatchPending?: true } & Carried)
   | ({ step: "verify"; runnerId: string; since: number } & Carried)
   | SmokeProgress
   | RetireProgress;
@@ -325,12 +325,22 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     if (runner.appId) {
       return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, ...carry }, now, "app-recorded");
     }
+    if (progress.dispatchPending) {
+      // The previous step never committed permission to dispatch. Its old generation can no longer do so.
+      await step.commit({
+        phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "create-unsent",
+        updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
+      });
+      return { nextAt: now, outcome: "create-unsent" };
+    }
     // The create may or may not have reached Bunny. Look for the planned name.
     if (now < progress.sentAt + readbackDelayMs) return step.later(progress.sentAt + readbackDelayMs, "readback-pending");
+    const readbackExpired = now >= progress.sentAt + createReadbackMs;
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
       apps = (await deps.bunny.listApps()).filter(({ name }) => name === runner.plannedName);
     } catch (error) {
+      if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
       return step.later(now + pollMs, `inventory-${errorKind(error)}`);
     }
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
@@ -343,15 +353,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       if (!adopted) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
       return { nextAt: now, outcome: "app-found" };
     }
-    if (now < progress.sentAt + createReadbackMs) {
-      return step.wait("apply", progress, now + pollMs, "readback-pending", true);
-    }
-    // Nothing appeared, so the create never took effect. Free the slot and start again.
-    await step.commit({
-      phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "create-absent",
-      updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
-    });
-    return { nextAt: now, outcome: "create-absent" };
+    // An empty list cannot prove the create failed. Keep its reservation and keep reading back.
+    if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
+    return step.later(now + pollMs, "readback-pending");
   }
 
   if (progress.step === "verify") {
@@ -481,7 +485,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     await step.commit({
       budget: admission,
       phase: "apply",
-      progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
+      progress: { step: "create", runnerId, sentAt: intentAt, dispatchPending: true, ...carry },
       nextAt: intentAt + readbackDelayMs,
       uncertain: true,
       outcome: "create-intent",
@@ -521,6 +525,19 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   if (!again.mayProceed) {
     return step.finish("deferred", `budget-${again.fleet.denial ?? again.pool.denial}`,
+      { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+  }
+
+  // Persist the transition before a write can leave the process. Older create intents without
+  // dispatchPending already mean a request could have been sent and still require readback.
+  await step.commit({
+    phase: "apply", progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
+    nextAt: intentAt + readbackDelayMs, uncertain: true, outcome: "create-dispatch",
+  });
+  const send = await step.dispatchable(intentAt);
+  if (send === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  if (send === "late" || deps.now() >= state.operation.deadline) {
+    return step.finish("deferred", send === "late" ? "dispatch-late" : "deadline",
       { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
   }
 
@@ -824,12 +841,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
       });
       return adopted ? { nextAt: now + reconcileMs, outcome: "app-found" } : step.reconciled(true, "app-claimed-elsewhere");
     }
-    const progress = operation.progress as ScaleProgress;
-    const sentAt = progress.step === "create" && progress.runnerId === pending.runnerId ? progress.sentAt : operation.finishedAt!;
-    if (now < sentAt + createReadbackMs) return step.reconciled(true, "readback-pending");
-    return step.reconciled(true, "create-absent", {
-      updateRunner: { runnerId: pending.runnerId, state: "deleted", deletedAt: now },
-    });
+    return step.later(now + reconcileMs, "readback-pending");
   }
 
   if (operation.kind === "pause-agent" || operation.kind === "resume-agent") {
@@ -1061,6 +1073,17 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (compatible === null) return step.later(now + pollMs, "upgrade-smoke-pipeline-unavailable");
     if (!compatible) return step.finish("deferred", "upgrade-smoke-cluster-mismatch");
   }
+  if (state.operation.initiatorType === "system" && state.operation.kind === "retire-runner" &&
+      (state.operation.target as { shutdown?: boolean }).shutdown === true) {
+    const budgets = await readBudgets(step.deps.store, [state.pool.poolId]);
+    if (budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown") {
+      return step.finish("deferred", "budget-shutdown-released");
+    }
+    const idleRecovery = (state.operation.target as { recoveryLane?: string }).recoveryLane === "idle";
+    const bound = await bindRetirement(step, runner, !idleRecovery);
+    if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
+    return commitRetirement(step, runner, bound, undefined);
+  }
   if (state.operation.kind === "replace-runner") {
     const { deps } = step;
     // Preflight the original before creating anything: a pause someone else
@@ -1240,6 +1263,8 @@ async function successorWorking(deps: EngineDependencies, state: EngineState, ru
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
+  const shutdown = progress.retirement.plan.shutdown === true ||
+    (state.operation.target as { shutdown?: boolean; recoveryLane?: string }).recoveryLane === "idle";
   const runnerChange = (retirement: RetirementState, at: number) => {
     const lifecycle = runnerStateFor(retirement);
     const runnerState = lifecycle === "ready" && (progress.wasStarting || progress.unverifiedSmoke) ? "starting" : lifecycle;
@@ -1314,7 +1339,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       app.podIds.every((podId) => podId === plan.podId) && (app.podIds.length > 0 || app.activeInstances === 0);
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       // A shutdown's delete is resent only while its hold still stands.
-      (plan.shutdown !== true || await shutdownHeld() === true) &&
+      (!shutdown || await shutdownHeld() === true) &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
@@ -1333,7 +1358,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const check = progress.rollbackDigest !== undefined
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest)
           .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
-        : plan.shutdown === true
+        : shutdown
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
         : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
@@ -1364,7 +1389,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const { plan } = progress.retirement;
   // Unreadable budgets don't count as released here: readback of what was already sent goes on, and the
   // dispatch check below withholds any new pause or delete.
-  const holdReleased = plan.shutdown === true && await shutdownHeld() === false ||
+  const holdReleased = shutdown && await shutdownHeld() === false ||
     progress.rollbackDigest !== undefined && (state.pool.image?.digest !== progress.rollbackDigest || await shutdownHeld() === true);
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
@@ -1439,7 +1464,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         if (!check) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
         if (check.hold || !check.pinMatches) return skip("superseded");
-      } else if (plan.shutdown === true && command.kind !== "resume-agent") {
+      } else if (shutdown && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
         if (check === null) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };

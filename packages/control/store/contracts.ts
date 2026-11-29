@@ -193,8 +193,16 @@ export const submissionStateSql = `
     )) AS runnerExists,
     coalesce(
       (SELECT id FROM operations
-       WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
-         AND (finished_at IS NULL OR provider_effect_uncertain = 1)),
+       WHERE pool_id = $poolId AND affects_capacity = 1
+         AND (finished_at IS NULL OR provider_effect_uncertain = 1)
+         AND ($affectsCapacity = 1 OR ($recoveryLane IS NOT NULL AND NOT (
+           finished_at IS NOT NULL AND provider_effect_uncertain = 1 AND json_extract(progress_json, '$.step') IS 'create'
+         )))),
+      (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
+       WHERE candidate.pool_id = $poolId AND candidate.deleted_at IS NULL
+         AND recovery.reason = 'budget-shutdown-recovery'
+         AND ($affectsCapacity = 1 OR coalesce(json_extract(recovery.target_json, '$.recoveryLane'), 'busy') IS $recoveryLane)
+         AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1) LIMIT 1),
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
          AND json_extract(progress_json, '$.pausedForShutdown') = 1
@@ -211,6 +219,9 @@ export const submissionStateSql = `
 `;
 
 export function submissionStateArgs(command: OperationSubmission) {
+  const recoveryLane = command.reason === "budget-shutdown-recovery"
+    ? (JSON.parse(command.targetJson) as { recoveryLane?: string }).recoveryLane ?? "busy"
+    : null;
   return {
     $poolId: command.poolId,
     $runnerId: command.runnerId ?? null,
@@ -218,6 +229,7 @@ export function submissionStateArgs(command: OperationSubmission) {
     $affectsCapacity: Number(command.affectsCapacity),
     $budgetShutdown: Number(command.initiatorType === "system" && command.kind === "scale" &&
       (JSON.parse(command.targetJson) as { shutdown?: boolean } | null)?.shutdown === true),
+    $recoveryLane: recoveryLane,
   };
 }
 
