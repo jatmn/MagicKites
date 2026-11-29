@@ -213,11 +213,18 @@ async function passPool(
     const candidates = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId))
       .sort((left, right) => Number(observed.idleRunners.has(right.runnerId)) - Number(observed.idleRunners.has(left.runnerId)));
     let candidate: (typeof candidates)[number] | undefined;
+    let oldestAttempt = Infinity;
+    // Visit untried runners first, then retry the one that has waited longest. Idle wins ties.
     for (const runner of candidates) {
       const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
-      if (attempt?.finishedAt == null || now - attempt.finishedAt >= retryBackoffMs) {
+      if (!attempt) {
         candidate = runner;
         break;
+      }
+      const finishedAt = attempt.finishedAt;
+      if (finishedAt !== null && now - finishedAt >= retryBackoffMs && finishedAt < oldestAttempt) {
+        candidate = runner;
+        oldestAttempt = finishedAt;
       }
     }
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
