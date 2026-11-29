@@ -311,8 +311,9 @@ async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentit
   const occupied = pool.runners.length;
   const active = pool.activeCapacityOperation;
   if (active) {
-    const recorded = JSON.parse(active.target) as { runners?: number };
-    const stale = !active.finished && active.initiatorType === "system" && recorded.runners !== 0;
+    const recorded = JSON.parse(active.target) as { runners?: number; shutdown?: boolean };
+    // Only a shutdown drain to zero fits: an ordinary one lacks the busy-runner barrier.
+    const stale = !active.finished && active.initiatorType === "system" && (recorded.runners !== 0 || recorded.shutdown !== true);
     if (stale) await supersedeOperation(deps.store, lease, active.id, now);
     return { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", target: 0, operationId: active.id };
   }
