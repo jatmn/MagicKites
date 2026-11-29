@@ -1,7 +1,7 @@
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
-import type { EngineDependencies } from "../../../packages/control/engine/engine.ts";
+import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { readArchivedPools } from "../../../packages/control/store/operations.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
@@ -70,6 +70,7 @@ export function createManager(parts: ManagerParts) {
     reported: (podId) => telemetry.latest(podId),
     archived: (scope) => readArchivedPools(parts.store, scope),
     poolArchiveEnabled: config.poolArchiveEnabled,
+    runnerActions: { writesEnabled: config.writesEnabled, missingRetirementChecks: missingPilotGates(config.verified) },
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);

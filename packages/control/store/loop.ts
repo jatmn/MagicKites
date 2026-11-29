@@ -43,8 +43,9 @@ export interface LoopPool {
   reducedCapacityUpgrade: boolean;
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
   activeCapacityOperation: {
-    id: string; kind: string; target: string; initiatorType: string; finished: boolean;
+    id: string; kind: string; target: string; initiatorType: string; finished: boolean; unresolvedCreate: boolean;
   } | null;
+  shutdownRecovery: { idle: string | null; busy: string | null };
   runners: LoopRunner[];
 }
 
@@ -80,7 +81,17 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           coalesce((SELECT reduced_capacity FROM pool_releases WHERE pool_releases.pool_id = pools.pool_id
             ORDER BY revision DESC LIMIT 1), 0) AS reducedCapacity,
           active.id AS activeId, active.kind AS activeKind, active.target_json AS activeTarget,
-          active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt
+          active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt,
+          active.finished_at IS NOT NULL AND active.provider_effect_uncertain = 1
+            AND json_extract(active.progress_json, '$.step') = 'create' AS unresolvedCreate,
+          (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
+            AND json_extract(recovery.target_json, '$.recoveryLane') IS 'idle' LIMIT 1) AS idleRecovery,
+          (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
+            AND json_extract(recovery.target_json, '$.recoveryLane') IS NOT 'idle' LIMIT 1) AS busyRecovery
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
           LEFT JOIN operations AS active ON active.pool_id = pools.pool_id AND active.affects_capacity = 1
             AND (active.finished_at IS NULL OR active.provider_effect_uncertain = 1)
@@ -141,8 +152,10 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         ? {
           id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),
           initiatorType: String(row.activeInitiator), finished: row.activeFinishedAt !== null,
+          unresolvedCreate: Number(row.unresolvedCreate) === 1,
         }
         : null,
+      shutdownRecovery: { idle: optionalText(row.idleRecovery), busy: optionalText(row.busyRecovery) },
       runners: byPool.get(String(row.poolId)) ?? [],
     })),
   };
@@ -212,6 +225,18 @@ export async function lastIntentAttempt(store: BatchRunner, poolId: string, inte
   return row
     ? { id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt), attempts: int(row.attempts) }
     : null;
+}
+
+/** Whether the most recent recovery attempts were all idle retries with unreadable identities. */
+export async function idleRecoveryRetriesExhausted(store: BatchRunner, poolId: string, limit: number): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT count(*) AS failures FROM (
+      SELECT target_json, error_code FROM operations
+      WHERE pool_id = $poolId AND reason = 'budget-shutdown-recovery' ORDER BY rowid DESC LIMIT $limit
+    ) WHERE json_extract(target_json, '$.idleRetry') = 1 AND error_code = 'retirement-identity-unknown'`,
+    args: { $poolId: poolId, $limit: limit },
+  }]);
+  return int(rows![0]!.failures) === limit;
 }
 
 /**
