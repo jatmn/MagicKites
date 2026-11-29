@@ -7,7 +7,11 @@ export type ProviderErrorKind =
   | "invalid-request"
   | "rate-limited"
   | "unavailable"
-  | "invalid-response";
+  | "invalid-response"
+  // Write outcomes: the provider's quota refused a creation, or its current
+  // state refused the change (for example an agent that is already paused).
+  | "quota"
+  | "conflict";
 
 export class ProviderError extends Error {
   constructor(
@@ -112,4 +116,132 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
 
 export async function readProviderJson(options: ReadOptions): Promise<unknown> {
   return (await readProviderResponse(options)).data;
+}
+
+export interface WriteFailureDetails {
+  /**
+   * True when the write may have taken effect. Read the affected resource
+   * back before sending the write again.
+   */
+  readonly uncertain: boolean;
+  /** Sanitized field names from a validation error. */
+  readonly fields?: readonly string[];
+  /** An app ID the provider returned with an error, for example after a partial save. */
+  readonly appId?: string;
+}
+
+export class ProviderWriteError extends ProviderError {
+  constructor(
+    kind: ProviderErrorKind,
+    status: number | undefined,
+    readonly details: WriteFailureDetails,
+    retryAfterMs?: number,
+  ) {
+    super(kind, status, retryAfterMs);
+    this.message = `Provider write failed (${kind})`;
+    this.name = "ProviderWriteError";
+  }
+}
+
+interface WriteOptions {
+  url: URL;
+  method: "POST" | "PUT" | "DELETE";
+  fetch: ProviderFetch;
+  headers: HeadersInit;
+  body?: unknown;
+  /** Map provider-specific statuses, such as a quota response, before the defaults. */
+  classify?: (status: number) => ProviderErrorKind | undefined;
+  /** Extract safe details and check whether the error indicates the write may have applied. */
+  inspectError?: (body: unknown) => Partial<WriteFailureDetails>;
+}
+
+const writeTimeoutMs = 10_000;
+const maxErrorBodyBytes = 16 * 1024;
+const maxSuccessBodyBytes = 64 * 1024;
+
+/** Parse a JSON body no larger than the limit. An empty body is undefined. */
+async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
+  if (!response.body) return undefined;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      void reader.cancel().catch(() => {});
+      throw new RangeError("Provider response body is too large");
+    }
+    chunks.push(value);
+  }
+  const text = new TextDecoder().decode(Buffer.concat(chunks));
+  return text === "" ? undefined : JSON.parse(text);
+}
+
+/** A JSON error body, or `unreadable` when one was declared but couldn't be read in full. */
+async function readErrorBody(response: Response): Promise<{ body: unknown } | "unreadable"> {
+  if (!response.headers.get("Content-Type")?.includes("json")) {
+    void response.body?.cancel().catch(() => {});
+    return { body: undefined };
+  }
+  return readBoundedJson(response, maxErrorBodyBytes).then((body) => ({ body }), () => "unreadable" as const);
+}
+
+/** A write refused locally before anything was sent. */
+export function invalidWrite(): ProviderWriteError {
+  return new ProviderWriteError("invalid-request", undefined, { uncertain: false });
+}
+
+/**
+ * Send one provider mutation. Writes are never retried here: the caller must
+ * read back the resource and decide whether the effect already happened.
+ */
+export async function sendProviderWrite(options: WriteOptions): Promise<{ status: number; data: unknown }> {
+  const headers = new Headers(options.headers);
+  headers.set("Accept", "application/json");
+  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+
+  let response: Response;
+  try {
+    response = await options.fetch(options.url, {
+      method: options.method,
+      redirect: "error",
+      // Bun resends a request on a reused connection that closes before
+      // replying. A fresh connection keeps each write to one attempt.
+      keepalive: false,
+      headers,
+      body,
+      signal: AbortSignal.timeout(writeTimeoutMs),
+    });
+  } catch {
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  }
+
+  if (response.ok) {
+    if (response.status === 204 || response.headers.get("Content-Length") === "0") {
+      void response.body?.cancel().catch(() => {});
+      return { status: response.status, data: undefined };
+    }
+    try {
+      const data = await readBoundedJson(response, maxSuccessBodyBytes);
+      return { status: response.status, data };
+    } catch {
+      // The provider accepted the write, but its answer can't be read.
+      throw new ProviderWriteError("invalid-response", response.status, { uncertain: true });
+    }
+  }
+
+  const kind = options.classify?.(response.status) ?? statusKind(response.status);
+  const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
+  const error = options.inspectError ? await readErrorBody(response) : { body: undefined };
+  if (!options.inspectError) void response.body?.cancel().catch(() => {});
+  const { uncertain: providerUncertain, ...details } =
+    options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
+  // A server error or request timeout says nothing about whether the write
+  // applied. An unreadable error body can hide evidence that it did.
+  const uncertain = response.status >= 500 || response.status === 408 || providerUncertain === true ||
+    error === "unreadable";
+  throw new ProviderWriteError(kind, response.status, { uncertain, ...details }, retryAfterMs);
 }
