@@ -600,9 +600,9 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
-          affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+          affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at, activity_at)
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
-            $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now)`,
+            $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
           $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region, tokenRotated: !!change.token }) },
       },

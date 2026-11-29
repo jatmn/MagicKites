@@ -906,11 +906,33 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   expect(updated.status).toBe(200);
   expect(await updated.json()).toEqual({ configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" } });
   expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
-  const result = await f.send(path, { headers: { Cookie: write(null).headers.Cookie } });
+  const cookie = write(null).headers.Cookie;
+  const result = await f.send(path, { headers: { Cookie: cookie } });
   expect(await result.text()).not.toContain(token);
-  const audit = f.observe.query("SELECT kind, initiator_id AS actor, target_json AS target FROM operations WHERE pool_id = 'pool-c'").get();
-  expect(audit).toMatchObject({ kind: "pool-configuration", actor: "1234" });
-  expect(JSON.stringify(audit)).not.toContain(token);
+  async function expectConfigurationActivity(response: Response) {
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).not.toContain(token);
+    expect(JSON.parse(body).activity).toContainEqual(expect.objectContaining({
+      at: 1_800_000_000_000, kind: "operation", poolId: "pool-c", actor: "github:1234", action: "pool-configuration",
+      operation: expect.objectContaining({
+        phase: "done", target: { namePattern: "worker-%02d", queue, region: "UK", tokenRotated: true },
+      }),
+    }));
+  }
+  await expectConfigurationActivity(await f.send("/v1/activity", { headers: { Cookie: cookie } }));
+  await f.lease.stop();
+  const scoped = createManager({
+    ...f.parts, config: { ...f.parts.config, grants: new GitHubGrants("1234:read-only:pool-c") },
+  });
+  try {
+    await scoped.lease.step();
+    await expectConfigurationActivity(await scoped.app(new Request("http://10.0.0.5:3000/v1/activity", {
+      headers: { Host: "ci-admin.example.test", Cookie: cookie },
+    }), "203.0.113.1"));
+  } finally {
+    await scoped.lease.stop();
+  }
 
   const manager = await fixture({ grants: "1234:manager:pool-a" });
   await manager.lease.step();
