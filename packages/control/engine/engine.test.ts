@@ -978,6 +978,7 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   let status: "pending" | "passed" = "pending";
   const attempts: import("../../providers/upgrade-smoke.ts").UpgradeSmokeTarget[] = [];
   f.deps.upgradeSmoke = {
+    matchesCluster: async () => true,
     start: async (target) => {
       attempts.push(target);
       throw new Error("write was accepted but the response was lost");
@@ -1007,6 +1008,30 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect((await run(f, id, true, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([original!.appId!]);
   expect(attempts).toHaveLength(1);
+});
+
+test("a rejected smoke trigger reports its error and lets a budget shutdown drain the pool", async () => {
+  const f = await fixture();
+  const [original] = await poolOf(f, 1);
+  f.deps.upgradeSmoke = {
+    matchesCluster: async () => true,
+    start: async () => { throw new ProviderWriteError("forbidden", 403, { uncertain: false }); },
+    read: async () => "pending",
+  };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
+  await advance(f.deps, upgrade);
+  await advance(f.deps, upgrade);
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-forbidden");
+  expect(await f.view(upgrade)).toMatchObject({ phase: "needs_attention", uncertain: true, errorCode: "upgrade-smoke-forbidden" });
+  expect(f.calls.remove).toHaveLength(0);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-budget-shutdown");
+  expect(await f.view(upgrade)).toMatchObject({ phase: "needs_attention", uncertain: false });
+  const stop = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  expect((await run(f, stop, true, 100)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);
 });
 
 test("an automatic retire-first upgrade keeps the original if no other runner takes jobs when it would delete it", async () => {

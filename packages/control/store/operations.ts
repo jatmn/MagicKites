@@ -11,6 +11,7 @@ export type OperationPhase =
 export interface EnginePool {
   poolId: string;
   revision: number;
+  clusterId: string;
   queueId: string;
   queueKey: string;
   region: string;
@@ -131,7 +132,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
   const [operations, pools, runners, limits] = await store.runBatch([
     { sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args },
     {
-      sql: `SELECT pools.pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest
@@ -169,6 +170,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     pool: {
       poolId: text(pool.poolId),
       revision: integer(pool.revision),
+      clusterId: text(pool.clusterId),
       queueId: text(pool.queueId),
       queueKey: text(pool.queueKey),
       region: text(pool.region),

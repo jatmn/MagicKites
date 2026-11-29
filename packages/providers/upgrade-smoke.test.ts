@@ -16,6 +16,7 @@ test("accepts only a passed, targeted smoke job on the expected registration", a
         });
         return Response.json({ number: 1 }, { status: 201 });
       }
+      if (url.pathname.endsWith("/smoke")) return Response.json({ cluster_id: "cluster-a" });
       expect(url.searchParams.get("meta_data[magickites-upgrade]")).toBe(target.requestId);
       return Response.json([{
         meta_data: { "magickites-upgrade": target.requestId }, state: "passed",
@@ -24,6 +25,8 @@ test("accepts only a passed, targeted smoke job on the expected registration", a
       }]);
     },
   });
+  expect(await client.matchesCluster("cluster-b")).toBe(false);
+  expect(await client.matchesCluster("cluster-a")).toBe(true);
   await client.start(target);
   expect(await client.read(target)).toBe("failed");
   agentId = target.agentId;

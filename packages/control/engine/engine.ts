@@ -358,7 +358,13 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         if (!deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(state.operation) ||
             await step.dispatchable(intentAt) !== "send" || deps.now() >= state.operation.deadline) return waiting;
         // A dropped response never resends the build. Its operation ID is the durable lookup key.
-        await deps.upgradeSmoke.start(target).catch(() => {});
+        try {
+          await deps.upgradeSmoke.start(target);
+        } catch (error) {
+          if (error instanceof ProviderWriteError && !error.details.uncertain) {
+            return step.finish("needs_attention", `upgrade-smoke-${error.kind}`, { progress: smoke, uncertain: true });
+          }
+        }
         return waiting;
       }
       await step.commit({
@@ -372,6 +378,14 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
 
   const live = state.runners.filter(occupying);
+  const budgetShutdown = live.length > target && (state.operation.target as { shutdown?: boolean }).shutdown === true;
+  if (budgetShutdown) {
+    const budgets = await readBudgets(deps.store, [pool.poolId]);
+    const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
+    if (!held) return step.finish("deferred", "budget-shutdown-released");
+    // Shut down the registered runners even while another runner awaits verification.
+    if (live.some(({ state }) => state === "ready")) return chooseRetirement(step, live, true);
+  }
   const unverified = live.find(({ state: runnerState }) => runnerState === "starting");
   if (unverified) {
     return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, ...carry }, now, "verify-existing");
@@ -380,15 +394,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
   if (live.length > target) {
-    // A budget shutdown retires only under a persisted shutdown hold, so a stop computed from a hold that was
-    // released, or never saved, starts nothing.
-    if ((state.operation.target as { shutdown?: unknown }).shutdown === true) {
-      const budgets = await readBudgets(deps.store, [pool.poolId]);
-      const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
-      if (!held) return step.finish("deferred", "budget-shutdown-released");
-      return chooseRetirement(step, live, true);
-    }
-    return chooseRetirement(step, live);
+    return chooseRetirement(step, live, budgetShutdown);
   }
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
     // The successor is ready: retire the runner being replaced.
@@ -557,8 +563,22 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   const { operation } = state;
   const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
   const finished = operation.finishedAt !== null;
-  if (!runner || runner.appId !== progress.target.appId || runner.releaseDigest !== state.pool.image?.digest) {
+  if (!runner || runner.appId !== progress.target.appId) {
     return finished ? step.reconciled(false, "upgrade-smoke-superseded") : step.finish("deferred", "upgrade-smoke-superseded");
+  }
+  const budgets = await readBudgets(deps.store, [state.pool.poolId]).catch(() => null);
+  if (budgets?.fleet.hold?.mode === "shutdown" || budgets?.pools.get(state.pool.poolId)?.hold?.mode === "shutdown") {
+    return finished ? step.reconciled(false, "upgrade-smoke-budget-shutdown") : step.finish("deferred", "upgrade-smoke-budget-shutdown");
+  }
+  if (runner.releaseDigest !== state.pool.image?.digest) {
+    // The abandoned image can be retired by the next release operation if its registration is still known.
+    const registrations = (await deps.buildkite.listAgents(state.pool.queueId).catch(() => []))
+      .filter(({ bunnyAppId, queue, connectionState, runnerRelease }) => bunnyAppId === runner.appId &&
+        queue === progress.target.queue && connectionState === "connected" && runnerRelease === runner.releaseVersion);
+    if (registrations.length !== 1) return step.later(now + reconcileMs, "upgrade-smoke-superseded-unknown");
+    const updateRunner = { runnerId: runner.runnerId, state: "ready" as const };
+    return finished ? step.reconciled(false, "upgrade-smoke-superseded", { updateRunner })
+      : step.finish("deferred", "upgrade-smoke-superseded", { updateRunner });
   }
   const result = await deps.upgradeSmoke?.read(progress.target).catch(() => null);
   if (result === "passed") {
@@ -922,7 +942,12 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
-  if (isReleaseUpgrade(state.operation) && !step.deps.upgradeSmoke) return step.finish("deferred", "upgrade-smoke-not-configured");
+  if (isReleaseUpgrade(state.operation)) {
+    if (!step.deps.upgradeSmoke) return step.finish("deferred", "upgrade-smoke-not-configured");
+    const compatible = await step.deps.upgradeSmoke.matchesCluster(state.pool.clusterId).catch(() => null);
+    if (compatible === null) return step.later(now + pollMs, "upgrade-smoke-pipeline-unavailable");
+    if (!compatible) return step.finish("deferred", "upgrade-smoke-cluster-mismatch");
+  }
   if (state.operation.kind === "replace-runner") {
     const { deps } = step;
     // Preflight the original before creating anything: a pause someone else

@@ -39,6 +39,7 @@ export async function setPoolRelease(
 
 export interface PoolRelease {
   poolId: string;
+  clusterId: string;
   revision: number;
   version: string;
   digest: string | null;
@@ -58,7 +59,7 @@ export interface PoolRelease {
 
 export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
   const [rows] = await store.runBatch([{
-    sql: `SELECT p.pool_id AS poolId, p.revision, p.desired_version AS version, p.image_digest AS digest,
+    sql: `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
         p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
         r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
         r.actor_id AS actor, r.changed_at AS changedAt,
@@ -73,7 +74,7 @@ export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readon
     args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
   }]);
   return rows!.map((row) => ({
-    poolId: String(row.poolId), revision: Number(row.revision), version: String(row.version),
+    poolId: String(row.poolId), clusterId: String(row.clusterId), revision: Number(row.revision), version: String(row.version),
     digest: row.digest === null ? null : String(row.digest),
     previous: typeof row.previousVersion === "string" && typeof row.previousDigest === "string"
       ? { version: row.previousVersion, digest: row.previousDigest } : null,

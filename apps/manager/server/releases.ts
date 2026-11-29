@@ -127,7 +127,7 @@ export interface ReleaseRoutesOptions {
    * only a pool pulling through this registry is offered a published release; unset, none is.
    */
   releaseRegistryId?: string;
-  upgradeSmokeConfigured: boolean;
+  upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
   onChanged?: () => void;
@@ -210,7 +210,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       },
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
-      upgradeSmokeConfigured: options.upgradeSmokeConfigured,
+      upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
       pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId)),
     });
   }
@@ -242,8 +242,11 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     if (current.digest === digest && current.version === version) {
       return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId) }, 409);
     }
-    if (!rollingBack && current.runners > 0 && !options.upgradeSmokeConfigured) {
-      return reply({ error: "upgrade-smoke-not-configured" }, 409);
+    if (current.runners > 0) {
+      if (!options.upgradeSmoke) return reply({ error: "upgrade-smoke-not-configured" }, 409);
+      const compatible = await options.upgradeSmoke.matchesCluster(current.clusterId).catch(() => null);
+      if (compatible === null) return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
+      if (!compatible) return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
     }
     const saved = await setPoolRelease(options.store, {
       poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,

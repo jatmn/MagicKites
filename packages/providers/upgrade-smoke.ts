@@ -9,6 +9,7 @@ export interface UpgradeSmokeTarget {
 }
 
 export interface UpgradeSmoke {
+  matchesCluster(clusterId: string): Promise<boolean>;
   start(target: UpgradeSmokeTarget): Promise<void>;
   read(target: UpgradeSmokeTarget): Promise<"pending" | "passed" | "failed">;
 }
@@ -24,14 +25,21 @@ function record(value: unknown): Record<string, unknown> | null {
 /** Trigger one trusted Buildkite pipeline and find its exact build after a lost response or redeploy. */
 export class BuildkiteUpgradeSmoke implements UpgradeSmoke {
   readonly #url: URL;
+  readonly #pipelineUrl: URL;
   readonly #headers: HeadersInit;
   readonly #fetch: ProviderFetch;
 
   constructor(options: { organization: string; pipeline: string; token: string; fetch?: ProviderFetch }) {
     if (!identifier.test(options.organization) || !identifier.test(options.pipeline)) throw new ProviderError("invalid-request");
-    this.#url = new URL(`/v2/organizations/${options.organization}/pipelines/${options.pipeline}/builds`, "https://api.buildkite.com");
+    this.#pipelineUrl = new URL(`/v2/organizations/${options.organization}/pipelines/${options.pipeline}`, "https://api.buildkite.com");
+    this.#url = new URL(`${this.#pipelineUrl.href}/builds`);
     this.#headers = { Accept: "application/json", Authorization: `Bearer ${options.token}` };
     this.#fetch = options.fetch ?? globalThis.fetch;
+  }
+
+  async matchesCluster(clusterId: string): Promise<boolean> {
+    const pipeline = record(await readProviderJson({ url: this.#pipelineUrl, headers: this.#headers, fetch: this.#fetch }));
+    return typeof pipeline?.cluster_id === "string" && pipeline.cluster_id.toLowerCase() === clusterId.toLowerCase();
   }
 
   async start(target: UpgradeSmokeTarget): Promise<void> {

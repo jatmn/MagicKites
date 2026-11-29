@@ -194,7 +194,7 @@ export function createManager(parts: ManagerParts) {
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
       watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
-      upgradeSmokeConfigured: parts.upgradeSmoke !== undefined,
+      upgradeSmoke: parts.upgradeSmoke,
       onChanged: () => loop.kick(),
     }),
     assets: parts.assets,
