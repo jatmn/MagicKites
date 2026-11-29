@@ -20,6 +20,14 @@ export interface ManagerConfig {
   /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   assetsDirectory: string;
+  /** BK_BUNNY_RELEASE_REPOSITORY: the GitHub `owner/repo` whose releases the update check reads. */
+  releaseRepository: string;
+  /** BK_BUNNY_RELEASE_CHANNEL: `stable` (default) skips prereleases; `prerelease` offers them too. */
+  releaseChannel: "stable" | "prerelease";
+  /** The manager image's own release, baked in at build time. */
+  managerRelease: string;
+  /** BK_BUNNY_RELEASE_REGISTRY_ID: the Bunny registry that pulls the project's published images, if any. */
+  releaseRegistryId?: string;
 }
 
 const required = [
@@ -109,6 +117,14 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   const verified = (environment.BK_BUNNY_VERIFIED ?? "").split(",").map((gate) => gate.trim()).filter(Boolean);
   if (verified.some((gate) => !(pilotGates as readonly string[]).includes(gate))) invalid.push("BK_BUNNY_VERIFIED");
 
+  const releaseRepository = environment.BK_BUNNY_RELEASE_REPOSITORY?.trim() || "jatmn/MagicKites";
+  if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(releaseRepository)) invalid.push("BK_BUNNY_RELEASE_REPOSITORY");
+  const releaseChannel = environment.BK_BUNNY_RELEASE_CHANNEL?.trim() || "stable";
+  if (releaseChannel !== "stable" && releaseChannel !== "prerelease") invalid.push("BK_BUNNY_RELEASE_CHANNEL");
+
+  const releaseRegistryId = environment.BK_BUNNY_RELEASE_REGISTRY_ID?.trim() || undefined;
+  if (releaseRegistryId !== undefined && !/^[\x21-\x7e]{1,128}$/.test(releaseRegistryId)) invalid.push("BK_BUNNY_RELEASE_REGISTRY_ID");
+
   const rawPort = environment.PORT?.trim() || "3000";
   const port = Number(rawPort);
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
@@ -139,5 +155,9 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     writesEnabled: value("BK_BUNNY_WRITES") === "on",
     verified: new Set(verified as PilotGate[]),
     assetsDirectory: environment.MANAGER_ASSETS_DIR?.trim() || "/app/web",
+    releaseRepository,
+    releaseChannel: releaseChannel as "stable" | "prerelease",
+    managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
+    ...(releaseRegistryId ? { releaseRegistryId } : {}),
   };
 }

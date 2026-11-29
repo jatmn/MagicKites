@@ -6,6 +6,9 @@ import type { OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
 import { commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
+import { readPoolReleases, setPoolRelease } from "./releases";
+import { readActivity } from "./activity";
+import { loadLoopState } from "./loop";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
 
@@ -114,7 +117,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }]);
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -332,7 +335,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     operationId: engineOperation.operationId, expectedGeneration: 0, fromPhase: "inspect" as const, phase: "apply" as const,
     nextAt: 2, progress: { step: "create" }, now: 2, uncertain: true,
     insertRunner: {
-      runnerId: "engine-runner", poolId: "pool-engine", slot: 1, plannedName: "engine-01", releaseDigest: digest,
+      runnerId: "engine-runner", poolId: "pool-engine", slot: 1, plannedName: "engine-01", releaseDigest: digest, releaseVersion: "0.2.0",
       createRequestKey: "engine:1", createdAt: 2, target: 1, accountApps: 0,
     },
   };
@@ -375,6 +378,21 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   // The lease and a pool's shutdown hold come back from one statement.
   expect(await leaseAndShutdownHold(second, takeover, "pool-engine")).toEqual({ lease: true, hold: false });
   expect(await leaseAndShutdownHold(second, initialLease, "pool-engine")).toEqual({ lease: false, hold: false });
+
+  // A release change is guarded by the pool revision, records what it replaced, and shows in activity and the loop.
+  const poolRevision = Number(((await observer.prepare("SELECT revision FROM pools WHERE pool_id = 'pool-engine'").all()) as Array<{ revision: number }>)[0]!.revision);
+  const nextDigest = `sha256:${"e".repeat(64)}`;
+  const releaseChange = { poolId: "pool-engine", version: "0.3.0", digest: nextDigest, reducedCapacity: true, actorId: "1234", now: 3 };
+  expect(await setPoolRelease(second, { ...releaseChange, expectedRevision: poolRevision + 1 })).toBe("revision-conflict");
+  expect(await setPoolRelease(second, { ...releaseChange, expectedRevision: poolRevision })).toBe("saved");
+  expect(await readPoolReleases(second, ["pool-engine"])).toEqual([expect.objectContaining({
+    poolId: "pool-engine", revision: poolRevision + 1, version: "0.3.0", digest: nextDigest,
+    previous: { version: "0.2.0", digest }, reducedCapacity: true, changedBy: "github:1234", runners: 1, outdated: 1,
+  })]);
+  expect((await readActivity(second, ["pool-engine"])).filter(({ kind }) => kind === "release"))
+    .toEqual([expect.objectContaining({ poolId: "pool-engine", actor: "github:1234", detail: expect.objectContaining({ version: "0.3.0" }) })]);
+  expect((await loadLoopState(second)).pools.find(({ poolId }) => poolId === "pool-engine"))
+    .toMatchObject({ imageDigest: nextDigest, reducedCapacityUpgrade: true });
 
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

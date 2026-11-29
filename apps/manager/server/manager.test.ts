@@ -4,9 +4,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
+import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
 import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
@@ -71,6 +73,9 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [], ephemeralStorageBytes: [],
       ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
     }) as ReturnType<import("../../../packages/providers/bunny.ts").BunnyClient["getCharts"]>,
+    release: async (): Promise<import("../../../packages/providers/releases.ts").PublishedRelease> => {
+      throw new ReleaseCheckError("no-release");
+    },
     /** Runs on each session lookup, for example to move the clock. */
     slowSession: () => {},
     logs: async (_appId: string, _query: import("../../../packages/providers/bunny.ts").BunnyLogsQuery) => ({
@@ -89,6 +94,8 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       writesEnabled: options.writes ?? false,
       buildkiteOrg: "example-org",
       verified: new Set(options.verified ?? []),
+      // The seeded pools pull through this registry.
+      releaseRegistryId: "registry",
     },
     store: {
       claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
@@ -128,6 +135,8 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       getAgentStatus: async () => (calls.status++, providers.status()),
     },
     assets: await loadAssets(directory),
+    // Never GitHub: no release is published in a test unless the test says so.
+    releases: { latest: async () => providers.release() },
     holderId: "manager-a",
     fleetResponseBudgetMs: 200,
     now: () => now,
@@ -368,6 +377,7 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/budgets", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/telemetry", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(400);
   expect((await send("/v1/activity", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/releases", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -1557,4 +1567,131 @@ test("a pod two registrations claim raises an ambiguous-agent alert rather than 
   const alerts = (await (await f.send("/v1/alerts", { headers: { Cookie: session } })).json()).alerts as Array<{ kind: string }>;
   expect(alerts.map(({ kind }) => kind)).toContain("agent-ambiguous");
   expect(alerts.map(({ kind }) => kind)).not.toContain("unregistered-pod");
+});
+
+test("releases: everyone sees the latest release and their pools; only an Admin moves a pool, and going back is a rollback", async () => {
+  const digest = (c: string) => `sha256:${c.repeat(64)}`;
+  const published = {
+    tag: "v0.2.0", prerelease: false, publishedAt: "2027-01-10T00:00:00Z", url: "https://github.com/jatmn/MagicKites/releases/tag/v0.2.0",
+    notes: "<b>Faster</b> starts", manifest: {
+      schemaVersion: 1, version: "0.2.0", repository: "ghcr.io/jatmn/runner", platform: "linux/amd64", digest: digest("b"),
+      agentVersion: "3.90.0", sourceCommit: "a".repeat(40), templateAsset: "runner.json",
+      managerDigest: digest("d"), managerTemplateAsset: "manager.json",
+    },
+  } satisfies import("../../../packages/providers/releases.ts").PublishedRelease;
+
+  const viewer = await fixture({ grants: "1234:manager:pool-a" });
+  await viewer.lease.step();
+  seed(viewer.observe);
+  // Pool A runs the project's runner image; pool B another, which a project release can't replace.
+  viewer.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ? WHERE pool_id = 'pool-a'", [digest("a")]);
+  viewer.providers.release = async () => published;
+  await viewer.releaseWatcher.check();
+  const viewerWrite = await sessionWithCsrf(viewer.send);
+  const listed = await (await viewer.send("/v1/releases", { headers: { Cookie: viewerWrite({}).headers.Cookie } })).json();
+  expect(listed).toMatchObject({
+    latest: { version: "0.2.0", notes: "<b>Faster</b> starts", digest: digest("b") },
+    checkedAt: 1_800_000_000_000, error: null, manager: { version: "dev", updateAvailable: false },
+    pools: [{ poolId: "pool-a", version: "0.1.0", digest: digest("a"), runners: 1, outdated: 1, upgradeAvailable: true, previous: null }],
+  });
+  const change = { revision: 0, version: "0.2.0", digest: digest("b") };
+  expect((await viewer.send("/v1/pools/pool-a/release", viewerWrite(change, "PUT"))).status).toBe(403);
+  expect((await viewer.send("/v1/pools/pool-b/release", viewerWrite(change, "PUT"))).status).toBe(404);
+
+  const f = await fixture({ grants: "1234:admin:*" });
+  // Version 2 originally allowed an image path without a digest.
+  const completePinConstraint = /\nCONSTRAINT pools_image_pin_complete CHECK \(\n[^\n]+\n\)/;
+  f.observe.exec(migrations[0]!.sql);
+  f.observe.exec(migrations[1]!.sql.replace(completePinConstraint, ""));
+  f.observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (1, 1), (2, 1)");
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner' WHERE pool_id = 'pool-b'");
+  await f.lease.step();
+  // Pool A was created with a tag that isn't SemVer.
+  f.observe.run(`UPDATE pools SET desired_version = 'v0.1.0', image_namespace = 'jatmn', image_name = 'runner',
+    image_digest = ? WHERE pool_id = 'pool-a'`, [digest("a")]);
+  await f.loop.stop();
+  const write = await sessionWithCsrf(f.send);
+  const put = (value: unknown, headers?: Record<string, string>) => f.send("/v1/pools/pool-a/release", { ...write(value, "PUT"), ...(headers ? { headers: { ...write(value, "PUT").headers, ...headers } } : {}) });
+  // A failed check is reported, with no release to offer.
+  await f.releaseWatcher.check();
+  const failed = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
+  expect(failed).toMatchObject({ latest: null, error: "no-release" });
+  expect(failed.pools.map(({ poolId }: { poolId: string }) => poolId)).toEqual(["pool-a", "pool-b"]);
+
+  f.providers.release = async () => published;
+  await f.releaseWatcher.check();
+  const withLegacyPool = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
+  const refusedLegacy = await f.send("/v1/pools/pool-b/release", write(change, "PUT"));
+  expect({ pool: withLegacyPool.pools[1], status: refusedLegacy.status, result: await refusedLegacy.json() }).toMatchObject({
+    pool: { poolId: "pool-b", digest: null, upgradeAvailable: false },
+    status: 409,
+    result: { error: "release-not-pullable" },
+  });
+  const unpinned = await f.send("/v1/pools/pool-b/release", write({ ...change, digest: digest("c") }, "PUT"));
+  expect(unpinned.status).toBe(409);
+  expect(await unpinned.json()).toMatchObject({ error: "release-not-pullable" });
+  expect(f.observe.query("SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-b'").get()).toEqual({ n: 0 });
+  expect(f.observe.query("SELECT desired_version, image_digest, revision FROM pools WHERE pool_id = 'pool-b'").get())
+    .toEqual({ desired_version: "0.1.0", image_digest: null, revision: 0 });
+
+  // Pool B has the same repository path but pulls through another registry.
+  f.observe.run(`UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?,
+    registry_id = 'private' WHERE pool_id = 'pool-b'`, [digest("a")]);
+
+  const offered = await (await f.send("/v1/releases", { headers: { Cookie: write({}).headers.Cookie } })).json();
+  expect(offered.pools.map(({ poolId, upgradeAvailable }: { poolId: string; upgradeAvailable: boolean }) => [poolId, upgradeAvailable]))
+    .toEqual([["pool-a", true], ["pool-b", false]]);
+
+  // Pool B pulls through another registry, so the published digest is refused there.
+  expect(await (await f.send("/v1/pools/pool-b/release", write(change, "PUT"))).json()).toMatchObject({ error: "release-not-pullable" });
+
+  for (const [field, value] of [["version", "v0.2.0"], ["version", "0.2.0+build.1"], ["digest", "sha256:B"], ["revision", -1], ["reducedCapacity", "yes"]] as const) {
+    const refused = await put({ ...change, [field]: value });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ error: "invalid-field", field });
+  }
+  expect((await put(change, { "X-CSRF-Token": "wrong" })).status).toBe(401);
+  const upgraded = await (await put({ ...change, reducedCapacity: true })).json();
+  expect(upgraded.pool).toMatchObject({
+    revision: 1, version: "0.2.0", digest: digest("b"), previous: { version: "v0.1.0", digest: digest("a") }, reducedCapacity: true,
+    changedBy: "github:1234", outdated: 1,
+  });
+  // The recorded tag isn't SemVer, but rolling back to it exactly is allowed; a new release must be SemVer.
+  expect((await put({ revision: 1, version: "v0.4.0", digest: digest("c") })).status).toBe(400);
+  expect((await put({ revision: 1, version: "v0.1.0", digest: digest("c") })).status).toBe(400);
+  const rolled = await (await put({ revision: 1, version: "v0.1.0", digest: digest("a") })).json();
+  expect(rolled.pool).toMatchObject({ revision: 2, version: "v0.1.0", digest: digest("a"), previous: { version: "0.2.0", digest: digest("b") } });
+  expect((await put({ ...change, revision: 2 })).status).toBe(200);
+  expect(f.observe.query("SELECT desired_version AS v, image_digest AS d, revision FROM pools WHERE pool_id = 'pool-a'").get())
+    .toEqual({ v: "0.2.0", d: digest("b"), revision: 3 });
+  // The revision moved, so the same request now conflicts; the same release again is refused as unchanged.
+  expect(await (await put(change)).json()).toMatchObject({ error: "unchanged" });
+  expect(await (await put({ ...change, version: "0.3.0", digest: digest("c") })).json()).toMatchObject({ error: "revision-conflict" });
+  const third = await (await put({ revision: 3, version: "0.3.0", digest: digest("c") })).json();
+  expect(third.pool).toMatchObject({ version: "0.3.0", previous: { version: "0.2.0", digest: digest("b") }, reducedCapacity: false });
+
+  // Going back to the replaced release takes the rollback capability; an Admin has it, and the history keeps both moves.
+  const back = await (await put({ revision: 4, version: "0.2.0", digest: digest("b") })).json();
+  expect(back.pool).toMatchObject({ version: "0.2.0", previous: { version: "0.3.0", digest: digest("c") } });
+  expect(f.observe.query("SELECT count(*) AS n FROM pool_releases WHERE pool_id = 'pool-a'").get()).toEqual({ n: 5 });
+  const activity = (await (await f.send("/v1/activity", { headers: { Cookie: write({}).headers.Cookie } })).json()).activity;
+  expect(activity.filter(({ kind }: { kind: string }) => kind === "release").map(({ detail }: { detail: { version: string } }) => detail.version))
+    .toEqual(["0.2.0", "0.3.0", "0.2.0", "v0.1.0", "0.2.0"]);
+});
+
+test("the release check keeps the last release it found when a later check fails, and flags a newer manager release", async () => {
+  const { ReleaseWatcher, compareVersions } = await import("./releases.ts");
+  let answer: () => Promise<never> | Promise<{ manifest: { version: string } }> = async () => ({ manifest: { version: "1.2.0" } });
+  let now = 1;
+  const watcher = new ReleaseWatcher({ source: { latest: () => answer() as never }, channel: "stable", now: () => now });
+  await watcher.check();
+  expect(watcher.state).toMatchObject({ release: { manifest: { version: "1.2.0" } }, checkedAt: 1, error: null });
+  answer = async () => { throw new ReleaseCheckError("unavailable"); };
+  now = 2;
+  await watcher.check();
+  expect(watcher.state).toMatchObject({ release: { manifest: { version: "1.2.0" } }, checkedAt: 2, error: "unavailable" });
+  expect(["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.10.0"]
+    .every((version, index, all) => index === 0 || compareVersions(all[index - 1]!, version) < 0)).toBe(true);
+  expect(compareVersions("1.0.0+build.1", "1.0.0")).toBe(0);
 });

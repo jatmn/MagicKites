@@ -60,6 +60,8 @@ interface Observed {
   runners: RunnerActivityUpdate[];
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
+  /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
+  workingRunners: Set<string>;
 }
 
 /**
@@ -80,6 +82,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   let hiddenActiveJob = false;
   const activeJobIds: string[] = [];
   const idleRunners = new Set<string>();
+  const workingRunners = new Set<string>();
   const runners: RunnerActivityUpdate[] = [];
   let latestFinish: number | null = null;
   for (const runner of pool.runners) {
@@ -107,6 +110,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     if (finishedAt !== null) {
       latestFinish = Math.max(latestFinish ?? 0, finishedAt);
     }
+    if (!status.paused) workingRunners.add(runner.runnerId);
     const busyJob = status.activity.kind === "busy" ? status.activity.jobId : null;
     if (status.activity.kind === "busy") {
       if (busyJob) activeJobIds.push(busyJob);
@@ -135,7 +139,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, freshnessMs);
-  return { activity, runners, idleRunners };
+  return { activity, runners, idleRunners, workingRunners };
 }
 
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
@@ -208,8 +212,16 @@ async function passPool(
     const active = pool.activeCapacityOperation;
     const shutdownDrain = active && !active.finished && active.initiatorType === "system" &&
       (JSON.parse(active.target) as { shutdown?: boolean }).shutdown === true;
+    // An upgrade to a release the pool has since left is left to finish here: nothing would restore the
+    // pool's size after a superseded replacement, and the next pass replaces its runner on the release left.
     if (shutdownDrain) await supersedeOperation(deps.store, lease, active.id, now);
-    result = { poolId: pool.poolId, outcome: shutdownDrain ? "superseded" : "no-policy" };
+    // A pool sized by hand still moves to its new release, one replacement at a time.
+    const upgradable = !active && outdatedRunners(pool).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
+      observed.activity.complete && pool.runners.every(({ state }) => state === "ready") &&
+      pool.poolCeiling !== null && fleetCeiling !== null;
+    result = shutdownDrain ? { poolId: pool.poolId, outcome: "superseded" }
+      : upgradable ? await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling!, fleetOccupied, now)
+      : { poolId: pool.poolId, outcome: "no-policy" };
   } else {
     const schedule = scheduleState(pool, now);
     const availability = resolveAvailability(schedule, pool.override, now);
@@ -261,7 +273,7 @@ async function passPool(
         const atSteady = targetFor(recorded.steady);
         return stopPending && atSteady.demand.reason === "closed" ? recorded.steady : atSteady.target;
       })();
-      const stale = !active.finished && active.initiatorType === "system" &&
+      const stale = staleUpgrade(active, pool) || !active.finished && active.initiatorType === "system" &&
         (active.kind === "replace-runner"
           ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
           // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
@@ -281,6 +293,11 @@ async function passPool(
       // A budget shutdown says so, and the engine retires only while that hold is persisted.
       const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
+    } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
+        pool.runners.every(({ state }) => state === "ready")) {
+      // A pool on a new release replaces its runners one at a time: create on the new release, verify it registers,
+      // then drain one idle runner on the old release. Only one replacement holds the pool at a time.
+      result = { ...await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, now), demand, target };
     } else if (deps.writesEnabled && !missing.length && observed.activity.complete && budget.mayGrow &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
         pool.runners.every(({ state }) => state === "ready") &&
@@ -323,6 +340,56 @@ async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentit
   return { ...await submit(deps, lease, pool, "scale:0:shutdown-hold:no-policy", "scale", { runners: 0, shutdown: true }, undefined, now), target: 0 };
 }
 
+/**
+ * A control-loop upgrade still running toward a release the pool has since moved off, as a rollback does.
+ * Only a pool with a scaling policy supersedes it, since its policy then restores the pool's size.
+ */
+function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, pool: LoopPool): boolean {
+  if (active.finished || active.initiatorType !== "system" || active.kind !== "replace-runner") return false;
+  const recorded = JSON.parse(active.target) as { upgrade?: boolean; digest?: string };
+  return recorded.upgrade === true && recorded.digest !== undefined && recorded.digest !== pool.imageDigest;
+}
+
+/** Ready runners created from a release other than the pool's current one. */
+function outdatedRunners(pool: LoopPool) {
+  return pool.imageDigest === null ? [] : pool.runners.filter(({ releaseDigest }) => releaseDigest !== pool.imageDigest);
+}
+
+/**
+ * Replace one idle runner that still runs an old release. With room for one
+ * more runner the engine creates its successor first; without, it retires
+ * first only when the release change allowed reduced capacity, and otherwise
+ * the upgrade waits for room.
+ */
+async function upgrade(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  steady: number,
+  budget: PoolBudget,
+  fleetCeiling: number,
+  fleetOccupied: number,
+  now: number,
+): Promise<PoolPassResult> {
+  const candidate = outdatedRunners(pool).find(({ runnerId }) => observed.idleRunners.has(runnerId));
+  if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
+  // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
+  if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };
+  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  // Retiring first is allowed only with another runner left working (connected and not paused), so a
+  // successor that never registers can't leave the pool with none. The approval goes to the engine even with
+  // room under the ceilings, since a full account quota can still leave no room to create first.
+  const retireFirst = pool.reducedCapacityUpgrade &&
+    [...observed.workingRunners].some((runnerId) => runnerId !== candidate.runnerId);
+  if (!room && !retireFirst) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
+  // The operation names the release it moves to, so a later release change supersedes it.
+  const submitted = await submit(deps, lease, pool, `upgrade:${candidate.runnerId}:${pool.imageDigest}`, "replace-runner",
+    { runnerId: candidate.runnerId, steady, upgrade: true, digest: pool.imageDigest, ...(retireFirst ? { retireFirst: true } : {}) },
+    candidate.runnerId, now, "upgrade");
+  return submitted;
+}
+
 /** Refresh one used runner whose own idle timer expired, once per idle spell. */
 async function refresh(
   deps: LoopDependencies,
@@ -358,6 +425,7 @@ async function submit(
   target: Record<string, unknown>,
   runnerId: string | undefined,
   now: number,
+  reason = kind === "replace-runner" ? "idle-refresh" : "policy",
 ): Promise<PoolPassResult> {
   const last = await lastIntentAttempt(deps.store, pool.poolId, intentId);
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
@@ -385,7 +453,7 @@ async function submit(
     targetJson: JSON.stringify(target),
     initiatorType: "system",
     initiatorId: "control-loop",
-    reason: kind === "replace-runner" ? "idle-refresh" : "policy",
+    reason,
     intentId,
     policyRevision: pool.policyRevision,
     // A shutdown drain may wait on long jobs, so it gets six hours under one pause.

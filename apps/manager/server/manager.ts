@@ -17,11 +17,14 @@ import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
 import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 import { createActivityRoutes } from "./activity.ts";
+import { createReleaseRoutes, ReleaseWatcher, type ReleaseSource } from "./releases.ts";
+import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
-    "writesEnabled" | "buildkiteOrg" | "verified">;
+    "writesEnabled" | "buildkiteOrg" | "verified"> &
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
@@ -37,6 +40,8 @@ export interface ManagerParts {
   /** The whole fleet request's budget. Seven seconds by default. */
   fleetBudgetMs?: number;
   streamIntervalMs?: number;
+  /** Test seam for the release check; the project's GitHub releases otherwise. */
+  releases?: ReleaseSource;
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
@@ -156,6 +161,12 @@ export function createManager(parts: ManagerParts) {
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
     onChanged: () => loop.kick(),
   });
+  const releaseWatcher = new ReleaseWatcher({
+    source: parts.releases ?? new GitHubReleaseClient({ repository: config.releaseRepository ?? "jatmn/MagicKites" }),
+    channel: config.releaseChannel ?? "stable",
+    now,
+    log: parts.log,
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -178,6 +189,11 @@ export function createManager(parts: ManagerParts) {
       readPools, bunny: parts.bunny, now,
     }),
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
+    releases: createReleaseRoutes({
+      readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
+      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
+      onChanged: () => loop.kick(),
+    }),
     assets: parts.assets,
     ready: () => lease.schemaReady,
     limits: {
@@ -185,5 +201,5 @@ export function createManager(parts: ManagerParts) {
       denied: new RateLimiter(120, 60_000, parts.now),
     },
   });
-  return { app, lease, pump, loop };
+  return { app, lease, pump, loop, releaseWatcher };
 }

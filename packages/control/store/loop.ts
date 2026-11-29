@@ -11,6 +11,8 @@ export interface LoopRunner {
   runnerId: string;
   appId: string | null;
   state: string;
+  /** The image digest the runner was created from. */
+  releaseDigest: string;
   /** The runner's activity row, if the loop has observed it. */
   activity: {
     generation: number;
@@ -35,6 +37,10 @@ export interface LoopPool {
   policyRevision: number;
   /** The last persisted observePool result. */
   activityJson: string | null;
+  /** The pool's current release digest; runners on another one are upgraded by replacement. */
+  imageDigest: string | null;
+  /** Upgrades may retire a runner before its successor exists when there is no room for one more. */
+  reducedCapacityUpgrade: boolean;
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
   activeCapacityOperation: {
     id: string; kind: string; target: string; initiatorType: string; finished: boolean;
@@ -70,7 +76,9 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
           coalesce(${latestPolicy("revision", "pool", "pools.pool_id")}, 0) AS policyRevision,
-          pool_activity.snapshot_json AS activityJson,
+          pool_activity.snapshot_json AS activityJson, pools.image_digest AS imageDigest,
+          coalesce((SELECT reduced_capacity FROM pool_releases WHERE pool_releases.pool_id = pools.pool_id
+            ORDER BY revision DESC LIMIT 1), 0) AS reducedCapacity,
           active.id AS activeId, active.kind AS activeKind, active.target_json AS activeTarget,
           active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
@@ -80,6 +88,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     },
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, app_id AS appId, state,
+          release_digest AS releaseDigest,
           runner_activity.generation, runner_activity.active_job_id AS activeJobId,
           runner_activity.last_job_id AS lastJobId, runner_activity.refresh_operation_id AS refreshOperationId,
           runner_activity.last_finished_at AS lastFinishedAt,
@@ -96,6 +105,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       runnerId: String(row.runnerId),
       appId: optionalText(row.appId),
       state: String(row.state),
+      releaseDigest: String(row.releaseDigest),
       activity: row.generation === null || row.generation === undefined ? null : {
         generation: int(row.generation),
         activeJobId: optionalText(row.activeJobId),
@@ -124,6 +134,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       operatingMaximum: optionalInt(row.operatingMaximum),
       policyRevision: int(row.policyRevision),
       activityJson: optionalText(row.activityJson),
+      imageDigest: optionalText(row.imageDigest),
+      reducedCapacityUpgrade: int(row.reducedCapacity) === 1,
       activeCapacityOperation: typeof row.activeId === "string"
         ? {
           id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),

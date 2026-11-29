@@ -32,6 +32,16 @@ docker image push "$pilot_image"
 
 Record the image digest printed by the push and keep the tag bound to that digest. Use a new tag for each new build. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
 
+To deploy a published release instead of your own build, read the image from the release's `release.json`. It names the runner image repository and the digest the release was verified with, so deploy by that digest rather than by tag:
+
+```sh
+version=0.1.0
+curl -fsSL -o release.json "https://github.com/jatmn/MagicKites/releases/download/v$version/release.json"
+jq -r '"\(.repository)@\(.digest)"' release.json
+```
+
+Check the downloaded files against the release's `SHA256SUMS` before you use them.
+
 ## Set up Buildkite
 
 1. In **Agents**, open the pilot cluster and create a self-hosted queue with the key `ci-linux`. Use that key in the Bunny app and both copies of the pipeline configuration if you choose another key. [Queue configuration](https://buildkite.com/docs/agent/queues)
@@ -96,4 +106,4 @@ Record a redacted build URL or job ID for each check, along with the image diges
 
 Before a restart, image change, or undeploy, pause the agent in Buildkite with a timeout long enough to cover both the current job and the maintenance window. The default pause expires after five minutes. Let the job finish, including artifact uploads, and verify the agent is still paused and idle immediately before making the change in Bunny. If the pause expires, pause the agent again and repeat the drain check. Bunny sends SIGTERM and can force-kill the container when its grace period expires. [Buildkite agent pauses](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming) · [Bunny shutdown behavior](https://bunny.net/docs/magic-containers/graceful-shutdown)
 
-To update, select the new versioned image in Bunny and repeat the normal smoke build after registration. Keep the previous image reference and digest so you can redeploy it using the same procedure. To end the pilot, drain and undeploy its apps, then revoke the pilot token once all runners using it have stopped. [Bunny image updates](https://bunny.net/docs/magic-containers/update) · [Bunny undeploy](https://bunny.net/docs/magic-containers/undeploy)
+To update, select the new versioned image in Bunny and repeat the normal smoke build after registration. For a published release, take the new digest from its `release.json`. Keep the previous image reference and digest so you can redeploy it using the same procedure. To end the pilot, drain and undeploy its apps, then revoke the pilot token once all runners using it have stopped. [Bunny image updates](https://bunny.net/docs/magic-containers/update) · [Bunny undeploy](https://bunny.net/docs/magic-containers/undeploy)

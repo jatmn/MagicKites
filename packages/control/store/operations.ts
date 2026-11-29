@@ -27,6 +27,8 @@ export interface EngineRunner {
   plannedName: string;
   appId: string | null;
   releaseDigest: string;
+  /** The release tag the runner was created with, or null for a runner created before it was recorded. */
+  releaseVersion: string | null;
   state: string;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
@@ -138,7 +140,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     },
     {
       sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
-          release_digest AS releaseDigest, state, coalesce(runner_activity.generation, 0) AS activityGeneration
+          release_digest AS releaseDigest, release_version AS releaseVersion, state,
+          coalesce(runner_activity.generation, 0) AS activityGeneration
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
           AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
@@ -183,6 +186,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       plannedName: text(runner.plannedName),
       appId: optionalText(runner.appId),
       releaseDigest: text(runner.releaseDigest),
+      releaseVersion: optionalText(runner.releaseVersion),
       state: text(runner.state),
       activityGeneration: integer(runner.activityGeneration),
     })),
@@ -216,6 +220,7 @@ export interface NewRunner {
   slot: number;
   plannedName: string;
   releaseDigest: string;
+  releaseVersion: string;
   createRequestKey: string;
   createdAt: number;
   /** The requested pool size. The current ceilings are re-read inside the insert. */
@@ -334,12 +339,12 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
         < ${latestPolicy("application_quota", "fleet", "'*'")}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
-      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, state,
+      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, 'creating', $requestKey, $createdAt, $tokenHash)`,
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
-        $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest,
+        $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
         $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
       },
     });

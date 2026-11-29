@@ -19,6 +19,8 @@ FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7
 
 ARG MANAGER_RELEASE=dev
 LABEL org.opencontainers.image.version="${MANAGER_RELEASE}"
+# The update check compares this with the latest published release.
+ENV BK_BUNNY_MANAGER_RELEASE=${MANAGER_RELEASE}
 
 COPY --from=build --chmod=0444 /out/server.js /app/server.js
 COPY --from=build --chmod=0444 /out/web /app/web

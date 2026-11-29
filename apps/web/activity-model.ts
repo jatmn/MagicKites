@@ -9,10 +9,11 @@ export interface AlertView {
 
 export interface ActivityView {
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget";
+  kind: "operation" | "settings" | "capacity" | "budget" | "release";
   poolId: string | null;
   actor: string;
   action: string;
+  detail?: unknown;
   operation?: {
     id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
     finished: boolean; uncertain: boolean; lastOutcome: string | null;
@@ -36,6 +37,10 @@ export function describeActivity(entry: ActivityView): string {
       : phase === "done" ? "done"
       : `${phase.replace("_", " ")}${errorCode ? `: ${errorCode}` : ""}`;
     return `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
+  }
+  if (entry.kind === "release") {
+    const { version, previousVersion } = (entry.detail ?? {}) as { version?: string; previousVersion?: string | null };
+    return `Release for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another release"} by ${who(entry.actor)}.`;
   }
   if (entry.kind === "capacity") return `Capacity limits or scaling changed for ${where} by ${who(entry.actor)}.`;
   if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;

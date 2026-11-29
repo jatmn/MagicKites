@@ -3,7 +3,7 @@ import type { BatchRunner } from "./batch";
 export interface ActivityEntry {
   /** When it happened: the operation's latest step, or the event's time. */
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget";
+  kind: "operation" | "settings" | "capacity" | "budget" | "release";
   poolId: string | null;
   /** Who started it: `github:<id>` or `system:<name>`. */
   actor: string;
@@ -47,7 +47,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
     };
-  const [operations, settings, budgets, capacity] = await store.runBatch([
+  const [operations, settings, budgets, capacity, releases] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -93,6 +93,13 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         ORDER BY changed_at DESC, rowid DESC LIMIT $limit`,
       args,
     },
+    {
+      sql: `SELECT pool_id AS poolId, revision, changed_at AS at, actor_id AS actorId, version, digest,
+          previous_version AS previousVersion, previous_digest AS previousDigest, reduced_capacity AS reducedCapacity
+        FROM pool_releases WHERE ${scope("pool_id")}
+        ORDER BY changed_at DESC, revision DESC LIMIT $limit`,
+      args,
+    },
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
@@ -115,6 +122,16 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
       detail: {
         revision: Number(row.revision), adminCeiling: row.adminCeiling, operatingMaximum: row.operatingMaximum,
         applicationQuota: row.applicationQuota, scaling: typeof row.scaling === "string" ? JSON.parse(row.scaling) : null,
+      },
+    })),
+    ...releases!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "release", poolId: String(row.poolId), actor: `github:${String(row.actorId)}`,
+      action: "release-changed",
+      detail: {
+        revision: Number(row.revision), version: String(row.version), digest: String(row.digest),
+        previousVersion: row.previousVersion === null ? null : String(row.previousVersion),
+        previousDigest: row.previousDigest === null ? null : String(row.previousDigest),
+        reducedCapacity: Number(row.reducedCapacity) === 1,
       },
     })),
     ...budgets!.map((row): ActivityEntry => ({

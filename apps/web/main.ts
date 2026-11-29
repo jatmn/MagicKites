@@ -7,6 +7,7 @@ import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./se
 import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
+import { createReleases } from "./releases.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -85,6 +86,7 @@ const history = createHistory(byId("history"));
 const usage = createUsage(byId("usage"));
 const alerts = createAlerts(byId("alerts"));
 const activity = createActivity(byId("activity"));
+const releases = createReleases(byId("releases"));
 let historyPools = "";
 
 function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
@@ -114,6 +116,7 @@ function resetAccountViews() {
   usage.hide();
   alerts.hide();
   activity.hide();
+  releases.hide();
   historyPools = "";
 }
 
@@ -474,6 +477,7 @@ async function poll() {
       usage.hide();
       alerts.hide();
       activity.hide();
+  releases.hide();
       historyPools = "";
       throw new Error("fleet-access-changed");
     }
@@ -487,7 +491,8 @@ async function poll() {
       usage.show(session, data.pools.map(({ id, name }) => ({ id, name })));
       alerts.show();
       activity.show();
-    }
+      releases.show(session);
+    } else releases.poll();
     // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
     const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
     if (!capacityLoading && (capacityShownFor !== session.githubUserId || !editing)) {
@@ -541,6 +546,7 @@ refresh.addEventListener("click", () => {
   usage.refresh();
   alerts.refresh();
   activity.refresh();
+  releases.refresh();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {

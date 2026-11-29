@@ -28,7 +28,10 @@
         "BUNNY_DATABASE_URL": { "required": true, "secret": false },
         "BUNNY_DATABASE_AUTH_TOKEN": { "required": true, "secret": true },
         "BK_BUNNY_WRITES": { "required": true, "secret": false, "default": "off" },
-        "BK_BUNNY_VERIFIED": { "required": false, "secret": false }
+        "BK_BUNNY_VERIFIED": { "required": false, "secret": false },
+        "BK_BUNNY_RELEASE_REPOSITORY": { "required": false, "secret": false },
+        "BK_BUNNY_RELEASE_CHANNEL": { "required": false, "secret": false },
+        "BK_BUNNY_RELEASE_REGISTRY_ID": { "required": false, "secret": false }
       }
     }
   ],

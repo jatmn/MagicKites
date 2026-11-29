@@ -291,7 +291,9 @@ dialog::backdrop { background: #172c39ab; }
 #usage .budget { border-top: 1px solid var(--border); padding-top: .6rem; }
 #usage .budget h4 { margin: 0 0 .3rem; }
 
-#alerts, #activity { margin-top: 1rem; }
+#alerts, #activity, #releases { margin-top: 1rem; }
+.releases { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .5rem; font-size: .88rem; }
+.release-notes { white-space: pre-wrap; max-height: 20rem; overflow: auto; font-size: .82rem; }
 .alerts, .activity { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .35rem; font-size: .88rem; }
 .alert { padding: .35rem .5rem; border-radius: .35rem; background: var(--surface, #f6f9fa); }
 .alert-critical strong { color: #a3261d; }
