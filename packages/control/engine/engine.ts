@@ -89,6 +89,8 @@ type RetireProgress = {
   usage?: FinalUsageReceipt;
   /** For a replacement, the pool size to restore once the old runner is gone. */
   restoreTo?: number;
+  /** A create-first replacement's successor, which must still be connected before the original is deleted. */
+  successor?: string;
 };
 
 /**
@@ -96,7 +98,7 @@ type RetireProgress = {
  * the pool to; `thenRetire` is the runner a create-first replacement retires
  * once its successor is ready.
  */
-type Carried = { restoreTo?: number; thenRetire?: string };
+type Carried = { restoreTo?: number; thenRetire?: string; successor?: string };
 
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
@@ -256,7 +258,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "invalid-target");
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
-  const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire };
+  const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor };
 
   if (progress.step === "create") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
@@ -309,7 +311,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       registration.runnerRelease === pool.desiredVersion && registration.connectionState === "connected");
     if (registered) {
       await step.commit({
-        phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "registered",
+        // A create-first replacement remembers its successor, whose health gates deleting the original.
+        phase: "inspect", progress: { ...carry, ...(carry.thenRetire ? { successor: runner.runnerId } : {}) }, nextAt: now, outcome: "registered",
         updateRunner: { runnerId: runner.runnerId, state: "ready" },
       });
       return { nextAt: now, outcome: "registered" };
@@ -330,7 +333,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
-    return startRetirement(step, old, undefined);
+    return startRetirement(step, old, undefined, progress.successor);
   }
   if (live.length === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
@@ -446,7 +449,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         await latchApplicationQuota(deps.store, step.lease, now);
         return step.finish("deferred", "application-quota", released);
       case "rate-limited":
-        await step.commit({ phase: "inspect", progress: {}, nextAt: now + (error.retryAfterMs ?? minute), outcome: "rate-limited", ...released });
+        await step.commit({ phase: "inspect", progress: { ...carry }, nextAt: now + (error.retryAfterMs ?? minute), outcome: "rate-limited", ...released });
         return { nextAt: now + (error.retryAfterMs ?? minute), outcome: "rate-limited" };
       default:
         return step.finish("needs_attention", `create-${error.kind}`, released);
@@ -548,7 +551,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
   if ((operation.progress as { step?: string }).step === "retire") {
     return continueRetirement(step, operation.progress as RetireProgress);
   }
-  if (operation.kind === "scale") {
+  if (operation.kind === "scale" || operation.kind === "replace-runner") {
     const pending = state.runners.find((runner) => runner.state === "creating" && runner.appId === null);
     if (!pending) return step.reconciled(false, "resolved");
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
@@ -601,6 +604,8 @@ const retirementWindowMs = 6 * 60 * minute;
  * longer matters, and the fence is lifted.
  */
 const pauseExpiryMarginMs = 15 * minute;
+/** How long an accepted but unconfirmed delete may take before a still-running app counts as kept. */
+const deleteSettleMs = 2 * 60 * minute;
 
 function drainGates(deps: EngineDependencies, operation: EngineOperation): DrainGates {
   const authorized = deps.authorized(operation);
@@ -762,7 +767,12 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[]): P
   const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
   candidates.sort((a, b) => outdated(a) - outdated(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot);
-  return startRetirement(step, candidates[0]!.runner, (state.operation.progress as ScaleProgress).restoreTo);
+  // Take the best runner that can be bound; one whose identity can't be read is left untouched.
+  for (const { runner } of candidates) {
+    const bound = await bindRetirement(step, runner);
+    if (typeof bound !== "string") return commitRetirement(step, runner, bound, (state.operation.progress as ScaleProgress).restoreTo);
+  }
+  return step.later(now + pollMs, "retirement-identity-unknown");
 }
 
 /** `retire-runner` and `replace-runner` act on the runner named in the operation. */
@@ -783,10 +793,27 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   if (state.operation.kind === "replace-runner") {
+    const { deps } = step;
+    // Preflight the original before creating anything: a pause someone else
+    // holds makes it ineligible, and the pool keeps its size.
+    let registrations: BuildkiteRegistration[];
+    let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
+    try {
+      registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
+      apps = await deps.bunny.listApps();
+    } catch {
+      return step.later(now + pollMs, "replacement-preflight-unknown");
+    }
+    if (registrations.length === 1) {
+      const status = await deps.buildkite.getAgentStatus(registrations[0]!).catch(() => null);
+      if (status?.paused) return step.finish("deferred", "retirement-pre-existing-pause");
+    }
     const occupied = state.runners.filter(occupying).length;
     const { limits } = state;
     const poolLimit = Math.min(limits.poolCeiling ?? 0, limits.operatingMaximum ?? limits.poolCeiling ?? 0);
-    if (occupied < poolLimit && limits.fleetCeiling !== null && limits.fleetOccupied < limits.fleetCeiling) {
+    // The account quota counts too: a full account needs the original's app slot back first.
+    const quotaRoom = limits.applicationQuota !== null && apps.length + limits.pendingCreates < limits.applicationQuota;
+    if (occupied < poolLimit && limits.fleetCeiling !== null && limits.fleetOccupied < limits.fleetCeiling && quotaRoom) {
       // Headroom allows the successor first, so healthy capacity never dips.
       await step.commit({
         phase: "inspect", progress: { restoreTo: occupied + 1, thenRetire: runner.runnerId }, nextAt: now,
@@ -794,25 +821,28 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       });
       return { nextAt: now, outcome: "replacement-first" };
     }
-    // Without headroom, retire first and create after: capacity dips by one meanwhile.
+    // An automatic refresh never dips below the pool's size; it waits for headroom.
+    if (state.operation.initiatorType === "system") return step.finish("deferred", "replacement-headroom");
+    // Without headroom, a person's replacement retires first and creates after: capacity dips by one meanwhile.
     return startRetirement(step, runner, occupied);
   }
   return startRetirement(step, runner, undefined);
 }
 
-async function startRetirement(step: Stepper, runner: EngineRunner, restoreTo: number | undefined): Promise<AdvanceResult> {
+/**
+ * Bind a drain to the runner's app ID, name, repository and digest, its
+ * single pod and its single registration with a release tag. Unknown when
+ * that identity can't be read right now; invalid when it never could be.
+ */
+async function bindRetirement(step: Stepper, runner: EngineRunner): Promise<RetirementState | "unknown" | "invalid"> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
-  // Until the identity can be read, wait; at the deadline, give up without having touched anything.
-  const waitOrDefer = (outcome: string) => now >= state.operation.deadline
-    ? step.finish("deferred", outcome)
-    : step.later(now + pollMs, outcome);
   let identity: { repository: string; digest: string | null; pods: string[] };
   let registrations: BuildkiteRegistration[];
   try {
     const app = await deps.bunny.getApp(appId);
     const overview = await deps.bunny.getOverview(appId);
-    if (app.containers.length !== 1) return step.finish("needs_attention", "retirement-identity-invalid");
+    if (app.containers.length !== 1) return "invalid";
     identity = {
       repository: repositoryOf(app.containers[0]!.image),
       digest: app.containers[0]!.imageDigest,
@@ -820,17 +850,15 @@ async function startRetirement(step: Stepper, runner: EngineRunner, restoreTo: n
     };
     registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === appId);
   } catch {
-    return waitOrDefer("retirement-identity-unknown");
+    return "unknown";
   }
-  // The drain binds to exactly one pod and one registration with a release tag.
   if (identity.pods.length !== 1 || registrations.length !== 1 || identity.digest !== runner.releaseDigest ||
       !registrations[0]!.runnerRelease) {
-    return waitOrDefer("retirement-identity-unknown");
+    return "unknown";
   }
   const registration = registrations[0]!;
-  let retirement: RetirementState;
   try {
-    retirement = beginRetirement({
+    return beginRetirement({
       operationId: state.operation.id,
       runnerId: runner.runnerId,
       poolId: state.pool.poolId,
@@ -849,13 +877,41 @@ async function startRetirement(step: Stepper, runner: EngineRunner, restoreTo: n
       deadline: Math.min(state.operation.deadline, now + retirementWindowMs),
     });
   } catch {
-    return step.finish("needs_attention", "retirement-identity-invalid");
+    return "invalid";
   }
+}
+
+async function commitRetirement(
+  step: Stepper,
+  runner: EngineRunner,
+  retirement: RetirementState,
+  restoreTo: number | undefined,
+  successor?: string,
+): Promise<AdvanceResult> {
+  const { now } = step;
   await step.commit({
-    phase: "drain", progress: { step: "retire", runnerId: runner.runnerId, retirement, restoreTo }, nextAt: now,
+    phase: "drain", progress: { step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor }, nextAt: now,
     outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining" },
   });
   return { nextAt: now, outcome: "retirement-started" };
+}
+
+async function startRetirement(
+  step: Stepper,
+  runner: EngineRunner,
+  restoreTo: number | undefined,
+  successor?: string,
+): Promise<AdvanceResult> {
+  const { state, now } = step;
+  const bound = await bindRetirement(step, runner);
+  if (bound === "invalid") return step.finish("needs_attention", "retirement-identity-invalid");
+  if (bound === "unknown") {
+    // Until the identity can be read, wait; at the deadline, give up without having touched anything.
+    return now >= state.operation.deadline
+      ? step.finish("deferred", "retirement-identity-unknown")
+      : step.later(now + pollMs, "retirement-identity-unknown");
+  }
+  return commitRetirement(step, runner, bound, restoreTo, successor);
 }
 
 /** Advance a runner's retirement by one drain decision. */
@@ -886,14 +942,27 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     now: deps.now(), gates: drainGates(deps, state.operation), observation: current, usage,
   });
 
-  // A retirement left unresolved past its pause's lifetime: the pause has
-  // expired by now, so settle on what Bunny shows and lift the fence.
+  // A retirement left unresolved past its pause's lifetime. The pause has
+  // expired by now, so only the delete can still be outstanding.
   if (finished && now >= progress.retirement.plan.deadline + pauseExpiryMarginMs) {
-    if (observation.app.state === "unknown") return step.later(now + reconcileMs, "readback-unavailable");
-    const gone = observation.app.state === "absent";
-    return step.reconciled(false, gone ? "retired" : "retirement-expired", {
-      updateRunner: { runnerId: progress.runnerId, state: gone ? "deleted" : "ready", ...(gone ? { deletedAt: now } : {}) },
-    });
+    const { phase } = progress.retirement;
+    const deleting = phase.kind === "delete-readback" || (phase.kind === "needs-attention" && phase.unresolved === "delete");
+    const { app, agent, membership } = observation;
+    // The drain's own test for removal: the app gone and its registration disconnected.
+    const removed = app.state === "absent" && membership.complete && membership.matchingAgentIds.length === 0 &&
+      (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped");
+    if (removed) {
+      return step.reconciled(false, "retired", { updateRunner: { runnerId: progress.runnerId, state: "deleted", deletedAt: now } });
+    }
+    // Bunny deletes asynchronously, so an accepted delete gets longer to show,
+    // and only an app still running a registration afterwards proves it was
+    // kept. Without a delete in question, a present app is simply kept.
+    const kept = app.state === "present" &&
+      (!deleting || (membership.complete && membership.matchingAgentIds.length > 0));
+    if (kept && (!deleting || now >= progress.retirement.plan.deadline + deleteSettleMs)) {
+      return step.reconciled(false, "retirement-expired", { updateRunner: { runnerId: progress.runnerId, state: "ready" } });
+    }
+    return step.later(now + reconcileMs, deleting ? "delete-readback-pending" : "readback-pending");
   }
 
   const decision = advanceRetirement(progress.retirement, { ...input(observation), now });
@@ -925,14 +994,26 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         await record(skipped, { nextAt: deps.now(), outcome, at: deps.now() });
         return { nextAt: deps.now(), outcome };
       };
-      // A new lease holder reads the persisted proposal back; this manager must not also send it.
-      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      const { command } = decision;
+      // A superseded operation sends no new pause or delete; it still releases its own pause.
+      if (deps.now() >= state.operation.deadline && command.kind !== "resume-agent") return skip("superseded");
       // Re-read the providers just before sending: the same decision must still follow.
       const fresh = await observeDrain(deps, state, progress.retirement);
       const recheck = advanceRetirement(progress.retirement, input(fresh));
-      if (recheck.kind !== "mutate" || recheck.command.kind !== decision.command.kind) return skip("dispatch-rechecked");
+      if (recheck.kind !== "mutate" || recheck.command.kind !== command.kind) return skip("dispatch-rechecked");
+      // A create-first replacement deletes the original only while its successor is connected.
+      if (command.kind === "delete-app" && progress.successor) {
+        const successor = state.runners.find(({ runnerId }) => runnerId === progress.successor);
+        const registrations = successor?.appId
+          ? await deps.buildkite.listAgents(state.pool.queueId).catch(() => null)
+          : null;
+        const healthy = registrations?.some((registration) => registration.bunnyAppId === successor!.appId &&
+          registration.queue === state.pool.queueKey && registration.connectionState === "connected");
+        if (!healthy) return skip("successor-unhealthy");
+      }
+      // Check the lease after the reads, which can outlast it; a new holder reads the proposal back.
+      if (!await leaseStillHeld(deps.store, step.lease)) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
-      const { command } = decision;
       try {
         if (command.kind === "pause-agent") {
           await deps.buildkiteWrite.pauseAgent(command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });
