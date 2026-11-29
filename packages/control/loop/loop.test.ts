@@ -377,3 +377,64 @@ test("a superseded attempt doesn't hold back the response to new work", async ()
   f.finishAll("deferred");
   expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 3 });
 });
+
+/** Save a new scaling policy for pool-a, as the settings editor would. */
+function savePolicy(f: Awaited<ReturnType<typeof fixture>>, scaling: object, ceiling = 2) {
+  const { revision } = f.observe.query("SELECT max(revision) AS revision FROM capacity_policy WHERE scope_kind = 'pool'").get() as { revision: number };
+  f.observe.query(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+    scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', ?, ?, ?, ?, 'github', '1234', 1)`)
+    .run(revision + 1, ceiling, ceiling, JSON.stringify(scaling));
+}
+
+test("a refresh is superseded when demand moves off the size it keeps, before or after its successor exists", async () => {
+  const before = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), { ceiling: 2 });
+  before.addRunner(before.now - 61 * minute);
+  expect((await runPass(before.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(JSON.parse(before.operations()[0]!.target)).toMatchObject({ steady: 1 });
+  // Stopped by hand before the successor is created.
+  before.observe.run("UPDATE pools SET override_kind = 'stop'");
+  expect(await passEvery(before, 1)).toMatchObject({ outcome: "superseded", target: 0 });
+
+  const after = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), { ceiling: 3 });
+  after.addRunner(after.now - 61 * minute);
+  await runPass(after.deps);
+  after.addRunner();
+  expect(await passEvery(after, 1)).toMatchObject({ outcome: "operation-active" });
+  // Raised to two once the successor exists: the refresh would retire a runner the pool now wants.
+  savePolicy(after, fixed(2, { runnerRefreshMinutes: 60 }), 3);
+  expect(await passEvery(after, 1)).toMatchObject({ outcome: "superseded", target: 2 });
+});
+
+test("superseded operations don't take places in the deferral streak", async () => {
+  const f = await fixture(fixed(1));
+  // Five deferrals with four supersessions between them, newest last.
+  for (let n = 0; n < 9; n++) {
+    const { revision } = f.observe.query("SELECT revision FROM pools").get() as { revision: number };
+    const result = f.store.submitOperation({
+      poolId: "pool-a", requestKey: `old-${n}`, requestHash: `old-${n}`, expectedRevision: revision, kind: "scale",
+      affectsCapacity: true, targetJson: '{"runners":1}', initiatorType: "system", initiatorId: "control-loop",
+      reason: "policy", policyRevision: 2, deadline: f.now + 3_600_000,
+    });
+    if (result.status !== "accepted") throw new Error(result.status);
+    f.observe.query("UPDATE operations SET phase = 'deferred', finished_at = ?, reason = ? WHERE id = ?")
+      .run(f.now, n % 2 ? "superseded" : "policy", result.operationId);
+  }
+  // Five deferrals in a row wait the full hour.
+  f.advance(59 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "attempt-backoff" });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+});
+
+test("an Activity pool's refresh survives its own overlap while the successor has no registration yet", async () => {
+  const f = await fixture(activity({ idleMin: 1, poolIdleMinutes: 1, runnerRefreshMinutes: 60 }), { ceiling: 3 });
+  f.addRunner(f.now - 61 * minute);
+  // Pass each minute until the pool's cooldown ends and the refresh is submitted.
+  let submitted;
+  for (let n = 0; n < 5 && submitted?.outcome !== "submitted"; n++) submitted = await passEvery(f, 1);
+  expect(submitted).toMatchObject({ outcome: "submitted", demand: { reason: "warm" } });
+  // The successor exists but hasn't registered, so the evidence is incomplete and demand holds the count.
+  f.observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at) VALUES ('runner-new', 'pool-a', 9, 'ci-9', 'app-new', ?, 'starting', 'k-new', 1)`).run(digest);
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "operation-active" });
+});

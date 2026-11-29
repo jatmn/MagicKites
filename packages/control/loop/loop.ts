@@ -218,10 +218,17 @@ async function passPool(
     const missing = missingPilotGates(deps.verified);
     if (active) {
       // A control-loop operation that no longer matches the target winds down so the pass can recompute.
-      // A create-first refresh briefly runs one runner over its steady size, so
-      // only a target outside that overlap makes it stale.
+      // A refresh keeps the pool at the steady size it recorded. During its
+      // create-first overlap the successor counts as managed, so a target that
+      // merely holds the current count (unknown evidence, cooldown or busy)
+      // isn't a change; a Fixed or manual count off the steady size is.
+      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number };
+      const holdsOverlap = recorded.steady !== undefined && occupied === recorded.steady + 1 && target === occupied &&
+        demand.reason !== "fixed" && demand.reason !== "manual";
       const stale = !active.finished && active.initiatorType === "system" &&
-        (active.kind === "replace-runner" ? target < occupied - 1 || target > occupied : JSON.parse(active.target).runners !== target);
+        (active.kind === "replace-runner"
+          ? (recorded.steady === undefined ? target < occupied - 1 || target > occupied : recorded.steady !== target && !holdsOverlap)
+          : recorded.runners !== target);
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
     } else if (stopPending) {
@@ -241,7 +248,7 @@ async function passPool(
         // A refresh creates the successor first, so it needs room for one more runner.
         occupied < Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling) && fleetOccupied < fleetCeiling) {
       // Refresh only from complete evidence, at a settled target, with every runner ready.
-      result = { ...await refresh(deps, lease, pool, policy, observed, now), demand, target };
+      result = { ...await refresh(deps, lease, pool, policy, observed, occupied, now), demand, target };
     } else {
       result = { poolId: pool.poolId, outcome: "steady", demand, target };
     }
@@ -267,6 +274,7 @@ async function refresh(
   pool: LoopPool,
   policy: ScalingPolicy,
   observed: Observed,
+  steady: number,
   now: number,
 ): Promise<PoolPassResult> {
   if (policy.runnerRefreshMinutes === null) return { poolId: pool.poolId, outcome: "steady" };
@@ -278,7 +286,7 @@ async function refresh(
   const runner = due[0];
   if (!runner) return { poolId: pool.poolId, outcome: "steady" };
   const submitted = await submit(deps, lease, pool, `refresh:${runner.runnerId}:${runner.generation}`, "replace-runner",
-    { runnerId: runner.runnerId }, runner.runnerId, now);
+    { runnerId: runner.runnerId, steady }, runner.runnerId, now);
   return { ...submitted, refreshRunnerId: runner.runnerId };
 }
 
@@ -296,7 +304,7 @@ async function submit(
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
   // Back off after deferrals in a row, whatever their intent, so a deferral
   // that never clears doesn't resubmit every pass.
-  const recent = (await recentSystemAttempts(deps.store, pool.poolId)).filter(({ reason }) => reason !== "superseded");
+  const recent = await recentSystemAttempts(deps.store, pool.poolId);
   const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
   const streak = deferrals === -1 ? recent.length : deferrals;
   if (streak > 0 && recent[0]!.finishedAt !== null) {

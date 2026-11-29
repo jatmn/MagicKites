@@ -203,12 +203,13 @@ export async function lastIntentAttempt(store: BatchRunner, poolId: string, inte
 
 /**
  * The pool's recent control-loop operations, newest first, so a pass can back
- * off after repeated deferrals whatever their intent.
+ * off after repeated deferrals whatever their intent. Superseded operations
+ * wound down because the target moved, so they don't count.
  */
 export async function recentSystemAttempts(store: BatchRunner, poolId: string, limit = 8) {
   const [rows] = await store.runBatch([{
     sql: `SELECT id, phase, finished_at AS finishedAt, reason FROM operations
-      WHERE pool_id = $poolId AND initiator_type = 'system' ORDER BY rowid DESC LIMIT $limit`,
+      WHERE pool_id = $poolId AND initiator_type = 'system' AND reason <> 'superseded' ORDER BY rowid DESC LIMIT $limit`,
     args: { $poolId: poolId, $limit: limit },
   }]);
   return rows!.map((row) => ({
