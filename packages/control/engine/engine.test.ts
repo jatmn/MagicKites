@@ -533,3 +533,27 @@ test("an unsent pause past its deadline is deferred even while Buildkite is down
   expect(await run(f, id)).toEqual(["deadline"]);
   expect(f.calls.pause).toEqual([]);
 });
+
+test("slow provider reads before the intent don't use up its dispatch window", async () => {
+  const f = await fixture();
+  const listApps = f.deps.bunny.listApps;
+  // A six-second inventory read.
+  f.deps.bunny.listApps = async () => { f.advanceTime(6_000); return listApps(); };
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(1);
+});
+
+test("a pause whose deadline passes during the registration lookup is never sent", async () => {
+  const f = await fixture();
+  await run(f, await f.submit("pool-a", "scale", { runners: 1 }));
+  const runner = f.runners()[0]!;
+  const id = await f.submit("pool-a", "pause-agent", { runnerId: runner.id }, runner.id);
+  const deadline = (f.observe.query("SELECT deadline FROM operations WHERE id = ?").get(id) as { deadline: number }).deadline;
+  f.advanceTime(deadline - f.now - 1_000);
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (queue) => { f.advanceTime(2_000); return listAgents(queue); };
+  expect(await run(f, id)).toEqual(["deadline"]);
+  expect(f.calls.pause).toEqual([]);
+  expect(await f.view(id)).toMatchObject({ phase: "deferred", uncertain: false });
+});

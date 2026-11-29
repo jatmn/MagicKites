@@ -327,11 +327,13 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   }
 
   const runnerId = deps.newId();
+  // The dispatch window starts when the intent is recorded, not when the step began reading.
+  const intentAt = deps.now();
   try {
     await step.commit({
       phase: "apply",
-      progress: { step: "create", runnerId, sentAt: now },
-      nextAt: now + readbackDelayMs,
+      progress: { step: "create", runnerId, sentAt: intentAt },
+      nextAt: intentAt + readbackDelayMs,
       uncertain: true,
       outcome: "create-intent",
       insertRunner: {
@@ -347,7 +349,7 @@ async function scale(step: Stepper): Promise<AdvanceResult> {
   }
 
   // Nothing was sent if this manager lost the lease or stalled past the dispatch window.
-  const dispatch = await step.dispatchable(now);
+  const dispatch = await step.dispatchable(intentAt);
   if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (dispatch === "late") {
     await step.commit({
@@ -437,13 +439,18 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   if (registrations.length !== 1) return step.finish("deferred", "registration-unknown");
   const registration = registrations[0]!;
   const timeoutMinutes = typeof target.timeoutMinutes === "number" ? target.timeoutMinutes : 60;
+  const intentAt = deps.now();
+  // The registration lookup may have taken the operation past its deadline.
+  if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
   await step.commit({
-    phase: "apply", progress: { step: "sent", agentId: registration.id, sentAt: now },
-    nextAt: now + readbackDelayMs, uncertain: true, outcome: pausing ? "pause-intent" : "resume-intent",
+    phase: "apply", progress: { step: "sent", agentId: registration.id, sentAt: intentAt },
+    nextAt: intentAt + readbackDelayMs, uncertain: true, outcome: pausing ? "pause-intent" : "resume-intent",
   });
-  const dispatch = await step.dispatchable(now);
+  const dispatch = await step.dispatchable(intentAt);
   if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  // Withheld: nothing was sent, so the intent is cleared rather than read back.
   if (dispatch === "late") return step.finish("deferred", "dispatch-late");
+  if (deps.now() >= state.operation.deadline) return step.finish("deferred", "deadline");
   try {
     if (pausing) {
       await deps.buildkiteWrite.pauseAgent(registration.id, { note: pauseNote(state.operation.id), timeoutInMinutes: timeoutMinutes });
