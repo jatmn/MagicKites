@@ -34,16 +34,22 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
+      // Candidates: the newest few hundred submissions and every operation still running or being confirmed
+      // (both found through indexes), so the read stays bounded as history grows. They are then ordered by
+      // their latest step, so a long drain that just took a step isn't crowded out by newer submissions.
       sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
           o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
           o.provider_effect_uncertain AS uncertain,
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
           coalesce((SELECT max(occurred_at) FROM operation_events WHERE operation_id = o.id), o.finished_at, o.next_at) AS at,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
-        FROM operations AS o WHERE ${scope("o.pool_id")}
-        -- By each operation's latest step, so a long drain that just finished isn't crowded out by newer submissions.
+        FROM operations AS o
+        WHERE (o.rowid IN (SELECT rowid FROM operations WHERE ${scope("pool_id")} ORDER BY rowid DESC LIMIT $candidates)
+          OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
+          OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1)))
+          AND ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
-      args,
+      args: { ...args, $candidates: 500 },
     },
     {
       sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after
