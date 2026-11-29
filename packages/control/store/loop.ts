@@ -87,11 +87,13 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           active.finished_at IS NOT NULL AND active.provider_effect_uncertain = 1
             AND json_extract(active.progress_json, '$.step') = 'create' AS unresolvedCreate,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
-            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL
+            AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
             AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
             AND json_extract(recovery.target_json, '$.recoveryLane') IS 'idle' LIMIT 1) AS idleRecovery,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
-            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL
+            AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
             AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
             AND json_extract(recovery.target_json, '$.recoveryLane') IS NOT 'idle' LIMIT 1) AS busyRecovery
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id

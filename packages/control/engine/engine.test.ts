@@ -7,6 +7,7 @@ import { SqliteControlStore } from "../store/sqlite.ts";
 import { commitOperationStep, createPool, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -1482,6 +1483,26 @@ test("a hold latched after the create intent withholds the call and frees the sl
   expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
 });
 
+test("a fleet stop saved during create dispatch withholds the call and releases its reservation", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.deps.store = {
+    runBatch: async (statements) => {
+      const rows = await runBatch(statements);
+      if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
+        expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+      }
+      return rows;
+    },
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, create)).outcome).toBe("fleet-stopped");
+  expect(f.calls.create).toEqual([]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
+  expect(f.observe.query("SELECT operation_id FROM capacity_reservations").all()).toEqual([]);
+});
+
 const shutdownHold = (now: number) => ({
   mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
   spendMicrodollars: 1, coveredThroughMs: now,
@@ -1519,6 +1540,50 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
   expect(f.calls.create).toHaveLength(2);
 });
+
+test.each(["active", "cleared before dispatch"] as const)(
+  "fleet-stop recovery keeps a lost create fenced with the stop %s", async (stop) => {
+    const f = await fixture();
+    const [idle, busy] = await poolOf(f, 2);
+    f.agentState(f.registrations[1]!.id).busy = true;
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: 3 });
+    expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+
+    const [recovery] = await runPass({ ...f.deps, store: f.store });
+    expect(recovery?.outcome).toBe("submitted");
+    expect(f.observe.query("SELECT runner_id, reason, affects_capacity FROM operations WHERE id = ?").get(recovery!.operationId!))
+      .toEqual({ runner_id: idle!.id, reason: "fleet-stop-recovery", affects_capacity: 0 });
+    if (stop === "cleared before dispatch") {
+      const runBatch = f.store.runBatch.bind(f.store);
+      f.deps.store = {
+        runBatch: async (statements) => {
+          const rows = await runBatch(statements);
+          if (statements.some(({ args }) => args?.$outcome === "pause-agent-proposed")) {
+            f.observe.run("UPDATE pools SET override_kind = NULL, stop_reason = NULL, stop_intent_at = NULL WHERE pool_id = 'pool-a'");
+          }
+          return rows;
+        },
+      };
+    }
+    const outcomes = await run(f, recovery!.operationId!, true, 80);
+    if (stop === "active") {
+      expect(outcomes.at(-1)).toBe("done");
+      expect(f.calls.remove).toEqual([idle!.appId!]);
+      expect((await runPass({ ...f.deps, store: f.store }))[0]?.outcome).toBe("operation-active");
+    } else {
+      expect(outcomes).toContain("superseded");
+      expect(f.calls.pause).toEqual([]);
+      expect(f.calls.remove).toEqual([]);
+    }
+    expect(f.runners().find(({ id }) => id === busy!.id)?.state).toBe("ready");
+    expect(f.agentState(f.registrations[1]!.id).paused).toBe(false);
+    expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  },
+);
 
 test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries", "recovered idle amid busy drain"] as const)(
   "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {

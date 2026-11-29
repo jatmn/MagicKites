@@ -498,11 +498,13 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     phase: "apply", progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
     nextAt: intentAt + readbackDelayMs, uncertain: true, outcome: "create-dispatch",
   });
-  const send = await step.dispatchable(intentAt);
-  if (send === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-  if (send === "late" || deps.now() >= state.operation.deadline) {
-    return step.finish("deferred", send === "late" ? "dispatch-late" : "deadline",
-      { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+  const finalStop = await leaseAndFleetStop(deps.store, step.lease, pool.poolId);
+  if (!finalStop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+  const dispatchAt = deps.now();
+  const withheld = finalStop.hold ? "fleet-stopped" : dispatchAt - intentAt >= dispatchWindowMs ? "dispatch-late"
+    : dispatchAt >= state.operation.deadline ? "deadline" : null;
+  if (withheld) {
+    return step.finish("deferred", withheld, { updateRunner: { runnerId, state: "deleted", deletedAt: dispatchAt } });
   }
 
   let appId: string;
@@ -879,14 +881,20 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
+  const target = state.operation.target as { shutdown?: boolean; fleetStop?: boolean; recoveryLane?: string };
   if (state.operation.initiatorType === "system" && state.operation.kind === "retire-runner" &&
-      (state.operation.target as { shutdown?: boolean }).shutdown === true) {
-    const budgets = await readBudgets(step.deps.store, [state.pool.poolId]);
-    if (budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown") {
-      return step.finish("deferred", "budget-shutdown-released");
+      (target.shutdown === true || target.fleetStop === true)) {
+    if (target.shutdown) {
+      const budgets = await readBudgets(step.deps.store, [state.pool.poolId]);
+      if (budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown") {
+        return step.finish("deferred", "budget-shutdown-released");
+      }
+    } else {
+      const stop = await leaseAndFleetStop(step.deps.store, step.lease, state.pool.poolId);
+      if (!stop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+      if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
     }
-    const idleRecovery = (state.operation.target as { recoveryLane?: string }).recoveryLane === "idle";
-    const bound = await bindRetirement(step, runner, !idleRecovery);
+    const bound = await bindRetirement(step, runner, target.shutdown === true && target.recoveryLane !== "idle");
     if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound, undefined);
   }
@@ -1051,8 +1059,8 @@ async function anotherRunnerWorking(deps: EngineDependencies, state: EngineState
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
-  const shutdown = progress.retirement.plan.shutdown === true ||
-    (state.operation.target as { shutdown?: boolean; recoveryLane?: string }).recoveryLane === "idle";
+  const target = state.operation.target as { shutdown?: boolean; recoveryLane?: string; fleetStop?: boolean };
+  const shutdown = progress.retirement.plan.shutdown === true || (target.shutdown === true && target.recoveryLane === "idle");
   const runnerChange = (retirement: RetirementState, at: number) => {
     const runnerState = runnerStateFor(retirement);
     return { runnerId: progress.runnerId, state: runnerState, ...(runnerState === "deleted" ? { deletedAt: at } : {}) };
@@ -1080,7 +1088,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       return null;
     }
   };
-  const fleetStop = (state.operation.target as { fleetStop?: boolean }).fleetStop === true;
+  const fleetStop = target.fleetStop === true;
   const checkFleetStop = () => leaseAndFleetStop(deps.store, step.lease, state.pool.poolId).catch(() => null);
   const observation = await observeDrain(deps, state, progress.retirement);
   // Decide after observing, so the observation is never newer than the decision.

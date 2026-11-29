@@ -186,6 +186,10 @@ export interface SubmissionState {
   activeId: string | null;
 }
 
+export function isShutdownRecovery(reason: string): boolean {
+  return reason === "budget-shutdown-recovery" || reason === "fleet-stop-recovery";
+}
+
 export const submissionStateSql = `
   SELECT pools.revision, prior.id AS priorId, prior.request_hash AS priorHash,
     ($runnerId IS NULL OR EXISTS(
@@ -200,7 +204,7 @@ export const submissionStateSql = `
          )))),
       (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
        WHERE candidate.pool_id = $poolId AND candidate.deleted_at IS NULL
-         AND recovery.reason = 'budget-shutdown-recovery'
+         AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
          AND ($affectsCapacity = 1 OR coalesce(json_extract(recovery.target_json, '$.recoveryLane'), 'busy') IS $recoveryLane)
          AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1) LIMIT 1),
       (SELECT id FROM operations
@@ -213,7 +217,7 @@ export const submissionStateSql = `
 `;
 
 export function submissionStateArgs(command: OperationSubmission) {
-  const recoveryLane = command.reason === "budget-shutdown-recovery"
+  const recoveryLane = isShutdownRecovery(command.reason)
     ? (JSON.parse(command.targetJson) as { recoveryLane?: string }).recoveryLane ?? "busy"
     : null;
   return {

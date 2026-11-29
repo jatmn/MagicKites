@@ -6,7 +6,7 @@ import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
-import type { LeaseIdentity, OperationSubmission, OperationSubmissionResult } from "../store/contracts.ts";
+import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import {
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
@@ -207,14 +207,15 @@ async function passPool(
   let result: PoolPassResult;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if (budget.shutdown && pool.activeCapacityOperation?.unresolvedCreate) {
-    // Keep the ambiguous create fenced. An idle drain can proceed while a busy runner finishes its job.
+  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
+    // Keep the ambiguous create fenced. A fleet stop drains idle runners; a budget shutdown can also pause busy ones.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now);
+    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, budget.shutdown);
+    const stopTarget = budget.shutdown ? { shutdown: true } : { fleetStop: true };
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
       ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runner.runnerId}`, "retire-runner",
-        { runnerId: candidate.runner.runnerId, shutdown: true, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
-        candidate.runner.runnerId, now, "budget-shutdown-recovery")
+        { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
+        candidate.runner.runnerId, now, budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery")
       : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
@@ -343,7 +344,7 @@ async function passPool(
 }
 
 async function shutdownRecoveryCandidate(
-  deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number,
+  deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number, shutdown: boolean,
 ) {
   const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
   const select = async (lane: "idle" | "busy") => {
@@ -364,6 +365,7 @@ async function shutdownRecoveryCandidate(
     if (oldest) return { runner: oldest.runner, lane, idleRetry: idle || undefined };
   };
   const idle = await select("idle");
+  if (!shutdown) return idle;
   // An untried idle runner gets its first turn. After repeated failed idle retries,
   // an eligible busy runner gets the slot even if more idle retries are due.
   if (idle && (!idle.idleRetry || pool.shutdownRecovery.busy ||
@@ -483,7 +485,8 @@ async function submit(
   // Back off after deferrals in a row, whatever their intent, so a deferral
   // that never clears doesn't resubmit every pass.
   // A budget shutdown must happen, so a drain that ran out of time on a long job is retried at once.
-  const recent = (target as { shutdown?: boolean }).shutdown === true ? [] : await recentSystemAttempts(deps.store, pool.poolId);
+  const recent = (target as { shutdown?: boolean }).shutdown === true || isShutdownRecovery(reason)
+    ? [] : await recentSystemAttempts(deps.store, pool.poolId);
   const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
   const streak = deferrals === -1 ? recent.length : deferrals;
   if (streak > 0 && recent[0]!.finishedAt !== null) {
@@ -500,7 +503,7 @@ async function submit(
     requestHash: requestKey,
     expectedRevision: pool.revision,
     kind,
-    affectsCapacity: reason !== "budget-shutdown-recovery",
+    affectsCapacity: !isShutdownRecovery(reason),
     targetJson: JSON.stringify(target),
     initiatorType: "system",
     initiatorId: "control-loop",
