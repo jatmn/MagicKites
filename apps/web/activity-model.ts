@@ -1,0 +1,46 @@
+/** Activity and alert entries as the manager sends them, and their wording. */
+
+export interface AlertView {
+  kind: string;
+  severity: "critical" | "warning";
+  message: string;
+  poolId?: string;
+}
+
+export interface ActivityView {
+  at: number;
+  kind: "operation" | "settings" | "capacity" | "budget";
+  poolId: string | null;
+  actor: string;
+  action: string;
+  operation?: {
+    id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
+    finished: boolean; uncertain: boolean; lastOutcome: string | null;
+  };
+}
+
+function who(actor: string): string {
+  if (actor.startsWith("github:")) return `GitHub user ${actor.slice(7)}`;
+  if (actor === "system:control-loop") return "the control loop";
+  if (actor === "system:operation-engine") return "the engine";
+  return actor.replace(/^system:/, "");
+}
+
+/** One line for an activity entry: what happened, where, its progress and who started it. */
+export function describeActivity(entry: ActivityView): string {
+  const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
+  if (entry.kind === "operation" && entry.operation) {
+    const { phase, finished, errorCode, uncertain, target } = entry.operation;
+    const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
+    const state = !finished ? `in progress (${phase})`
+      : phase === "done" ? "done"
+      : `${phase.replace("_", " ")}${errorCode ? `: ${errorCode}` : ""}`;
+    return `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
+  }
+  if (entry.kind === "capacity") return `Capacity limits or scaling changed for ${where} by ${who(entry.actor)}.`;
+  if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
+  const budget: Record<string, string> = {
+    "policy-changed": "Budget changed", "hold-latched": "Budget hold latched", "hold-released": "Budget hold released",
+  };
+  return `${budget[entry.action] ?? entry.action} for ${where} by ${who(entry.actor)}.`;
+}

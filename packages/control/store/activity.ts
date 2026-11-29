@@ -1,0 +1,154 @@
+import type { BatchRunner } from "./batch";
+
+export interface ActivityEntry {
+  /** When it happened: the operation's latest step, or the event's time. */
+  at: number;
+  kind: "operation" | "settings" | "capacity" | "budget";
+  poolId: string | null;
+  /** Who started it: `github:<id>` or `system:<name>`. */
+  actor: string;
+  /** What it was: the operation kind, settings change or budget event. */
+  action: string;
+  operation?: {
+    id: string;
+    phase: string;
+    reason: string;
+    target: unknown;
+    errorCode: string | null;
+    finished: boolean;
+    uncertain: boolean;
+    startedAt: number | null;
+    lastOutcome: string | null;
+  };
+  detail?: unknown;
+}
+
+const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
+
+/**
+ * The newest operations, pool settings changes and budget events, newest
+ * first, for the given pools. Fleet-wide budget events are included only for
+ * a caller with every pool, since they cover every pool's spend.
+ */
+export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
+  const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
+  const [operations, settings, budgets, capacity] = await store.runBatch([
+    {
+      sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
+          o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
+          o.provider_effect_uncertain AS uncertain,
+          (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
+          coalesce((SELECT max(occurred_at) FROM operation_events WHERE operation_id = o.id), o.finished_at, o.next_at) AS at,
+          (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
+        FROM operations AS o WHERE ${scope("o.pool_id")} ORDER BY o.rowid DESC LIMIT $limit`,
+      args,
+    },
+    {
+      sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after
+        FROM pool_events WHERE ${scope("pool_id")} ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
+      args,
+    },
+    {
+      sql: `SELECT scope_kind AS scopeKind, scope_id AS scopeId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId,
+          kind, detail_json AS detail
+        FROM budget_events
+        WHERE (scope_kind = 'fleet' AND $all) OR (scope_kind = 'pool' AND ${scope("scope_id")})
+        ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
+      args,
+    },
+    {
+      sql: `SELECT scope_kind AS scopeKind, scope_id AS scopeId, revision, changed_at AS at, actor_type AS actorType, actor_id AS actorId,
+          admin_ceiling AS adminCeiling, operating_maximum AS operatingMaximum, application_quota AS applicationQuota, scaling_json AS scaling
+        FROM capacity_policy
+        WHERE (scope_kind = 'fleet' AND $all) OR (scope_kind = 'pool' AND ${scope("scope_id")})
+        ORDER BY changed_at DESC, rowid DESC LIMIT $limit`,
+      args,
+    },
+  ]);
+  const entries: ActivityEntry[] = [
+    ...operations!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "operation", poolId: String(row.poolId),
+      actor: `${String(row.initiatorType)}:${String(row.initiatorId)}`, action: String(row.kind),
+      operation: {
+        id: String(row.id), phase: String(row.phase), reason: String(row.reason), target: JSON.parse(String(row.target)),
+        errorCode: row.errorCode === null ? null : String(row.errorCode), finished: row.finishedAt !== null,
+        uncertain: Number(row.uncertain) === 1, startedAt: row.startedAt === null ? null : Number(row.startedAt),
+        lastOutcome: row.lastOutcome === null || row.lastOutcome === undefined ? null : String(row.lastOutcome),
+      },
+    })),
+    ...settings!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "settings", poolId: String(row.poolId), actor: `${String(row.actorType)}:${String(row.actorId)}`,
+      action: String(row.kind), detail: JSON.parse(String(row.after)),
+    })),
+    ...capacity!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "capacity", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: row.scopeKind === "pool" ? "pool-capacity" : "fleet-capacity",
+      detail: {
+        revision: Number(row.revision), adminCeiling: row.adminCeiling, operatingMaximum: row.operatingMaximum,
+        applicationQuota: row.applicationQuota, scaling: typeof row.scaling === "string" ? JSON.parse(row.scaling) : null,
+      },
+    })),
+    ...budgets!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "budget", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
+    })),
+  ];
+  return entries.sort((a, b) => b.at - a.at).slice(0, limit);
+}
+
+export interface AlertFacts {
+  /** The control loop's last heartbeat, or null before its first pass. */
+  heartbeatAt: number | null;
+  /** Unfinished operations well past their deadline, such as a drain waiting on a job. */
+  overdue: Array<{ id: string; poolId: string; kind: string; deadline: number }>;
+  /** True while a Bunny quota refusal holds admission until an Admin enters the quota again. */
+  quotaHold: boolean;
+  /** The database's size in bytes, or null where it can't be read. */
+  databaseBytes: number | null;
+}
+
+/** A command sent just before its deadline reads back for up to this long afterwards; only later is it overdue. */
+const readbackGraceMs = 15 * 60_000;
+
+/** What the alerts need from the store, for the given pools. */
+export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<AlertFacts> {
+  const [lease, overdue, quota] = await store.runBatch([
+    { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
+    {
+      sql: `SELECT id, pool_id AS poolId, kind, deadline FROM operations
+        WHERE finished_at IS NULL AND deadline < $overdue AND ${scope("pool_id")} ORDER BY deadline LIMIT 20`,
+      args: { $overdue: now - readbackGraceMs, $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+    },
+    {
+      sql: `SELECT application_quota AS quota, actor_id AS actor FROM capacity_policy
+        WHERE scope_kind = 'fleet' AND scope_id = '*' ORDER BY revision DESC LIMIT 1`,
+    },
+  ]);
+  const heartbeat = lease![0]?.at;
+  const latest = quota![0];
+  // SQLite and libSQL report pages; a database that refuses the question has no size alert.
+  let databaseBytes: number | null = null;
+  try {
+    const [size] = await store.runBatch([{ sql: "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()" }]);
+    const bytes = size![0]?.bytes;
+    databaseBytes = typeof bytes === "number" || typeof bytes === "bigint" ? Number(bytes) : null;
+  } catch {
+    databaseBytes = null;
+  }
+  return {
+    heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
+    overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),
+    quotaHold: latest !== undefined && Number(latest.quota) === 0 && latest.actor === "bunny-quota-error",
+    databaseBytes,
+  };
+}
+
+/** A runner's pool and app, to authorize and address a log query. */
+export async function readRunnerApp(store: BatchRunner, runnerId: string): Promise<{ poolId: string; appId: string | null } | null> {
+  const [rows] = await store.runBatch([{
+    sql: "SELECT pool_id AS poolId, app_id AS appId FROM runners WHERE runner_id = $runnerId",
+    args: { $runnerId: runnerId },
+  }]);
+  const row = rows![0];
+  return row ? { poolId: String(row.poolId), appId: row.appId === null ? null : String(row.appId) } : null;
+}

@@ -1,0 +1,232 @@
+import type { AuthenticatedPrincipal } from "../auth/github.ts";
+import type { GitHubGrants } from "../auth/grants.ts";
+import type { PoolSnapshot } from "../fleet/routes.ts";
+import { describeBudget } from "../../../packages/control/budget/admission.ts";
+import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { readActivity, readAlertFacts, readRunnerApp, type AlertFacts } from "../../../packages/control/store/activity.ts";
+import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
+import type { BunnyClient } from "../../../packages/providers/bunny.ts";
+import { withFleetDeadline } from "./observe.ts";
+
+/** The alerts request answers within this, like the fleet request. */
+const alertsBudgetMs = 7_000;
+
+export interface ActivityRoutesOptions {
+  readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
+  grants: GitHubGrants;
+  store: BatchRunner;
+  /** The fleet reader: the same shared provider observations the dashboard uses. */
+  readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
+  bunny: Pick<BunnyClient, "getLogs">;
+  now?: () => number;
+}
+
+const minute = 60_000;
+/** The control loop runs every minute; a heartbeat older than this is late. */
+const heartbeatLateMs = 3 * minute;
+/** A pool observed longer ago than this is shown as stale. */
+const staleMs = 5 * minute;
+const maxLogLines = 1_000;
+const maxLogRangeMs = 24 * 60 * minute;
+const maxLogOffset = 2 ** 31 - 1;
+/** Bunny Database's preview limit per database; the alert fires at 70% of it. */
+const databaseLimitBytes = 1024 ** 3;
+/** Restarts beyond this many show a container restarting repeatedly, even while it is up now. */
+const repeatedRestarts = 3;
+
+export interface Alert {
+  kind: string;
+  severity: "critical" | "warning";
+  message: string;
+  poolId?: string;
+  runnerId?: string;
+  podId?: string;
+}
+
+function reply(data: unknown, status = 200): Response {
+  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+/**
+ * The alerts for what the caller can see, worked out on request: pod and agent
+ * trouble from the provider observations, a late control loop, operations past
+ * their deadline, budget warnings and holds, and a quota hold. Alerts are shown
+ * in the dashboard only.
+ */
+export function computeAlerts(input: {
+  pools: readonly PoolSnapshot[];
+  facts: AlertFacts;
+  budgets: readonly StoredBudget[];
+  now: number;
+}): Alert[] {
+  const alerts: Alert[] = [];
+  const { facts, now } = input;
+  if (facts.heartbeatAt === null || now - facts.heartbeatAt > heartbeatLateMs) {
+    alerts.push({
+      kind: "heartbeat-late", severity: "critical",
+      message: facts.heartbeatAt === null ? "The control loop hasn't run yet." : `The control loop last ran ${Math.round((now - facts.heartbeatAt) / minute)} minutes ago.`,
+    });
+  }
+  if (facts.quotaHold) {
+    alerts.push({ kind: "quota-hold", severity: "critical", message: "Bunny refused a runner at its application limit. No runner starts until an Admin enters the quota again." });
+  }
+  for (const operation of facts.overdue) {
+    alerts.push({
+      kind: "operation-overdue", severity: "warning", poolId: operation.poolId,
+      message: `A ${operation.kind} operation is still running ${Math.round((now - operation.deadline) / minute)} minutes past its deadline.`,
+    });
+  }
+  if (facts.databaseBytes !== null && facts.databaseBytes > databaseLimitBytes * 0.7) {
+    alerts.push({
+      kind: "database-size", severity: "warning",
+      message: `The manager's database is at ${Math.round(facts.databaseBytes / databaseLimitBytes * 100)}% of Bunny Database's 1 GB limit.`,
+    });
+  }
+  for (const budget of input.budgets) {
+    const name = budget.scope.kind === "fleet" ? "The fleet budget" : `Pool ${budget.scope.id}'s budget`;
+    const poolId = budget.scope.kind === "pool" ? budget.scope.id : undefined;
+    if (budget.hold) {
+      alerts.push({
+        kind: "budget-hold", severity: "critical", poolId,
+        message: budget.hold.mode === "shutdown" ? `${name} is exhausted: its runners are being drained to zero.` : `${name} is exhausted: no new runners start.`,
+      });
+    } else {
+      const standing = describeBudget(budget, now);
+      if (standing.warning) alerts.push({ kind: "budget-warning", severity: "warning", poolId, message: `${name} has passed its warning level.` });
+      // An enforcing budget without current usage stops new runners; that's worth knowing before anyone wonders why.
+      const enforcing = budget.policy.mode !== "warn" && budget.policy.limitMicrodollars !== null;
+      if (enforcing && standing.usageStatus !== "fresh") {
+        alerts.push({ kind: "budget-usage-stale", severity: "warning", poolId, message: `${name} has no current usage (${standing.usageStatus}), so no new runners start.` });
+      }
+    }
+  }
+  for (const pool of input.pools) {
+    if (!pool.current) {
+      alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name} can't be observed at Bunny right now.` });
+      continue;
+    }
+    if (pool.lastObservedAt !== null && now - pool.lastObservedAt > staleMs) {
+      alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s observations are out of date.` });
+    }
+    const pods = pool.current.runners.flatMap((runner) => runner.pods.map((pod) => ({ runner, pod })));
+    // Buildkite answered for this pool if any pod has a known agent; otherwise its silence shows nothing.
+    const agentsReadable = pods.some(({ pod }) => pod.agent !== "unknown");
+    if (!agentsReadable && pods.some(({ runner }) => runner.state === "ready")) {
+      alerts.push({ kind: "agents-unknown", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s agents can't be confirmed at Buildkite right now.` });
+    }
+    for (const { runner, pod } of pods) {
+      const where = { poolId: pool.id, runnerId: runner.id, podId: pod.id };
+      // Pods of runners being created or retired pass through other states on purpose.
+      const settled = runner.state === "ready";
+      if (settled && !/^(running|active)$/i.test(pod.status)) {
+        alerts.push({ kind: "pod-failing", severity: "critical", ...where, message: `${runner.name}'s pod is ${pod.status.toLowerCase()}.` });
+      }
+      const restarts = pod.containers.reduce((sum, { restarts: count }) => sum + (count ?? 0), 0);
+      const down = pod.containers.some(({ ready }) => !ready);
+      if (restarts > 0 && (down || restarts >= repeatedRestarts)) {
+        alerts.push({
+          kind: "container-restarts", severity: "warning", ...where,
+          message: down ? `${runner.name}'s container is restarting (${restarts} so far).` : `${runner.name}'s container has restarted ${restarts} times.`,
+        });
+      }
+      if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * 0.8) {
+        alerts.push({ kind: "storage-high", severity: "warning", ...where, message: `${runner.name} is using over 80% of its ephemeral storage.` });
+      }
+      if (settled && agentsReadable && (pod.agent === null || pod.agent === "unknown")) {
+        // The queue list holds only connected agents, so this pod has none: never registered, or gone.
+        alerts.push({ kind: "unregistered-pod", severity: "warning", ...where, message: `${runner.name}'s pod has no connected Buildkite agent.` });
+      } else if (pod.agent !== null && pod.agent !== "unknown" && pod.agent.connection === "offline") {
+        alerts.push({ kind: "agent-disconnected", severity: "warning", ...where, message: `${runner.name}'s agent is disconnected.` });
+      }
+    }
+  }
+  return alerts;
+}
+
+/**
+ * `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`.
+ * Pools outside the caller's grant are left out before anything is read or
+ * shown, and logs need the pool's view-logs capability.
+ */
+export function createActivityRoutes(options: ActivityRoutesOptions) {
+  const now = options.now ?? Date.now;
+
+  async function logs(request: Request, user: AuthenticatedPrincipal, runnerId: string): Promise<Response> {
+    const runner = await readRunnerApp(options.store, runnerId);
+    if (!runner || !options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: runner.poolId })) {
+      return reply({ error: "not-found" }, 404);
+    }
+    // Container output can include agent and hook output, so only Managers and Admins see it.
+    if (!options.grants.allows(user.githubUserId, "view-logs", { kind: "pool", poolId: runner.poolId })) return reply({ error: "forbidden" }, 403);
+    if (!runner.appId) return reply({ items: [], nextOffset: null });
+    const params = new URL(request.url).searchParams;
+    const time = now();
+    // Whole decimal numbers only; anything else is refused rather than guessed at.
+    const number = (name: string, fallback: number) => {
+      const value = params.get(name);
+      return value === null ? fallback : /^\d{1,16}$/.test(value) ? Number(value) : NaN;
+    };
+    const to = number("to", time);
+    const from = number("from", to - 15 * minute);
+    const limit = number("limit", 200);
+    const offset = number("offset", 0);
+    if (![from, to, limit, offset].every(Number.isSafeInteger) || to <= from || to - from > maxLogRangeMs ||
+        to > 8_640_000_000_000_000 || limit < 1 || limit > maxLogLines || offset > maxLogOffset) {
+      return reply({ error: "invalid-field" }, 400);
+    }
+    // Filters Bunny would refuse are refused here, with a field.
+    const text = (name: string, max: number, filter: boolean) => {
+      const value = params.get(name);
+      if (value === null || value === "") return undefined;
+      if (value.length > max || (filter && (!value.trim() || value.includes(",")))) throw new RangeError(name);
+      return value;
+    };
+    let pod: string | undefined, container: string | undefined, search: string | undefined;
+    try {
+      pod = text("pod", 128, true);
+      container = text("container", 128, true);
+      search = text("search", 256, false);
+    } catch (error) {
+      return reply({ error: "invalid-field", field: error instanceof RangeError ? error.message : undefined }, 400);
+    }
+    try {
+      // Lines go straight to the caller: never stored, never written to the server's own log.
+      const result = await options.bunny.getLogs(runner.appId, {
+        from: new Date(from), to: new Date(to), pod, container, search, limit, offset,
+      });
+      return reply(result);
+    } catch {
+      return reply({ error: "logs-unavailable" }, 503);
+    }
+  }
+
+  return async function route(request: Request): Promise<Response> {
+    if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+    try {
+      const user = await options.readPrincipal(request);
+      if (!user) return reply({ error: "authentication-required" }, 401);
+      const grant = options.grants.summarize(user.githubUserId);
+      if (!grant) return reply({ error: "authentication-required" }, 401);
+      const path = new URL(request.url).pathname;
+      const logPath = /^\/v1\/runners\/([A-Za-z0-9-]{1,64})\/logs$/.exec(path);
+      if (logPath) return await logs(request, user, logPath[1]!);
+      const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
+      if (path === "/v1/activity") return reply({ activity: await readActivity(options.store, poolIds) });
+      if (path === "/v1/alerts") {
+        const time = now();
+        const [pools, facts, budgets] = await Promise.all([
+          // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
+          withFleetDeadline(time + alertsBudgetMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
+          readAlertFacts(options.store, poolIds, time),
+          readBudgets(options.store, poolIds),
+        ]);
+        // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
+        const visible = [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
+        return reply({ alerts: computeAlerts({ pools, facts, budgets: visible, now: time }) });
+      }
+      return reply({ error: "not-found" }, 404);
+    } catch {
+      return reply({ error: "activity-unavailable" }, 503);
+    }
+  };
+}
