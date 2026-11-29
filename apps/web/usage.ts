@@ -103,11 +103,15 @@ export function createUsage(container: HTMLElement) {
     return section;
   }
 
-  async function load(message = "") {
+  /** Someone is typing in, or has focused, a form in the panel. */
+  const editing = () => container.dataset.dirty === "1" || body.contains(document.activeElement);
+
+  async function load(message = "", background = false) {
     const current = ++request;
     const params = new URLSearchParams({ month: month.value });
     if (pool.value) params.set("pool", pool.value);
-    status.textContent = "Loading…";
+    const previous = status.textContent;
+    if (!background) status.textContent = "Loading…";
     try {
       const response = await fetch(`/v1/usage?${params}`, {
         credentials: "same-origin", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(9_000),
@@ -150,6 +154,11 @@ export function createUsage(container: HTMLElement) {
       const list = el("ul");
       for (const text of data.assumptions) list.append(el("li", {}, text));
       notes.append(list);
+      // A background refresh that finds someone editing leaves the panel, and its status, as they are.
+      if (background && editing()) {
+        status.textContent = previous;
+        return;
+      }
       body.replaceChildren(summary, wrap, notes, rateCardForm(data.rateCards, data.period.start));
       delete container.dataset.dirty;
       status.textContent = message || (estimate.lastCollectedAt ? `Last collected ${dateTime.format(estimate.lastCollectedAt)}` : "");
@@ -164,8 +173,8 @@ export function createUsage(container: HTMLElement) {
   let timer: ReturnType<typeof setInterval> | undefined;
   /** Reload unless someone is editing a form in the panel. */
   const refresh = () => {
-    if (container.hidden || !session || container.dataset.dirty === "1" || body.contains(document.activeElement)) return;
-    void load();
+    if (container.hidden || !session || editing()) return;
+    void load("", true);
   };
   return {
     refresh,
