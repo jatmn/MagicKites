@@ -14,6 +14,13 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
+interface PodAgentObservation {
+  agent: AgentSnapshot;
+  release: string | null;
+  ambiguous?: boolean;
+  statusUnavailable?: boolean;
+}
+
 interface PoolObservation {
   pool: PoolRecord;
   storeRead: number;
@@ -74,7 +81,7 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentSnapshot, ambiguous = false) {
+function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambiguous, statusUnavailable }: PodAgentObservation) {
   return {
     id: pod.name,
     region,
@@ -85,6 +92,7 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentS
     })),
     agent,
     ...(ambiguous ? { agentAmbiguous: true } : {}),
+    ...(statusUnavailable ? { agentStatusUnavailable: true } : {}),
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
     ramBytes: pod.ramBytes,
@@ -140,7 +148,7 @@ export function createFleetReader(sources: FleetSources) {
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
     keep: Map<string, string>,
-  ): Promise<{ agent: AgentSnapshot; release: string | null; ambiguous?: boolean }> {
+  ): Promise<PodAgentObservation> {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
@@ -155,7 +163,7 @@ export function createFleetReader(sources: FleetSources) {
     if (match) {
       keep.set(key, match.id);
       const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
-      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease };
+      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease, statusUnavailable: status === null };
     }
 
     // The queue list holds only connected and stopping agents, so its silence
@@ -204,7 +212,7 @@ export function createFleetReader(sources: FleetSources) {
         state: runner.state,
         release: releases.size === 1 && release ? release : "",
         digest: runner.releaseDigest,
-        pods: pods.map(({ pod, region, agent, ambiguous }) => podSnapshot(pod, region, overview!, agent, ambiguous)),
+        pods: pods.map((observation) => podSnapshot(observation.pod, observation.region, overview!, observation)),
       };
     }));
     return { runners, registrations: keep, agentsReadable: registrations !== null };

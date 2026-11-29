@@ -449,18 +449,26 @@ test("uses detailed agent connection state and reports failed status reads as un
   seed(observe);
   const session = await signIn(send);
   const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const alertKinds = async () => {
+    const response = await send("/v1/alerts", { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    const { alerts } = await response.json() as { alerts: Array<{ kind: string }> };
+    return alerts.map(({ kind }) => kind);
+  };
 
   const status = await providers.status();
   providers.status = async () => ({ ...status, connectionState: "disconnected", activity: { kind: "offline" } });
   const disconnected = await fleet();
   expect(disconnected.pools[0].runners[0].pods[0].agent).toMatchObject({ connection: "offline" });
   expect(disconnected.totals.connectedAgents).toBe(0);
+  expect(await alertKinds()).toContain("agent-disconnected");
 
   advance(10_000);
   providers.status = async () => { throw new ProviderError("unavailable"); };
   const unavailable = await fleet();
   expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
   expect(unavailable.totals.connectedAgents).toBeNull();
+  expect(await alertKinds()).not.toContain("unregistered-pod");
 });
 
 test("reports a runner's release from its registrations, not the pool's target", async () => {

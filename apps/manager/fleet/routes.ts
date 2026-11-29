@@ -39,6 +39,8 @@ interface PodSnapshot {
   readonly agent: AgentSnapshot | "unknown" | null;
   /** True when more than one registration claims the pod, so none can be attributed to it. */
   readonly agentAmbiguous?: boolean;
+  /** A registration matched this pod in the queue, but its live status could not be read. */
+  readonly agentStatusUnavailable?: boolean;
   readonly cpuCores: number | null;
   readonly cpuLimitCores: number | null;
   readonly ramBytes: number | null;
