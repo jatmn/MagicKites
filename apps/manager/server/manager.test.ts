@@ -1085,3 +1085,40 @@ test("the stream sends the caller's fleet snapshot as server-sent events", async
   expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
   await reader.cancel();
 });
+
+test("stored history for a restricted caller sums only their pools, and calendar ranges have one point per bucket", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  const start = Math.floor(now / 300_000) * 300_000 - 6 * 3_600_000;
+  for (let at = start; at < now - 600_000; at += 300_000) {
+    for (const [kind, id, value] of [["fleet", "*", 6], ["pool", "pool-a", 1], ["pool", "pool-b", 5]] as const) {
+      f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at)
+        VALUES ('five-minute', '${kind}', '${id}', 'cpuCores', ${at}, ${value}, ${value}, NULL, 5, 5, ${at + 420_000})`);
+    }
+  }
+  // Live minutes for the last hour, read at a time between buckets.
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-a', 'runner-a', 'app-a', 'DE', ${now - 3_600_000}, ${now + 360_000})`);
+  for (let at = now - 3_600_000; at < now + 420_000; at += 60_000) {
+    f.observe.run(`INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
+      VALUES ('pod-a', 'pool-a', 'cpuCores', ${at}, 1, 0, 'bunny-minute', ${at + 60_000})`);
+  }
+  f.advance(450_000);
+  const session = await signIn(f.send);
+  const get = async (query: string) => (await (await f.send(`/v1/metrics?metric=cpuCores&${query}`, { headers: { Cookie: session } })).json())
+    .points as Array<{ bucketStart: number; average: number | null }>;
+  const measured = (await get("scope=fleet&preset=24h")).filter(({ average }) => average !== null);
+  expect(measured.length).toBeGreaterThan(50);
+  expect(measured.every(({ average }) => average === 1)).toBe(true);
+  for (const preset of ["today", "this-week", "this-month"]) {
+    const points = await get(`scope=fleet&preset=${preset}&timeZone=UTC`);
+    const starts = points.map(({ bucketStart }) => bucketStart);
+    expect(new Set(starts).size).toBe(starts.length);
+  }
+  // Today's newest bucket is shared by the minute span and the unmeasured rest; its measured minutes survive the merge.
+  const today = await get("scope=fleet&preset=today&timeZone=UTC");
+  expect(today.at(-1)).toMatchObject({ bucketStart: now + 300_000, average: 1 });
+});

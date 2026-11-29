@@ -134,3 +134,111 @@ test("pruning removes minutes past 48 hours", async () => {
   await rollupTiers(f.deps);
   expect(f.observe.query("SELECT count(*) AS n FROM pod_minutes").get()).toEqual({ n: 0 });
 });
+
+/** Two ready runners whose charts report one core per minute, with a switch to fail an app's reads. */
+async function twoRunners() {
+  const f = await fixture();
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
+    created_at) VALUES ('runner-2', 'pool-a', 2, 'ci-02', 'app-2', '${digest}', 'ready', 'k2', 1)`);
+  const failing = new Set<string>();
+  let allocation = 1;
+  // Which pod reports each app's minute; null for none. Minutes are listed newest first when `reversed`.
+  let podFor = (appId: string, _at: number): string | null => appId === "app-1" ? "pod-1" : "pod-2";
+  let reversed = false;
+  const deps: MetricsDependencies = {
+    ...f.deps,
+    bunny: {
+      getOverview: async () => ({
+        status: "active", activeInstances: 1, desiredInstances: 1,
+        limits: { cpuCores: allocation, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],
+      }),
+      getCharts: async (appId, query) => {
+        if (failing.has(appId)) throw new Error("unavailable");
+        const byPod = new Map<string, Array<{ at: string; value: number }>>();
+        for (let at = Math.floor(query.from.getTime() / minute) * minute; at <= query.to.getTime(); at += minute) {
+          const pod = podFor(appId, at);
+          if (pod) byPod.set(pod, [...byPod.get(pod) ?? [], { at: new Date(at).toISOString(), value: 100 }]);
+        }
+        const series = [...byPod].map(([pod, buckets]) => ({ pod, region: "DE", buckets: reversed ? buckets.reverse() : buckets }));
+        return {
+          instances: [], cpuPercent: series, ramBytes: series, trafficBytes: series, ephemeralStorageBytes: series,
+          ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
+        };
+      },
+    },
+  };
+  const start = Date.parse("2026-11-30T10:00:00Z");
+  /** Run the loop's collection and roll-up once a minute, ten seconds past it. */
+  async function run(fromMinute: number, toMinute: number, each: (at: number) => void = () => {}) {
+    for (let n = fromMinute; n < toMinute; n++) {
+      f.advance(start + n * minute + 10_000 - f.now);
+      each(f.now);
+      await collectMetrics(deps);
+      await rollupTiers(deps);
+    }
+  }
+  const fleet = async (from: number, to: number) => (await readBuckets(f.store, {
+    tier: "five-minute", scopeKind: "fleet", scopeIds: ["*"], metric: "cpuCores", from: start + from * minute, to: start + to * minute,
+  })).map(({ bucketStart, average, completeMinutes, expectedMinutes }) => [(bucketStart - start) / minute, average, completeMinutes, expectedMinutes]);
+  return {
+    ...f, failing, start, run, fleet,
+    setCpuAllocation(value: number) { allocation = value; },
+    setPods(next: typeof podFor) { podFor = next; },
+    reverse() { reversed = true; },
+  };
+}
+
+test("an app whose reads fail leaves its minutes missing, then backfills them and the buckets are recomputed", async () => {
+  const f = await twoRunners();
+  await f.run(-15, 0);
+  f.failing.add("app-2");
+  await f.run(0, 11);
+  // While app-2 fails its runner is still expected, so the buckets are incomplete rather than a wrong average.
+  expect(await f.fleet(0, 5)).toEqual([[0, null, 0, 5]]);
+  f.failing.clear();
+  await f.run(11, 20);
+  expect(await f.fleet(0, 15)).toEqual([[0, 2, 5, 5], [5, 2, 5, 5], [10, 2, 5, 5]]);
+});
+
+test("a deleted runner's last open minute doesn't leave a gap in the fleet", async () => {
+  const f = await twoRunners();
+  await f.run(-15, 15, (at) => {
+    if (at > f.start + 3 * minute + 20_000) f.observe.run(`UPDATE runners SET state = 'deleted', deleted_at = ${at} WHERE runner_id = 'runner-2'`);
+  });
+  // runner-2 ran through 10:02; its partial 10:03 isn't expected.
+  expect(await f.fleet(0, 10)).toEqual([[0, 1.6, 5, 5], [5, 1, 5, 5]]);
+});
+
+test("unchanged minutes aren't rewritten, and an unusable CPU allocation keeps the other metrics", async () => {
+  const f = await twoRunners();
+  await f.run(0, 3);
+  const written = () => f.observe.query("SELECT max(fetched_at) AS at FROM pod_minutes WHERE minute_start < ?").get(f.start + minute) as { at: number };
+  const before = written().at;
+  await f.run(3, 5);
+  expect(written().at).toBe(before);
+
+  f.setCpuAllocation(0);
+  await f.run(5, 7);
+  const ram = await readPodMinutes(f.store, { poolIds: "*", metric: "ramBytes", from: f.start + 5 * minute, to: f.start + 6 * minute });
+  expect(ram.rows.length).toBeGreaterThan(0);
+  const cpu = await readPodMinutes(f.store, { poolIds: "*", metric: "cpuCores", from: f.start + 5 * minute, to: f.start + 6 * minute });
+  expect(cpu.rows.every(({ value }) => value === null)).toBe(true);
+});
+
+test("a pod replaced inside its app ends at its last minute once a read no longer lists it", async () => {
+  const f = await twoRunners();
+  // pod-2 last reports at 10:02; its replacement pod-2b first reports at 10:08.
+  f.setPods((appId, at) => appId === "app-1" ? "pod-1"
+    : at <= f.start + 2 * minute ? "pod-2" : at >= f.start + 8 * minute ? "pod-2b" : null);
+  await f.run(-10, 20);
+  expect(await f.fleet(0, 15)).toEqual([[0, 1.6, 5, 5], [5, 1.4, 5, 5], [10, 2, 5, 5]]);
+});
+
+test("a pod's open minute never counts as seen, whatever order the charts list minutes in", async () => {
+  const f = await twoRunners();
+  f.reverse();
+  await f.run(0, 3);
+  const pods = f.observe.query("SELECT pod_id AS pod, last_seen_at AS last FROM pods ORDER BY pod_id").all() as Array<{ pod: string; last: number }>;
+  // At 10:02:10 the newest closed minute is 10:01.
+  expect(pods).toEqual([{ pod: "pod-1", last: f.start + minute }, { pod: "pod-2", last: f.start + minute }]);
+});

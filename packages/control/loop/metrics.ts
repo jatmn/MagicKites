@@ -9,6 +9,7 @@ import {
   readWatermark,
   recordBuckets,
   recordPodMinutes,
+  tierWidths,
   type BucketRow,
   type BucketTier,
   type PodMinuteRow,
@@ -18,11 +19,12 @@ import {
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const minute = 60_000;
-/** Each pass re-reads this much history, so a revised or late minute replaces the stored one. */
+/** Each pass re-reads this much before the app's last collection, so a revised or late minute replaces the stored one. */
 const overlapMs = 10 * minute;
+/** After an outage, an app's minutes are read back this far at most. */
+const backfillMs = 2 * 60 * minute;
 const metrics: StoredMetric[] = ["cpuCores", "ramBytes", "ephemeralStorageBytes", "outboundBytes"];
 const maxBucketsPerPass = 48;
-const tierWidths: Record<BucketTier, number> = { "five-minute": 5 * minute, hourly: 60 * minute, daily: 24 * 60 * minute };
 
 export interface MetricsDependencies {
   store: BatchRunner;
@@ -32,9 +34,11 @@ export interface MetricsDependencies {
 }
 
 /**
- * Read each runner app's minute charts for the last few minutes and store
- * them per pod. CPU arrives as a percent of the pod's allocation and is
- * stored in cores. The newest minute is partial until it closes.
+ * Read each runner app's minute charts since its last successful collection,
+ * less an overlap and at most two hours back, and store them per pod. CPU
+ * arrives as a percent of the pod's allocation and is stored in cores. The
+ * newest minute is partial until it closes, and a pod counts as seen only
+ * through its last closed minute.
  */
 export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps: number; minutes: number; failed: number }> {
   const lease = deps.lease();
@@ -48,9 +52,11 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
     for (const runner of pool.runners) {
       if (!runner.appId) continue;
       try {
+        const collected = await readWatermark(deps.store, `collected:${runner.appId}`);
+        const from = Math.max(now - backfillMs, Math.min(now, collected ?? now) - overlapMs);
         const overview = await deps.bunny.getOverview(runner.appId);
         const charts = await deps.bunny.getCharts(runner.appId, {
-          from: new Date(now - overlapMs), to: new Date(now), granularity: "Minute",
+          from: new Date(from), to: new Date(now), granularity: "Minute",
         });
         const allocation = overview.limits.cpuCores;
         const rows: PodMinuteRow[] = [];
@@ -67,6 +73,9 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
                 partial: minuteStart + minute > now,
                 fetchedAt: now,
               });
+              // Only closed minutes mark a pod as seen: if the app is deleted before an open minute closes, it stays partial
+              // and outside the pod's life. A pod with only an open minute is recorded once that minute closes.
+              if (minuteStart + minute > now) continue;
               const known = seen.get(pod);
               seen.set(pod, {
                 podId: pod, runnerId: runner.runnerId, appId: runner.appId!, region,
@@ -76,12 +85,18 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
             }
           }
         };
-        // Without an allocation the CPU percent can't be converted, so it stays missing rather than zero.
-        add("cpuCores", charts.cpuPercent, (value) => allocation === null ? null : cpuPercentToCores(value, allocation));
+        // Without a usable allocation the CPU percent can't be converted, so it stays missing rather than zero.
+        add("cpuCores", charts.cpuPercent, (value) => {
+          try {
+            return allocation === null ? null : cpuPercentToCores(value, allocation);
+          } catch {
+            return null;
+          }
+        });
         add("ramBytes", charts.ramBytes, (value) => value);
         add("ephemeralStorageBytes", charts.ephemeralStorageBytes, (value) => value);
         add("outboundBytes", charts.trafficBytes, (value) => value);
-        if (rows.length) await recordPodMinutes(deps.store, lease, [...seen.values()], rows);
+        await recordPodMinutes(deps.store, lease, [...seen.values()], rows, { appId: runner.appId, through: now });
         apps++;
         stored += rows.length;
       } catch {

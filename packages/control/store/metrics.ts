@@ -26,15 +26,27 @@ export interface PodRecord {
 const minute = 60_000;
 
 /**
- * Store provider minutes and the pods they belong to under the lease fence.
- * A revision replaces a stored minute only if it was fetched later, so
- * replaying an overlapping window changes nothing.
+ * A read at least this long after a pod's last closed minute that didn't
+ * list the pod shows it has stopped. It allows for Bunny reporting a closed
+ * minute a little late.
+ */
+const confirmAfterMs = 3 * minute;
+
+export const tierWidths: Record<BucketTier, number> = { "five-minute": 5 * minute, hourly: 60 * minute, daily: 24 * 60 * minute };
+
+/**
+ * Store provider minutes and the pods they belong to under the lease fence,
+ * and record how far the app has been collected. A minute is written only
+ * when its value or partial flag changed, so `fetched_at` is when it last
+ * changed. A changed minute in a bucket that was already rolled up moves
+ * each tier's watermark back to that bucket, so the roll-up recomputes it.
  */
 export async function recordPodMinutes(
   store: BatchRunner,
   lease: LeaseIdentity,
   pods: readonly PodRecord[],
   rows: readonly PodMinuteRow[],
+  collected?: { appId: string; through: number },
 ): Promise<void> {
   const statements: BatchStatement[] = [leaseGuard(lease)];
   for (const pod of pods) {
@@ -42,7 +54,8 @@ export async function recordPodMinutes(
       sql: `INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
         VALUES ($podId, $runnerId, $appId, $region, $first, $last)
         ON CONFLICT (pod_id) DO UPDATE SET first_seen_at = min(first_seen_at, excluded.first_seen_at),
-          last_seen_at = max(last_seen_at, excluded.last_seen_at)`,
+          last_seen_at = max(last_seen_at, excluded.last_seen_at)
+        WHERE excluded.first_seen_at < pods.first_seen_at OR excluded.last_seen_at > pods.last_seen_at`,
       args: {
         $podId: pod.podId, $runnerId: pod.runnerId, $appId: pod.appId, $region: pod.region,
         $first: pod.firstSeenAt, $last: pod.lastSeenAt,
@@ -55,11 +68,34 @@ export async function recordPodMinutes(
         VALUES ($podId, $poolId, $metric, $minute, $value, $partial, 'bunny-minute', $fetchedAt)
         ON CONFLICT (pod_id, metric, minute_start) DO UPDATE SET value = excluded.value, partial = excluded.partial,
           fetched_at = excluded.fetched_at
-        WHERE excluded.fetched_at >= pod_minutes.fetched_at`,
+        WHERE excluded.fetched_at >= pod_minutes.fetched_at
+          AND (pod_minutes.value IS NOT excluded.value OR pod_minutes.partial <> excluded.partial)`,
       args: {
         $podId: row.podId, $poolId: row.poolId, $metric: row.metric, $minute: row.minuteStart,
         $value: row.value, $partial: row.partial ? 1 : 0, $fetchedAt: row.fetchedAt,
       },
+    });
+  }
+  // Bound the search to this batch's minutes so it reads only the rows just written.
+  const fetchedAt = [...new Set(rows.map(({ fetchedAt }) => fetchedAt))];
+  const minutes = rows.map(({ minuteStart }) => minuteStart);
+  for (const [tier, width] of Object.entries(tierWidths)) {
+    for (const at of fetchedAt) {
+      statements.push({
+        sql: `UPDATE metric_watermarks SET position = min(position, (
+            SELECT min(minute_start) - min(minute_start) % $width FROM pod_minutes
+            WHERE minute_start >= $first AND minute_start <= $last AND fetched_at = $fetchedAt))
+          WHERE name = $name AND EXISTS (SELECT 1 FROM pod_minutes
+            WHERE minute_start >= $first AND minute_start <= $last AND fetched_at = $fetchedAt)`,
+        args: { $width: width, $fetchedAt: at, $name: `rollup:${tier}`, $first: Math.min(...minutes), $last: Math.max(...minutes) },
+      });
+    }
+  }
+  if (collected) {
+    statements.push({
+      sql: `INSERT INTO metric_watermarks (name, position) VALUES ($name, $position)
+        ON CONFLICT (name) DO UPDATE SET position = max(position, excluded.position)`,
+      args: { $name: `collected:${collected.appId}`, $position: collected.through },
     });
   }
   await store.runBatch(statements);
@@ -74,24 +110,34 @@ export interface PodLifetime {
   activeUntil: number;
 }
 
-/** Pods with minutes in the range, their lifetimes and stored minutes, for the given pools. */
+/**
+ * Pods alive in the range, their lifetimes and stored minutes, for the given
+ * pools. A pod is expected from its first closed minute through its last.
+ * While its runner is starting, ready or draining and no read of its app has
+ * succeeded since that last minute, the pod might still be running, so it
+ * stays expected through the range: a failing collection reads as missing
+ * minutes rather than as no runner. A successful read that no longer lists
+ * the pod ends it.
+ */
 export async function readPodMinutes(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; metric: StoredMetric; from: number; to: number },
 ): Promise<{ pods: PodLifetime[]; rows: PodMinuteRow[] }> {
   const args = {
     $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
-    $metric: query.metric, $from: query.from, $to: query.to,
+    $metric: query.metric, $from: query.from, $to: query.to, $confirm: confirmAfterMs,
   };
   const selected = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
+  const unconfirmed = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
+    SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
   const [pods, rows] = await store.runBatch([
     {
       sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt,
+          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed,
           (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
             ORDER BY last_seen_at DESC LIMIT 1) AS workerName
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-        WHERE pods.last_seen_at >= $from - 60000 AND pods.first_seen_at < $to
+        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
           AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
       args,
     },
@@ -109,8 +155,10 @@ export async function readPodMinutes(
       region: String(pod.region),
       workerName: typeof pod.workerName === "string" ? pod.workerName : null,
       activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
-      // A pod is expected through the minute it was last seen in.
-      activeUntil: Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
+      activeUntil: Math.max(
+        Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
+        Number(pod.unconfirmed) === 1 ? Math.ceil(query.to / minute) * minute : 0,
+      ),
     })),
     rows: rows!.map((row) => ({
       podId: String(row.podId),
@@ -209,6 +257,8 @@ export async function pruneMetrics(store: BatchRunner, lease: LeaseIdentity, now
   await store.runBatch([
     leaseGuard(lease),
     { sql: "DELETE FROM pod_minutes WHERE minute_start < $cutoff", args: { $cutoff: now - 2 * day } },
+    // An app not collected for two days is gone or long past its backfill window.
+    { sql: "DELETE FROM metric_watermarks WHERE name LIKE 'collected:%' AND position < $cutoff", args: { $cutoff: now - 2 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'five-minute' AND bucket_start < $cutoff", args: { $cutoff: now - 35 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'hourly' AND bucket_start < $cutoff", args: { $cutoff: now - 400 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'daily' AND bucket_start < $cutoff", args: { $cutoff: now - 5 * 366 * day } },

@@ -41,6 +41,7 @@ export function createHistory(container: HTMLElement) {
   controls.append(label("Scope", scope), label("Metric", metric), label("Range", range));
   container.replaceChildren(heading, controls, chart, status);
   let request = 0;
+  let refresh: ReturnType<typeof setInterval> | undefined;
 
   async function load() {
     const current = ++request;
@@ -84,8 +85,13 @@ export function createHistory(container: HTMLElement) {
       if ([...scope.options].some(({ value }) => value === selected)) scope.value = selected;
       container.hidden = false;
       void load();
+      // Keep the newest buckets coming in while the page is open and visible.
+      clearInterval(refresh);
+      refresh = setInterval(() => { if (!document.hidden) void load(); }, 60_000);
     },
     hide() {
+      clearInterval(refresh);
+      request++;
       container.hidden = true;
       chart.replaceChildren();
       status.textContent = "";

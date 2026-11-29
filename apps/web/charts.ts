@@ -6,7 +6,8 @@ export interface ChartPoint {
 
 /**
  * SVG path data for the average and peak lines. A missing value breaks the
- * line instead of dropping to zero.
+ * line instead of dropping to zero, and a value with gaps on both sides is
+ * drawn as a short dash so it stays visible.
  */
 export function seriesPaths(
   points: readonly ChartPoint[],
@@ -20,16 +21,21 @@ export function seriesPaths(
   const y = (value: number) => (size.height - (maximum > 0 ? value / maximum : 0) * size.height).toFixed(1);
   const path = (pick: (point: ChartPoint) => number | null) => {
     let data = "";
-    let drawing = false;
+    let length = 0;
+    const end = () => {
+      if (length === 1) data += "h2";
+      length = 0;
+    };
     for (const point of points) {
       const value = pick(point);
       if (value === null) {
-        drawing = false;
+        end();
         continue;
       }
-      data += `${drawing ? "L" : "M"}${x(point.bucketStart)},${y(value)}`;
-      drawing = true;
+      data += `${length ? "L" : "M"}${x(point.bucketStart)},${y(value)}`;
+      length++;
     }
+    end();
     return data;
   };
   return { average: path(({ average }) => average), peak: path(({ peak }) => peak), maximum };

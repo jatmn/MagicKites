@@ -28,35 +28,62 @@ export function createStreamRoute(options: {
     const encoder = new TextEncoder();
     let timer: ReturnType<typeof setInterval> | undefined;
     let ended: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    let fetching = false;
+    const stop = () => {
+      closed = true;
+      clearInterval(timer);
+      clearTimeout(ended);
+    };
     const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        const send = (event: string, data: string) => controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+      start(controller) {
+        // A snapshot can finish after the client left or the lifetime ended, so
+        // nothing is written once the stream is closed, and a write never throws.
+        const send = (event: string, data: string) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+          } catch {
+            stop();
+          }
+        };
         const close = () => {
-          clearInterval(timer);
-          clearTimeout(ended);
+          if (closed) return;
+          stop();
           try {
             controller.close();
           } catch {
             // Already closed.
           }
         };
-        send("fleet", await first.text());
-        timer = setInterval(async () => {
-          const next = await snapshot().catch(() => null);
-          if (!next?.ok) {
-            // The session ended or the fleet is unavailable: stop and let the client decide.
-            send("end", JSON.stringify({ status: next?.status ?? 503 }));
-            close();
-            return;
+        const next = async () => {
+          if (closed || fetching) return;
+          fetching = true;
+          try {
+            const response = await snapshot().catch(() => null);
+            const body = response?.ok ? await response.text().catch(() => null) : null;
+            if (body === null) {
+              // The session ended or the fleet is unavailable: stop and let the client decide.
+              send("end", JSON.stringify({ status: response?.ok ? 503 : response?.status ?? 503 }));
+              close();
+              return;
+            }
+            send("fleet", body);
+          } finally {
+            fetching = false;
           }
-          send("fleet", await next.text());
-        }, intervalMs);
-        ended = setTimeout(close, lifetimeMs);
-        request.signal.addEventListener("abort", close);
+        };
+        return first.text().then((body) => {
+          // The client may have left while the first body was read.
+          if (closed) return;
+          send("fleet", body);
+          timer = setInterval(() => void next(), intervalMs);
+          ended = setTimeout(close, lifetimeMs);
+          request.signal.addEventListener("abort", close);
+        }, close);
       },
       cancel() {
-        clearInterval(timer);
-        clearTimeout(ended);
+        stop();
       },
     });
     return new Response(stream, {

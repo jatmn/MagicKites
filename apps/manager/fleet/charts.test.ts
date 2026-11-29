@@ -9,9 +9,9 @@ test("draws averages and peaks and breaks the line at missing data", () => {
     { bucketStart: 30, average: 0, peak: 0 },
   ], { from: 0, to: 40 }, { width: 400, height: 100 });
   expect(paths.maximum).toBe(4);
-  // The gap starts a new subpath; an observed zero is drawn at the bottom.
-  expect(paths.average).toBe("M0.0,75.0M200.0,50.0L300.0,100.0");
-  expect(paths.peak).toBe("M0.0,50.0M200.0,0.0L300.0,100.0");
+  // The gap starts a new subpath; a lone value is a short dash; an observed zero is drawn at the bottom.
+  expect(paths.average).toBe("M0.0,75.0h2M200.0,50.0L300.0,100.0");
+  expect(paths.peak).toBe("M0.0,50.0h2M200.0,0.0L300.0,100.0");
   expect(seriesPaths([], { from: 0, to: 1 }, { width: 1, height: 1 })).toEqual({ average: "", peak: "", maximum: 0 });
 });
 

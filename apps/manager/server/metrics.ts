@@ -83,6 +83,34 @@ function combine(rows: readonly BucketRow[], width: number, from: number, to: nu
 }
 
 /**
+ * Join the points of consecutive read spans. Spans meet inside a display
+ * bucket at calendar and custom boundaries, so the same bucket can come from
+ * two spans: merge them, keeping a gap only where no span measured anything.
+ */
+function mergeSpans(points: readonly SeriesPoint[], width: number, from: number, to: number): SeriesPoint[] {
+  const byStart = new Map<number, SeriesPoint[]>();
+  for (const point of points) {
+    if (point.bucketStart + width <= from || point.bucketStart >= to) continue;
+    byStart.set(point.bucketStart, [...byStart.get(point.bucketStart) ?? [], point]);
+  }
+  return [...byStart].sort(([a], [b]) => a - b).map(([bucketStart, members]) => {
+    if (members.length === 1) return members[0]!;
+    const weighted = members.filter(({ average, completeMinutes }) => average !== null && completeMinutes > 0);
+    const weight = weighted.reduce((sum, { completeMinutes }) => sum + completeMinutes, 0);
+    const peaks = members.flatMap(({ peak }) => peak === null ? [] : [peak]);
+    const covered = members.filter(({ expectedMinutes }) => expectedMinutes > 0);
+    return {
+      bucketStart,
+      average: weight ? weighted.reduce((sum, point) => sum + point.average! * point.completeMinutes, 0) / weight : null,
+      peak: peaks.length ? Math.max(...peaks) : null,
+      total: covered.length && covered.every(({ total }) => total !== null) ? covered.reduce((sum, { total }) => sum + total!, 0) : null,
+      expectedMinutes: members.reduce((sum, { expectedMinutes }) => sum + expectedMinutes, 0),
+      completeMinutes: members.reduce((sum, { completeMinutes }) => sum + completeMinutes, 0),
+    };
+  });
+}
+
+/**
  * `GET /v1/metrics`: one metric's history at fleet, pool or pod scope over a
  * preset or custom range. The range picks the display bucket. Recent spans
  * roll up stored minutes; older spans read the coarser tiers. Pools outside
@@ -167,7 +195,8 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
       }
       return reply({
         metric, unit: metricDefinitions[metric].unit, scope: { kind: scope.kind, id: scopeKind === "fleet" ? null : scopeId },
-        from: range.from, to: range.to, bucketMilliseconds: range.bucketMilliseconds, points,
+        from: range.from, to: range.to, bucketMilliseconds: range.bucketMilliseconds,
+        points: mergeSpans(points, range.bucketMilliseconds, range.from, range.to),
       });
     } catch {
       return reply({ error: "metrics-unavailable" }, 503);
