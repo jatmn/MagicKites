@@ -596,6 +596,28 @@ test("a delayed detail read cannot restore a pool removed by a newer full listin
   expect(calls.agents).toBe(2);
 });
 
+test("a delayed detail read cannot restore a pool omitted by a newer detail read", async () => {
+  const { send, lease, observe, parts, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = () => send("/v1/pools/pool-b", { headers: { Cookie: session } });
+  observe.run("CREATE TEMP TABLE saved_pool AS SELECT * FROM pools WHERE pool_id = 'pool-b'");
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = get();
+  await started;
+  observe.run("DELETE FROM pools WHERE pool_id = 'pool-b'");
+  expect((await get()).status).toBe(404);
+  release();
+  expect((await older).status).toBe(404);
+  expect(calls.agents).toBe(0);
+
+  observe.run("INSERT INTO pools SELECT * FROM saved_pool");
+  expect((await get()).status).toBe(200);
+  expect(calls.agents).toBe(1);
+});
+
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();

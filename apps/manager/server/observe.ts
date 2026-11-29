@@ -117,6 +117,8 @@ export function createFleetReader(sources: FleetSources) {
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
   const observations = new Map<string, PoolObservation>();
+  const pendingStoreReads = new Set<number>();
+  const scopedAbsences = new Map<string, number>();
   let nextStoreRead = 0;
   let latestFullRead = 0;
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
@@ -229,8 +231,10 @@ export function createFleetReader(sources: FleetSources) {
 
   function recordPool(pool: PoolRecord, storeRead: number): PoolObservation | undefined {
     let observation = observations.get(pool.poolId);
+    if ((scopedAbsences.get(pool.poolId) ?? 0) > storeRead) return undefined;
     // A later read may have updated this pool or removed it in a full listing.
     if (storeRead < latestFullRead || (observation && observation.storeRead > storeRead)) return observation;
+    scopedAbsences.delete(pool.poolId);
     const sameQueue = observation?.pool.queueId === pool.queueId && observation.pool.queueKey === pool.queueKey;
     if (!observation || !sameQueue || !sameRunnerInputs(observation.pool.runners, pool.runners)) {
       const registrations = new Map<string, string>();
@@ -251,6 +255,31 @@ export function createFleetReader(sources: FleetSources) {
       observation.storeRead = storeRead;
     }
     return observation;
+  }
+
+  function recordMissingPools(selection: PoolSelection, pools: readonly PoolRecord[], storeRead: number): void {
+    if (storeRead < latestFullRead) return;
+    if (selection === "*") latestFullRead = storeRead;
+    const found = new Set(pools.map(({ poolId }) => poolId));
+    const requested = selection === "*" ? observations.keys() : selection;
+    for (const id of requested) {
+      if (found.has(id) || (observations.get(id)?.storeRead ?? 0) > storeRead) continue;
+      observations.delete(id);
+      if (selection !== "*" && (scopedAbsences.get(id) ?? 0) < storeRead) {
+        scopedAbsences.set(id, storeRead);
+      }
+    }
+  }
+
+  function finishStoreRead(storeRead: number): void {
+    const wasOldest = pendingStoreReads.values().next().value === storeRead;
+    pendingStoreReads.delete(storeRead);
+    if (!wasOldest) return;
+    // Future reads cannot be older than a recorded absence.
+    const oldestPending = pendingStoreReads.values().next().value ?? Infinity;
+    for (const [id, absence] of scopedAbsences) {
+      if (absence <= oldestPending) scopedAbsences.delete(id);
+    }
   }
 
   async function current(observation: PoolObservation, pool: PoolRecord) {
@@ -282,17 +311,17 @@ export function createFleetReader(sources: FleetSources) {
   return async function readPools(scope: PoolScope): Promise<PoolSnapshot[]> {
     // Order by dispatch so a delayed store response cannot roll back a later one.
     const storeRead = ++nextStoreRead;
-    const pools = await sources.store.listPools("allPools" in scope ? "*" : scope.poolIds);
-    if ("allPools" in scope && storeRead > latestFullRead) {
-      latestFullRead = storeRead;
-      const known = new Set(pools.map(({ poolId }) => poolId));
-      for (const [id, observation] of observations) {
-        if (!known.has(id) && observation.storeRead < storeRead) observations.delete(id);
-      }
+    pendingStoreReads.add(storeRead);
+    let entries: PoolObservation[];
+    try {
+      const selection = "allPools" in scope ? "*" : scope.poolIds;
+      const pools = await sources.store.listPools(selection);
+      recordMissingPools(selection, pools, storeRead);
+      entries = pools.map((pool) => recordPool(pool, storeRead)).filter((entry) => entry !== undefined);
+    } finally {
+      finishStoreRead(storeRead);
     }
-    const snapshots = await Promise.all(pools.map(async (listed) => {
-      const observation = recordPool(listed, storeRead);
-      if (!observation) return null;
+    return Promise.all(entries.map(async (observation) => {
       const { pool } = observation;
       const { current: observed, lastObservedAt } = await current(observation, pool);
       return {
@@ -305,6 +334,5 @@ export function createFleetReader(sources: FleetSources) {
         current: observed,
       };
     }));
-    return snapshots.filter((snapshot) => snapshot !== null);
   };
 }
