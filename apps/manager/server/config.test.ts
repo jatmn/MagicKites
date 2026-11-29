@@ -35,6 +35,12 @@ test("reads the manager template's environment with the default port and asset d
     .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui" });
 });
 
+test("an explicitly empty allowlist denies every account", () => {
+  const config = readConfig({ ...environment, BK_BUNNY_GRANTS: "" });
+  expect(config.grants.roleFor(1234)).toBeNull();
+  expect(failure({ BK_BUNNY_GRANTS: undefined }).missing).toEqual(["BK_BUNNY_GRANTS"]);
+});
+
 test("names missing and invalid variables without printing any value", () => {
   const error = failure({
     GITHUB_CLIENT_SECRET: undefined,
@@ -56,6 +62,7 @@ test.each([
   ["PUBLIC_URL", "https://user@ci-admin.example.test"],
   ["SECRETS_KEY", key(1)],
   ["BUNNY_DATABASE_URL", "http://database.example.test"],
+  ["BUNNY_DATABASE_URL", "libsql:foo"],
   ["BUILDKITE_ORG", "org/other"],
   ["BK_BUNNY_WRITES", "on"],
 ])("rejects %s=%s", (name, value) => {

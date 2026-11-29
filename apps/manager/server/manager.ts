@@ -67,9 +67,14 @@ export function createManager(parts: ManagerParts) {
     }
   };
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
+  const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const app = createManagerApp({
     publicUrl: config.publicUrl,
-    auth: (request) => auth.handle(request),
+    auth: (request, peer) => auth.handle(request, () => {
+      const wait = logoutReads.blockedFor(peer);
+      if (!wait) logoutReads.hit(peer);
+      return wait;
+    }),
     fleet,
     assets: parts.assets,
     ready: () => lease.schemaReady,

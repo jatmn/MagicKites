@@ -105,6 +105,11 @@ function readCookie(request: Request, name: string): string | null {
   return matches.length === 1 ? matches[0]!.slice(name.length + 1) : null;
 }
 
+function readSessionToken(request: Request): string | null {
+  const token = readCookie(request, sessionCookie);
+  return token && tokenPattern.test(token) ? token : null;
+}
+
 function noStoreHeaders(): Headers {
   return new Headers({ "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
 }
@@ -171,7 +176,7 @@ export class GitHubAuth {
       (host === null || host.toLowerCase() === this.#origin.host);
   }
 
-  async handle(request: Request): Promise<Response> {
+  async handle(request: Request, limitLogoutRead?: () => number): Promise<Response> {
     if (!this.#isCanonical(request)) return fail(400, "invalid-host");
 
     try {
@@ -187,7 +192,7 @@ export class GitHubAuth {
           if (request.method === "GET") return await this.#session(request);
           break;
         case "/auth/logout":
-          if (request.method === "POST") return await this.#logout(request);
+          if (request.method === "POST") return await this.#logout(request, limitLogoutRead);
           break;
         default:
           return fail(404, "not-found");
@@ -208,7 +213,7 @@ export class GitHubAuth {
     const safeMethod = request.method === "GET" || request.method === "HEAD";
     const csrf = safeMethod ? null : this.#csrfHeader(request);
     if (!safeMethod && csrf === null) return null;
-    const session = await this.#readSession(request);
+    const session = await this.#readSession(readSessionToken(request));
     if (!session || (csrf !== null && !equalToken(await digest(csrf), session.record.csrfVerifier))) {
       return null;
     }
@@ -383,9 +388,8 @@ export class GitHubAuth {
     return { id, login };
   }
 
-  async #readSession(request: Request) {
-    const token = readCookie(request, sessionCookie);
-    if (!token || !tokenPattern.test(token)) return null;
+  async #readSession(token: string | null) {
+    if (!token) return null;
     const key = await digest(token);
     const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal));
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
@@ -395,7 +399,7 @@ export class GitHubAuth {
   }
 
   async #session(request: Request): Promise<Response> {
-    const session = await this.#readSession(request);
+    const session = await this.#readSession(readSessionToken(request));
     if (!session) return fail(401, "authentication-required");
     const { githubUserId, login, expiresAt } = session.record;
     const grant = this.#config.grants.summarize(githubUserId);
@@ -407,10 +411,20 @@ export class GitHubAuth {
     );
   }
 
-  async #logout(request: Request): Promise<Response> {
+  async #logout(request: Request, limitRead?: () => number): Promise<Response> {
     const csrf = this.#csrfHeader(request);
     if (!csrf) return fail(403, "invalid-csrf");
-    const session = await this.#readSession(request);
+    const token = readSessionToken(request);
+    if (!token) return fail(401, "authentication-required");
+
+    // Reserve a lookup after the cheap checks and before entering the store.
+    const wait = limitRead?.() ?? 0;
+    if (wait) {
+      const headers = noStoreHeaders();
+      headers.set("Retry-After", String(wait));
+      return fail(429, "rate-limited", headers);
+    }
+    const session = await this.#readSession(token);
     if (!session) return fail(401, "authentication-required");
     if (!equalToken(await digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
 

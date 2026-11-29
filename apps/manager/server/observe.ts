@@ -14,6 +14,16 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
+interface PoolObservation {
+  pool: PoolRecord;
+  storeRead: number;
+  attempt: number;
+  refresh: { startedAt: number; pending: Promise<void> } | null;
+  result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
+  lastObservedAt: number | null;
+  registrations: ReadonlyMap<string, string>;
+}
+
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
@@ -31,11 +41,20 @@ export interface FleetSources {
 // until the capacity policy records its own target.
 const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
+// A refresh can outlive an HTTP response and span several provider requests.
+const observationLifetimeMs = 60_000;
 
-function connection(registration: BuildkiteRegistration) {
-  const state = registration.connectionState;
+function connection(state: BuildkiteRegistration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
   return offlineStates.has(state) ? "offline" as const : "unknown" as const;
+}
+
+function sameRunnerInputs(before: readonly RunnerRecord[], after: readonly RunnerRecord[]): boolean {
+  return before.length === after.length && before.every((runner, index) => {
+    const next = after[index]!;
+    return runner.runnerId === next.runnerId && runner.appId === next.appId &&
+      runner.plannedName === next.plannedName && runner.releaseDigest === next.releaseDigest && runner.state === next.state;
+  });
 }
 
 function agentSnapshot(
@@ -47,7 +66,7 @@ function agentSnapshot(
   return {
     id: registration.id,
     name: registration.name,
-    connection: connection(registration),
+    connection: connection(status?.connectionState ?? registration.connectionState),
     activity: activity === "busy" ? "busy" : activity === "idle" ? "idle" : "unknown",
     paused: status?.paused ?? null,
     // The read adapters supply only the job ID. Its label and link come later.
@@ -97,18 +116,11 @@ export function createFleetReader(sources: FleetSources) {
   const maxAgeMs = sources.maxAgeMs ?? 10_000;
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
-  const observations = new Map<string, {
-    startedAt: number;
-    settledAt: number | null;
-    pending: Promise<void>;
-    lastObservedAt: number | null;
-    current: PoolSnapshot["current"];
-  }>();
-  // Per pool, the registration matched to each current pod, by app and pod.
-  // The queue list omits disconnected agents, so a known one is read directly
-  // when it vanishes. Each successful observation replaces its pool's map, so
-  // pods that are gone drop out.
-  const knownRegistrations = new Map<string, Map<string, string>>();
+  const observations = new Map<string, PoolObservation>();
+  const pendingStoreReads = new Set<number>();
+  const scopedAbsences = new Map<string, number>();
+  let nextStoreRead = 0;
+  let latestFullRead = 0;
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
 
   async function observeAgents(pool: PoolRecord) {
@@ -131,20 +143,18 @@ export function createFleetReader(sources: FleetSources) {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
-    if (registrations === null) {
-      // Keep what is known through a Buildkite outage.
+    const matches = registrations?.filter((registration) =>
+      registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
+    // A failed or ambiguous list cannot replace a previously matched registration.
+    if (!matches || matches.length > 1) {
       if (knownId) keep.set(key, knownId);
       return { agent: "unknown", release: null };
     }
-    const matches = registrations.filter((registration) =>
-      registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
-    // Two registrations claiming one pod can't be attributed.
-    if (matches.length > 1) return { agent: "unknown", release: null };
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
       const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
-      return { agent: agentSnapshot(match, status), release: match.runnerRelease };
+      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease };
     }
 
     // The queue list holds only connected and stopping agents, so its silence
@@ -166,7 +176,7 @@ export function createFleetReader(sources: FleetSources) {
     }
   }
 
-  async function observe(pool: PoolRecord): Promise<PoolSnapshot["current"]> {
+  async function observe(pool: PoolRecord, observation: PoolObservation) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
@@ -178,7 +188,7 @@ export function createFleetReader(sources: FleetSources) {
           throw error;
         }))),
     ]);
-    const known = knownRegistrations.get(pool.poolId) ?? new Map<string, string>();
+    const known = observation.registrations;
     const keep = new Map<string, string>();
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
@@ -196,57 +206,124 @@ export function createFleetReader(sources: FleetSources) {
         pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
       };
     }));
-    knownRegistrations.set(pool.poolId, keep);
-    return { runners };
+    return { runners, registrations: keep };
   }
 
-  function entryFor(pool: PoolRecord) {
-    const time = now();
-    const entry = observations.get(pool.poolId);
-    // Age an observation from when it finished, so a slow read isn't stale on arrival.
-    if (entry && (entry.settledAt === null || time - entry.settledAt < maxAgeMs)) return entry;
-    const next = {
-      startedAt: time,
-      settledAt: null as number | null,
-      pending: Promise.resolve(),
-      lastObservedAt: entry?.lastObservedAt ?? null,
-      current: null as PoolSnapshot["current"],
-    };
-    next.pending = observe(pool).then((observed) => {
-      Object.assign(next, { current: observed, lastObservedAt: time, settledAt: now() });
+  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
+    const attempt = ++observation.attempt;
+    const pending = observe(pool, observation).then(({ runners, registrations }) => {
+      // A replacement can still be pending when an older read finishes.
+      // Publish the finished result unless a newer one already took its place.
+      if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
+      const completedAt = now();
+      observation.result = { attempt, completedAt, current: { runners } };
+      observation.lastObservedAt = completedAt;
+      observation.registrations = registrations;
     }, () => {
-      next.settledAt = now();
+      if (observation.attempt === attempt) {
+        observation.result = { attempt, completedAt: now(), current: null };
+      }
+    }).finally(() => {
+      if (observation.attempt === attempt) observation.refresh = null;
     });
-    observations.set(pool.poolId, next);
-    return next;
+    return { startedAt, pending };
   }
 
-  async function current(pool: PoolRecord) {
-    const entry = entryFor(pool);
+  function recordPool(pool: PoolRecord, storeRead: number): PoolObservation | undefined {
+    let observation = observations.get(pool.poolId);
+    if ((scopedAbsences.get(pool.poolId) ?? 0) > storeRead) return undefined;
+    // A later read may have updated this pool or removed it in a full listing.
+    if (storeRead < latestFullRead || (observation && observation.storeRead > storeRead)) return observation;
+    scopedAbsences.delete(pool.poolId);
+    const sameQueue = observation?.pool.queueId === pool.queueId && observation.pool.queueKey === pool.queueKey;
+    if (!observation || !sameQueue || !sameRunnerInputs(observation.pool.runners, pool.runners)) {
+      const registrations = new Map<string, string>();
+      if (sameQueue && observation) {
+        const apps = new Set(pool.runners.map(({ appId }) => appId));
+        for (const [key, id] of observation.registrations) {
+          if (apps.has(key.slice(0, key.indexOf("/")))) registrations.set(key, id);
+        }
+      }
+      // Detach both cached and pending results from the old store inputs.
+      observation = {
+        pool, storeRead, attempt: 0, refresh: null, result: null,
+        lastObservedAt: observation?.lastObservedAt ?? null, registrations,
+      };
+      observations.set(pool.poolId, observation);
+    } else {
+      observation.pool = pool;
+      observation.storeRead = storeRead;
+    }
+    return observation;
+  }
+
+  function recordMissingPools(selection: PoolSelection, pools: readonly PoolRecord[], storeRead: number): void {
+    if (storeRead < latestFullRead) return;
+    if (selection === "*") latestFullRead = storeRead;
+    const found = new Set(pools.map(({ poolId }) => poolId));
+    const requested = selection === "*" ? observations.keys() : selection;
+    for (const id of requested) {
+      if (found.has(id) || (observations.get(id)?.storeRead ?? 0) > storeRead) continue;
+      observations.delete(id);
+      if (selection !== "*" && (scopedAbsences.get(id) ?? 0) < storeRead) {
+        scopedAbsences.set(id, storeRead);
+      }
+    }
+  }
+
+  function finishStoreRead(storeRead: number): void {
+    const wasOldest = pendingStoreReads.values().next().value === storeRead;
+    pendingStoreReads.delete(storeRead);
+    if (!wasOldest) return;
+    // Future reads cannot be older than a recorded absence.
+    const oldestPending = pendingStoreReads.values().next().value ?? Infinity;
+    for (const [id, absence] of scopedAbsences) {
+      if (absence <= oldestPending) scopedAbsences.delete(id);
+    }
+  }
+
+  async function current(observation: PoolObservation, pool: PoolRecord) {
+    const time = now();
+    const cached = observation.result;
+    if (cached && time - cached.completedAt < maxAgeMs) {
+      return { current: cached.current, lastObservedAt: observation.lastObservedAt };
+    }
+    if (!observation.refresh || time - observation.refresh.startedAt >= observationLifetimeMs) {
+      observation.refresh = startRefresh(pool, observation, time);
+    }
+
     const deadline = requestDeadline.getStore();
     // Stop waiting a little before the request deadline, so the route can
     // still build and send a partial response with the healthy pools.
     const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const settled = await Promise.race([
-      entry.pending.then(() => true),
-      new Promise<false>((resolve) => { timer = setTimeout(resolve, wait, false); }),
+    await Promise.race([
+      observation.refresh.pending,
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, wait); }),
     ]);
     clearTimeout(timer);
-    return settled
-      ? { current: entry.current, lastObservedAt: entry.lastObservedAt }
-      : { current: null, lastObservedAt: entry.lastObservedAt };
+    return {
+      current: observation.result !== cached ? observation.result?.current ?? null : null,
+      lastObservedAt: observation.lastObservedAt,
+    };
   }
 
   return async function readPools(scope: PoolScope): Promise<PoolSnapshot[]> {
-    const pools = await sources.store.listPools("allPools" in scope ? "*" : scope.poolIds);
-    const known = new Set(pools.map(({ poolId }) => poolId));
-    if ("allPools" in scope) {
-      for (const id of observations.keys()) if (!known.has(id)) observations.delete(id);
-      for (const id of knownRegistrations.keys()) if (!known.has(id)) knownRegistrations.delete(id);
+    // Order by dispatch so a delayed store response cannot roll back a later one.
+    const storeRead = ++nextStoreRead;
+    pendingStoreReads.add(storeRead);
+    let entries: PoolObservation[];
+    try {
+      const selection = "allPools" in scope ? "*" : scope.poolIds;
+      const pools = await sources.store.listPools(selection);
+      recordMissingPools(selection, pools, storeRead);
+      entries = pools.map((pool) => recordPool(pool, storeRead)).filter((entry) => entry !== undefined);
+    } finally {
+      finishStoreRead(storeRead);
     }
-    return Promise.all(pools.map(async (pool) => {
-      const { current: observed, lastObservedAt } = await current(pool);
+    return Promise.all(entries.map(async (observation) => {
+      const { pool } = observation;
+      const { current: observed, lastObservedAt } = await current(observation, pool);
       return {
         id: pool.poolId,
         name: pool.poolId,

@@ -15,6 +15,7 @@ import {
   ControlStoreBusyError,
   databaseTime,
   findSessionSql,
+  IncompatibleMigrationHistoryError,
   insertOperationArgs,
   insertOperationSql,
   insertSessionArgs,
@@ -182,7 +183,7 @@ export class BunnyControlStore implements SessionStore {
     // Versions past this binary's list come from a newer manager. Migrations
     // are additive, so an older image can roll back onto that schema.
     if (applied.rows.some(({ version }, index) => index < migrations.length && migrations[index]!.version !== version)) {
-      throw new Error("The control store migration history is incompatible");
+      throw new IncompatibleMigrationHistoryError();
     }
     return applied.rows.length;
   }

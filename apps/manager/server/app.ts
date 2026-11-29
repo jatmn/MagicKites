@@ -13,7 +13,7 @@ export interface StaticAsset {
 export interface ManagerAppOptions {
   publicUrl: string;
   /** GitHub sign-in, logout and `GET /v1/session`. */
-  auth: Handler;
+  auth(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/fleet`, `GET /v1/pools` and `GET /v1/pools/{id}`. */
   fleet: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
@@ -123,13 +123,15 @@ export function createManagerApp(options: ManagerAppOptions) {
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
         options.limits.login.hit(peer);
       }
-      const wait = options.limits.denied.blockedFor(peer);
-      if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
+      // Only credentialed API requests can use the denial budget.
+      const credentialedApi = (isFleet || path === "/v1/session") && request.headers.has("Cookie");
+      if (credentialedApi) {
+        const wait = options.limits.denied.blockedFor(peer);
+        if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
+      }
 
-      const response = await (isFleet ? options.fleet : options.auth)(canonical);
-      // A request without cookies is denied before any session lookup, so only
-      // denials that presented credentials count. A signed-out page load stays free.
-      if ((response.status === 401 || response.status === 403) && request.headers.has("Cookie")) {
+      const response = isFleet ? await options.fleet(canonical) : await options.auth(canonical, peer);
+      if (credentialedApi && (response.status === 401 || response.status === 403)) {
         options.limits.denied.hit(peer);
       }
       return { response, cacheable: false };

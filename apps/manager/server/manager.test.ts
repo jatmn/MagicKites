@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
@@ -59,6 +60,10 @@ async function fixture(options: { grants?: string } = {}) {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
     agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
+    status: async (): Promise<BuildkiteAgentStatus> => ({
+      connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
+      pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
+    }),
     sessionFailure: false,
     /** Runs on each session lookup, for example to move the clock. */
     slowSession: () => {},
@@ -88,10 +93,7 @@ async function fixture(options: { grants?: string } = {}) {
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
-      getAgentStatus: async () => (calls.status++, {
-        connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
-        pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
-      }),
+      getAgentStatus: async () => (calls.status++, providers.status()),
     },
     assets: await loadAssets(directory),
     holderId: "manager-a",
@@ -254,6 +256,9 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   providers.agents = async () => [registration()];
   expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "connected" });
   advance(10_000);
+  providers.agents = async () => [registration(), registration({ id: "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" })];
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  advance(10_000);
   providers.agents = async () => [];
   providers.agent = async () => registration({ connectionState: "disconnected" });
   expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "offline", activity: "unknown" });
@@ -313,12 +318,50 @@ test("rate-limits sign-in starts and repeated denials per client address", async
     expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   }
   const junk = { Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}` };
+  // Logout rejects these requests before reading the session.
+  for (let attempt = 0; attempt < 120; attempt++) {
+    expect((await send("/auth/logout", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(403);
+  }
   for (let attempt = 0; attempt < 120; attempt++) {
     expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(401);
   }
   expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
-  expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(429);
+  expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
+  expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
+  expect((await send("/auth/logout", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(403);
   expect((await send("/v1/fleet", { peer: "198.51.100.10", headers: junk })).status).toBe(401);
+});
+
+test("bounds logout session lookups independently of login and API requests", async () => {
+  const { send, lease, providers, advance } = await fixture();
+  await lease.step();
+  let lookups = 0;
+  providers.slowSession = () => { lookups++; };
+  const logout = {
+    method: "POST",
+    headers: {
+      Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}`,
+      Origin: publicUrl,
+      "X-CSRF-Token": "B".repeat(43),
+    },
+  };
+
+  for (let attempt = 0; attempt < 120; attempt++) {
+    expect((await send("/auth/logout", logout)).status).toBe(401);
+  }
+  const limited = await send("/auth/logout", logout);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("Retry-After")).toBe("60");
+  expect((await send("/auth/logout", { ...logout, headers: { Cookie: logout.headers.Cookie } })).status).toBe(403);
+  expect((await send("/auth/logout", { ...logout, headers: { ...logout.headers, Cookie: "other=value" } })).status).toBe(401);
+  expect(lookups).toBe(120);
+
+  expect((await send("/auth/github/start")).status).toBe(302);
+  expect((await send("/v1/session", { headers: { Cookie: logout.headers.Cookie } })).status).toBe(401);
+  expect((await send("/auth/logout", { ...logout, peer: "198.51.100.9" })).status).toBe(401);
+  advance(60_000);
+  expect((await send("/auth/logout", logout)).status).toBe(401);
 });
 
 test("a second manager waits for the lease and applies nothing until the first releases it", async () => {
@@ -348,6 +391,36 @@ test("a manager that loses its lease stops claiming to hold it and keeps the app
   await second.lease.stop();
 });
 
+test("the startup loop reports incompatible migration history and releases the lease", async () => {
+  const { lease, observe, store } = await fixture();
+  observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (2, 1)");
+  const failure = Promise.withResolvers<boolean>();
+  lease.start(() => failure.resolve(true));
+  expect(await Promise.race([failure.promise, Bun.sleep(250).then(() => false)])).toBe(true);
+  expect(lease.schemaReady).toBe(false);
+  expect(store.claimLease("replacement", 30_000)?.fence).toBe(2);
+});
+
+test("uses detailed agent connection state and reports failed status reads as unknown", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+
+  const status = await providers.status();
+  providers.status = async () => ({ ...status, connectionState: "disconnected", activity: { kind: "offline" } });
+  const disconnected = await fleet();
+  expect(disconnected.pools[0].runners[0].pods[0].agent).toMatchObject({ connection: "offline" });
+  expect(disconnected.totals.connectedAgents).toBe(0);
+
+  advance(10_000);
+  providers.status = async () => { throw new ProviderError("unavailable"); };
+  const unavailable = await fleet();
+  expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
+  expect(unavailable.totals.connectedAgents).toBeNull();
+});
+
 test("reports a runner's release from its registrations, not the pool's target", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
@@ -361,8 +434,8 @@ test("reports a runner's release from its registrations, not the pool's target",
   expect((await pool()).runners[0].release).toBe("");
 });
 
-test("answers within its budget when a provider is slow and reuses the late observation", async () => {
-  const { send, lease, observe, providers, calls } = await fixture();
+test("answers within its budget and reuses a late observation with its completion time", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture();
   await lease.step();
   seed(observe);
   const session = await signIn(send);
@@ -373,11 +446,176 @@ test("answers within its budget when a provider is slow and reuses the late obse
   expect(performance.now() - started).toBeLessThan(2_000);
   expect((await response.json()).pool).toMatchObject({ status: "unknown", lastObservedAt: null });
 
+  advance(12_000);
   slow.resolve(overview());
   await Bun.sleep(0);
   const late = (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
-  expect(late).toMatchObject({ status: "observed", observed: 1 });
+  expect(late).toMatchObject({ status: "observed", observed: 1, lastObservedAt: 1_800_000_012_000 });
   expect(calls.overview).toBe(1);
+});
+
+test("replaces a stalled observation and ignores its late registration updates", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const oldStatus = Promise.withResolvers<BuildkiteAgentStatus>();
+  const healthyStatus = await providers.status();
+  providers.status = () => oldStatus.promise;
+  expect((await pool()).status).toBe("unknown");
+
+  advance(60_000);
+  const newId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  providers.agents = async () => [registration({ id: newId })];
+  providers.status = async () => healthyStatus;
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId });
+
+  oldStatus.resolve(healthyStatus);
+  await Bun.sleep(0);
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId, connection: "offline" });
+});
+
+test("publishes repeated slow refreshes while their replacements are pending", async () => {
+  const { send, lease, observe, providers, advance, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const first = Promise.withResolvers<ReturnType<typeof overview>>();
+  const second = Promise.withResolvers<ReturnType<typeof overview>>();
+  providers.overview = () => first.promise;
+  expect((await pool()).status).toBe("unknown");
+
+  advance(60_000);
+  providers.overview = () => second.promise;
+  expect((await pool()).status).toBe("unknown");
+  expect(calls.overview).toBe(2);
+  advance(5_000);
+  first.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ status: "observed", lastObservedAt: 1_800_000_065_000 });
+
+  advance(55_000);
+  providers.overview = () => new Promise(() => {});
+  expect((await pool()).status).toBe("unknown");
+  expect(calls.overview).toBe(3);
+  advance(5_000);
+  second.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ status: "observed", lastObservedAt: 1_800_000_125_000 });
+  expect(calls.overview).toBe(3);
+});
+
+test("a late refresh cannot publish a runner removed by the store", async () => {
+  const { send, lease, observe, providers, advance, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const oldOverview = Promise.withResolvers<ReturnType<typeof overview>>();
+  providers.overview = () => oldOverview.promise;
+  expect(await pool()).toMatchObject({ desired: 1, status: "unknown" });
+
+  advance(60_000);
+  observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
+  const replacement = Promise.withResolvers<Awaited<ReturnType<typeof providers.agents>>>();
+  providers.agents = () => replacement.promise;
+  expect(await pool()).toMatchObject({ desired: 0, status: "unknown" });
+  expect(calls.agents).toBe(2);
+
+  oldOverview.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({
+    desired: 0, status: "unknown", observed: null, runners: null, lastObservedAt: null,
+  });
+
+  replacement.resolve([]);
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ desired: 0, status: "observed", observed: 0, runners: [] });
+  expect(calls.overview).toBe(1);
+});
+
+test("a delayed store snapshot cannot replace a newer pool observation", async () => {
+  const { send, lease, observe, parts, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = pool();
+  await started;
+
+  observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
+  const empty = { desired: 0, status: "observed", observed: 0, runners: [] };
+  expect(await pool()).toMatchObject(empty);
+  release();
+  expect(await older).toMatchObject(empty);
+  expect(await pool()).toMatchObject(empty);
+  expect(calls.agents).toBe(1);
+  expect(calls.overview).toBe(0);
+});
+
+function delayNextPoolRead(parts: ManagerParts) {
+  const readStarted = Promise.withResolvers<void>();
+  const releaseRead = Promise.withResolvers<void>();
+  const listPools = parts.store.listPools;
+  parts.store.listPools = (selection) => {
+    const snapshot = listPools(selection);
+    parts.store.listPools = listPools;
+    readStarted.resolve();
+    return releaseRead.promise.then(() => snapshot);
+  };
+  return { started: readStarted.promise, release: releaseRead.resolve };
+}
+
+test("a delayed detail read cannot restore a pool removed by a newer full listing", async () => {
+  const { send, lease, observe, parts, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = (path: string) => send(path, { headers: { Cookie: session } });
+  expect((await get("/v1/pools/pool-b")).status).toBe(200);
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = get("/v1/pools/pool-b");
+  await started;
+  observe.run("DELETE FROM pools WHERE pool_id = 'pool-b'");
+  const { pools } = await (await get("/v1/fleet")).json();
+  expect(pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+
+  release();
+  expect((await older).status).toBe(404);
+  expect(calls.agents).toBe(2);
+});
+
+test("a delayed detail read cannot restore a pool omitted by a newer detail read", async () => {
+  const { send, lease, observe, parts, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = () => send("/v1/pools/pool-b", { headers: { Cookie: session } });
+  observe.run("CREATE TEMP TABLE saved_pool AS SELECT * FROM pools WHERE pool_id = 'pool-b'");
+
+  const { started, release } = delayNextPoolRead(parts);
+  const older = get();
+  await started;
+  observe.run("DELETE FROM pools WHERE pool_id = 'pool-b'");
+  expect((await get()).status).toBe(404);
+  release();
+  expect((await older).status).toBe(404);
+  expect(calls.agents).toBe(0);
+
+  observe.run("INSERT INTO pools SELECT * FROM saved_pool");
+  expect((await get()).status).toBe(200);
+  expect(calls.agents).toBe(1);
 });
 
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
