@@ -286,20 +286,32 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
 }
 
 /** The Admin's fleet capacity form: the Bunny application quota and the fleet ceiling. */
+/** The latest load of each capacity container; an older load's response is dropped. */
+const capacityLoads = new WeakMap<HTMLElement, number>();
+
+/** Drop any capacity load still in flight for this container, such as on sign-out. */
+export function cancelFleetCapacity(container: HTMLElement) {
+  capacityLoads.set(container, (capacityLoads.get(container) ?? 0) + 1);
+}
+
 export async function renderFleetCapacity(container: HTMLElement, session: EditorSession, message = "", keepOnFailure = false): Promise<boolean> {
   if (!session.capabilities.installation.includes("set-application-quota")) {
     container.hidden = true;
     return true;
   }
+  const load = (capacityLoads.get(container) ?? 0) + 1;
+  capacityLoads.set(container, load);
   const response = await send("/v1/policies/fleet", session, "GET").catch(() => null);
+  // A newer load, a save or a sign-out superseded this one: leave the form as it is.
+  if (capacityLoads.get(container) !== load) return true;
   if (!response?.ok) {
     // A refresh that fails keeps the form shown; a first load that fails stays hidden and is retried.
     if (!keepOnFailure || !container.childElementCount) container.hidden = true;
     return false;
   }
   const policy = await response.json() as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null };
-  // Someone started typing while the policy was read: leave their input alone.
-  if (keepOnFailure && container.dataset.dirty === "1") return true;
+  // Someone focused or typed in the form while the policy was read: leave their input alone.
+  if (keepOnFailure && (container.dataset.dirty === "1" || container.contains(document.activeElement))) return true;
   const quota = numberInput("applicationQuota", policy.applicationQuota, 0);
   const ceiling = numberInput("fleetCeiling", policy.fleetCeiling, 0);
   const status = el("p", { class: "muted", role: "status" },
@@ -316,6 +328,8 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
       status.textContent = "Enter both the quota and the fleet ceiling as whole numbers.";
       return;
     }
+    // A refresh that started before the save must not repaint the old values over its result.
+    cancelFleetCapacity(container);
     const saved = await send("/v1/policies/fleet", session, "PUT", {
       applicationQuota: quotaValue, fleetCeiling: ceilingValue, revision: policy.revision,
     }).catch(() => null);

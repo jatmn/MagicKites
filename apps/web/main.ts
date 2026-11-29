@@ -3,7 +3,7 @@ import {
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
-import { openPoolSettings, renderFleetCapacity } from "./settings.ts";
+import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -96,6 +96,7 @@ function renderNotice(message = "", tone?: "warning") {
 function resetAccountViews() {
   currentSession = null;
   capacityShownFor = null;
+  cancelFleetCapacity(fleetCapacity);
   fleetCapacity.replaceChildren();
   delete fleetCapacity.dataset.dirty;
   fleetCapacity.hidden = true;
