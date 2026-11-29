@@ -8,6 +8,7 @@ import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleStat
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity, OperationSubmission, OperationSubmissionResult } from "../store/contracts.ts";
 import {
+  idleRecoveryRetriesExhausted,
   lastIntentAttempt,
   loadLoopState,
   recentSystemAttempts,
@@ -26,6 +27,7 @@ const freshnessMs = 3 * minute;
 /** After a deferral the next attempt waits this long, doubling per deferral in a row up to an hour. */
 const retryBackoffMs = 5 * minute;
 const maxBackoffMs = 60 * minute;
+const maxConsecutiveIdleRecoveryRetries = 6;
 /** A window opened within this long counts as opening, so Activity mode starts at its warm minimum. */
 const openingWindowMs = 2 * minute;
 
@@ -212,8 +214,9 @@ async function passPool(
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
     const candidate = await shutdownRecoveryCandidate(deps, pool.poolId, ready, observed, now);
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
-      ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runnerId}`, "retire-runner",
-        { runnerId: candidate.runnerId, shutdown: true }, candidate.runnerId, now, "budget-shutdown-recovery")
+      ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runner.runnerId}`, "retire-runner",
+        { runnerId: candidate.runner.runnerId, shutdown: true, idleRetry: candidate.idleRetry },
+        candidate.runner.runnerId, now, "budget-shutdown-recovery")
       : { poolId: pool.poolId, outcome: "operation-active", operationId: pool.activeCapacityOperation.id };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
@@ -338,23 +341,27 @@ async function shutdownRecoveryCandidate(
   deps: LoopDependencies, poolId: string, ready: LoopPool["runners"], observed: Observed, now: number,
 ) {
   const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
-  // The only recovery slot can stay busy for hours. Use it for eligible idle runners first.
-  for (const idle of [true, false]) {
+  const select = async (idle: boolean) => {
     let oldest: { runner: (typeof working)[number]; finishedAt: number } | undefined;
     for (const runner of working) {
       if (observed.idleRunners.has(runner.runnerId) !== idle) continue;
       const attempt = await lastIntentAttempt(deps.store, poolId, `shutdown-recovery:${runner.runnerId}`);
       // Within each group, first attempts get a turn even after an older cooldown expires.
-      if (!attempt) return runner;
-      // Repeated failures leave room for busy recovery even with many unreadable idle runners.
+      if (!attempt) return { runner, idleRetry: undefined };
       const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (attempt.attempts - 1));
       if (attempt.finishedAt !== null && now - attempt.finishedAt >= wait &&
           (!oldest || attempt.finishedAt < oldest.finishedAt)) {
         oldest = { runner, finishedAt: attempt.finishedAt };
       }
     }
-    if (oldest) return oldest.runner;
-  }
+    if (oldest) return { runner: oldest.runner, idleRetry: idle || undefined };
+  };
+  const idle = await select(true);
+  // An untried idle runner gets its first turn. After repeated failed idle retries,
+  // an eligible busy runner gets the slot even if more idle retries are due.
+  if (idle && (!idle.idleRetry || !working.some(({ runnerId }) => !observed.idleRunners.has(runnerId)) ||
+      !await idleRecoveryRetriesExhausted(deps.store, poolId, maxConsecutiveIdleRecoveryRetries))) return idle;
+  return await select(false) ?? idle;
 }
 
 /** Drain a pool with no scaling policy to zero under a shutdown hold. */

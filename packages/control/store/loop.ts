@@ -221,6 +221,18 @@ export async function lastIntentAttempt(store: BatchRunner, poolId: string, inte
     : null;
 }
 
+/** Whether the most recent recovery attempts were all idle retries with unreadable identities. */
+export async function idleRecoveryRetriesExhausted(store: BatchRunner, poolId: string, limit: number): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT count(*) AS failures FROM (
+      SELECT target_json, error_code FROM operations
+      WHERE pool_id = $poolId AND reason = 'budget-shutdown-recovery' ORDER BY rowid DESC LIMIT $limit
+    ) WHERE json_extract(target_json, '$.idleRetry') = 1 AND error_code = 'retirement-identity-unknown'`,
+    args: { $poolId: poolId, $limit: limit },
+  }]);
+  return int(rows![0]!.failures) === limit;
+}
+
 /**
  * The pool's recent control-loop operations, newest first, so a pass can back
  * off after repeated deferrals whatever their intent. Superseded operations

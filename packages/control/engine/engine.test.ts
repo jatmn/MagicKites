@@ -1508,17 +1508,19 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.create).toHaveLength(2);
 });
 
-test.each(["untried idle", "recovered idle", "busy fallback"] as const)(
+test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries"] as const)(
   "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {
-    const f = await fixture({ poolCeiling: 7, fleetCeiling: 7 });
-    const fill = await f.submit("pool-a", "scale", { runners: 6 });
-    expect((await run(f, fill, true, 40)).at(-1)).toBe("done");
+    const idleCount = scenario === "busy amid idle retries" ? 65 : 5;
+    const ceiling = idleCount + 2;
+    const f = await fixture({ poolCeiling: ceiling, fleetCeiling: ceiling, quota: ceiling + 1 });
+    const fill = await f.submit("pool-a", "scale", { runners: ceiling - 1 });
+    expect((await run(f, fill, true, ceiling * 5)).at(-1)).toBe("done");
     const ready = f.runners();
-    const unavailable = new Set(ready.slice(0, 5).map(({ appId }) => appId));
-    const healthy = ready[5]!;
-    if (scenario !== "untried idle") f.agentState(f.registrations[5]!.id).busy = true;
+    const unavailable = new Set(ready.slice(0, idleCount).map(({ appId }) => appId));
+    const healthy = ready[idleCount]!;
+    if (scenario !== "untried idle") f.agentState(f.registrations[idleCount]!.id).busy = true;
     f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
-    const create = await f.submit("pool-a", "scale", { runners: 7 });
+    const create = await f.submit("pool-a", "scale", { runners: ceiling });
     await advance(f.deps, create);
     f.advanceTime(120_000);
     expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
@@ -1535,9 +1537,15 @@ test.each(["untried idle", "recovered idle", "busy fallback"] as const)(
     }
     const recovered = ready[0]!;
     if (scenario === "recovered idle") unavailable.delete(recovered.appId);
+    if (scenario === "busy amid idle retries") {
+      for (let retry = 0; retry < 6; retry++) {
+        const [failed] = await runPass({ ...f.deps, store: f.store });
+        expect(await run(f, failed!.operationId!)).toEqual(["retirement-identity-unknown"]);
+        f.advanceTime(60_000);
+      }
+    }
     const [recovery] = await runPass({ ...f.deps, store: f.store });
-    if (scenario === "busy fallback") {
-      // No idle retry is due yet, so the busy runner can be paused while it finishes its job.
+    if (scenario === "busy fallback" || scenario === "busy amid idle retries") {
       expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("retirement-started");
       expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("pause-agent-sent");
       expect(f.calls.remove).toEqual([]);
