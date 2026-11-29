@@ -45,16 +45,22 @@ function combine(rows: readonly BucketRow[], width: number, from: number, to: nu
       continue;
     }
     if (sumScopes) {
-      // Several pools for one caller: sum their values per stored bucket. Peaks
-      // can't be summed across pools, so they stay unknown.
+      // Several pools for one caller: sum their values per stored bucket. Stored
+      // rows don't say which minutes each pool measured, so the sum is known
+      // only when every pool measured every expected minute; otherwise it stays
+      // unknown. Peaks can't be summed across pools, so they stay unknown.
       const perBucket = new Map<number, BucketRow[]>();
       for (const row of members) perBucket.set(row.bucketStart, [...perBucket.get(row.bucketStart) ?? [], row]);
-      const sums = [...perBucket.values()].map((group) => ({
-        average: group.every(({ average }) => average !== null) ? group.reduce((sum, { average }) => sum + average!, 0) : null,
-        total: group.every(({ total }) => total !== null) ? group.reduce((sum, { total }) => sum + total!, 0) : null,
-        complete: Math.min(...group.map(({ completeMinutes }) => completeMinutes)),
-        expected: Math.max(...group.map(({ expectedMinutes }) => expectedMinutes)),
-      }));
+      const sums = [...perBucket.values()].map((group) => {
+        const full = group.every(({ average, completeMinutes, expectedMinutes }) => average !== null && completeMinutes === expectedMinutes);
+        const expected = Math.max(...group.map(({ expectedMinutes }) => expectedMinutes));
+        return {
+          average: full ? group.reduce((sum, { average }) => sum + average!, 0) : null,
+          total: full && group.every(({ total }) => total !== null) ? group.reduce((sum, { total }) => sum + total!, 0) : null,
+          complete: full ? expected : 0,
+          expected,
+        };
+      });
       const weighted = sums.filter(({ average, complete }) => average !== null && complete > 0);
       const weight = weighted.reduce((sum, { complete }) => sum + complete, 0);
       points.push({

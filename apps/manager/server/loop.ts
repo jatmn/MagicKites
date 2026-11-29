@@ -3,7 +3,10 @@ import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../
 
 export interface ControlLoopOptions {
   loop: LoopDependencies;
-  /** Metric collection and tier roll-ups run after each pass. */
+  /**
+   * Metric collection and tier roll-ups. They run as their own single job
+   * started after a pass, so slow provider reads never delay the next pass.
+   */
   metrics?: MetricsDependencies;
   /** True only while this manager holds the lease and the schema is ready. */
   holdsLease(): boolean;
@@ -23,6 +26,7 @@ export class ControlLoop {
   readonly #intervalMs: number;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #running: Promise<void> | null = null;
+  #metricsJob: Promise<void> | null = null;
   #again = false;
   #stopped = false;
 
@@ -53,11 +57,18 @@ export class ControlLoop {
       this.#options.log?.("loop-pool", { pool: result.poolId, outcome: result.outcome });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
+    // One metrics job at a time, outside the pass. Its writes are fenced by the lease like the pass's.
     const { metrics } = this.#options;
-    if (metrics) {
-      const collected = await collectMetrics(metrics);
-      const buckets = await rollupTiers(metrics);
-      this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
+    if (metrics && !this.#metricsJob && !this.#stopped) {
+      this.#metricsJob = (async () => {
+        const collected = await collectMetrics(metrics);
+        const buckets = await rollupTiers(metrics);
+        this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
+      })().catch((error: unknown) => {
+        this.#options.log?.("metrics-error", { error: error instanceof Error ? error.name : "unknown" });
+      }).finally(() => {
+        this.#metricsJob = null;
+      });
     }
   }
 
@@ -83,7 +94,7 @@ export class ControlLoop {
     this.#timer = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      this.#running,
+      Promise.all([this.#running, this.#metricsJob]),
       new Promise<void>((resolve) => { if (Number.isFinite(waitMs)) timer = setTimeout(resolve, waitMs); }),
     ]);
     clearTimeout(timer);

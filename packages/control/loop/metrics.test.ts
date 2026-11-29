@@ -242,3 +242,36 @@ test("a pod's open minute never counts as seen, whatever order the charts list m
   // At 10:02:10 the newest closed minute is 10:01.
   expect(pods).toEqual([{ pod: "pod-1", last: f.start + minute }, { pod: "pod-2", last: f.start + minute }]);
 });
+
+test("a read that no longer lists a pod ends it and recomputes the buckets rolled while it was still expected", async () => {
+  const f = await twoRunners();
+  await f.run(-15, 0);
+  // app-2's reads fail for eleven minutes; when they recover its pod is gone.
+  f.failing.add("app-2");
+  await f.run(0, 11);
+  expect(await f.fleet(0, 5)).toEqual([[0, null, 0, 5]]);
+  f.failing.clear();
+  f.setPods((appId) => appId === "app-1" ? "pod-1" : null);
+  await f.run(11, 20);
+  expect(await f.fleet(0, 10)).toEqual([[0, 1, 5, 5], [5, 1, 5, 5]]);
+  // The recomputed buckets have no row for the gone pod.
+  expect(await readBuckets(f.store, { tier: "five-minute", scopeKind: "pod", scopeIds: ["pod-2"], metric: "cpuCores", from: f.start, to: f.start + 10 * minute }))
+    .toEqual([]);
+});
+
+test("a pod's memory total is its block-minutes, the same in five-minute and hourly buckets", async () => {
+  const f = await fixture();
+  const hourStart = Date.parse("2026-11-30T09:00:00Z");
+  // 64 MiB for half an hour, then 128 MiB: 30 + 60 = 90 block-minutes.
+  for (let n = 0; n < 60; n++) f.chartValues.set(hourStart + n * minute, n < 30 ? 64 * 1024 * 1024 : 128 * 1024 * 1024);
+  f.advance(hourStart - f.now);
+  for (let n = 0; n < 63; n++) {
+    f.advance(minute);
+    await collectMetrics(f.deps);
+    await rollupTiers(f.deps);
+  }
+  const query = { scopeKind: "pod" as const, scopeIds: ["pod-1"], metric: "ramBytes" as const, from: hourStart, to: hourStart + 60 * minute };
+  const fives = await readBuckets(f.store, { tier: "five-minute", ...query });
+  expect(fives.reduce((sum, { total }) => sum + total!, 0)).toBe(90);
+  expect((await readBuckets(f.store, { tier: "hourly", ...query })).map(({ total }) => total)).toEqual([90]);
+}, 30_000);

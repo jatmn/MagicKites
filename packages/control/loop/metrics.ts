@@ -9,6 +9,7 @@ import {
   readWatermark,
   recordBuckets,
   recordPodMinutes,
+  ramBlockBytes,
   tierWidths,
   type BucketRow,
   type BucketTier,
@@ -145,13 +146,19 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
           });
           const point = points.find(({ bucketStart }) => bucketStart === start);
           if (!point || point.expectedMinutes === 0) continue;
+          // A pod's memory total is its block-minutes, which add up the same in every tier.
+          const total = kind === "pod" && metric === "ramBytes"
+            ? samples.filter((sample) => sample.podId === id && !sample.partial && sample.value !== null &&
+                sample.minuteStart >= start && sample.minuteStart < start + width)
+              .reduce((sum, sample) => sum + Math.ceil(sample.value! / ramBlockBytes), 0)
+            : point.total;
           rows.push({
             tier, scopeKind: kind, scopeId: id, metric, bucketStart: start, average: point.average, peak: point.peak,
-            total: point.total, expectedMinutes: point.expectedMinutes, completeMinutes: point.completeMinutes, fetchedAt: now,
+            total, expectedMinutes: point.expectedMinutes, completeMinutes: point.completeMinutes, fetchedAt: now,
           });
         }
       }
-      await recordBuckets(deps.store, lease, rows, { name, position: start + width });
+      await recordBuckets(deps.store, lease, rows, { name, position: start + width }, { tier, start });
       written += rows.length;
     }
   }

@@ -586,5 +586,9 @@ test("a statement given a parameter it doesn't use is refused, as Bunny Database
   await withStore(async ({ first }) => {
     expect(await first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1 } }])).toEqual([[{ a: 1 }]]);
     await expect(first.runBatch([{ sql: "SELECT $a AS a", args: { $a: 1, $ab: 2 } }])).rejects.toThrow("no parameter $ab");
+    // A name inside a string or a comment isn't a parameter; SQLite's extended names are.
+    await expect(first.runBatch([{ sql: "SELECT '$b' AS a -- $c", args: { $b: 1 } }])).rejects.toThrow("no parameter $b");
+    await expect(first.runBatch([{ sql: "SELECT 1 AS a /* $c */", args: { $c: 1 } }])).rejects.toThrow("no parameter $c");
+    expect(await first.runBatch([{ sql: "SELECT $scope::name(tag) AS a", args: { "$scope::name(tag)": 3 } }])).toEqual([[{ a: 3 }]]);
   });
 });

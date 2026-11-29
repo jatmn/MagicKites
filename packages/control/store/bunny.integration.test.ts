@@ -5,6 +5,7 @@ import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
 import { commitOperationStep, createPool, loadEngineState, setFleetCapacity } from "./operations";
+import { readPodMinutes, recordPodMinutes } from "./metrics";
 
 const referenceUrl = process.env.CONTROL_STORE_REFERENCE_URL;
 
@@ -352,6 +353,14 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   const fenced = { ...command, poolId: "pool-engine", requestKey: "fenced", requestHash: "fenced", expectedRevision: 2, deadline: Number.MAX_SAFE_INTEGER };
   expect(await second.submitOperation({ ...fenced, fence: initialLease })).toEqual({ status: "lease_lost" });
   expect(await second.submitOperation({ ...fenced, fence: takeover })).toMatchObject({ status: "conflict", reason: "active_operation" });
+
+  // Metric history binds each statement's own parameters, which Bunny Database requires.
+  await recordPodMinutes(second, takeover, [{ podId: "pod-engine", runnerId: "engine-runner", appId: "app-engine", region: "DE", firstSeenAt: 60_000, lastSeenAt: 60_000 }],
+    [{ podId: "pod-engine", poolId: "pool-engine", metric: "cpuCores", minuteStart: 60_000, value: 1, partial: false, fetchedAt: 200_000 }],
+    { appId: "app-engine", through: 200_000 });
+  const history = await readPodMinutes(second, { poolIds: ["pool-engine"], metric: "cpuCores", from: 0, to: 180_000 });
+  expect(history.rows).toEqual([expect.objectContaining({ podId: "pod-engine", minuteStart: 60_000, value: 1 })]);
+  expect(history.pods).toEqual([expect.objectContaining({ podId: "pod-engine", poolId: "pool-engine" })]);
 
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

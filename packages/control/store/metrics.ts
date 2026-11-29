@@ -32,6 +32,13 @@ const minute = 60_000;
  */
 const confirmAfterMs = 3 * minute;
 
+/**
+ * Bunny bills memory in 64 MB blocks. A pod's ramBytes bucket stores, as its
+ * total, the block-minutes of its complete minutes (each minute rounded up to
+ * whole blocks), so the figure adds up the same in every tier.
+ */
+export const ramBlockBytes = 64 * 1024 * 1024;
+
 export const tierWidths: Record<BucketTier, number> = { "five-minute": 5 * minute, hourly: 60 * minute, daily: 24 * 60 * minute };
 
 /**
@@ -92,6 +99,22 @@ export async function recordPodMinutes(
     }
   }
   if (collected) {
+    // A successful read that no longer lists a pod ends its expected life at its last minute. Buckets
+    // already rolled up while it was still expected are recomputed without it.
+    const ended = `FROM pods WHERE app_id = $appId
+      AND last_seen_at + $confirm >= coalesce((SELECT position FROM metric_watermarks WHERE name = $collected), 0)
+      AND last_seen_at + $confirm < $through`;
+    for (const [tier, width] of Object.entries(tierWidths)) {
+      statements.push({
+        sql: `UPDATE metric_watermarks SET position = min(position, (
+            SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended}))
+          WHERE name = $name AND EXISTS (SELECT 1 ${ended})`,
+        args: {
+          $width: width, $name: `rollup:${tier}`, $appId: collected.appId, $confirm: confirmAfterMs,
+          $collected: `collected:${collected.appId}`, $through: collected.through,
+        },
+      });
+    }
     statements.push({
       sql: `INSERT INTO metric_watermarks (name, position) VALUES ($name, $position)
         ON CONFLICT (name) DO UPDATE SET position = max(position, excluded.position)`,
@@ -192,9 +215,12 @@ export async function recordBuckets(
   lease: LeaseIdentity,
   rows: readonly BucketRow[],
   watermark: { name: string; position: number },
+  bucket: { tier: BucketTier; start: number },
 ): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
+    // A recomputed bucket replaces every row it had, so a pod no longer expected leaves no stale row.
+    { sql: "DELETE FROM metric_buckets WHERE tier = $tier AND bucket_start = $start", args: { $tier: bucket.tier, $start: bucket.start } },
     ...rows.map((row) => ({
       sql: `INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
           expected_minutes, complete_minutes, fetched_at)

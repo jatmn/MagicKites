@@ -75,6 +75,16 @@ function expiry(now: number, ttlMs: number): number {
   return until;
 }
 
+/**
+ * The named parameters a statement binds, ignoring text inside string
+ * literals, quoted identifiers and comments. Names follow SQLite's syntax,
+ * including `::` segments and a parenthesised suffix.
+ */
+export function parameterNames(sql: string): Set<string> {
+  const code = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+  return new Set(code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? []);
+}
+
 export class SqliteControlStore implements SessionStore, BatchRunner {
   readonly #db: Database;
   readonly #clock: () => number;
@@ -197,7 +207,8 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
         const sql = statement.sql.replaceAll("{{now}}", "$__now");
         const args = { ...statement.args, ...(sql.includes("$__now") ? { $__now: now } : {}) };
         // Bunny Database refuses a parameter its statement doesn't use, so refuse it here too.
-        const unused = Object.keys(args).find((name) => !new RegExp(`\\${name}\\b`).test(sql));
+        const bound = parameterNames(sql);
+        const unused = Object.keys(args).find((name) => !bound.has(name));
         if (unused) throw new RangeError(`Statement has no parameter ${unused}`);
         try {
           return this.#db.query<BatchRow, [typeof args]>(sql).all(args);

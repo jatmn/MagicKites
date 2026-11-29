@@ -430,6 +430,9 @@ async function poll() {
     if (controller.signal.aborted) return;
     if (!sameAccess(session, data.access)) {
       search.value = "";
+      // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
+      history.hide();
+      historyPools = "";
       throw new Error("fleet-access-changed");
     }
     renderFleet(data);

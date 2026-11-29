@@ -1122,3 +1122,23 @@ test("stored history for a restricted caller sums only their pools, and calendar
   const today = await get("scope=fleet&preset=today&timeZone=UTC");
   expect(today.at(-1)).toMatchObject({ bucketStart: now + 300_000, average: 1 });
 });
+
+test("a restricted caller's stored fleet history is unknown where its pools weren't all fully measured", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a,1234:read-only:pool-b" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  const start = Math.floor(now / 300_000) * 300_000 - 6 * 3_600_000;
+  for (let at = start; at < now - 600_000; at += 300_000) {
+    // Each pool measured four of five minutes; which ones isn't stored, so the joint coverage is unknown.
+    for (const pool of ["pool-a", "pool-b"]) {
+      f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pool', '${pool}', 'cpuCores', ${at}, 1, 1, NULL, 5, 4, ${at + 420_000})`);
+    }
+  }
+  const session = await signIn(f.send);
+  const points = (await (await f.send("/v1/metrics?metric=cpuCores&scope=fleet&preset=24h", { headers: { Cookie: session } })).json())
+    .points as Array<{ average: number | null; completeMinutes: number }>;
+  expect(points.length).toBeGreaterThan(50);
+  expect(points.every(({ average, completeMinutes }) => average === null && completeMinutes === 0)).toBe(true);
+});
