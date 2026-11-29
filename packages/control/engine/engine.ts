@@ -115,6 +115,8 @@ type RetireProgress = {
   restoreTo?: number;
   /** A create-first replacement's successor, which must still be connected before the original is deleted. */
   successor?: string;
+  /** When reversing a create-first replacement, keep the original only while this pin still stands. */
+  rollbackDigest?: string;
   /** When a delete still unsettled past its window was sent again. */
   deleteResentAt?: number;
 };
@@ -133,7 +135,7 @@ type ScaleProgress =
   | SmokeProgress
   | RetireProgress;
 
-type SmokeProgress = Carried & { step: "smoke"; runnerId: string; target: UpgradeSmokeTarget };
+type SmokeProgress = Carried & { step: "smoke"; runnerId: string; target: UpgradeSmokeTarget; pausedForShutdown?: true };
 
 function isReleaseUpgrade(operation: EngineOperation): boolean {
   return operation.kind === "replace-runner" && (operation.target as { upgrade?: boolean }).upgrade === true;
@@ -166,7 +168,10 @@ export async function advance(deps: EngineDependencies, operationId: string): Pr
   if (!lease) return { nextAt: now + pollMs, outcome: "no-lease" };
   const state = await loadEngineState(deps.store, operationId);
   if (!state) return { nextAt: null, outcome: "finished" };
-  if (state.operation.finishedAt !== null && !state.operation.uncertain) return { nextAt: null, outcome: "finished" };
+  if (state.operation.finishedAt !== null && !state.operation.uncertain &&
+      (state.operation.progress as Partial<SmokeProgress>).pausedForShutdown !== true) {
+    return { nextAt: null, outcome: "finished" };
+  }
 
   const step = new Stepper(deps, lease, state, now);
   try {
@@ -355,7 +360,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         const smoke: SmokeProgress = { ...carry, step: "smoke", runnerId: runner.runnerId, target };
         const intentAt = deps.now();
         const waiting = await step.wait("verify", smoke, intentAt + pollMs, "upgrade-smoke-intent", true);
-        if (!deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(state.operation) ||
+        if (runner.releaseDigest !== pool.image?.digest || !deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(state.operation) ||
             await step.dispatchable(intentAt) !== "send" || deps.now() >= state.operation.deadline) return waiting;
         // A dropped response never resends the build. Its operation ID is the durable lookup key.
         try {
@@ -400,6 +405,10 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
     if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
+    const successor = live.find(({ runnerId }) => runnerId === progress.successor);
+    if (isReleaseUpgrade(state.operation) && successor && successor.releaseDigest !== pool.image?.digest) {
+      return reverseUpgrade(step, successor, old) ?? step.finish("deferred", "upgrade-smoke-superseded");
+    }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
     return startRetirement(step, old, undefined, progress.successor);
@@ -563,20 +572,35 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   const { operation } = state;
   const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
   const finished = operation.finishedAt !== null;
-  if (!runner || runner.appId !== progress.target.appId) {
+  if (!runner || !occupying(runner) || runner.appId !== progress.target.appId) {
     return finished ? step.reconciled(false, "upgrade-smoke-superseded") : step.finish("deferred", "upgrade-smoke-superseded");
   }
   const budgets = await readBudgets(deps.store, [state.pool.poolId]).catch(() => null);
-  if (budgets?.fleet.hold?.mode === "shutdown" || budgets?.pools.get(state.pool.poolId)?.hold?.mode === "shutdown") {
-    return finished ? step.reconciled(false, "upgrade-smoke-budget-shutdown") : step.finish("deferred", "upgrade-smoke-budget-shutdown");
+  if (!budgets) return step.later(now + reconcileMs, "budget-unknown");
+  if (budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(state.pool.poolId)?.hold?.mode === "shutdown") {
+    const outcome = "upgrade-smoke-budget-shutdown";
+    if (progress.pausedForShutdown) return step.later(now + reconcileMs, outcome);
+    // Release the pool's capacity fence so it can drain. Keep the readback in case the hold is lifted first.
+    await step.commit({
+      phase: finished ? operation.phase : "deferred", finished: true, finishedAt: operation.finishedAt ?? now,
+      errorCode: finished ? operation.errorCode : outcome, uncertain: false,
+      progress: { ...progress, pausedForShutdown: true }, nextAt: now + reconcileMs, outcome,
+    });
+    return { nextAt: now + reconcileMs, outcome };
   }
+  if (runner.state === "draining" || runner.state === "deleting") {
+    return step.later(now + reconcileMs, "upgrade-smoke-runner-retiring");
+  }
+  const updateRunner = { runnerId: runner.runnerId, state: "ready" as const, expectedState: runner.state };
   if (runner.releaseDigest !== state.pool.image?.digest) {
-    // The abandoned image can be retired by the next release operation if its registration is still known.
+    const original = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
+    const rollback = reverseUpgrade(step, runner, original);
+    if (rollback) return rollback;
+    // Otherwise make the known registration visible to the next release operation.
     const registrations = (await deps.buildkite.listAgents(state.pool.queueId).catch(() => []))
       .filter(({ bunnyAppId, queue, connectionState, runnerRelease }) => bunnyAppId === runner.appId &&
         queue === progress.target.queue && connectionState === "connected" && runnerRelease === runner.releaseVersion);
     if (registrations.length !== 1) return step.later(now + reconcileMs, "upgrade-smoke-superseded-unknown");
-    const updateRunner = { runnerId: runner.runnerId, state: "ready" as const };
     return finished ? step.reconciled(false, "upgrade-smoke-superseded", { updateRunner })
       : step.finish("deferred", "upgrade-smoke-superseded", { updateRunner });
   }
@@ -586,7 +610,6 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
     if (agent?.connectionState === "connected" && agent.bunnyAppId === progress.target.appId &&
         agent.bunnyPodId === progress.target.podId && agent.queue === progress.target.queue &&
         agent.runnerRelease === (runner.releaseVersion ?? state.pool.desiredVersion)) {
-      const updateRunner = { runnerId: runner.runnerId, state: "ready" as const };
       if (finished) return step.reconciled(false, "upgrade-smoke-passed", { updateRunner });
       await step.commit({
         phase: "inspect", progress: { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire,
@@ -603,6 +626,27 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       { uncertain: true });
   }
   return step.later(now + pollMs, "upgrade-smoke-pending");
+}
+
+function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner): Promise<AdvanceResult> | null {
+  const { deps, state } = step;
+  const digest = state.pool.image?.digest;
+  if (!digest || !runner.appId || !original?.appId || original.state !== "ready" || original.releaseDigest !== digest ||
+      !deps.writesEnabled || !deps.authorized(state.operation) || missingPilotGates(deps.verified).length) return null;
+  // The replacement was temporary. Drain it while retaining the original on the restored pin.
+  return retireAbandonedSuccessor(step, runner, original, digest);
+}
+
+async function retireAbandonedSuccessor(step: Stepper, runner: EngineRunner, original: EngineRunner, digest: string): Promise<AdvanceResult> {
+  const deadline = step.now + retirementWindowMs;
+  const retirement = await bindRetirement(step, runner, false, deadline);
+  if (retirement === "invalid") {
+    return step.operation.finishedAt !== null
+      ? step.reconciled(false, "retirement-identity-invalid")
+      : step.finish("needs_attention", "retirement-identity-invalid");
+  }
+  if (retirement === "unknown") return step.later(step.now + reconcileMs, "upgrade-rollback-identity-unknown");
+  return commitRetirement(step, runner, retirement, undefined, original.runnerId, { digest, deadline });
 }
 
 function pauseNote(operationId: string): string {
@@ -1009,7 +1053,9 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
  * single pod and its single registration with a release tag. Unknown when
  * that identity can't be read right now; invalid when it never could be.
  */
-async function bindRetirement(step: Stepper, runner: EngineRunner, shutdown = false): Promise<RetirementState | "unknown" | "invalid"> {
+async function bindRetirement(
+  step: Stepper, runner: EngineRunner, shutdown = false, deadline = step.operation.deadline,
+): Promise<RetirementState | "unknown" | "invalid"> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
   let identity: { repository: string; digest: string | null; pods: string[] };
@@ -1050,7 +1096,7 @@ async function bindRetirement(step: Stepper, runner: EngineRunner, shutdown = fa
       activityGeneration: runner.activityGeneration,
       ...(shutdown ? { shutdown: true } : {}),
       earliestAt: now,
-      deadline: Math.min(state.operation.deadline, now + retirementWindowMs),
+      deadline: Math.min(deadline, now + retirementWindowMs),
     });
   } catch {
     return "invalid";
@@ -1063,11 +1109,13 @@ async function commitRetirement(
   retirement: RetirementState,
   restoreTo: number | undefined,
   successor?: string,
+  rollback?: OperationStep["rollback"],
 ): Promise<AdvanceResult> {
   const { now } = step;
   await step.commit({
-    phase: "drain", progress: { step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor }, nextAt: now,
-    outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining" },
+    phase: "drain", progress: { step: "retire", runnerId: runner.runnerId, retirement, restoreTo, successor, rollbackDigest: rollback?.digest },
+    nextAt: now, rollback,
+    outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
   });
   return { nextAt: now, outcome: "retirement-started" };
 }
@@ -1104,6 +1152,16 @@ async function anotherRunnerWorking(deps: EngineDependencies, state: EngineState
     if (status && status.connectionState === "connected" && !status.paused) return true;
   }
   return false;
+}
+
+async function successorWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<boolean> {
+  const successor = state.runners.find((runner) => runner.runnerId === runnerId);
+  if (!successor?.appId || successor.state !== "ready") return false;
+  const registrations = await deps.buildkite.listAgents(state.pool.queueId).catch(() => null);
+  const registration = registrations?.find((candidate) => candidate.bunnyAppId === successor.appId &&
+    candidate.queue === state.pool.queueKey && candidate.connectionState === "connected");
+  const status = registration ? await deps.buildkite.getAgentStatus(registration).catch(() => null) : null;
+  return status?.connectionState === "connected" && !status.paused;
 }
 
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
@@ -1184,7 +1242,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // A new delete needs the initiator's current grant; without it the operation only reads back.
       deps.authorized(state.operation) &&
       now >= settleFrom + deleteSettleMs;
-    if (stranded) {
+    if (stranded && (progress.rollbackDigest === undefined || progress.successor !== undefined &&
+        await successorWorking(deps, state, progress.successor))) {
       await step.commit({
         phase: state.operation.phase, progress: { ...progress, deleteResentAt: now }, nextAt: now + reconcileMs,
         uncertain: true, outcome: "delete-resend-proposed",
@@ -1193,7 +1252,10 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
       // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
       // settle window isn't restarted for a delete that never went out.
-      const check = plan.shutdown === true
+      const check = progress.rollbackDigest !== undefined
+        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest)
+          .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
+        : plan.shutdown === true
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
         : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
@@ -1224,7 +1286,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const { plan } = progress.retirement;
   // Unreadable budgets don't count as released here: readback of what was already sent goes on, and the
   // dispatch check below withholds any new pause or delete.
-  const holdReleased = plan.shutdown === true && await shutdownHeld() === false;
+  const holdReleased = plan.shutdown === true && await shutdownHeld() === false ||
+    progress.rollbackDigest !== undefined && (state.pool.image?.digest !== progress.rollbackDigest || await shutdownHeld() === true);
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
     ? (holdReleased ? Math.max(plan.earliestAt + 1, Math.min(plan.deadline, now)) : plan.deadline)
@@ -1285,21 +1348,20 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         const { decision: verdict, admission } = admitRunner(budgets.fleet, budgets.pools.get(state.pool.poolId)!, deps.now());
         if (!admission) return skip(`budget-${verdict.fleet.denial ?? verdict.pool.denial}`);
       }
-      if (command.kind === "delete-app" && progress.successor) {
-        const successor = state.runners.find(({ runnerId }) => runnerId === progress.successor);
-        const registrations = successor?.appId
-          ? await deps.buildkite.listAgents(state.pool.queueId).catch(() => null)
-          : null;
-        const registration = registrations?.find((candidate) => candidate.bunnyAppId === successor!.appId &&
-          candidate.queue === state.pool.queueKey && candidate.connectionState === "connected");
-        // The successor must also be taking work: a paused successor, or one whose status can't be read, keeps the original.
-        const status = registration ? await deps.buildkite.getAgentStatus(registration).catch(() => null) : null;
-        if (!status || status.connectionState !== "connected" || status.paused) return skip("successor-unhealthy");
+      if (progress.successor && (command.kind === "delete-app" ||
+          command.kind === "pause-agent" && progress.rollbackDigest !== undefined) &&
+          !await successorWorking(deps, state, progress.successor)) {
+        return skip("successor-unhealthy");
       }
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
-      if (plan.shutdown === true && command.kind !== "resume-agent") {
+      if (progress.rollbackDigest !== undefined && command.kind !== "resume-agent") {
+        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest).catch(() => null);
+        if (!check) return skip("budget-unknown");
+        if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+        if (check.hold || !check.pinMatches) return skip("superseded");
+      } else if (plan.shutdown === true && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
         if (check === null) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };

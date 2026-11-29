@@ -69,6 +69,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
     }),
     sessionFailure: false,
+    smokePipelineUnavailable: false,
     charts: () => Promise.resolve({
       instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [], ephemeralStorageBytes: [],
       ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
@@ -129,7 +130,14 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       deleteApp: async () => {},
     },
     buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
-    upgradeSmoke: { matchesCluster: async () => true, start: async () => {}, read: async () => "pending" },
+    upgradeSmoke: {
+      matchesCluster: async () => {
+        if (providers.smokePipelineUnavailable) throw new Error("smoke pipeline unavailable");
+        return true;
+      },
+      start: async () => {},
+      read: async () => "pending",
+    },
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
@@ -1679,6 +1687,26 @@ test("releases: everyone sees the latest release and their pools; only an Admin 
   const activity = (await (await f.send("/v1/activity", { headers: { Cookie: write({}).headers.Cookie } })).json()).activity;
   expect(activity.filter(({ kind }: { kind: string }) => kind === "release").map(({ detail }: { detail: { version: string } }) => detail.version))
     .toEqual(["0.2.0", "0.3.0", "0.2.0", "v0.1.0", "0.2.0"]);
+});
+
+test("a pin-only rollback saves during a smoke pipeline outage", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const before = `sha256:${"a".repeat(64)}`;
+  const after = `sha256:${"b".repeat(64)}`;
+  f.observe.run("UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ? WHERE pool_id = 'pool-a'", [before]);
+  f.observe.run("UPDATE runners SET release_digest = ? WHERE pool_id = 'pool-a'", [before]);
+  const write = await sessionWithCsrf(f.send);
+  const put = (revision: number, version: string, digest: string) =>
+    f.send("/v1/pools/pool-a/release", write({ revision, version, digest }, "PUT"));
+  expect((await put(0, "0.2.0", after)).status).toBe(200);
+  f.providers.smokePipelineUnavailable = true;
+  expect((await put(1, "0.3.0", `sha256:${"c".repeat(64)}`)).status).toBe(503);
+  const rollback = await put(1, "0.1.0", before);
+  expect(rollback.status).toBe(200);
+  expect((await rollback.json()).pool).toMatchObject({ digest: before, version: "0.1.0", revision: 2, outdated: 0 });
+  await f.pump.stop();
 });
 
 test("the release check keeps the last release it found when a later check fails, and flags a newer manager release", async () => {

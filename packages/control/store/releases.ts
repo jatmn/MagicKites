@@ -3,6 +3,16 @@ import { occupyingStates } from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
+const replacementNeeded = `EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId
+  AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
+
+export async function releaseNeedsReplacement(store: BatchRunner, poolId: string, digest: string): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT ${replacementNeeded} AS needed`, args: { $poolId: poolId, $digest: digest },
+  }]);
+  return Number(rows![0]!.needed) === 1;
+}
+
 /**
  * Change a pool's release, if the editor saw the pool's current revision.
  * New runners are created from it, and the control loop replaces runners on
@@ -12,12 +22,15 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
  */
 export async function setPoolRelease(
   store: BatchRunner,
-  change: { poolId: string; expectedRevision: number; version: string; digest: string; reducedCapacity: boolean; actorId: string; now: number },
-): Promise<"saved" | "revision-conflict"> {
+  change: { poolId: string; expectedRevision: number; version: string; digest: string; reducedCapacity: boolean; actorId: string; now: number;
+    requireNoReplacement?: boolean },
+): Promise<"saved" | "revision-conflict" | "runner-inventory-changed"> {
   const args = { $poolId: change.poolId };
   try {
     await store.runBatch([
       guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $expected)", { ...args, $expected: change.expectedRevision }),
+      ...(change.requireNoReplacement ? [guard("runner-inventory-changed", `NOT ${replacementNeeded}`,
+        { ...args, $digest: change.digest })] : []),
       {
         sql: `INSERT INTO pool_releases (pool_id, revision, version, digest, previous_version, previous_digest, reduced_capacity, actor_id, changed_at)
           SELECT $poolId, coalesce((SELECT max(revision) FROM pool_releases WHERE pool_id = $poolId), 0) + 1, $version, $digest,
@@ -31,7 +44,7 @@ export async function setPoolRelease(
       },
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError) return "revision-conflict";
+    if (error instanceof GuardFailedError) return error.guard === "runner-inventory-changed" ? error.guard : "revision-conflict";
     throw error;
   }
   return "saved";

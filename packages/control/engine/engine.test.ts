@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
-import { commitOperationStep, createPool, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
+import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
+import { supersedeOperation } from "../store/loop.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
@@ -1008,6 +1009,65 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect((await run(f, id, true, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([original!.appId!]);
   expect(attempts).toHaveLength(1);
+});
+
+test("rolling back a create-first upgrade retires the extra runner in a full manual pool", async () => {
+  for (const smoke of ["pending", "failed", "passed"] as const) {
+    const f = await fixture({ poolCeiling: 2 });
+    const [original] = await poolOf(f, 1);
+    const upgradeDigest = `sha256:${"c".repeat(64)}`;
+    f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [upgradeDigest]);
+    f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => smoke };
+    const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgradeDigest, steady: 1 });
+    await advance(f.deps, upgrade);
+    await advance(f.deps, upgrade);
+    const extra = f.runners().find(({ id }) => id !== original!.id)!;
+    f.register(extra.appId!);
+    const getApp = f.deps.bunny.getApp;
+    f.deps.bunny.getApp = async (appId) => {
+      const app = await getApp(appId);
+      return appId === extra.appId
+        ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: upgradeDigest })) }
+        : app;
+    };
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-intent");
+    if (smoke !== "pending") expect((await advance(f.deps, upgrade)).outcome).toBe(`upgrade-smoke-${smoke}`);
+
+    f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [digest]);
+    await supersedeOperation(f.store, f.deps.lease()!, upgrade, f.now);
+    expect((await advance(f.deps, upgrade)).outcome).toBe("retirement-started");
+    expect((await run(f, upgrade, true, 80)).at(-1)).toBe("done");
+    expect(f.calls.create).toHaveLength(2);
+    expect(f.calls.remove).toEqual([extra.appId!]);
+    expect(f.runners().filter(({ state }) => state === "ready").map(({ id }) => id)).toEqual([original!.id]);
+  }
+});
+
+test("lifting a shutdown hold before retirement lets the successor finish smoke verification", async () => {
+  const f = await fixture({ poolCeiling: 2 });
+  const [original] = await poolOf(f, 1);
+  let status: "pending" | "passed" = "pending";
+  f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => status };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
+  await advance(f.deps, upgrade);
+  await advance(f.deps, upgrade);
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-intent");
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const parked = await advance(f.deps, upgrade);
+  expect(parked.outcome).toBe("upgrade-smoke-budget-shutdown");
+  expect(parked.nextAt).toBe(f.now + 60_000);
+  expect(await f.view(upgrade)).toMatchObject({ phase: "deferred", uncertain: false });
+  expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
+  f.observe.run("UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'");
+  status = "passed";
+  f.advanceTime(parked.nextAt! - f.now);
+  expect(await listDueOperations(f.store, f.now, 20)).toContain(upgrade);
+  expect(await advance(f.deps, upgrade)).toMatchObject({ outcome: "upgrade-smoke-passed", nextAt: null });
+  expect(await listDueOperations(f.store, f.now, 20)).not.toContain(upgrade);
+  expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("ready");
+  expect(f.calls.remove).toEqual([]);
 });
 
 test("a rejected smoke trigger reports its error and lets a budget shutdown drain the pool", async () => {
