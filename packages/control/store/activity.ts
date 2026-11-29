@@ -34,9 +34,10 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
-      // Candidates: the newest few hundred submissions and every operation still running or being confirmed
-      // (both found through indexes), so the read stays bounded as history grows. They are then ordered by
-      // their latest step, so a long drain that just took a step isn't crowded out by newer submissions.
+      // Candidates: the newest few hundred submissions, the operations behind the newest few thousand steps
+      // (so a long drain that just finished stays), and every operation still running or being confirmed,
+      // all found through the row order or indexes, so the read stays bounded as history grows. They are
+      // then ordered by their latest step.
       sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
           o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
           o.provider_effect_uncertain AS uncertain,
@@ -45,11 +46,12 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM operations AS o
         WHERE (o.rowid IN (SELECT rowid FROM operations WHERE ${scope("pool_id")} ORDER BY rowid DESC LIMIT $candidates)
+          OR o.id IN (SELECT operation_id FROM operation_events ORDER BY rowid DESC LIMIT $recentSteps)
           OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
           OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1)))
           AND ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
-      args: { ...args, $candidates: 500 },
+      args: { ...args, $candidates: 500, $recentSteps: 2_000 },
     },
     {
       sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after

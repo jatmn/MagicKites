@@ -74,7 +74,7 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentSnapshot) {
+function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentSnapshot, ambiguous = false) {
   return {
     id: pod.name,
     region,
@@ -84,6 +84,7 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, agent: AgentS
       id, name, ready: status.toLowerCase() === "running", restarts, exitCode,
     })),
     agent,
+    ...(ambiguous ? { agentAmbiguous: true } : {}),
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
     ramBytes: pod.ramBytes,
@@ -139,7 +140,7 @@ export function createFleetReader(sources: FleetSources) {
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
     keep: Map<string, string>,
-  ): Promise<{ agent: AgentSnapshot; release: string | null }> {
+  ): Promise<{ agent: AgentSnapshot; release: string | null; ambiguous?: boolean }> {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
@@ -148,7 +149,7 @@ export function createFleetReader(sources: FleetSources) {
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
       if (knownId) keep.set(key, knownId);
-      return { agent: "unknown", release: null };
+      return { agent: "unknown", release: null, ambiguous: (matches?.length ?? 0) > 1 };
     }
     const [match] = matches;
     if (match) {
@@ -203,7 +204,7 @@ export function createFleetReader(sources: FleetSources) {
         state: runner.state,
         release: releases.size === 1 && release ? release : "",
         digest: runner.releaseDigest,
-        pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
+        pods: pods.map(({ pod, region, agent, ambiguous }) => podSnapshot(pod, region, overview!, agent, ambiguous)),
       };
     }));
     return { runners, registrations: keep, agentsReadable: registrations !== null };

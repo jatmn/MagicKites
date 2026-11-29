@@ -74,6 +74,12 @@ test("a queue read that finds no agent for a ready pod flags the pod; a failed r
   expect(computeAlerts({ pools: [failed], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["agents-unknown"]);
 });
 
+test("a pod claimed by two registrations is flagged as ambiguous, not as having no agent", () => {
+  const read = pool([pod({ agent: "unknown", agentAmbiguous: true })]);
+  const claimed = { ...read, current: { ...read.current!, agentsReadable: true } };
+  expect(computeAlerts({ pools: [claimed], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["agent-ambiguous"]);
+});
+
 test("pods of runners being created or retired, and one old restart, raise nothing", () => {
   const starting = pool([pod({ status: "Pending", agent: "unknown" }), pod({ id: "pod-2" })], {}, "starting");
   const once = pool([pod({ containers: [{ id: "c", name: "runner", ready: true, restarts: 1, exitCode: 0 }] })]);

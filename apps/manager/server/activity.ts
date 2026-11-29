@@ -135,7 +135,10 @@ export function computeAlerts(input: {
       if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * 0.8) {
         alerts.push({ kind: "storage-high", severity: "warning", ...where, message: `${runner.name} is using over 80% of its ephemeral storage.` });
       }
-      if (settled && agentsReadable && (pod.agent === null || pod.agent === "unknown")) {
+      if (settled && agentsReadable && pod.agentAmbiguous) {
+        // Two registrations claiming one pod: it has agents, but none can be attributed to it.
+        alerts.push({ kind: "agent-ambiguous", severity: "warning", ...where, message: `More than one Buildkite agent claims ${runner.name}'s pod.` });
+      } else if (settled && agentsReadable && (pod.agent === null || pod.agent === "unknown")) {
         // The queue list holds only connected agents, so this pod has none: never registered, or gone.
         alerts.push({ kind: "unregistered-pod", severity: "warning", ...where, message: `${runner.name}'s pod has no connected Buildkite agent.` });
       } else if (pod.agent !== null && pod.agent !== "unknown" && pod.agent.connection === "offline") {

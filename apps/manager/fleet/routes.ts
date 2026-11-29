@@ -37,6 +37,8 @@ interface PodSnapshot {
   readonly containers: readonly ContainerSnapshot[];
   /** Null means the lookup confirmed that the pod has no registration. */
   readonly agent: AgentSnapshot | "unknown" | null;
+  /** True when more than one registration claims the pod, so none can be attributed to it. */
+  readonly agentAmbiguous?: boolean;
   readonly cpuCores: number | null;
   readonly cpuLimitCores: number | null;
   readonly ramBytes: number | null;
