@@ -41,10 +41,10 @@ test("requires the explicit wildcard for fleet-wide policy and spend", () => {
   const grants = new GitHubGrants("101:admin:linux,101:admin:windows,102:admin:*,103:manager:*,104:read-only:*");
   expect(grants.capabilitiesFor(101, installation)).toEqual([]);
   expect(grants.capabilitiesFor(102, installation)).toEqual([
-    "view-usage", "view-policy", "create-pool", "set-capacity-ceiling",
+    "view-usage", "view-policy", "create-pool", "pause-fleet", "stop-fleet", "set-capacity-ceiling",
     "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold",
   ]);
-  expect(grants.capabilitiesFor(103, installation)).toEqual(["view-usage", "view-policy"]);
+  expect(grants.capabilitiesFor(103, installation)).toEqual(["view-usage", "view-policy", "pause-fleet"]);
   expect(grants.capabilitiesFor(104, installation)).toEqual(["view-usage", "view-policy"]);
   expect(grants.allows(102, "delete-pool", pool("another-pool"))).toBe(true);
   expect(grants.allows(102, "create-pool", pool("linux"))).toBe(false);

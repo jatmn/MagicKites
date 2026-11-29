@@ -110,6 +110,8 @@ export function createManager(parts: ManagerParts) {
       // Recheck the initiator's current grant before each new mutation.
       // The control loop acts on stored policy. A person's operation needs their current grant.
       authorized: (operation) => operation.initiatorType === "system" || (operation.initiatorType === "github" &&
+        ((operation.target as { fleetPause?: boolean }).fleetPause !== true ||
+          config.grants.allows(Number(operation.initiatorId), "pause-fleet", { kind: "installation" })) &&
         config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId })),
       verified: config.verified,
       terminationGracePeriodSeconds: 60,
@@ -142,6 +144,7 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     now,
     onSubmitted: () => pump.kick(),
+    onFleetStopped: () => loop.kick(),
   });
   const policies = createPolicyRoutes({
     readPrincipal: (request) => auth.readPrincipal(request),

@@ -8,6 +8,7 @@ import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
+import { createFleetMaintenance } from "./fleet-maintenance.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -86,6 +87,10 @@ const history = createHistory(byId("history"));
 const usage = createUsage(byId("usage"));
 const alerts = createAlerts(byId("alerts"));
 const activity = createActivity(byId("activity"));
+const maintenance = createFleetMaintenance(byId("fleet-maintenance"), byId<HTMLDialogElement>("fleet-maintenance-dialog"), () => {
+  void poll();
+  activity.refresh();
+});
 const releases = createReleases(byId("releases"));
 let historyPools = "";
 
@@ -106,6 +111,7 @@ function renderNotice(message = "", tone?: "warning") {
 /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
 function resetAccountViews() {
   currentSession = null;
+  maintenance.clear();
   capacityShownFor = null;
   cancelFleetCapacity(fleetCapacity);
   fleetCapacity.replaceChildren();
@@ -122,6 +128,7 @@ function resetAccountViews() {
 
 /** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
 function clearFleet() {
+  maintenance.clear();
   identity.hidden = true;
   accountName.replaceChildren();
   accountRole.replaceChildren();
@@ -395,6 +402,7 @@ function renderDetail(row: ContainerRow) {
 function renderFleet(data: FleetResponse) {
   completeCoverage = data.totals.observedPools === data.totals.totalPools;
   rows = containerRows(data.pools);
+  if (currentSession) maintenance.update(currentSession, data.pools, rows);
   fleet.hidden = false;
   renderTotals(data.totals);
 

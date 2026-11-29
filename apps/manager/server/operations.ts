@@ -4,7 +4,8 @@ import { missingPilotGates, type PilotGate } from "../../../packages/control/eng
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
+import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
+import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import {
   createPool,
   findOperationByKey,
@@ -20,7 +21,10 @@ export interface OperationRoutesOptions {
   /** Rejects when the session store is unavailable; null means not signed in. */
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
-  store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
+  store: BatchRunner & {
+    submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult>;
+    listPools(scope: "*"): MaybePromise<PoolRecord[]>;
+  };
   secrets: SecretBox;
   writesEnabled: boolean;
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
@@ -29,6 +33,7 @@ export interface OperationRoutesOptions {
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
+  onFleetStopped?: () => void;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -191,6 +196,41 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ revision });
   }
 
+  async function fleetOperationsRoute(request: Request): Promise<Response> {
+    if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
+    const user = await principal(request);
+    const body = await readJson(request);
+    if (body.action !== "pause" && body.action !== "stop") throw new RequestError(400, "invalid-field", "action");
+    require(user, body.action === "pause" ? "pause-fleet" : "stop-fleet");
+    if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    if (body.action === "stop") {
+      const missing = missingPilotGates(options.verified);
+      if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
+    }
+    if (!Array.isArray(body.pools) || body.pools.length < 1 || body.pools.length > 50) {
+      throw new RequestError(400, "invalid-field", "pools");
+    }
+    const expected = new Map<string, number>();
+    for (const entry of body.pools) {
+      const item = object(entry);
+      const id = textField(item, "id", poolIdPattern, 63);
+      if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
+      expected.set(id, count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1));
+    }
+    const pools = await options.store.listPools("*");
+    if (pools.length !== expected.size || pools.some(({ poolId, revision }) => expected.get(poolId) !== revision)) {
+      return reply({ error: "fleet-changed" }, 409);
+    }
+    if (body.action === "pause" && pools.reduce((total, pool) => total + pool.runners.length, 0) > 100) {
+      throw new RequestError(422, "fleet-too-large");
+    }
+    const result = await applyFleetMaintenance(options.store, body.action, pools, String(user.githubUserId), now());
+    if (result !== "saved") return reply({ error: result }, 409);
+    if (body.action === "pause") options.onSubmitted?.();
+    else options.onFleetStopped?.();
+    return reply({ action: body.action, pools: pools.length }, 202);
+  }
+
   async function submitRoute(request: Request, poolId: string): Promise<Response> {
     const user = await principal(request);
     const key = request.headers.get("Idempotency-Key");
@@ -268,6 +308,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
+      if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
       if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {
         return await fleetPolicyRoute(request);
       }

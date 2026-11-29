@@ -30,6 +30,8 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
+`POST /v1/fleet/operations` accepts `{action, pools}`, where `pools` is the list of each managed pool's `id` and current `revision`. An installation Manager or Admin can request `pause`, which queues individual one-hour pauses for the managed runners in one transaction. An installation Admin can request `stop`, which sets a stop override across all pools, including those sized by hand. Scale-down uses the normal idle-runner drain checks and the fleet remains stopped until the overrides are cleared. The route refuses stale previews, disabled writes, and stop without the retirement checks.
+
 | Route | Who | Request and result |
 | --- | --- | --- |
 | `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `ci-linux-%02d`), `agentToken`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`. The agent token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. Allowed while writes are off, because it changes no provider state. `201`, `409` if the ID exists, or `409` `name-pattern-overlaps` if the text before the slot overlaps another pool's. |

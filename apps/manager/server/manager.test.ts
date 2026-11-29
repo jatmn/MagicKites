@@ -886,6 +886,49 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.pump.stop();
 });
 
+test("fleet pauses require an installation grant and a current full preview", async () => {
+  const scoped = await fixture({ grants: "1234:manager:pool-a", writes: true });
+  await scoped.lease.step();
+  seed(scoped.observe);
+  const restricted = await sessionWithCsrf(scoped.send);
+  const preview = [{ id: "pool-a", revision: 0 }, { id: "pool-b", revision: 0 }];
+  const path = "/v1/fleet/operations";
+  expect((await scoped.send(path, restricted({ action: "pause", pools: preview }))).status).toBe(403);
+
+  const f = await fixture({ grants: "1234:manager:*", writes: true });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const post = (action: string, pools = preview) => f.send(path, write({ action, pools }));
+  expect((await post("stop")).status).toBe(403);
+  expect((await post("pause", preview.slice(0, 1))).status).toBe(409);
+  expect((await post("pause")).status).toBe(202);
+  expect((await post("pause")).status).toBe(409);
+  expect(f.observe.query("SELECT pool_id, runner_id, kind, reason FROM operations").all()).toEqual([
+    { pool_id: "pool-a", runner_id: "runner-a", kind: "pause-agent", reason: "fleet-pause" },
+  ]);
+  await f.pump.stop();
+});
+
+test("fleet stop saves persistent overrides and drains a pool with no scaling policy", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools: [
+    { id: "pool-a", revision: 0 }, { id: "pool-b", revision: 0 },
+  ] }))).status).toBe(202);
+  expect(f.observe.query("SELECT override_kind, override_until FROM pools ORDER BY pool_id").all()).toEqual([
+    { override_kind: "stop", override_until: null }, { override_kind: "stop", override_until: null },
+  ]);
+  await f.loop.stop();
+  await f.loop.pass();
+  expect(f.observe.query("SELECT pool_id, kind, target_json FROM operations").all()).toEqual([
+    { pool_id: "pool-a", kind: "scale", target_json: '{"runners":0}' },
+  ]);
+  await f.pump.stop();
+});
+
 test("an authorized replay returns its operation even after the pool has grown", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.lease.step();

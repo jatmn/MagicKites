@@ -206,7 +206,10 @@ async function passPool(
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
-    result = await shutdownWithoutPolicy(deps, lease, pool, now);
+    result = await stopWithoutPolicy(deps, lease, pool, now, true);
+  } else if ((!policy || pool.poolCeiling === null || fleetCeiling === null) && pool.override?.kind === "stop" &&
+      (pool.override.until === null || pool.override.until > now)) {
+    result = await stopWithoutPolicy(deps, lease, pool, now, false);
   } else if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
     // Without a policy nothing else moves the pool, but a shutdown drain whose hold is gone winds down.
     const active = pool.activeCapacityOperation;
@@ -323,21 +326,23 @@ async function passPool(
   return budget.reason ? { ...result, budget: budget.reason } : result;
 }
 
-/** Drain a pool with no scaling policy to zero under a shutdown hold. */
-async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number): Promise<PoolPassResult> {
+/** Drain a pool with no scaling policy after a fleet stop or under a budget shutdown hold. */
+async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number, shutdown: boolean): Promise<PoolPassResult> {
   const occupied = pool.runners.length;
   const active = pool.activeCapacityOperation;
   if (active) {
     const recorded = JSON.parse(active.target) as { runners?: number; shutdown?: boolean };
-    // Only a shutdown drain to zero fits: an ordinary one lacks the busy-runner barrier.
-    const stale = !active.finished && active.initiatorType === "system" && (recorded.runners !== 0 || recorded.shutdown !== true);
+    const stale = !active.finished && active.initiatorType === "system" &&
+      (recorded.runners !== 0 || (recorded.shutdown === true) !== shutdown);
     if (stale) await supersedeOperation(deps.store, lease, active.id, now);
     return { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", target: 0, operationId: active.id };
   }
   if (occupied === 0) return { poolId: pool.poolId, outcome: "steady", target: 0 };
   if (!deps.writesEnabled) return { poolId: pool.poolId, outcome: "writes-disabled", target: 0 };
   if (missingPilotGates(deps.verified).length) return { poolId: pool.poolId, outcome: "retirement-not-verified", target: 0 };
-  return { ...await submit(deps, lease, pool, "scale:0:shutdown-hold:no-policy", "scale", { runners: 0, shutdown: true }, undefined, now), target: 0 };
+  const reason = shutdown ? "shutdown-hold" : "fleet-stop";
+  const target = shutdown ? { runners: 0, shutdown: true } : { runners: 0 };
+  return { ...await submit(deps, lease, pool, `scale:0:${reason}:no-policy`, "scale", target, undefined, now), target: 0 };
 }
 
 /**
