@@ -126,8 +126,8 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
     // A tier with no watermark starts at the oldest stored minute.
     const oldest = await oldestMinute(deps.store);
     let start = await readWatermark(deps.store, name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
-    // Minutes are kept 48 hours; older buckets can't be rebuilt.
-    start = Math.max(start, Math.floor((now - 47 * 60 * minute) / width) * width);
+    // Minutes are kept 48 hours; a bucket that starts before that can't be rebuilt, so it is never rewritten.
+    start = Math.max(start, Math.ceil((now - 47 * 60 * minute) / width) * width);
     // Bound each pass's work; the watermark carries the rest to the next pass.
     for (let done = 0; start < closedUntil && done < maxBucketsPerPass; start += width, done++) {
       const rows: BucketRow[] = [];

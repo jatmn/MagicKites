@@ -275,3 +275,15 @@ test("a pod's memory total is its block-minutes, the same in five-minute and hou
   expect(fives.reduce((sum, { total }) => sum + total!, 0)).toBe(90);
   expect((await readBuckets(f.store, { tier: "hourly", ...query })).map(({ total }) => total)).toEqual([90]);
 }, 30_000);
+
+test("a rewind never rewrites a bucket older than the minutes can rebuild", async () => {
+  const f = await fixture();
+  const day = 24 * 60 * minute;
+  const old = Math.floor(f.now / day) * day - 2 * day;
+  f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+      expected_minutes, complete_minutes, fetched_at) VALUES ('daily', 'fleet', '*', 'cpuCores', ${old}, 2, 2, NULL, 1440, 1440, ${old + day})`);
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:daily', ${old})`);
+  await rollupTiers(f.deps);
+  expect(await readBuckets(f.store, { tier: "daily", scopeKind: "fleet", scopeIds: ["*"], metric: "cpuCores", from: old, to: old + day }))
+    .toEqual([expect.objectContaining({ average: 2, completeMinutes: 1440 })]);
+});

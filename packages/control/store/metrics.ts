@@ -105,13 +105,15 @@ export async function recordPodMinutes(
       AND last_seen_at + $confirm >= coalesce((SELECT position FROM metric_watermarks WHERE name = $collected), 0)
       AND last_seen_at + $confirm < $through`;
     for (const [tier, width] of Object.entries(tierWidths)) {
+      // Never further back than the minutes can rebuild.
+      const rebuildable = Math.ceil((collected.through - 47 * 60 * minute) / width) * width;
       statements.push({
-        sql: `UPDATE metric_watermarks SET position = min(position, (
-            SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended}))
+        sql: `UPDATE metric_watermarks SET position = min(position, max($rebuildable, (
+            SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended})))
           WHERE name = $name AND EXISTS (SELECT 1 ${ended})`,
         args: {
           $width: width, $name: `rollup:${tier}`, $appId: collected.appId, $confirm: confirmAfterMs,
-          $collected: `collected:${collected.appId}`, $through: collected.through,
+          $collected: `collected:${collected.appId}`, $through: collected.through, $rebuildable: rebuildable,
         },
       });
     }
