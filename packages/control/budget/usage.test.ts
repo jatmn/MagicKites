@@ -126,3 +126,21 @@ test("the forecast also needs the month so far measured and priced", () => {
   });
   expect(late.forecastUnavailable).toBe("unpriced");
 });
+
+test("memory priced from stored block-minutes costs the same from five-minute and hourly buckets", () => {
+  // 64 MiB for half an hour, then 128 MiB: 90 block-minutes in either tier.
+  const fives = Array.from({ length: 12 }, (_, n) => bucket(from + n * 5 * minute, "five-minute", { cpu: 0, ram: 0, egress: 0 })).flat()
+    .map((row) => row.metric === "ramBytes" ? { ...row, average: 1, total: (row.bucketStart - from) < 30 * minute ? 5 : 10 } : row);
+  const hourly = bucket(from, "hourly", { cpu: 0, ram: 0, egress: 0 })
+    .map((row) => row.metric === "ramBytes" ? { ...row, average: 1, total: 90 } : row);
+  const cost = (buckets: UsageBucket[]) => estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd }).totals;
+  expect(cost(fives)).toMatchObject({ ramBlockHours: 1.5, cost: { ram: 1_500 } });
+  expect(cost(hourly)).toMatchObject({ ramBlockHours: 1.5, cost: { ram: 1_500 } });
+});
+
+test("coverage counts only the minutes all three metrics can share", () => {
+  // Each metric missed three minutes; at worst they were different minutes.
+  const buckets = bucket(from, "hourly", { cpu: 1, ram: 0, egress: 0, complete: 57 });
+  expect(estimateUsage({ buckets, rateCards: [card], from, through: from + hour, periodEnd }).totals)
+    .toMatchObject({ expectedPodMinutes: 60, completePodMinutes: 51 });
+});

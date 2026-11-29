@@ -1275,3 +1275,20 @@ test("usage counts the hour being measured from five-minute buckets even when th
   const added = await (await f.send("/v1/rate-card", write(card, "PUT"))).json();
   expect(added.rateCards[0].effectiveFrom).toBe(Math.floor(now / 3_600_000) * 3_600_000);
 });
+
+test("a live runner's pod unseen since last month still counts as missing this month", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  // The manager was down across the month boundary and app-a's reads have failed since.
+  const lastMonth = Date.UTC(2026, 11, 31, 23, 0);
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-a', 'runner-a', 'app-a', 'DE', ${lastMonth - 3_600_000}, ${lastMonth})`);
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${1_800_000_000_000 - 300_000}),
+    ('collected:app-a', ${lastMonth + 60_000})`);
+  const session = await signIn(f.send);
+  const { estimate } = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  expect(estimate.totals.expectedPodMinutes).toBeGreaterThan(14 * 24 * 60);
+  expect(estimate.totals.completePodMinutes).toBe(0);
+  expect(estimate.complete).toBe(false);
+});

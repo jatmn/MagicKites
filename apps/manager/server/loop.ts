@@ -9,7 +9,7 @@ export interface ControlLoopOptions {
    * started after a pass, so slow provider reads never delay the next pass.
    */
   metrics?: MetricsDependencies;
-  /** Bunny's monthlyCost per runner app, sampled every five minutes after the metrics. */
+  /** Bunny's monthlyCost per runner app, sampled every five minutes in the same background job as the metrics. */
   usage?: UsageDependencies;
   /** True only while this manager holds the lease and the schema is ready. */
   holdsLease(): boolean;
@@ -60,22 +60,24 @@ export class ControlLoop {
       this.#options.log?.("loop-pool", { pool: result.poolId, outcome: result.outcome });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
-    // One metrics job at a time, outside the pass. Its writes are fenced by the lease like the pass's.
-    const { metrics } = this.#options;
-    if (metrics && !this.#metricsJob && !this.#stopped) {
+    // One metrics and cost-sampling job at a time, outside the pass. Its writes are fenced by the lease like the pass's.
+    const { metrics, usage } = this.#options;
+    if ((metrics || usage) && !this.#metricsJob && !this.#stopped) {
       this.#metricsJob = (async () => {
-        const collected = await collectMetrics(metrics);
-        const buckets = await rollupTiers(metrics);
-        this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
+        if (metrics) {
+          const collected = await collectMetrics(metrics);
+          const buckets = await rollupTiers(metrics);
+          this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
+        }
+        if (usage) {
+          const snapshots = await collectCostSnapshots(usage);
+          if (snapshots) this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
+        }
       })().catch((error: unknown) => {
         this.#options.log?.("metrics-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
         this.#metricsJob = null;
       });
-    }
-    if (this.#options.usage) {
-      const snapshots = await collectCostSnapshots(this.#options.usage);
-      if (snapshots) this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
     }
   }
 

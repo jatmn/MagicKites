@@ -435,6 +435,7 @@ async function poll() {
       search.value = "";
       // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
       history.hide();
+      usage.hide();
       historyPools = "";
       throw new Error("fleet-access-changed");
     }
@@ -495,7 +496,10 @@ detail.addEventListener("close", () => {
   if (!fleet.hidden && detailKey && !restoreRowFocus(detailKey)) search.focus();
   detailKey = null;
 });
-refresh.addEventListener("click", () => { void poll(); });
+refresh.addEventListener("click", () => {
+  void poll();
+  usage.refresh();
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     clearTimeout(timer);

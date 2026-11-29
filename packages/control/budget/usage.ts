@@ -2,7 +2,8 @@ const minute = 60_000;
 const hour = 60 * minute;
 const day = 24 * hour;
 /** Bunny bills memory in 64 MB blocks. Whether that is 64 MiB is a pilot check; the estimate assumes it. */
-export const ramBlockBytes = 64 * 1024 * 1024;
+export { ramBlockBytes } from "../store/metrics.ts";
+import { ramBlockBytes } from "../store/metrics.ts";
 /** Egress is priced per decimal GB. */
 const gigabyte = 1e9;
 /** A day counts toward the forecast only when this share of its expected pod-minutes was measured. */
@@ -18,6 +19,8 @@ export interface UsageBucket {
   bucketStart: number;
   /** Average over the bucket's complete minutes: cores, bytes, or bytes per minute for egress. */
   average: number | null;
+  /** For a pod's memory, its 64 MB block-minutes; null where the roll-up didn't store them. */
+  total?: number | null;
   expectedMinutes: number;
   completeMinutes: number;
 }
@@ -144,9 +147,14 @@ export function estimateUsage(input: {
     const egress = metric("outboundBytes");
     const expected = Math.max(...group.map(({ expectedMinutes }) => expectedMinutes));
     const measured = (bucket: UsageBucket | undefined) => bucket && bucket.average !== null ? bucket.completeMinutes : 0;
-    const complete = Math.min(measured(cpu), measured(ram), measured(egress));
+    // Minutes where all three were measured. Buckets don't say which minutes each metric missed, so
+    // count the fewest the three can share.
+    const complete = Math.max(0, measured(cpu) + measured(ram) + measured(egress) - 2 * expected);
     const coreHours = cpu?.average != null ? cpu.average * cpu.completeMinutes / 60 : 0;
-    const ramBlockHours = ram?.average != null ? Math.ceil(ram.average / ramBlockBytes) * ram.completeMinutes / 60 : 0;
+    // Memory uses the stored block-minutes, which add up the same in every tier; an older bucket
+    // without them rounds its average up instead.
+    const ramBlockHours = ram?.total != null ? ram.total / 60
+      : ram?.average != null ? Math.ceil(ram.average / ramBlockBytes) * ram.completeMinutes / 60 : 0;
     const ramGbHours = ram?.average != null ? ram.average / gigabyte * ram.completeMinutes / 60 : 0;
     const egressGb = egress?.average != null ? egress.average * egress.completeMinutes / gigabyte : 0;
     const card = cardAt(input.rateCards, bucketStart);

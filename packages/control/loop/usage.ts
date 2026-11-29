@@ -1,7 +1,7 @@
 import type { BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
 import { loadLoopState } from "../store/loop.ts";
-import { lastCostSnapshotAt, recordCostSnapshots, type CostSnapshot } from "../store/usage.ts";
+import { lastCostSnapshotAttempt, recordCostSnapshots, type CostSnapshot } from "../store/usage.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const snapshotIntervalMs = 5 * 60_000;
@@ -23,7 +23,8 @@ export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ a
   const lease = deps.lease();
   if (!lease) return null;
   const now = deps.now();
-  const last = await lastCostSnapshotAt(deps.store);
+  // The interval counts from the last attempt, so a round where every read failed isn't retried every pass.
+  const last = await lastCostSnapshotAttempt(deps.store);
   if (last !== null && now - last < snapshotIntervalMs && now >= last) return null;
   const state = await loadLoopState(deps.store);
   const snapshots: CostSnapshot[] = [];

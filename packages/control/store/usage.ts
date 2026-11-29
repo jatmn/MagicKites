@@ -1,5 +1,6 @@
 import { leaseGuard, type BatchRunner } from "./batch";
 import type { LeaseIdentity } from "./contracts";
+import { confirmAfterMs } from "./metrics";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -55,7 +56,10 @@ export interface CostSnapshot {
   monthlyCost: number;
 }
 
-/** Store monthlyCost samples under the lease fence and drop samples past 400 days. */
+/**
+ * Store monthlyCost samples under the lease fence, record the attempt even
+ * when no read succeeded, and drop samples past 400 days.
+ */
 export async function recordCostSnapshots(
   store: BatchRunner,
   lease: LeaseIdentity,
@@ -64,6 +68,11 @@ export async function recordCostSnapshots(
 ): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
+    {
+      sql: `INSERT INTO metric_watermarks (name, position) VALUES ('cost-snapshots:attempted', $now)
+        ON CONFLICT (name) DO UPDATE SET position = excluded.position`,
+      args: { $now: now },
+    },
     ...snapshots.map((snapshot) => ({
       sql: `INSERT INTO cost_snapshots (app_id, pool_id, observed_at, monthly_cost) VALUES ($app, $pool, $at, $cost)
         ON CONFLICT (app_id, observed_at) DO UPDATE SET monthly_cost = excluded.monthly_cost`,
@@ -73,8 +82,9 @@ export async function recordCostSnapshots(
   ]);
 }
 
-export async function lastCostSnapshotAt(store: BatchRunner): Promise<number | null> {
-  const [rows] = await store.runBatch([{ sql: "SELECT max(observed_at) AS at FROM cost_snapshots" }]);
+/** When cost sampling was last attempted, whether or not any read succeeded. */
+export async function lastCostSnapshotAttempt(store: BatchRunner): Promise<number | null> {
+  const [rows] = await store.runBatch([{ sql: "SELECT position AS at FROM metric_watermarks WHERE name = 'cost-snapshots:attempted'" }]);
   const at = rows![0]?.at;
   return at === null || at === undefined ? null : Number(at);
 }
@@ -105,7 +115,9 @@ export async function latestCostSnapshots(
 /**
  * The pods of the given pools alive in a period, expected from their first
  * closed minute through their last, and the newest successful collection of
- * their apps.
+ * their apps. A pod of a starting, ready or draining runner that no
+ * successful read has confirmed gone stays expected through the period, so
+ * an outage the roll-up can't rebuild still counts as missing.
  */
 export async function readUsagePods(
   store: BatchRunner,
@@ -113,14 +125,16 @@ export async function readUsagePods(
 ): Promise<{ pods: Array<{ podId: string; poolId: string; region: string; activeFrom: number; activeUntil: number }>; lastCollectedAt: number | null }> {
   // Each statement gets only the parameters it uses, as Bunny Database requires.
   const pools = { $all: query.poolIds === "*" ? 1 : 0, $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds) };
+  const unconfirmed = `(r.state IN ('starting', 'ready', 'draining') AND coalesce((
+    SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + $confirm)`;
   const [pods, collected] = await store.runBatch([
     {
       sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, p.first_seen_at AS firstSeenAt,
-          p.last_seen_at AS lastSeenAt
+          p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
         FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
-        WHERE p.last_seen_at >= $from - 60000 AND p.first_seen_at < $to
+        WHERE (p.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND p.first_seen_at < $to
           AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
-      args: { ...pools, $from: query.from, $to: query.to },
+      args: { ...pools, $from: query.from, $to: query.to, $confirm: confirmAfterMs },
     },
     {
       sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w JOIN runners AS r ON w.name = 'collected:' || r.app_id
@@ -133,13 +147,15 @@ export async function readUsagePods(
     pods: pods!.map((row) => ({
       podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
       activeFrom: Math.floor(Number(row.firstSeenAt) / minute) * minute,
-      activeUntil: Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
+      activeUntil: Number(row.unconfirmed) === 1 ? query.to : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
     })),
     lastCollectedAt: at === null || at === undefined ? null : Number(at),
   };
 }
 
 export interface PodUsageRow {
+  /** For memory, the pod's 64 MB block-minutes. */
+  total: number | null;
   podId: string;
   poolId: string;
   region: string;
@@ -164,7 +180,7 @@ export async function readPodUsage(
   if (query.from >= query.to) return [];
   const [rows] = await store.runBatch([{
     sql: `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, b.metric AS metric, b.tier AS tier,
-        b.bucket_start AS bucketStart, b.average AS average, b.expected_minutes AS expectedMinutes,
+        b.bucket_start AS bucketStart, b.average AS average, b.total AS total, b.expected_minutes AS expectedMinutes,
         b.complete_minutes AS completeMinutes, b.fetched_at AS fetchedAt
       FROM metric_buckets AS b
       JOIN pods AS p ON p.pod_id = b.scope_id
@@ -183,6 +199,7 @@ export async function readPodUsage(
     podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
     metric: row.metric as PodUsageRow["metric"], tier: row.tier as PodUsageRow["tier"],
     bucketStart: Number(row.bucketStart), average: row.average === null ? null : Number(row.average),
+    total: row.total === null ? null : Number(row.total),
     expectedMinutes: Number(row.expectedMinutes), completeMinutes: Number(row.completeMinutes), fetchedAt: Number(row.fetchedAt),
   }));
 }

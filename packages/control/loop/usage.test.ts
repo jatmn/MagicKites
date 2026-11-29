@@ -75,3 +75,12 @@ test("records nothing without the lease", async () => {
   expect(await collectCostSnapshots({ ...f.deps, lease: () => null })).toBeNull();
   expect(f.calls).toEqual([]);
 });
+
+test("a round where every read failed still waits five minutes before the next", async () => {
+  const f = await fixture();
+  f.costs.clear();
+  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 0, failed: 2 });
+  f.advance(minute);
+  expect(await collectCostSnapshots(f.deps)).toBeNull();
+  expect(f.calls).toHaveLength(2);
+});

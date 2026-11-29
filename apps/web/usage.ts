@@ -57,7 +57,8 @@ export function createUsage(container: HTMLElement) {
   let session: EditorSession | null = null;
   let request = 0;
 
-  function rateCardForm(cards: UsageResponse["rateCards"]): HTMLElement {
+  function rateCardForm(cards: UsageResponse["rateCards"], periodStart: number): HTMLElement {
+    const monthName = new Date(periodStart).toISOString().slice(0, 7);
     const section = el("div", { class: "settings-form" });
     const now = Date.now();
     const latest = cards.filter(({ effectiveFrom }) => effectiveFrom <= now).at(-1);
@@ -80,7 +81,7 @@ export function createUsage(container: HTMLElement) {
     const form = el("form", { class: "settings-actions" });
     form.append(
       field("USD per core-hour", inputs.cpuCoreHour), field("USD per 64 MB block-hour", inputs.ramBlockHour),
-      field("USD per GB egress", inputs.egressGb), field("Price this whole month", fromMonthStart, "Otherwise the card starts at the current hour."),
+      field("USD per GB egress", inputs.egressGb), field(`Price all of ${monthName}`, fromMonthStart, "Otherwise the card starts at the current hour."),
       el("button", { class: "button primary", type: "submit" }, "Add rate card"),
     );
     form.addEventListener("submit", async (event) => {
@@ -91,8 +92,8 @@ export function createUsage(container: HTMLElement) {
         result.textContent = "Enter each price in dollars, for example 0.02.";
         return;
       }
-      const now = new Date();
-      const card = { ...values, ...(fromMonthStart.checked ? { effectiveFrom: Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) } : {}) };
+      // The whole month is the one shown, which may be an earlier month than now.
+      const card = { ...values, ...(fromMonthStart.checked ? { effectiveFrom: periodStart } : {}) };
       const saved = await send("/v1/rate-card", session!, "PUT", card).catch(() => null);
       if (saved?.ok) return void load("Rate card added.");
       result.textContent = saved?.status === 409 ? "A rate card already starts at that time."
@@ -149,7 +150,8 @@ export function createUsage(container: HTMLElement) {
       const list = el("ul");
       for (const text of data.assumptions) list.append(el("li", {}, text));
       notes.append(list);
-      body.replaceChildren(summary, wrap, notes, rateCardForm(data.rateCards));
+      body.replaceChildren(summary, wrap, notes, rateCardForm(data.rateCards, data.period.start));
+      delete container.dataset.dirty;
       status.textContent = message || (estimate.lastCollectedAt ? `Last collected ${dateTime.format(estimate.lastCollectedAt)}` : "");
     } catch {
       if (current === request) status.textContent = "Usage is unavailable right now.";
@@ -157,7 +159,16 @@ export function createUsage(container: HTMLElement) {
   }
 
   for (const control of [month, pool]) control.addEventListener("change", () => void load());
+  // Typing in a form marks the panel, so a background refresh doesn't replace what is being entered.
+  body.addEventListener("input", () => { container.dataset.dirty = "1"; });
+  let timer: ReturnType<typeof setInterval> | undefined;
+  /** Reload unless someone is editing a form in the panel. */
+  const refresh = () => {
+    if (container.hidden || !session || container.dataset.dirty === "1" || body.contains(document.activeElement)) return;
+    void load();
+  };
   return {
+    refresh,
     /** Show the panel for a session that may view usage, offering the pools it can see. */
     show(next: EditorSession, pools: ReadonlyArray<{ id: string; name: string }>) {
       const allowed = next.capabilities.installation.includes("view-usage") || next.capabilities.pool.includes("view-usage");
@@ -175,8 +186,14 @@ export function createUsage(container: HTMLElement) {
       if ([...pool.options].some(({ value }) => value === selected)) pool.value = selected;
       container.hidden = false;
       void load();
+      // Month-to-date figures move as usage is measured, so refresh every minute while visible.
+      clearInterval(timer);
+      timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
     },
     hide() {
+      clearInterval(timer);
+      request++;
+      delete container.dataset.dirty;
       session = null;
       container.hidden = true;
       body.replaceChildren();
