@@ -8,6 +8,7 @@ import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
+import { openPoolConfiguration } from "./pool-configuration.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -212,6 +213,12 @@ function renderPool(pool: Pool) {
     settings.type = "button";
     settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
     panel.append(settings);
+  }
+  if (session?.capabilities.pool.includes("set-runner-name-pattern")) {
+    const configuration = node("button", "button secondary", "Runner configuration");
+    configuration.type = "button";
+    configuration.addEventListener("click", () => openPoolConfiguration(settingsDialog, pool.id, session, () => { void poll(); }));
+    panel.append(configuration);
   }
   return panel;
 }

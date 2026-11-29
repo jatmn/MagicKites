@@ -35,6 +35,7 @@ const capabilityPolicy = {
   "delete-pool": ["admin", "pool"],
   "change-pool-queue": ["admin", "pool"],
   "change-agent-token": ["admin", "pool"],
+  "set-pool-region": ["admin", "pool"],
   "change-pool-release": ["admin", "pool"],
   upgrade: ["admin", "pool"],
   rollback: ["admin", "pool"],

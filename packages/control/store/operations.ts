@@ -556,6 +556,54 @@ export async function createPool(
   return "created";
 }
 
+export async function readPoolConfiguration(store: BatchRunner, poolId: string) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
+      name_pattern AS namePattern, region FROM pools WHERE pool_id = $poolId`,
+    args: { $poolId: poolId },
+  }]);
+  return rows![0] ?? null;
+}
+
+export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
+  poolId: string;
+  revision: number;
+  name?: { pattern: string; prefix: string };
+  queue?: { clusterId: string; queueId: string; queueKey: string };
+  token?: Uint8Array;
+  region?: string;
+}): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
+  const args = { $poolId: change.poolId };
+  const prefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
+  try {
+    await store.runBatch([
+      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
+      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+        { ...args, $revision: change.revision }),
+      guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
+      guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
+      guard("prefix-overlap", `$namePrefix IS NULL OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id <> $poolId
+        AND (substr($namePrefix, 1, length(${prefix})) = ${prefix} OR substr(${prefix}, 1, length($namePrefix)) = $namePrefix))`,
+        { ...args, $namePrefix: change.name?.prefix ?? null }),
+      {
+        sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
+          cluster_id = coalesce($cluster, cluster_id), queue_id = coalesce($queue, queue_id),
+          queue_key = coalesce($queueKey, queue_key), encrypted_agent_token = coalesce($token, encrypted_agent_token),
+          region = coalesce($region, region) WHERE pool_id = $poolId`,
+        args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
+          $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
+          $token: change.token ?? null, $region: change.region ?? null },
+      },
+    ]);
+    return "saved";
+  } catch (error) {
+    if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
+        error.guard === "pool-not-empty" || error.guard === "operation-active" || error.guard === "prefix-overlap")) return error.guard;
+    throw error;
+  }
+}
+
 export interface FleetCapacity {
   applicationQuota: number;
   fleetCeiling: number;

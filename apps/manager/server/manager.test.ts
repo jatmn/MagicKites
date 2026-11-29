@@ -886,6 +886,34 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.pump.stop();
 });
 
+test("an empty pool can be reconfigured with scoped roles and a fresh queue token", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, namePattern: "aux-%02d" }))).status).toBe(201);
+  const edit = (pool: string, body: object) => f.send(`/v1/pools/${pool}/configuration`, write(body, "PUT"));
+  const path = "/v1/pools/pool-c/configuration";
+  const token = "rotated-private-queue-token";
+  const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
+  expect((await edit("pool-c", { revision: 0, queue, agentToken: token })).status).toBe(400);
+  expect(await (await edit("pool-a", { revision: 0, region: "UK" })).json()).toEqual({ error: "pool-not-empty" });
+  const updated = await edit("pool-c", { revision: 0, region: "UK", namePattern: "worker-%02d",
+    queue, agentToken: token, confirmedQueueToken: true });
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toEqual({ configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" } });
+  expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
+  const result = await f.send(path, { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await result.text()).not.toContain(token);
+
+  const manager = await fixture({ grants: "1234:manager:pool-a" });
+  await manager.lease.step();
+  seed(manager.observe);
+  const managerWrite = await sessionWithCsrf(manager.send);
+  expect((await manager.send("/v1/pools/pool-a/configuration", managerWrite({ revision: 0, region: "UK" }, "PUT"))).status).toBe(403);
+  expect((await manager.send(path, { headers: { Cookie: managerWrite(null).headers.Cookie } })).status).toBe(404);
+});
+
 test("an authorized replay returns its operation even after the pool has grown", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.lease.step();

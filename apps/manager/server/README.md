@@ -30,6 +30,8 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
+`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token and explicit confirmation of its scope. The pool must be empty with no active or unresolved operations. The next runner uses the saved settings.
+
 | Route | Who | Request and result |
 | --- | --- | --- |
 | `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `ci-linux-%02d`), `agentToken`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`. The agent token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. Allowed while writes are off, because it changes no provider state. `201`, `409` if the ID exists, or `409` `name-pattern-overlaps` if the text before the slot overlaps another pool's. |
