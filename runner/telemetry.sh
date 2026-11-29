@@ -104,6 +104,20 @@ leftovers() {
 
 uuid_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
 
+# True while a job other than the tracked one has started: running now, or finished and still
+# waiting in its file.
+newer_job() {
+    now_current=$(cat "$state/current" 2>/dev/null) || now_current=
+    # shellcheck disable=SC2254 # the pattern is a glob on purpose
+    case $now_current in $uuid_pattern) [ "$now_current" != "$tracked" ] && return 0 ;; esac
+    for candidate in "$state/jobs"/*; do
+        name=${candidate##*/}
+        # shellcheck disable=SC2254
+        case $name in $uuid_pattern) [ -f "$candidate" ] && [ "$name" != "$tracked" ] && return 0 ;; esac
+    done
+    return 1
+}
+
 # The job whose counters are being followed, and their values when it was first seen.
 tracked=
 base_cpu=null base_oom=null base_throttled=null base_builds=null
@@ -129,13 +143,8 @@ while :; do
     case $current in $uuid_pattern) ;; *) current= ;; esac
     # This round's numbers belong to the tracked job only while no newer job has started, including one
     # that started and finished since the last round and so left only its job file.
-    quiet=
-    if [ -z "$current" ] || [ "$current" = "$tracked" ]; then quiet=1; fi
-    for file in "$state/jobs"/*; do
-        id=${file##*/}
-        # shellcheck disable=SC2254
-        case $id in $uuid_pattern) [ -f "$file" ] && [ "$id" != "$tracked" ] && quiet= ;; esac
-    done
+    quiet=1
+    newer_job && quiet=
     if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
         peak=$memory
     fi
@@ -166,6 +175,8 @@ while :; do
                 [ "$end_throttled" = null ] && end_throttled=$throttled
                 size=$(builds_bytes)
                 growth=$(difference "$size" "$base_builds")
+                # The walk can take seconds; a job that started meanwhile may have written to the tree.
+                newer_job && growth=null
             fi
             measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"oomKills":%s,"throttledSeconds":%s' \
                 "$peak" "$(seconds "$(increase "$end_cpu" "$base_cpu")")" "$growth" \

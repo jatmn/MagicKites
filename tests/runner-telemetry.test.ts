@@ -145,6 +145,27 @@ exit 0
   expect(records.find(({ id }) => id === job)).toMatchObject({ diskGrowthBytes: null, cpuSeconds: 0 });
 });
 
+test("a job that starts during the builds-directory walk keeps its writes out of the previous job's record", () => {
+  const f = fixture();
+  const next = "4f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  const flag = join(f.root, "start-during-du");
+  // A du that, once flagged, starts the next job while it walks the tree.
+  writeFileSync(join(f.bin, "du"), `#!/bin/sh
+if [ -f "${flag}" ]; then rm -f "${flag}"; ${f.marks(next, "job-start").replaceAll("\n", "; ")}; fi
+printf '8\\t%s\\n' "$3"
+`, { mode: 0o755 });
+  const step = join(f.root, "step.sh");
+  writeFileSync(step, `case $1 in
+  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
+  2) ${f.marks(job, "finished").replaceAll("\n", "; ")}; : > "${flag}" ;;
+esac
+exit 0
+`);
+  expect(f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode).toBe(0);
+  const third = f.payloads()[2];
+  expect(third.finished).toEqual([expect.objectContaining({ id: job, cpuSeconds: 0, diskGrowthBytes: null })]);
+});
+
 test("a hook's temporary job file is left for the hook to rename", () => {
   const f = fixture();
   mkdirSync(join(f.state, "jobs"), { recursive: true });
