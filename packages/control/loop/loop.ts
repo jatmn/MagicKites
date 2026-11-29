@@ -210,12 +210,13 @@ async function passPool(
   } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
     // Keep the ambiguous create fenced. A fleet stop drains idle runners; a budget shutdown can also pause busy ones.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, budget.shutdown);
+    const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
+    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
     const stopTarget = budget.shutdown ? { shutdown: true } : { fleetStop: true };
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
-      ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runner.runnerId}`, "retire-runner",
+      ? await submit(deps, lease, pool, candidate.intentId, "retire-runner",
         { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
-        candidate.runner.runnerId, now, budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery")
+        candidate.runner.runnerId, now, reason)
       : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
@@ -344,25 +345,30 @@ async function passPool(
 }
 
 async function shutdownRecoveryCandidate(
-  deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number, shutdown: boolean,
+  deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number,
+  reason: "budget-shutdown-recovery" | "fleet-stop-recovery",
 ) {
+  const shutdown = reason === "budget-shutdown-recovery";
+  const intentPrefix = shutdown ? "shutdown-recovery" : reason;
   const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
   const select = async (lane: "idle" | "busy") => {
     if (pool.shutdownRecovery[lane]) return;
     const idle = lane === "idle";
-    let oldest: { runner: (typeof working)[number]; finishedAt: number } | undefined;
+    let oldest: { runner: (typeof working)[number]; intentId: string; finishedAt: number } | undefined;
     for (const runner of working) {
       if (observed.idleRunners.has(runner.runnerId) !== idle) continue;
-      const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
+      const intentId = `${intentPrefix}:${runner.runnerId}`;
+      // Older fleet-stop attempts may still use the budget recovery prefix.
+      const attempt = await lastIntentAttempt(deps.store, pool.poolId, intentId, reason);
       // Within each group, first attempts get a turn even after an older cooldown expires.
-      if (!attempt) return { runner, lane, idleRetry: undefined };
+      if (!attempt) return { runner, intentId, lane, idleRetry: undefined };
       const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (attempt.attempts - 1));
       if (attempt.finishedAt !== null && now - attempt.finishedAt >= wait &&
           (!oldest || attempt.finishedAt < oldest.finishedAt)) {
-        oldest = { runner, finishedAt: attempt.finishedAt };
+        oldest = { runner, intentId, finishedAt: attempt.finishedAt };
       }
     }
-    if (oldest) return { runner: oldest.runner, lane, idleRetry: idle || undefined };
+    if (oldest) return { runner: oldest.runner, intentId: oldest.intentId, lane, idleRetry: idle || undefined };
   };
   const idle = await select("idle");
   if (!shutdown) return idle;

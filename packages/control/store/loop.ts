@@ -217,13 +217,15 @@ export async function recordObservation(
 }
 
 /** The latest attempt for a control-loop intent, so a pass doesn't repeat one too soon. */
-export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string) {
+export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string, reason?: string) {
   const [rows] = await store.runBatch([{
     sql: `SELECT id, phase, finished_at AS finishedAt, provider_effect_uncertain AS uncertain,
-        (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent) AS attempts
+        (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent
+          AND ($reason IS NULL OR reason = $reason)) AS attempts
       FROM operations WHERE pool_id = $poolId AND intent_id = $intent
+        AND ($reason IS NULL OR reason = $reason)
       ORDER BY rowid DESC LIMIT 1`,
-    args: { $poolId: poolId, $intent: intentId },
+    args: { $poolId: poolId, $intent: intentId, $reason: reason ?? null },
   }]);
   const row = rows![0];
   return row

@@ -1585,6 +1585,42 @@ test.each(["active", "cleared before dispatch"] as const)(
   },
 );
 
+test.each(["dedicated", "previously shared"] as const)(
+  "budget shutdown ignores a fleet stop's %s retry history", async (history) => {
+    const f = await fixture();
+    const [runner] = await poolOf(f, 1);
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: 2 });
+    expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+
+    const [fleetStop] = await runPass({ ...f.deps, store: f.store });
+    expect(fleetStop?.outcome).toBe("submitted");
+    const agent = f.agentState(f.registrations[0]!.id);
+    agent.busy = true;
+    expect((await run(f, fleetStop!.operationId!)).at(-1)).toBe("retirement-activity-changed");
+    expect(agent.paused).toBe(false);
+    if (history === "previously shared") {
+      const oldIntent = `shutdown-recovery:${runner!.id}`;
+      const oldKey = `loop:${oldIntent}:1`;
+      f.observe.run("UPDATE operations SET intent_id = ?, request_key = ?, request_hash = ? WHERE id = ?",
+        [oldIntent, oldKey, oldKey, fleetStop!.operationId!]);
+    }
+
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const [shutdown] = await runPass({ ...f.deps, store: f.store });
+    expect(shutdown?.outcome).toBe("submitted");
+    expect(f.observe.query("SELECT runner_id, intent_id FROM operations WHERE id = ?").get(shutdown!.operationId!))
+      .toEqual({ runner_id: runner!.id, intent_id: `shutdown-recovery:${runner!.id}` });
+    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe("retirement-started");
+    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe("pause-agent-sent");
+    expect(agent.paused).toBe(true);
+    expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  },
+);
+
 test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries", "recovered idle amid busy drain"] as const)(
   "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {
     const atCutoff = scenario === "busy amid idle retries" || scenario === "recovered idle amid busy drain";
