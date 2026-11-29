@@ -1,5 +1,6 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
+import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -210,24 +211,24 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!Array.isArray(body.pools) || body.pools.length < 1 || body.pools.length > 50) {
       throw new RequestError(400, "invalid-field", "pools");
     }
-    const expected = new Map<string, { revision: number; runnerIds: Set<string> }>();
+    const expected = new Map<string, { revision: number; runnerDigest: string }>();
     for (const entry of body.pools) {
       const item = object(entry);
       const id = textField(item, "id", poolIdPattern, 63);
       if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
-      if (!Array.isArray(item.runnerIds) || item.runnerIds.some((value) => typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))) {
-        throw new RequestError(400, "invalid-field", "runnerIds");
-      }
-      const runnerIds = new Set(item.runnerIds as string[]);
-      if (runnerIds.size !== item.runnerIds.length) throw new RequestError(400, "invalid-field", "runnerIds");
-      expected.set(id, { revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1), runnerIds });
+      expected.set(id, {
+        revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1),
+        runnerDigest: textField(item, "runnerDigest", /^[0-9a-f]{64}$/, 64),
+      });
     }
     const pools = await options.store.listPools("*");
-    if (pools.length !== expected.size || pools.some(({ poolId, revision, runners }) => {
+    if (pools.length !== expected.size) return reply({ error: "fleet-changed" }, 409);
+    const matches = await Promise.all(pools.map(async ({ poolId, revision, runners }) => {
       const preview = expected.get(poolId);
-      return !preview || preview.revision !== revision || preview.runnerIds.size !== runners.length ||
-        runners.some(({ runnerId }) => !preview.runnerIds.has(runnerId));
-    })) {
+      return preview?.revision === revision &&
+        preview.runnerDigest === await runnerSetDigest(runners.map(({ runnerId }) => runnerId));
+    }));
+    if (matches.some((match) => !match)) {
       return reply({ error: "fleet-changed" }, 409);
     }
     if (body.action === "pause" && pools.reduce((total, pool) => total + pool.runners.length, 0) > 100) {

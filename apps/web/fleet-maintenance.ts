@@ -1,3 +1,4 @@
+import { runnerSetDigest } from "../manager/fleet/maintenance-preview.ts";
 import { type FleetResponse, type ContainerRow } from "./fleet-model.ts";
 import { el, send, type EditorSession } from "./settings.ts";
 
@@ -23,15 +24,27 @@ export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogE
       close.addEventListener("click", () => dialog.close());
       head.append(heading, close);
       const list = el("ul");
+      const byRunner = new Map<string, ContainerRow[]>();
+      for (const row of confirmed.rows) {
+        const rows = byRunner.get(row.runner.id) ?? [];
+        rows.push(row);
+        byRunner.set(row.runner.id, rows);
+      }
       for (const pool of confirmed.pools) {
         const item = el("li", {}, pool.name);
-        const containers = el("ul");
-        for (const row of confirmed.rows.filter(({ pool: where }) => where.id === pool.id)) {
-          const job = row.agent?.job;
-          const activity = job ? job.label : row.state === "Busy" ? "Job details unavailable" : row.state;
-          containers.append(el("li", {}, `${row.worker} · ${row.container.name} · ${activity}`));
+        const runners = el("ul");
+        for (const runner of pool.runners ?? []) {
+          const entry = el("li", {}, `${runner.name} · ${runner.state}`);
+          const containers = el("ul");
+          for (const row of byRunner.get(runner.id) ?? []) {
+            const job = row.agent?.job;
+            const activity = job ? job.label : row.state === "Busy" ? "Job details unavailable" : row.state;
+            containers.append(el("li", {}, `${row.worker} · ${row.container.name} · ${activity}`));
+          }
+          if (containers.childElementCount) entry.append(containers);
+          runners.append(entry);
         }
-        if (containers.childElementCount) item.append(containers);
+        if (runners.childElementCount) item.append(runners);
         list.append(item);
       }
       const submit = el("button", { type: "button", class: "button primary" }, label);
@@ -40,10 +53,11 @@ export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogE
         submit.disabled = true;
         status.textContent = "Submitting fleet operation…";
         try {
-          const response = await send("/v1/fleet/operations", confirmed.session, "POST", {
-            action, pools: confirmed.pools.map(({ id, revision, runners }) =>
-              ({ id, revision, runnerIds: (runners ?? []).map(({ id: runnerId }) => runnerId) })),
-          });
+          const pools = await Promise.all(confirmed.pools.map(async ({ id, revision, runners }) => ({
+            id, revision, runnerDigest: await runnerSetDigest((runners ?? []).map(({ id: runnerId }) => runnerId)),
+          })));
+          if (!head.isConnected || !dialog.open) return;
+          const response = await send("/v1/fleet/operations", confirmed.session, "POST", { action, pools });
           if (!head.isConnected || !dialog.open) return;
           if (response.status === 202) {
             status.textContent = action === "pause" ? "Fleet pauses were queued." : "Fleet stop was saved.";

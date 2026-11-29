@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
@@ -891,7 +892,11 @@ test("fleet pauses require an installation grant and a current full preview", as
   await scoped.lease.step();
   seed(scoped.observe);
   const restricted = await sessionWithCsrf(scoped.send);
-  const preview = [{ id: "pool-a", revision: 0, runnerIds: ["runner-a"] }, { id: "pool-b", revision: 0, runnerIds: [] }];
+  const empty = await runnerSetDigest([]);
+  const preview = [
+    { id: "pool-a", revision: 0, runnerDigest: await runnerSetDigest(["runner-a"]) },
+    { id: "pool-b", revision: 0, runnerDigest: empty },
+  ];
   const path = "/v1/fleet/operations";
   expect((await scoped.send(path, restricted({ action: "pause", pools: preview }))).status).toBe(403);
 
@@ -902,7 +907,7 @@ test("fleet pauses require an installation grant and a current full preview", as
   const post = (action: string, pools = preview) => f.send(path, write({ action, pools }));
   expect((await post("stop")).status).toBe(403);
   expect((await post("pause", preview.slice(0, 1))).status).toBe(409);
-  expect((await post("pause", [{ ...preview[0]!, runnerIds: [] }, preview[1]!])).status).toBe(409);
+  expect((await post("pause", [{ ...preview[0]!, runnerDigest: await runnerSetDigest(["replaced-runner"]) }, preview[1]!])).status).toBe(409);
   expect((await post("pause")).status).toBe(202);
   expect((await post("pause")).status).toBe(409);
   expect(f.observe.query("SELECT pool_id, runner_id, kind, reason FROM operations").all()).toEqual([
@@ -917,7 +922,8 @@ test("fleet stop saves persistent overrides and drains a pool with no scaling po
   seed(f.observe);
   const write = await sessionWithCsrf(f.send);
   expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools: [
-    { id: "pool-a", revision: 0, runnerIds: ["runner-a"] }, { id: "pool-b", revision: 0, runnerIds: [] },
+    { id: "pool-a", revision: 0, runnerDigest: await runnerSetDigest(["runner-a"]) },
+    { id: "pool-b", revision: 0, runnerDigest: await runnerSetDigest([]) },
   ] }))).status).toBe(202);
   expect(f.observe.query("SELECT override_kind, override_until FROM pools ORDER BY pool_id").all()).toEqual([
     { override_kind: "stop", override_until: null }, { override_kind: "stop", override_until: null },
@@ -927,6 +933,36 @@ test("fleet stop saves persistent overrides and drains a pool with no scaling po
   expect(f.observe.query("SELECT pool_id, kind, target_json FROM operations").all()).toEqual([
     { pool_id: "pool-a", kind: "scale", target_json: '{"runners":0,"fleetStop":true}' },
   ]);
+  await f.pump.stop();
+});
+
+test("fleet stop confirms a large fleet within the manager body limit", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const inventories = Array.from({ length: 17 }, (_, pool) => ({
+    id: `fleet-${pool}`, revision: 0, runnerIds: Array.from({ length: 100 }, () => crypto.randomUUID()),
+  }));
+  const insertPool = f.observe.query(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region,
+    registry_id, name_pattern, encrypted_agent_token, desired_version)
+    VALUES (?, 'org', 'cluster', ?, 'ci-linux', 'DE', 'registry', 'ci-%02d', x'CAFE', '0.1.0')`);
+  const insertRunner = f.observe.query(`INSERT INTO runners
+    (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES (?, ?, ?, ?, ?, 'sha256:fixture', 'starting', ?, 1)`);
+  f.observe.transaction(() => {
+    for (const { id, runnerIds } of inventories) {
+      insertPool.run(id, queueId);
+      runnerIds.forEach((runnerId, index) => insertRunner.run(runnerId, id, index + 1, `${id}-${index}`, runnerId, runnerId));
+    }
+  })();
+  const pools = await Promise.all(inventories.map(async ({ id, revision, runnerIds }) => ({
+    id, revision, runnerDigest: await runnerSetDigest([...runnerIds].reverse()),
+  })));
+  expect(JSON.stringify({ action: "stop", pools: inventories }).length).toBeGreaterThan(64 * 1024);
+  expect(JSON.stringify({ action: "stop", pools }).length).toBeLessThan(64 * 1024);
+  expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools }))).status).toBe(202);
+  expect(f.observe.query("SELECT count(*) AS n FROM pools WHERE override_kind = 'stop' AND override_until IS NULL").get())
+    .toEqual({ n: 17 });
   await f.pump.stop();
 });
 
@@ -1099,6 +1135,28 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
   expect(await settings()).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
   const resaved = (await (await put("schedule", { schedule: { ...schedule, openingTarget: 2 }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
   expect(resaved).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
+  await f.pump.stop();
+});
+
+test("saving a schedule preserves a fleet stop until an operator clears it", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  const settings = async () => (await (await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } })).json()).settings;
+  const put = (setting: string, body: unknown) => f.send(`/v1/pools/pool-c/${setting}`, write(body, "PUT"));
+  await put("scaling-policy", { policy: { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null }, revision: 1 });
+  const pool = (await f.store.listPools("*"))[0]!;
+  expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools: [
+    { id: pool.poolId, revision: pool.revision, runnerDigest: await runnerSetDigest([]) },
+  ] }))).status).toBe(202);
+  const schedule = { timeZone: "UTC", weekdays: [1, 2, 3, 4, 5, 6, 7], startMinute: 0, endMinute: 1439, openingTarget: 1 };
+  const saved = await put("schedule", { schedule, settingsVersion: (await settings()).settingsVersion });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings).toMatchObject({ override: { kind: "stop", until: null }, availability: { open: false } });
+  await f.loop.stop();
+  await f.loop.pass();
+  expect(f.observe.query("SELECT kind FROM operations WHERE affects_capacity = 1").all()).toEqual([]);
   await f.pump.stop();
 });
 

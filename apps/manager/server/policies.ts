@@ -191,8 +191,10 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
             const schedule = parseSchedule(body.schedule);
             if (schedule.openingTarget > operatingMaximum) throw new RequestError(422, "exceeds-operating-maximum", "openingTarget");
             scheduleJson = JSON.stringify(schedule);
-            // An override lasts until the new schedule's next boundary.
-            if (override) override = { ...override, until: evaluateSchedule(schedule, time).nextTransition.at };
+            // A persistent stop remains in force until explicitly changed.
+            if (override && !(override.kind === "stop" && override.until === null)) {
+              override = { ...override, until: evaluateSchedule(schedule, time).nextTransition.at };
+            }
           } catch (error) {
             if (error instanceof ScheduleFieldError) throw new RequestError(400, "invalid-field", error.field, error.message);
             throw error;
