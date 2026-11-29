@@ -15,6 +15,7 @@ type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
 interface PoolObservation {
+  pool: PoolRecord;
   attempt: number;
   refresh: { startedAt: number; pending: Promise<void> } | null;
   result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
@@ -45,6 +46,14 @@ const observationLifetimeMs = 60_000;
 function connection(state: BuildkiteRegistration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
   return offlineStates.has(state) ? "offline" as const : "unknown" as const;
+}
+
+function sameRunnerInputs(before: readonly RunnerRecord[], after: readonly RunnerRecord[]): boolean {
+  return before.length === after.length && before.every((runner, index) => {
+    const next = after[index]!;
+    return runner.runnerId === next.runnerId && runner.appId === next.appId &&
+      runner.plannedName === next.plannedName && runner.releaseDigest === next.releaseDigest && runner.state === next.state;
+  });
 }
 
 function agentSnapshot(
@@ -217,8 +226,20 @@ export function createFleetReader(sources: FleetSources) {
 
   async function current(pool: PoolRecord) {
     let observation = observations.get(pool.poolId);
-    if (!observation) {
-      observation = { attempt: 0, refresh: null, result: null, lastObservedAt: null, registrations: new Map() };
+    const sameQueue = observation?.pool.queueId === pool.queueId && observation.pool.queueKey === pool.queueKey;
+    if (!observation || !sameQueue || !sameRunnerInputs(observation.pool.runners, pool.runners)) {
+      const registrations = new Map<string, string>();
+      if (sameQueue && observation) {
+        const apps = new Set(pool.runners.map(({ appId }) => appId));
+        for (const [key, id] of observation.registrations) {
+          if (apps.has(key.slice(0, key.indexOf("/")))) registrations.set(key, id);
+        }
+      }
+      // Detach both cached and pending results from the old store inputs.
+      observation = {
+        pool, attempt: 0, refresh: null, result: null,
+        lastObservedAt: observation?.lastObservedAt ?? null, registrations,
+      };
       observations.set(pool.poolId, observation);
     }
     const time = now();

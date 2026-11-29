@@ -512,6 +512,36 @@ test("publishes repeated slow refreshes while their replacements are pending", a
   expect(calls.overview).toBe(3);
 });
 
+test("a late refresh cannot publish a runner removed by the store", async () => {
+  const { send, lease, observe, providers, advance, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const oldOverview = Promise.withResolvers<ReturnType<typeof overview>>();
+  providers.overview = () => oldOverview.promise;
+  expect(await pool()).toMatchObject({ desired: 1, status: "unknown" });
+
+  advance(60_000);
+  observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
+  const replacement = Promise.withResolvers<Awaited<ReturnType<typeof providers.agents>>>();
+  providers.agents = () => replacement.promise;
+  expect(await pool()).toMatchObject({ desired: 0, status: "unknown" });
+  expect(calls.agents).toBe(2);
+
+  oldOverview.resolve(overview());
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({
+    desired: 0, status: "unknown", observed: null, runners: null, lastObservedAt: null,
+  });
+
+  replacement.resolve([]);
+  await Bun.sleep(0);
+  expect(await pool()).toMatchObject({ desired: 0, status: "observed", observed: 0, runners: [] });
+  expect(calls.overview).toBe(1);
+});
+
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
