@@ -38,6 +38,14 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   const pools = poolIds === "*" ? [] : [...new Set(poolIds)];
   const recentLimit = limit * 2;
   const recent: number[] = [];
+  // The newest step when the candidates are read. The final read also takes anything that stepped since, so
+  // an operation that finishes between the two reads isn't missed. A minute's margin allows for the clocks of
+  // two managers during a handover.
+  let mark = 0;
+  if (pools.length) {
+    const [rows] = await store.runBatch([{ sql: "SELECT coalesce(max(activity_at), 0) AS mark FROM operations" }]);
+    mark = Math.max(0, Number(rows![0]!.mark) - 60_000);
+  }
   for (let start = 0; start < pools.length; start += 100) {
     const chunk = pools.slice(start, start + 100);
     const chunkArgs: Record<string, unknown> = { $recentLimit: recentLimit };
@@ -51,7 +59,10 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
   }
   const recentCandidates = poolIds === "*"
     ? { sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit", args: { $recentLimit: recentLimit } }
-    : { sql: "SELECT value FROM json_each($recent)", args: { $recent: JSON.stringify(recent) } };
+    : {
+      sql: "SELECT value FROM json_each($recent) UNION ALL SELECT rowid FROM operations WHERE activity_at >= $mark",
+      args: { $recent: JSON.stringify(recent), $mark: mark },
+    };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by

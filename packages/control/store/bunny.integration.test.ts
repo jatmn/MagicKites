@@ -337,6 +337,9 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     },
   };
   await commitOperationStep(second, takeover, runnerStep);
+  // The database keeps each operation's latest step for the activity feed, whatever wrote it.
+  expect(await observer.prepare(`SELECT activity_at FROM operations WHERE id = '${engineOperation.operationId}'`).all())
+    .toEqual([{ activity_at: 2 }]);
   // A stale generation, an exhausted pool limit and a stale fence each abort the whole batch.
   await expect(commitOperationStep(second, takeover, runnerStep)).rejects.toMatchObject({ guard: "operation" });
   await expect(commitOperationStep(second, takeover, {

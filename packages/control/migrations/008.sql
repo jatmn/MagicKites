@@ -7,3 +7,6 @@ UPDATE operations SET activity_at = (SELECT max(occurred_at) FROM operation_even
 CREATE INDEX operations_pool_activity ON operations (pool_id, activity_at);
 CREATE INDEX operations_activity ON operations (activity_at);
 CREATE INDEX operations_finished ON operations (finished_at);
+-- Kept by the database on every step, so a step written by an older manager running on this schema, as after
+-- a rollback, still moves its operation. Written on one line: migrations are split at a semicolon ending a line.
+CREATE TRIGGER operation_events_activity AFTER INSERT ON operation_events BEGIN UPDATE operations SET activity_at = max(coalesce(activity_at, 0), NEW.occurred_at) WHERE id = NEW.operation_id; END;

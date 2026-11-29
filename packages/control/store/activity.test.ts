@@ -65,3 +65,43 @@ test("a grant of more pools than one compound statement takes still reads the fe
   const pools = Array.from({ length: 501 }, (_, n) => `pool-${n}`);
   expect((await readActivity(f.store, pools))[0]).toMatchObject({ kind: "operation", poolId: "pool-500", operation: { id: last } });
 });
+
+test("a step written by an older manager, without the activity time, still moves its operation in the feed", async () => {
+  const f = await fixture();
+  const old = await f.finishedOperation("pool-0");
+  for (let n = 0; n < 120; n++) await f.finishedOperation("pool-0");
+  // A manager from before migration 8 records a readback the way it always did.
+  f.advance(1_000);
+  await f.store.runBatch([{
+    sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+      VALUES ($id, 2, $now, 'system', 'operation-engine', 'done', 'done', 'retired')`,
+    args: { $id: old, $now: f.now },
+  }]);
+  expect((await readActivity(f.store, ["pool-0"]))[0]).toMatchObject({ operation: { id: old } });
+});
+
+test("an operation that finishes between the feed's candidate read and its final read is still shown", async () => {
+  const f = await fixture();
+  for (let n = 0; n < 120; n++) await f.finishedOperation("pool-0");
+  const revision = Number((await f.store.runBatch([{ sql: "SELECT revision FROM pools WHERE pool_id = 'pool-0'" }]))[0]![0]!.revision);
+  const submitted = f.store.submitOperation({ poolId: "pool-0", requestKey: "late", requestHash: "late", expectedRevision: revision, kind: "pause-agent",
+    affectsCapacity: false, targetJson: "{}", initiatorType: "github", initiatorId: "1", reason: "t", policyRevision: 0, deadline: f.now + 60_000 });
+  if (submitted.status !== "accepted") throw new Error(submitted.status);
+  let finished = false;
+  const store = {
+    runBatch: async (statements: Parameters<typeof f.store.runBatch>[0]) => {
+      const rows = await f.store.runBatch(statements);
+      // Right after the candidate read, the operation finishes on its first step.
+      if (!finished && statements.some(({ sql }) => sql.includes("$recentLimit"))) {
+        finished = true;
+        f.advance(1_000);
+        await commitOperationStep(f.store, f.lease, {
+          operationId: submitted.operationId, expectedGeneration: 0, fromPhase: "inspect", phase: "done", nextAt: f.now, progress: {}, now: f.now,
+          finished: true, outcome: "pause-agent-sent",
+        });
+      }
+      return rows;
+    },
+  };
+  expect((await readActivity(store, ["pool-0"]))[0]).toMatchObject({ operation: { id: submitted.operationId } });
+});
