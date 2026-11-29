@@ -9,6 +9,7 @@ import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
+import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 
 const publicUrl = "https://ci-admin.example.test";
 const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -43,7 +44,7 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function fixture(options: { grants?: string; writes?: boolean } = {}) {
+async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[] } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
@@ -79,6 +80,7 @@ async function fixture(options: { grants?: string; writes?: boolean } = {}) {
       grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
       writesEnabled: options.writes ?? false,
       buildkiteOrg: "example-org",
+      verified: new Set(options.verified ?? []),
     },
     store: {
       claimLease: (holderId, ttlMs) => store.claimLease(holderId, ttlMs),
@@ -98,6 +100,7 @@ async function fixture(options: { grants?: string; writes?: boolean } = {}) {
     bunny: {
       getOverview: async (appId) => (calls.overview++, providers.overview(appId)),
       listApps: async () => created.map((app) => ({ ...app })),
+      getApp: async () => { throw new ProviderError("not-found"); },
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -105,6 +108,7 @@ async function fixture(options: { grants?: string; writes?: boolean } = {}) {
         created.push(app);
         return { id: app.id };
       },
+      deleteApp: async () => {},
     },
     buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
     buildkite: {
@@ -784,11 +788,20 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
 
   await f.pump.pass();
   expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
-  // Retirement arrives with the drain path, so a reduction is refused before it becomes an operation.
+  // Retirement deletes apps, so it waits until the operator records every pilot check.
   const fewer = await f.send("/v1/pools/pool-c/operations",
     write({ action: "scale", runners: 0, revision: 1 }, "POST", { "Idempotency-Key": "scale-request-4" }));
   expect(fewer.status).toBe(409);
-  expect(await fewer.json()).toEqual({ error: "retirement-unavailable", field: "runners" });
+  expect(await fewer.json()).toEqual({
+    error: "retirement-not-verified",
+    missing: ["registration-mapping", "per-agent-pause-barrier", "pause-note-and-expiry", "resume", "scoped-delete"],
+  });
+  const runnerId = (f.observe.query("SELECT runner_id AS id FROM runners").get() as { id: string }).id;
+  for (const action of ["retire-runner", "replace-runner"]) {
+    const refused = await f.send("/v1/pools/pool-c/operations",
+      write({ action, runnerId, revision: 1 }, "POST", { "Idempotency-Key": `${action}-request` }));
+    expect(refused.status).toBe(409);
+  }
   const status = await (await f.send(`/v1/operations/${operationId}`, { headers: { Cookie: write(null).headers.Cookie } })).json();
   expect(status.operation).toMatchObject({ id: operationId, poolId: "pool-c", kind: "scale", phase: "verify", finishedAt: null });
   await f.pump.stop();
@@ -858,5 +871,35 @@ test("an authorized replay returns its operation even after the pool has grown",
     write({ action: "scale", runners: 2, revision: 2 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
   expect(changed.status).toBe(409);
   expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
+  await f.pump.stop();
+});
+
+test("with every pilot check recorded, a Manager can scale down, retire and replace runners", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-1', 'pool-c', 1, 'ci-linux-01', 'app-9', 'd', 'ready', 'k', 1)`);
+  const down = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "scale", runners: 0, revision: 0 }, "POST", { "Idempotency-Key": "scale-down-1" }));
+  expect(down.status).toBe(202);
+  // The capacity fence lets one capacity operation run at a time.
+  const retire = await f.send("/v1/pools/pool-c/operations",
+    write({ action: "retire-runner", runnerId: "runner-1", revision: 1 }, "POST", { "Idempotency-Key": "retire-1" }));
+  expect(retire.status).toBe(409);
+  expect(await retire.json()).toMatchObject({ error: "conflict-active_operation" });
+  // Once the pool is free, retire and replace are accepted.
+  f.observe.run("UPDATE operations SET phase = 'deferred', finished_at = 1");
+  for (const [action, key, revision] of [["retire-runner", "retire-2", 1], ["replace-runner", "replace-1", 2]] as const) {
+    const accepted = await f.send("/v1/pools/pool-c/operations",
+      write({ action, runnerId: "runner-1", revision }, "POST", { "Idempotency-Key": key }));
+    expect(accepted.status).toBe(202);
+    f.observe.run("UPDATE operations SET phase = 'deferred', finished_at = 1");
+  }
+  // A queue key the drain can't bind to is refused when the pool is created.
+  const dotted = await f.send("/v1/pools", write({ ...newPool, id: "pool-dot", namePattern: "dot-%02d", queueKey: "ci.linux" }));
+  expect(await dotted.json()).toEqual({ error: "invalid-field", field: "queueKey" });
   await f.pump.stop();
 });

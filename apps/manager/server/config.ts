@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { GitHubGrants } from "../auth/grants.ts";
+import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 
 export interface ManagerConfig {
   publicUrl: string;
@@ -16,6 +17,8 @@ export interface ManagerConfig {
   databaseAuthToken: string;
   /** BK_BUNNY_WRITES=on. Provider mutations are rejected while it is off. */
   writesEnabled: boolean;
+  /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs them all. */
+  verified: ReadonlySet<PilotGate>;
   assetsDirectory: string;
 }
 
@@ -103,6 +106,9 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     invalid.push("SECRETS_KEY");
   }
 
+  const verified = (environment.BK_BUNNY_VERIFIED ?? "").split(",").map((gate) => gate.trim()).filter(Boolean);
+  if (verified.some((gate) => !(pilotGates as readonly string[]).includes(gate))) invalid.push("BK_BUNNY_VERIFIED");
+
   const rawPort = environment.PORT?.trim() || "3000";
   const port = Number(rawPort);
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
@@ -131,6 +137,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     databaseUrl: value("BUNNY_DATABASE_URL"),
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
     writesEnabled: value("BK_BUNNY_WRITES") === "on",
+    verified: new Set(verified as PilotGate[]),
     assetsDirectory: environment.MANAGER_ASSETS_DIR?.trim() || "/app/web",
   };
 }

@@ -13,7 +13,7 @@ import { OperationPump } from "./pump.ts";
 export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
-    "writesEnabled" | "buildkiteOrg">;
+    "writesEnabled" | "buildkiteOrg" | "verified">;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"];
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
@@ -91,6 +91,7 @@ export function createManager(parts: ManagerParts) {
       // Recheck the initiator's current grant before each new mutation.
       authorized: (operation) => operation.initiatorType === "github" &&
         config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId }),
+      verified: config.verified,
       terminationGracePeriodSeconds: 60,
       now,
       newId: () => crypto.randomUUID(),
@@ -105,6 +106,7 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     secrets,
     writesEnabled: config.writesEnabled,
+    verified: config.verified,
     organization: config.buildkiteOrg,
     now,
     onSubmitted: () => pump.kick(),

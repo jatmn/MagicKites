@@ -125,9 +125,12 @@ const environmentKeys = {
   manager: [
     "PUBLIC_URL", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "SESSION_KEY", "SECRETS_KEY",
     "BK_BUNNY_GRANTS", "BUNNY_API_KEY", "BUILDKITE_API_TOKEN", "BUILDKITE_ORG",
-    "BUNNY_DATABASE_URL", "BUNNY_DATABASE_AUTH_TOKEN", "BK_BUNNY_WRITES",
+    "BUNNY_DATABASE_URL", "BUNNY_DATABASE_AUTH_TOKEN", "BK_BUNNY_WRITES", "BK_BUNNY_VERIFIED",
   ],
 };
+
+// Variables an installation may leave unset.
+const optionalKeys = new Set(["BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED"]);
 
 const secretKeys = new Set([
   "BUILDKITE_AGENT_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_KEY", "SECRETS_KEY",
@@ -178,7 +181,7 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
     const writesSwitch = key === "BK_BUNNY_WRITES";
     const promptFields = writesSwitch ? ["required", "secret", "default"] : ["required", "secret"];
     const prompt = checkedRecord(environment[key], key, promptFields);
-    if (prompt.required !== (key !== "BUILDKITE_AGENT_NAME") || prompt.secret !== secretKeys.has(key)) {
+    if (prompt.required !== !optionalKeys.has(key) || prompt.secret !== secretKeys.has(key)) {
       throw new ReleaseError(`invalid environment prompt for ${key}`);
     }
     if (writesSwitch && prompt.default !== "off") throw new ReleaseError("manager writes must default to off");

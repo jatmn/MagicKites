@@ -1,5 +1,6 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
+import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -22,6 +23,8 @@ export interface OperationRoutesOptions {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   secrets: SecretBox;
   writesEnabled: boolean;
+  /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs them all. */
+  verified: ReadonlySet<PilotGate>;
   organization: string;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
@@ -83,6 +86,8 @@ async function sha256(value: string): Promise<string> {
 
 type Action =
   | { action: "scale"; runners: number }
+  | { action: "retire-runner"; runnerId: string }
+  | { action: "replace-runner"; runnerId: string }
   | { action: "pause-agent"; runnerId: string; timeoutMinutes: number }
   | { action: "resume-agent"; runnerId: string };
 
@@ -97,7 +102,9 @@ function parseAction(body: Record<string, unknown>): Action {
         timeoutMinutes: count(body, "timeoutMinutes", 1, 10_080, 60),
       };
     case "resume-agent":
-      return { action: "resume-agent", runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/) };
+    case "retire-runner":
+    case "replace-runner":
+      return { action: body.action, runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/) };
     default:
       throw new RequestError(400, "invalid-field", "action");
   }
@@ -136,7 +143,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       orgSlug: options.organization,
       clusterId: textField(body, "clusterId", uuid),
       queueId: textField(body, "queueId", uuid),
-      queueKey: textField(body, "queueKey", /^[A-Za-z0-9_.-]+$/, 100),
+      // The drain decisions bind to the queue key, so it takes the same identifier form.
+      queueKey: textField(body, "queueKey", /^[A-Za-z0-9][A-Za-z0-9_-]*$/, 100),
       region: textField(body, "region", /^[A-Za-z0-9-]+$/, 32),
       registryId: textField(body, "registryId", printable),
       namePattern,
@@ -202,15 +210,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         ? reply({ operationId: prior.id, replayed: true }, 202)
         : reply({ error: "conflict-request_key", status: "conflict", reason: "request_key" }, 409);
     }
+    let retires = action.action === "retire-runner" || action.action === "replace-runner";
     if (action.action === "scale") {
       const capacity = await readPoolCapacity(options.store, poolId);
       const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
       // A request above the pool's limits is refused, never clamped.
       if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
-      // Retiring runners arrives with the drain path. Until then, refuse a
-      // reduction before it becomes an operation.
-      if (action.runners < capacity.occupied) throw new RequestError(409, "retirement-unavailable", "runners");
+      retires = action.runners < capacity.occupied;
     }
+    // Retirement deletes apps, so it stays unavailable until the operator records every pilot check.
+    const missing = retires ? missingPilotGates(options.verified) : [];
+    if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
 
     const runnerId = "runnerId" in action ? action.runnerId : undefined;
     const result = await options.store.submitOperation({
@@ -220,13 +230,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       requestHash,
       expectedRevision,
       kind,
-      affectsCapacity: kind === "scale",
+      affectsCapacity: kind === "scale" || kind === "replace-runner" || kind === "retire-runner",
       targetJson: JSON.stringify(target),
       initiatorType: "github",
       initiatorId: String(user.githubUserId),
       reason: "api",
       policyRevision: expectedRevision,
-      deadline: now() + (kind === "scale" ? 6 * hour : hour / 4),
+      deadline: now() + (kind === "pause-agent" || kind === "resume-agent" ? hour / 4 : 6 * hour),
     });
     switch (result.status) {
       case "accepted":

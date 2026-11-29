@@ -26,7 +26,11 @@ export type RetirementPlan = {
 };
 
 type AppObservation =
-  | { state: "present"; appId: string; name: string; repository: string; digest: string; podIds: readonly string[] }
+  | {
+    state: "present"; appId: string; name: string; repository: string; digest: string; podIds: readonly string[];
+    /** Bunny's own count of running instances, read with the pods; it can show one the pod list doesn't yet. */
+    activeInstances?: number;
+  }
   | { state: "absent" | "unknown"; appId: string };
 
 type AgentPause =
