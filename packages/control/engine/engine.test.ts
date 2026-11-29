@@ -1196,7 +1196,7 @@ test("a third pin cleans up an unverified successor while retaining the original
   expect((await advance(f.deps, scale)).outcome).toBe("done");
 });
 
-test("a rejected smoke trigger reports its error and lets a budget shutdown drain the pool", async () => {
+test.each(["complete", "interrupted"] as const)("a rejected smoke trigger can recover when a budget shutdown is %s", async (shutdown) => {
   const f = await fixture();
   const [original] = await poolOf(f, 1);
   f.deps.upgradeSmoke = {
@@ -1215,10 +1215,34 @@ test("a rejected smoke trigger reports its error and lets a budget shutdown drai
   await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
   expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-budget-shutdown");
   expect(await f.view(upgrade)).toMatchObject({ phase: "needs_attention", uncertain: false });
+  await expect(f.submit("pool-a", "scale", { runners: 0 })).rejects.toThrow("submission conflict");
   const stop = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
-  const outcomes = await run(f, stop, true, 100);
-  expect(outcomes.at(-1)).toBe("done");
-  expect(outcomes).not.toContain("registered");
+  if (shutdown === "complete") {
+    const outcomes = await run(f, stop, true, 100);
+    expect(outcomes.at(-1)).toBe("done");
+    expect(outcomes).not.toContain("registered");
+  } else {
+    let stopStep = await advance(f.deps, stop);
+    for (let step = 0; step < 40 && stopStep.outcome !== "retired" && stopStep.nextAt !== null; step++) {
+      f.advanceTime(Math.max(0, stopStep.nextAt - f.now));
+      stopStep = await advance(f.deps, stop);
+    }
+    expect(stopStep.outcome).toBe("retired");
+    expect(f.calls.remove).toEqual([original!.appId!]);
+    f.observe.run("UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'");
+    expect((await advance(f.deps, stop)).outcome).toBe("budget-shutdown-released");
+    f.advanceTime(3_600_001);
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pending");
+    expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
+    await expect(f.submit("pool-a", "scale", { runners: 2 })).rejects.toThrow("submission conflict");
+
+    const cleanup = await f.submit("pool-a", "scale", { runners: 0 });
+    const outcomes = await run(f, cleanup, true, 80);
+    expect(outcomes.at(-1)).toBe("done");
+    expect(outcomes).not.toContain("registered");
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-superseded");
+    await expect(f.submit("pool-a", "scale", { runners: 2 })).resolves.toEqual(expect.any(String));
+  }
   expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);
 });
 

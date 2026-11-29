@@ -318,6 +318,12 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // Bind registered apps directly during shutdown, including any awaiting smoke proof.
     if (live.some(({ state }) => state === "ready" || state === "starting")) return chooseRetirement(step, live, true);
   }
+  // A person can choose to empty the pool after shutdown removed the original.
+  // Drain an unverified app directly instead of promoting it from registration.
+  if (target === 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
+      (progress.step === undefined || progress.step === "verify") && live.some(({ state }) => state === "starting")) {
+    return chooseRetirement(step, live, false, true);
+  }
 
   if (progress.step === "create") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
@@ -1005,7 +1011,9 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
 }
 
 /** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
-async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], shutdown = false): Promise<AdvanceResult> {
+async function chooseRetirement(
+  step: Stepper, live: readonly EngineRunner[], shutdown = false, includeStarting = shutdown,
+): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
@@ -1021,7 +1029,7 @@ async function chooseRetirement(step: Stepper, live: readonly EngineRunner[], sh
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   const busy: typeof candidates = [];
   for (const runner of live) {
-    if ((runner.state !== "ready" && !(shutdown && runner.state === "starting")) || !runner.appId) continue;
+    if ((runner.state !== "ready" && !(includeStarting && runner.state === "starting")) || !runner.appId) continue;
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     // A drain binds to the registration's release tag, so one without it can't be retired safely.
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;

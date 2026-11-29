@@ -203,12 +203,15 @@ export const submissionStateSql = `
          AND recovery.reason = 'budget-shutdown-recovery'
          AND ($affectsCapacity = 1 OR coalesce(json_extract(recovery.target_json, '$.recoveryLane'), 'busy') IS $recoveryLane)
          AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1) LIMIT 1),
-      (SELECT id FROM operations
-       WHERE pool_id = $poolId AND affects_capacity = 1 AND $affectsCapacity = 1
-         AND json_extract(progress_json, '$.pausedForShutdown') = 1
+      (SELECT parked.id FROM operations AS parked
+       WHERE parked.pool_id = $poolId AND parked.affects_capacity = 1 AND $affectsCapacity = 1
+         AND json_extract(parked.progress_json, '$.pausedForShutdown') = 1
          AND ($budgetShutdown = 0 OR NOT EXISTS (SELECT 1 FROM budget_state
            WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
-             AND json_extract(hold_json, '$.mode') = 'shutdown')) LIMIT 1),
+             AND json_extract(hold_json, '$.mode') = 'shutdown'))
+         AND ($explicitScaleToZero = 0 OR EXISTS (SELECT 1 FROM runners AS original
+           WHERE original.pool_id = $poolId AND original.deleted_at IS NULL
+             AND original.runner_id = json_extract(parked.progress_json, '$.thenRetire'))) LIMIT 1),
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND runner_id = $runnerId
          AND (finished_at IS NULL OR provider_effect_uncertain = 1))
@@ -222,13 +225,14 @@ export function submissionStateArgs(command: OperationSubmission) {
   const recoveryLane = command.reason === "budget-shutdown-recovery"
     ? (JSON.parse(command.targetJson) as { recoveryLane?: string }).recoveryLane ?? "busy"
     : null;
+  const scale = command.kind === "scale" ? JSON.parse(command.targetJson) as { shutdown?: boolean; runners?: number } | null : null;
   return {
     $poolId: command.poolId,
     $runnerId: command.runnerId ?? null,
     $requestKey: command.requestKey,
     $affectsCapacity: Number(command.affectsCapacity),
-    $budgetShutdown: Number(command.initiatorType === "system" && command.kind === "scale" &&
-      (JSON.parse(command.targetJson) as { shutdown?: boolean } | null)?.shutdown === true),
+    $budgetShutdown: Number(command.initiatorType === "system" && scale?.shutdown === true),
+    $explicitScaleToZero: Number(command.initiatorType !== "system" && scale?.runners === 0),
     $recoveryLane: recoveryLane,
   };
 }
