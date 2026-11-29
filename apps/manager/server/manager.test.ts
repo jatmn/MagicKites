@@ -1525,6 +1525,16 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
     f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
       VALUES ('op-pool-b', ${n}, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending')`);
   }
+  // Nor do over five thousand newer submissions in a pool the caller can't see.
+  for (let n = 0; n < 5_001; n++) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+      VALUES ('op-b-${n}', 'pool-b', 'k-b-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, ${now + 10})`);
+  }
+  // And over twenty thousand newer steps there.
+  f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 2002 UNION ALL SELECT i + 1 FROM n WHERE i < 22100)
+    INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+    SELECT 'op-pool-b', i, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending' FROM n`);
   const crowded = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
   expect(crowded[0]).toMatchObject({ kind: "operation", operation: { id: "op-pool-a" } });
 });

@@ -32,12 +32,23 @@ const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json
  */
 export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
+  // The most recently finished operations: the fleet's for a caller with every pool, otherwise each pool's,
+  // read newest first from the finished-at indexes. Twice the feed's length leaves room for steps taken
+  // after finishing, which the final order accounts for.
+  const pools = poolIds === "*" ? [] : [...new Set(poolIds)];
+  const finishedArgs: Record<string, unknown> = poolIds === "*" || pools.length ? { $finishedLimit: limit * 2 } : {};
+  pools.forEach((poolId, index) => { finishedArgs[`$pool${index}`] = poolId; });
+  const finished = poolIds === "*"
+    ? "SELECT rowid FROM operations WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT $finishedLimit"
+    : pools.length === 0 ? "SELECT NULL WHERE 0"
+    : pools.map((_, index) => `SELECT * FROM (SELECT rowid FROM operations WHERE pool_id = $pool${index} AND finished_at IS NOT NULL
+        ORDER BY finished_at DESC LIMIT $finishedLimit)`).join(" UNION ALL ");
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
-      // Candidates: the caller's newest few hundred submissions, the operations behind the caller's newest few
-      // thousand steps (so a long drain that just finished stays), and every operation still running or being
-      // confirmed. The first two look only within a window of the fleet's newest submissions and steps, so the
-      // read stays bounded however quiet the caller's pools are. They are then ordered by their latest step.
+      // Candidates: every operation still running or being confirmed, and the most recently finished ones,
+      // per pool for a caller with some pools and fleet-wide for one with all. Each comes from an index, so the
+      // read stays bounded by what the feed shows however long history grows or however quiet a pool is.
+      // They are then ordered by their latest step.
       sql: `SELECT o.id, o.pool_id AS poolId, o.kind, o.target_json AS target, o.phase, o.initiator_type AS initiatorType,
           o.initiator_id AS initiatorId, o.reason, o.error_code AS errorCode, o.finished_at AS finishedAt,
           o.provider_effect_uncertain AS uncertain,
@@ -45,15 +56,13 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           coalesce((SELECT max(occurred_at) FROM operation_events WHERE operation_id = o.id), o.finished_at, o.next_at) AS at,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM operations AS o
-        WHERE (o.rowid IN (SELECT w.id FROM (SELECT rowid AS id, pool_id FROM operations ORDER BY rowid DESC LIMIT $submissionWindow) AS w
-              WHERE ${scope("w.pool_id")} ORDER BY w.id DESC LIMIT $candidates)
-          OR o.id IN (SELECT w.operation_id FROM (SELECT rowid AS id, operation_id FROM operation_events ORDER BY rowid DESC LIMIT $stepWindow) AS w
-              JOIN operations AS p ON p.id = w.operation_id WHERE ${scope("p.pool_id")} ORDER BY w.id DESC LIMIT $recentSteps)
+        WHERE (o.rowid IN (SELECT rowid FROM operations WHERE finished_at IS NULL)
           OR o.rowid IN (SELECT rowid FROM operations WHERE affects_capacity = 1 AND (finished_at IS NULL OR provider_effect_uncertain = 1))
-          OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1)))
+          OR o.rowid IN (SELECT rowid FROM operations WHERE runner_id IS NOT NULL AND (finished_at IS NULL OR provider_effect_uncertain = 1))
+          OR o.rowid IN (${finished}))
           AND ${scope("o.pool_id")}
         ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
-      args: { ...args, $candidates: 500, $recentSteps: 2_000, $submissionWindow: 5_000, $stepWindow: 20_000 },
+      args: { ...args, ...finishedArgs },
     },
     {
       sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after
