@@ -309,7 +309,13 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
     if (!keepOnFailure || !container.childElementCount) container.hidden = true;
     return false;
   }
-  const policy = await response.json() as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null };
+  const policy = await response.json().catch(() => null) as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null } | null;
+  // Reading the body takes time too: a save or sign-out meanwhile still wins.
+  if (capacityLoads.get(container) !== load) return true;
+  if (!policy) {
+    if (!keepOnFailure || !container.childElementCount) container.hidden = true;
+    return false;
+  }
   // Someone focused or typed in the form while the policy was read: leave their input alone.
   if (keepOnFailure && (container.dataset.dirty === "1" || container.contains(document.activeElement))) return true;
   const quota = numberInput("applicationQuota", policy.applicationQuota, 0);
