@@ -124,6 +124,7 @@ export function createUsage(container: HTMLElement) {
       if (current !== request) return;
       if (!response.ok) throw new Error("usage-unavailable");
       const data = await response.json() as UsageResponse;
+      if (current !== request) return;
       const { estimate, provider } = data;
       const { totals } = estimate;
       const coverage = coveragePercent(totals);
