@@ -176,7 +176,8 @@ export function poolDemand(input: DemandInput): PoolDemand {
   }
 
   const nextAt = activity.idleSince + policy.poolIdleMinutes * minuteMs;
-  return now >= nextAt
+  // A fresh sample can still end before the idle deadline.
+  return activity.observedAt >= nextAt
     ? { count: warm, reason: "warm", nextAt: null }
     : { count: hold, reason: "cooldown", nextAt };
 }

@@ -281,8 +281,26 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
   // The caller authorizes every request, including replays, and hashes the validated action.
   async submitOperation(command: OperationSubmission): Promise<OperationSubmissionResult> {
     const operationId = crypto.randomUUID();
-    const [state, insert, advance] = await immediate(
+    if (command.fence) {
+      // A fenced submission commits only while its lease is held: the guard aborts the whole batch otherwise.
+      const fence = command.fence;
+      try {
+        return await this.#submit(command, operationId, this.database.prepare(`
+          SELECT json(CASE WHEN EXISTS (SELECT 1 FROM manager_lease WHERE ${activeLease} AND ${unexpired})
+            THEN 'true' ELSE '' END)
+        `).bind(leaseArgs(fence)));
+      } catch (error) {
+        if (error instanceof BunnyControlStoreError && error.statement === 1) return { status: "lease_lost" };
+        throw error;
+      }
+    }
+    return this.#submit(command, operationId);
+  }
+
+  async #submit(command: OperationSubmission, operationId: string, ...prefix: Statement<unknown>[]): Promise<OperationSubmissionResult> {
+    const results = await immediate(
       this.database,
+      ...prefix,
       this.database.prepare<SubmissionState>(submissionStateSql).bind(submissionStateArgs(command)),
       this.database.prepare(insertOperationSql).bind(insertOperationArgs(command, operationId, null)),
       this.database.prepare(advanceRevisionSql).bind({
@@ -297,9 +315,10 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
           THEN 'true' ELSE '' END)
       `).bind({ $id: operationId }),
     );
-    const existing = alreadyDecided(command, state.rows[0]);
+    const [state, insert, advance] = results.slice(prefix.length) as typeof results;
+    const existing = alreadyDecided(command, (state as { rows: SubmissionState[] }).rows[0]);
     if (existing) return existing;
-    if (insert.rowsAffected !== 1 || advance.rowsAffected !== 1) {
+    if (insert!.rowsAffected !== 1 || advance!.rowsAffected !== 1) {
       throw new BunnyControlStoreError("database");
     }
     return { status: "accepted", operationId, replayed: false };

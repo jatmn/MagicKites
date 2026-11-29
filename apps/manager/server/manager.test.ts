@@ -903,3 +903,23 @@ test("with every pilot check recorded, a Manager can scale down, retire and repl
   expect(await dotted.json()).toEqual({ error: "invalid-field", field: "queueKey" });
   await f.pump.stop();
 });
+
+test("the control loop turns a stored scaling policy into a system operation the engine runs", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  await f.send("/v1/pools", write(newPool));
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  // The policy editors land in the next step; store a Fixed policy directly.
+  f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
+    actor_type, actor_id, changed_at) VALUES ('pool', 'pool-c', 2, 3, 3,
+    '{"mode":"fixed","fixedCount":1,"shutdownQuietMinutes":10,"runnerRefreshMinutes":null}', 'github', '1234', 1)`);
+  await f.loop.pass();
+  expect(f.observe.query("SELECT kind, initiator_type AS initiator FROM operations").all())
+    .toEqual([{ kind: "scale", initiator: "system" }]);
+  await f.pump.pass();
+  expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
+  expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: 1_800_000_000_000 });
+  await f.loop.stop();
+  await f.pump.stop();
+});

@@ -1,0 +1,356 @@
+import {
+  clampCapacity, observePool, parseScalingPolicy, poolDemand, shutdownQuietDeadline,
+  type PoolActivity, type PoolDemand, type ScalingPolicy,
+} from "../activity/policy.ts";
+import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
+import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
+import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
+import type { LeaseIdentity, OperationSubmission, OperationSubmissionResult } from "../store/contracts.ts";
+import {
+  lastIntentAttempt,
+  loadLoopState,
+  recentSystemAttempts,
+  supersedeOperation,
+  recordHeartbeat,
+  recordObservation,
+  type LoopPool,
+  type RunnerActivityUpdate,
+} from "../store/loop.ts";
+import type { BuildkiteReadClient, BuildkiteRegistration } from "../../providers/buildkite.ts";
+
+const minute = 60_000;
+const hour = 60 * minute;
+/** A pool observation older than this no longer counts as fresh evidence. */
+const freshnessMs = 3 * minute;
+/** After a deferral the next attempt waits this long, doubling per deferral in a row up to an hour. */
+const retryBackoffMs = 5 * minute;
+const maxBackoffMs = 60 * minute;
+/** A window opened within this long counts as opening, so Activity mode starts at its warm minimum. */
+const openingWindowMs = 2 * minute;
+
+type MaybePromise<T> = T | Promise<T>;
+
+export interface LoopDependencies {
+  store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
+  lease(): LeaseIdentity | null;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus">;
+  /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
+  writesEnabled: boolean;
+  /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every pilot check. */
+  verified: ReadonlySet<PilotGate>;
+  now(): number;
+  log?: (event: string, detail?: Record<string, string | number>) => void;
+}
+
+export interface PoolPassResult {
+  poolId: string;
+  outcome: string;
+  demand?: PoolDemand;
+  target?: number;
+  operationId?: string;
+  /** The runner an idle refresh replaces. */
+  refreshRunnerId?: string;
+}
+
+interface Observed {
+  activity: PoolActivity;
+  runners: RunnerActivityUpdate[];
+  /** Runners whose single registration is connected and idle. */
+  idleRunners: Set<string>;
+}
+
+/**
+ * Observe a pool's runners on Buildkite. The observation is complete only if
+ * every runner app has exactly one connected registration whose job state
+ * could be read.
+ */
+async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolActivity | null): Promise<Observed> {
+  let registrations: BuildkiteRegistration[] | null = null;
+  try {
+    registrations = (await deps.buildkite.listAgents(pool.queueId)).filter(({ queue }) => queue === pool.queueKey);
+  } catch {
+    registrations = null;
+  }
+  // The list can include a job that finished while the request was in flight.
+  const observedAt = deps.now();
+  let complete = registrations !== null;
+  let hiddenActiveJob = false;
+  const activeJobIds: string[] = [];
+  const idleRunners = new Set<string>();
+  const runners: RunnerActivityUpdate[] = [];
+  let latestFinish: number | null = null;
+  for (const runner of pool.runners) {
+    // A runner still being created has no app to match a registration to.
+    if (!runner.appId) {
+      complete = false;
+      continue;
+    }
+    const matches = registrations?.filter(({ bunnyAppId }) => bunnyAppId === runner.appId) ?? [];
+    const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
+    if (!registration) {
+      // A runner still starting, or one without a single connected registration, leaves the evidence incomplete.
+      complete = false;
+      continue;
+    }
+    const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
+    if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
+      complete = false;
+      continue;
+    }
+    const reportedFinish = registration.lastJobFinishedAt ? Date.parse(registration.lastJobFinishedAt) : NaN;
+    const finishedAt = Number.isFinite(reportedFinish) && reportedFinish >= 0 && reportedFinish <= observedAt
+      ? reportedFinish
+      : null;
+    if (finishedAt !== null) {
+      latestFinish = Math.max(latestFinish ?? 0, finishedAt);
+    }
+    const busyJob = status.activity.kind === "busy" ? status.activity.jobId : null;
+    if (status.activity.kind === "busy") {
+      if (busyJob) activeJobIds.push(busyJob);
+      else hiddenActiveJob = true;
+    } else if (!status.paused) {
+      idleRunners.add(runner.runnerId);
+    }
+
+    // A new finish time starts a new idle spell for that runner, which may then be refreshed once.
+    const previousActivity = runner.activity;
+    const lastFinishedAt = finishedAt ?? previousActivity?.lastFinishedAt ?? null;
+    const newSpell = lastFinishedAt !== null && lastFinishedAt !== previousActivity?.lastFinishedAt;
+    const newJob = busyJob !== null && busyJob !== previousActivity?.activeJobId;
+    const generation = (previousActivity?.generation ?? 0) + Number(newSpell || newJob);
+    runners.push({
+      runnerId: runner.runnerId,
+      generation,
+      activeJobId: busyJob,
+      // Buildkite's list gives the last finish time but not which job finished.
+      lastJobId: previousActivity?.lastJobId ?? null,
+      lastFinishedAt,
+      refreshedGeneration: previousActivity?.refreshedGeneration ?? null,
+      refreshOperationId: previousActivity?.refreshOperationId ?? null,
+    });
+  }
+  const activity = observePool(previous, {
+    observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
+  }, freshnessMs);
+  return { activity, runners, idleRunners };
+}
+
+function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
+  if (!pool.scheduleJson) return null;
+  return evaluateSchedule(parseSchedule(JSON.parse(pool.scheduleJson)), now);
+}
+
+/**
+ * One control-loop pass. For each pool it observes Buildkite activity,
+ * persists it, resolves the schedule, overrides and scaling policy into a
+ * target, and submits a system operation when the target differs from the
+ * pool's runners and no capacity operation already holds the pool. When the
+ * pool is at its target it may submit one idle refresh. Finally it records
+ * the heartbeat. The operation engine does the provider work.
+ */
+export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]> {
+  const lease = deps.lease();
+  if (!lease) return [];
+  const now = deps.now();
+  const state = await loadLoopState(deps.store);
+  const results: PoolPassResult[] = [];
+  for (const pool of state.pools) {
+    try {
+      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool));
+    } catch (error) {
+      if (error instanceof GuardFailedError) return results;
+      results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
+    }
+  }
+  await recordHeartbeat(deps.store, lease, now).catch(() => {});
+  return results;
+}
+
+async function passPool(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  fleetCeiling: number | null,
+  fleetOccupied: number,
+  pool: LoopPool,
+): Promise<PoolPassResult> {
+  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null;
+  const observed = await observe(deps, pool, previous);
+  const now = deps.now();
+
+  let policy: ScalingPolicy | null = null;
+  if (pool.scalingJson && pool.poolCeiling !== null) {
+    try {
+      // A ceiling lowered after the policy was saved clamps the target below; it doesn't void the policy.
+      policy = parseScalingPolicy(JSON.parse(pool.scalingJson), Number.MAX_SAFE_INTEGER);
+    } catch {
+      policy = null;
+    }
+  }
+
+  const occupied = pool.runners.length;
+  let result: PoolPassResult;
+  if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
+    result = { poolId: pool.poolId, outcome: "no-policy" };
+  } else {
+    const schedule = scheduleState(pool, now);
+    const availability = resolveAvailability(schedule, pool.override, now);
+    const opening = availability.open && availability.source === "schedule" && schedule !== null &&
+      schedule.currentTransition.kind === "open" && now - schedule.currentTransition.at < openingWindowMs;
+    // The target for a given number of managed runners, so a refresh can be judged at its steady size.
+    const targetFor = (managedCount: number) => {
+      const demand = poolDemand({
+        policy: policy!, availability, activity: observed.activity, now, freshnessMs, managedCount, opening, shutdownHold: false,
+      });
+      const target = clampCapacity(demand.count, {
+        perPoolAdmin: pool.poolCeiling!,
+        perPoolOperating: pool.operatingMaximum ?? pool.poolCeiling!,
+        fleetRemainingForPool: Math.max(0, fleetCeiling - (fleetOccupied - occupied)),
+        // The engine checks the account quota against the live inventory before each create.
+        appQuotaRemainingForPool: Number.MAX_SAFE_INTEGER,
+        managedCount,
+        allowedIncreaseByBudget: null,
+      });
+      return { demand, target };
+    };
+    const { demand } = targetFor(occupied);
+    let { target } = targetFor(occupied);
+    // A scheduled close keeps dispatch open for the quiet time, so a late job
+    // still runs and restarts the countdown. A manual stop applies at once.
+    let stopPending = false;
+    if (target < occupied && demand.reason === "closed" && availability.source === "schedule" && schedule &&
+        policy.shutdownQuietMinutes > 0) {
+      const deadline = shutdownQuietDeadline(observed.activity, policy, schedule.currentTransition.at, now, freshnessMs);
+      if (deadline === null || observed.activity.observedAt < deadline) {
+        stopPending = true;
+        target = occupied;
+      }
+    }
+    const active = pool.activeCapacityOperation;
+    const missing = missingPilotGates(deps.verified);
+    if (active) {
+      // A control-loop operation that no longer matches the target winds down so the pass can recompute.
+      // A refresh keeps the pool at the steady size it recorded, so it is
+      // judged by the target with that many runners managed: its own temporary
+      // successor doesn't count, but a policy that now wants another runner at
+      // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
+      // A scheduled close still in its quiet time keeps it, as it keeps the pool.
+      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number };
+      const steadyTarget = (() => {
+        if (recorded.steady === undefined) return null;
+        const atSteady = targetFor(recorded.steady);
+        return stopPending && atSteady.demand.reason === "closed" ? recorded.steady : atSteady.target;
+      })();
+      const stale = !active.finished && active.initiatorType === "system" &&
+        (active.kind === "replace-runner"
+          ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
+          : recorded.runners !== target);
+      if (stale) await supersedeOperation(deps.store, lease, active.id, now);
+      result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
+    } else if (stopPending) {
+      result = { poolId: pool.poolId, outcome: "stop-pending", demand, target };
+    } else if (target !== occupied && !deps.writesEnabled) {
+      result = { poolId: pool.poolId, outcome: "writes-disabled", demand, target };
+    } else if (target < occupied && missing.length) {
+      // The engine would only defer it, so don't submit a reduction it can't carry out.
+      result = { poolId: pool.poolId, outcome: "retirement-not-verified", demand, target };
+    } else if (target !== occupied) {
+      // One intent per target, reason and schedule window, so retries share its backoff.
+      const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
+      result = { ...await submit(deps, lease, pool, intent, "scale", { runners: target }, undefined, now), demand, target };
+    } else if (deps.writesEnabled && !missing.length && observed.activity.complete &&
+        (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
+        pool.runners.every(({ state }) => state === "ready") &&
+        // A refresh creates the successor first, so it needs room for one more runner.
+        occupied < Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling) && fleetOccupied < fleetCeiling) {
+      // Refresh only from complete evidence, at a settled target, with every runner ready.
+      result = { ...await refresh(deps, lease, pool, policy, observed, occupied, now), demand, target };
+    } else {
+      result = { poolId: pool.poolId, outcome: "steady", demand, target };
+    }
+  }
+
+  // The chosen refresh target records that this idle spell has been refreshed.
+  const refreshed = result.outcome === "submitted" && result.operationId && result.refreshRunnerId;
+  await recordObservation(deps.store, lease, {
+    poolId: pool.poolId,
+    activity: observed.activity,
+    snapshotJson: JSON.stringify(observed.activity),
+    runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
+      ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
+      : runner),
+  });
+  return result;
+}
+
+/** Refresh one used runner whose own idle timer expired, once per idle spell. */
+async function refresh(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  policy: ScalingPolicy,
+  observed: Observed,
+  steady: number,
+  now: number,
+): Promise<PoolPassResult> {
+  const { observedAt } = observed.activity;
+  if (policy.runnerRefreshMinutes === null || observedAt > now || now - observedAt > freshnessMs) {
+    return { poolId: pool.poolId, outcome: "steady" };
+  }
+  const due = observed.runners.filter((runner) =>
+    observed.idleRunners.has(runner.runnerId) && runner.lastFinishedAt !== null &&
+    observedAt >= runner.lastFinishedAt + policy.runnerRefreshMinutes! * minute &&
+    runner.refreshedGeneration !== runner.generation)
+    .sort((a, b) => a.lastFinishedAt! - b.lastFinishedAt!);
+  const runner = due[0];
+  if (!runner) return { poolId: pool.poolId, outcome: "steady" };
+  const submitted = await submit(deps, lease, pool, `refresh:${runner.runnerId}:${runner.generation}`, "replace-runner",
+    { runnerId: runner.runnerId, steady }, runner.runnerId, now);
+  return { ...submitted, refreshRunnerId: runner.runnerId };
+}
+
+async function submit(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  intentId: string,
+  kind: string,
+  target: Record<string, unknown>,
+  runnerId: string | undefined,
+  now: number,
+): Promise<PoolPassResult> {
+  const last = await lastIntentAttempt(deps.store, pool.poolId, intentId);
+  if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
+  // Back off after deferrals in a row, whatever their intent, so a deferral
+  // that never clears doesn't resubmit every pass.
+  const recent = await recentSystemAttempts(deps.store, pool.poolId);
+  const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
+  const streak = deferrals === -1 ? recent.length : deferrals;
+  if (streak > 0 && recent[0]!.finishedAt !== null) {
+    const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (streak - 1));
+    if (now - recent[0]!.finishedAt < wait) return { poolId: pool.poolId, outcome: "attempt-backoff", operationId: recent[0]!.id };
+  }
+  const attempt = (last?.attempts ?? 0) + 1;
+  const requestKey = `loop:${intentId}:${attempt}`;
+  const result = await deps.store.submitOperation({
+    fence: lease,
+    poolId: pool.poolId,
+    runnerId,
+    requestKey,
+    requestHash: requestKey,
+    expectedRevision: pool.revision,
+    kind,
+    affectsCapacity: true,
+    targetJson: JSON.stringify(target),
+    initiatorType: "system",
+    initiatorId: "control-loop",
+    reason: kind === "replace-runner" ? "idle-refresh" : "policy",
+    intentId,
+    policyRevision: pool.policyRevision,
+    deadline: now + (kind === "replace-runner" ? 2 * hour : hour),
+  });
+  if (result.status === "accepted") {
+    deps.log?.("loop-submitted", { pool: pool.poolId, kind, intent: intentId });
+    return { poolId: pool.poolId, outcome: "submitted", operationId: result.operationId };
+  }
+  return { poolId: pool.poolId, outcome: `submit-${result.status}` };
+}

@@ -53,3 +53,17 @@ test("the rate limiter forgets expired windows and bounds tracked keys", () => {
   now = 1_000;
   expect(limiter.blockedFor("b")).toBe(0);
 });
+
+test("stopping the control loop waits for a stuck pass only as long as it is told", async () => {
+  const { ControlLoop } = await import("./loop.ts");
+  const loop = new ControlLoop({
+    loop: {} as never, holdsLease: () => true, onSubmitted: () => {},
+  });
+  // A pass that never finishes, as during a provider outage.
+  (loop as unknown as { pass: () => Promise<void> }).pass = () => new Promise(() => {});
+  loop.start();
+  await Bun.sleep(5);
+  const started = performance.now();
+  await loop.stop(50);
+  expect(performance.now() - started).toBeLessThan(500);
+});

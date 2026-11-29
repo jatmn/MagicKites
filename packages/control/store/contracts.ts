@@ -134,13 +134,16 @@ export interface OperationSubmission {
   retryOf?: string;
   policyRevision: number;
   deadline: number;
+  /** The control loop's lease. When given, the insert commits only while it is still held. */
+  fence?: LeaseIdentity;
 }
 
 export type OperationSubmissionResult =
   | { status: "accepted"; operationId: string; replayed: boolean }
   | { status: "conflict"; reason: "request_key" | "revision"; currentRevision: number }
   | { status: "conflict"; reason: "active_operation"; currentRevision: number; activeOperationId: string }
-  | { status: "not_found"; resource: "pool" | "runner" };
+  | { status: "not_found"; resource: "pool" | "runner" }
+  | { status: "lease_lost" };
 
 export class ControlStoreBusyError extends Error {
   constructor() {

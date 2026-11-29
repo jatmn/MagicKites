@@ -16,7 +16,7 @@ The server reads the environment listed in [`templates/manager.json`](../../../t
 
 ## Lease and schema
 
-On startup the server claims the manager lease in Bunny Database, applies pending migrations while holding it, and renews it every 10 seconds with a 30-second expiry. Sign-in, fleet and operation routes return `503` until this process has applied or confirmed the schema. The UI files are served at once. If the migration history is incompatible, the server attempts to release the lease, logs `incompatible-migration-history` and exits with status 1. A second manager started during a redeploy waits for the lease. On `SIGTERM` the server releases the lease, so the replacement takes over within one renewal interval, then stops accepting requests and gives in-flight ones up to 20 seconds.
+On startup the server claims the manager lease in Bunny Database, applies pending migrations while holding it, and renews it every 10 seconds with a 30-second expiry. Sign-in, fleet and operation routes return `503` until this process has applied or confirmed the schema. The UI files are served at once. If the migration history is incompatible, the server attempts to release the lease, logs `incompatible-migration-history` and exits with status 1. A second manager started during a redeploy waits for the lease. On `SIGTERM`, the server gives the control-loop pass up to 5 seconds and the operation step in flight up to 12 seconds before releasing the lease. A step cut short leaves its recorded intent for the next holder to read back. The server then stops accepting requests and gives in-flight requests up to 8 seconds.
 
 ## Fleet observations
 
@@ -35,7 +35,7 @@ Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for 
 | `POST /v1/pools/{id}/operations` | Manager or Admin for the pool | An `Idempotency-Key` header and `{ "action": "scale", "runners": n, "revision": r }`, `retire-runner` or `replace-runner` with `runnerId`, `pause-agent` with `runnerId` and optional `timeoutMinutes` (default 60), or `resume-agent` with `runnerId`. `202` with `operationId`. Replaying the same key and payload returns the original ID, even after the pool or its limits changed; a different payload under that key or an out-of-date revision is `409`. `403` while writes are off. A scale target above the pool's operating maximum is `422`. A scale-down, retirement or replacement is `409` `retirement-not-verified`, with the missing checks, until `BK_BUNNY_VERIFIED` lists every pilot check. |
 | `GET /v1/operations/{id}` | Anyone who can see the operation's pool | Phase, error code, whether a provider effect is unresolved, and the next step time. Operations in other pools are `404`. |
 
-While it holds the lease, the server advances due operations every 5 seconds, and at once after a submission, one provider mutation per step through the [operation engine](../../../packages/control/engine/README.md). On `SIGTERM` it finishes the step in progress before releasing the lease.
+While it holds the lease, the server runs a [control-loop pass](../../../packages/control/loop/README.md) every 60 seconds, which turns each pool's schedule, overrides, scaling policy and Buildkite activity into system operations and records the heartbeat. It advances due operations every 5 seconds, and at once after a submission, one provider mutation per step through the [operation engine](../../../packages/control/engine/README.md).
 
 ## Build and run
 

@@ -70,10 +70,16 @@ export class OperationPump {
     }, delay);
   }
 
-  async stop(): Promise<void> {
+  /** Stop scheduling work and wait for the step in flight, at most `waitMs`. */
+  async stop(waitMs = Infinity): Promise<void> {
     this.#stopped = true;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
-    await this.#running;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.#running,
+      new Promise<void>((resolve) => { if (Number.isFinite(waitMs)) timer = setTimeout(resolve, waitMs); }),
+    ]);
+    clearTimeout(timer);
   }
 }
