@@ -78,7 +78,7 @@ let logsView: { key: string; section: HTMLElement } | null = null;
 let sortField: SortField = "worker";
 let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
-let refreshAfterPoll = false;
+let forceNextPoll = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
@@ -101,10 +101,7 @@ let streamedFleet: { data: FleetResponse; at: number } | null = null;
 createPoolButton.addEventListener("click", () => {
   const session = currentSession;
   if (session?.capabilities.installation.includes("create-pool")) {
-    openPoolCreation(poolCreation, session, () => {
-      if (inFlight) refreshAfterPoll = true;
-      else void poll();
-    });
+    openPoolCreation(poolCreation, session, () => { void poll(true); });
   }
 });
 
@@ -503,7 +500,10 @@ function schedule(delay: number) {
 }
 
 async function poll(force = false) {
+  if (force) forceNextPoll = true;
   if (document.hidden || inFlight || signedOut) return;
+  const forceFleet = forceNextPoll;
+  forceNextPoll = false;
   clearTimeout(timer);
   const controller = new AbortController();
   inFlight = controller;
@@ -537,7 +537,7 @@ async function poll(force = false) {
     currentSession = session;
 
     let data: FleetResponse;
-    if (!force && streamedFleet && Date.now() - streamedFleet.at < 15_000) {
+    if (!forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000) {
       data = streamedFleet.data;
     } else {
       const response = await fetch("/v1/fleet", init());
@@ -599,8 +599,7 @@ async function poll(force = false) {
     inFlight = null;
     refresh.hidden = signedOut;
     refresh.removeAttribute("aria-disabled");
-    const refreshNow = refreshAfterPoll || controller.signal.aborted;
-    refreshAfterPoll = false;
+    const refreshNow = forceNextPoll || controller.signal.aborted;
     if (!document.hidden && !signedOut) schedule(refreshNow ? 0 : 10_000);
   }
 }
