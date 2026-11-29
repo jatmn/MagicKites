@@ -7,6 +7,4 @@ ALTER TABLE pools ADD COLUMN archived_by TEXT CHECK (length(archived_by) > 0);
 CREATE TRIGGER operations_reject_archived_pool
 BEFORE INSERT ON operations
 WHEN EXISTS (SELECT 1 FROM pools WHERE pool_id = NEW.pool_id AND archived_at IS NOT NULL)
-BEGIN
-    SELECT RAISE(ABORT, 'pool is archived');
-END;
+BEGIN SELECT RAISE(ABORT, 'pool is archived'); END;
