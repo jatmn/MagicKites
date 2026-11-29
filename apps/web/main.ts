@@ -77,6 +77,7 @@ let logsView: { key: string; section: HTMLElement } | null = null;
 let sortField: SortField = "worker";
 let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
+let refreshAfterPoll = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
@@ -95,7 +96,10 @@ let historyPools = "";
 createPoolButton.addEventListener("click", () => {
   const session = currentSession;
   if (session?.capabilities.installation.includes("create-pool")) {
-    openPoolCreation(poolCreation, session, () => { void poll(); });
+    openPoolCreation(poolCreation, session, () => {
+      if (inFlight) refreshAfterPoll = true;
+      else void poll();
+    });
   }
 });
 
@@ -529,7 +533,9 @@ async function poll() {
     inFlight = null;
     refresh.hidden = signedOut;
     refresh.removeAttribute("aria-disabled");
-    if (!document.hidden && !signedOut) schedule(controller.signal.aborted ? 0 : 10_000);
+    const refreshNow = refreshAfterPoll || controller.signal.aborted;
+    refreshAfterPoll = false;
+    if (!document.hidden && !signedOut) schedule(refreshNow ? 0 : 10_000);
   }
 }
 

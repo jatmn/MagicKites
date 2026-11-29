@@ -46,7 +46,9 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
+    close.disabled = true;
     status.textContent = "Creating pool…";
     try {
       const response = await send("/v1/pools", session, "POST", {
@@ -77,11 +79,17 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
       status.textContent = "The manager did not answer. Refresh the fleet before trying again.";
     } finally {
       submit.disabled = false;
+      close.disabled = false;
     }
   });
 
   dialog.setAttribute("aria-labelledby", heading.id);
   dialog.replaceChildren(head, form);
-  dialog.addEventListener("close", () => { agentToken.value = ""; }, { once: true });
+  const onCancel = (event: Event) => { if (submit.disabled) event.preventDefault(); };
+  dialog.addEventListener("cancel", onCancel);
+  dialog.addEventListener("close", () => {
+    agentToken.value = "";
+    dialog.removeEventListener("cancel", onCancel);
+  }, { once: true });
   dialog.showModal();
 }
