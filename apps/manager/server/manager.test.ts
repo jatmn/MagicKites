@@ -67,6 +67,10 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
     }),
     sessionFailure: false,
+    charts: () => Promise.resolve({
+      instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [], ephemeralStorageBytes: [],
+      ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
+    }) as ReturnType<import("../../../packages/providers/bunny.ts").BunnyClient["getCharts"]>,
     /** Runs on each session lookup, for example to move the clock. */
     slowSession: () => {},
   };
@@ -101,6 +105,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       getOverview: async (appId) => (calls.overview++, providers.overview(appId)),
       listApps: async () => created.map((app) => ({ ...app })),
       getApp: async () => { throw new ProviderError("not-found"); },
+      getCharts: async () => providers.charts(),
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -351,6 +356,8 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/policies/fleet", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/pools/pool-a/settings", { peer: "198.51.100.9" })).status).toBe(401);
+  expect((await send("/v1/metrics", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/stream", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -1021,4 +1028,60 @@ test("an expired manual stop isn't revived when the schedule is saved", async ()
   const resaved = (await (await put("schedule", { schedule: { ...schedule, openingTarget: 2 }, settingsVersion: (await settings()).settingsVersion })).json()).settings;
   expect(resaved).toMatchObject({ override: null, availability: { open: true, source: "schedule" } });
   await f.pump.stop();
+});
+
+test("metric history is scoped to the caller's pools before anything is aggregated", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'request-b', 1)`);
+  const now = 1_800_000_000_000;
+  const start = Math.floor(now / 60_000) * 60_000 - 30 * 60_000;
+  for (const [pod, runner, pool, cores] of [["pod-a", "runner-a", "pool-a", 1], ["pod-b", "runner-b", "pool-b", 5]] as const) {
+    f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+      VALUES ('${pod}', '${runner}', 'app', 'DE', ${start}, ${start + 29 * 60_000})`);
+    for (let n = 0; n < 30; n++) {
+      f.observe.run(`INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
+        VALUES ('${pod}', '${pool}', 'cpuCores', ${start + n * 60_000}, ${cores}, 0, 'bunny-minute', ${start + (n + 1) * 60_000})`);
+    }
+  }
+  const session = await signIn(f.send);
+  const get = (query: string) => f.send(`/v1/metrics?${query}`, { headers: { Cookie: session } });
+  const pool = await get("metric=cpuCores&scope=pool&id=pool-a&preset=1h");
+  expect(pool.status).toBe(200);
+  const body = await pool.json();
+  expect(body).toMatchObject({ metric: "cpuCores", unit: "cores", bucketMilliseconds: 60_000 });
+  const measured = body.points.filter(({ average }: { average: number | null }) => average !== null);
+  expect(measured.length).toBeGreaterThan(20);
+  expect(measured.every(({ average }: { average: number }) => average === 1)).toBe(true);
+  // A gap before the pod existed stays missing, not zero.
+  expect(body.points[0].average).toBeNull();
+  // The fleet view for this caller contains only pool-a.
+  const fleet = (await (await get("metric=cpuCores&scope=fleet&preset=1h")).json()).points
+    .filter(({ average }: { average: number | null }) => average !== null);
+  expect(fleet.every(({ average }: { average: number }) => average === 1)).toBe(true);
+  expect((await get("metric=cpuCores&scope=pool&id=pool-b&preset=1h")).status).toBe(404);
+  expect((await get("metric=cpuCores&scope=pod&id=pod-b&preset=1h")).status).toBe(404);
+  expect((await get("metric=secrets&preset=1h")).status).toBe(400);
+  expect((await f.send("/v1/metrics?metric=cpuCores&preset=1h")).status).toBe(401);
+});
+
+test("the stream sends the caller's fleet snapshot as server-sent events", async () => {
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+  expect((await f.send("/v1/stream")).status).toBe(401);
+  const response = await f.send("/v1/stream", { headers: { Cookie: session } });
+  expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  const reader = response.body!.getReader();
+  const { value } = await reader.read();
+  const text = new TextDecoder().decode(value);
+  expect(text.startsWith("event: fleet\ndata: ")).toBe(true);
+  const data = JSON.parse(text.slice("event: fleet\ndata: ".length).trim());
+  expect(data.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
+  expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+  await reader.cancel();
 });

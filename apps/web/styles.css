@@ -278,3 +278,8 @@ dialog::backdrop { background: #172c39ab; }
 .weekdays legend { color: var(--muted); margin-bottom: .3rem; }
 .weekdays label { display: inline-flex; gap: .3rem; align-items: center; }
 #fleet-capacity { margin-top: 1rem; }
+
+.history-chart { width: 100%; height: 10rem; margin-top: .6rem; background: var(--surface, #f6f9fa); border-radius: .5rem; }
+.history-average { fill: none; stroke: #1d6f8f; stroke-width: 2; }
+.history-peak { fill: none; stroke: #c27a1a; stroke-width: 1.2; stroke-dasharray: 4 3; }
+#history { margin-top: 1rem; }

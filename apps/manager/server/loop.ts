@@ -1,7 +1,10 @@
 import { runPass, type LoopDependencies } from "../../../packages/control/loop/loop.ts";
+import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
 
 export interface ControlLoopOptions {
   loop: LoopDependencies;
+  /** Metric collection and tier roll-ups run after each pass. */
+  metrics?: MetricsDependencies;
   /** True only while this manager holds the lease and the schema is ready. */
   holdsLease(): boolean;
   /** Called after a pass submitted an operation, so the engine starts at once. */
@@ -50,6 +53,12 @@ export class ControlLoop {
       this.#options.log?.("loop-pool", { pool: result.poolId, outcome: result.outcome });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
+    const { metrics } = this.#options;
+    if (metrics) {
+      const collected = await collectMetrics(metrics);
+      const buckets = await rollupTiers(metrics);
+      this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
+    }
   }
 
   #schedule(delay: number): void {
