@@ -722,7 +722,8 @@ test("retire-runner deletes the named runner and replace-runner restores the poo
   const replace = await f.submit("pool-a", "replace-runner", { runnerId: ready[0]!.id }, ready[0]!.id);
   const outcomes = await run(f, replace, true, 80);
   expect(outcomes.at(-1)).toBe("done");
-  expect(outcomes).toEqual(expect.arrayContaining(["retired", "created", "registered"]));
+  // With headroom the successor comes first, so capacity never dips.
+  expect(outcomes.slice(0, 4)).toEqual(["replacement-first", "created", "registered", "retirement-started"]);
   const live = f.runners().filter(({ state }) => state === "ready");
   expect(live).toHaveLength(1);
   expect(live[0]!.id).not.toBe(ready[0]!.id);
@@ -909,4 +910,17 @@ test("a finished retirement stays fenced while it still holds the drain's pause"
   expect(await f.view(id)).toMatchObject({ phase: "needs_attention", uncertain: true });
   expect(f.runners()[0]!.state).toBe("draining");
   await expect(f.submit("pool-a", "scale", { runners: 0 })).rejects.toThrow("submission conflict");
+});
+
+test("without headroom a replacement retires first and then restores the pool", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  const [runner] = await poolOf(f, 1);
+  const replace = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  const outcomes = await run(f, replace, true, 80);
+  expect(outcomes[0]).toBe("retirement-started");
+  expect(outcomes).toEqual(expect.arrayContaining(["retired", "created", "registered"]));
+  expect(outcomes.at(-1)).toBe("done");
+  const live = f.runners().filter(({ state }) => state === "ready");
+  expect(live).toHaveLength(1);
+  expect(live[0]!.id).not.toBe(runner!.id);
 });

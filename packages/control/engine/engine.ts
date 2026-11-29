@@ -91,10 +91,17 @@ type RetireProgress = {
   restoreTo?: number;
 };
 
+/**
+ * Kept through a scale's steps. `restoreTo` is the size a replacement grows
+ * the pool to; `thenRetire` is the runner a create-first replacement retires
+ * once its successor is ready.
+ */
+type Carried = { restoreTo?: number; thenRetire?: string };
+
 type ScaleProgress =
-  | { step?: undefined; restoreTo?: number }
-  | { step: "create"; runnerId: string; sentAt: number; restoreTo?: number }
-  | { step: "verify"; runnerId: string; since: number; restoreTo?: number }
+  | ({ step?: undefined } & Carried)
+  | ({ step: "create"; runnerId: string; sentAt: number } & Carried)
+  | ({ step: "verify"; runnerId: string; since: number } & Carried)
   | RetireProgress;
 
 type AgentProgress =
@@ -249,12 +256,13 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "invalid-target");
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
+  const carry: Carried = { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire };
 
   if (progress.step === "create") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
     if (!runner) return step.finish("needs_attention", "runner-missing");
     if (runner.appId) {
-      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, restoreTo: progress.restoreTo }, now, "app-recorded");
+      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, ...carry }, now, "app-recorded");
     }
     // The create may or may not have reached Bunny. Look for the planned name.
     if (now < progress.sentAt + readbackDelayMs) return step.later(progress.sentAt + readbackDelayMs, "readback-pending");
@@ -267,7 +275,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
     if (apps.length === 1) {
       const adopted = await step.adopt(runner, apps[0]!.id, {
-        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: now, restoreTo: progress.restoreTo },
+        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: now, ...carry },
         nextAt: now, outcome: "app-found",
       });
       // An app with the planned name that another runner holds can't be this create's result.
@@ -279,7 +287,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // Nothing appeared, so the create never took effect. Free the slot and start again.
     await step.commit({
-      phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "create-absent",
+      phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "create-absent",
       updateRunner: { runnerId: runner.runnerId, state: "deleted", deletedAt: now },
     });
     return { nextAt: now, outcome: "create-absent" };
@@ -301,7 +309,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       registration.runnerRelease === pool.desiredVersion && registration.connectionState === "connected");
     if (registered) {
       await step.commit({
-        phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: now, outcome: "registered",
+        phase: "inspect", progress: { ...carry }, nextAt: now, outcome: "registered",
         updateRunner: { runnerId: runner.runnerId, state: "ready" },
       });
       return { nextAt: now, outcome: "registered" };
@@ -312,12 +320,18 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const live = state.runners.filter(occupying);
   const unverified = live.find(({ state: runnerState }) => runnerState === "starting");
   if (unverified) {
-    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, restoreTo: progress.restoreTo }, now, "verify-existing");
+    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, ...carry }, now, "verify-existing");
   }
   if (live.some(({ state: runnerState }) => runnerState === "creating")) {
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
   if (live.length > target) return chooseRetirement(step, live);
+  if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
+    // The successor is ready: retire the runner being replaced.
+    const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
+    if (!old || old.state !== "ready" || !old.appId) return step.finish("done", null);
+    return startRetirement(step, old, undefined);
+  }
   if (live.length === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
       ? step.finish("done", null)
@@ -374,7 +388,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   try {
     await step.commit({
       phase: "apply",
-      progress: { step: "create", runnerId, sentAt: intentAt, restoreTo: progress.restoreTo },
+      progress: { step: "create", runnerId, sentAt: intentAt, ...carry },
       nextAt: intentAt + readbackDelayMs,
       uncertain: true,
       outcome: "create-intent",
@@ -395,7 +409,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (dispatch === "lease-lost") return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (dispatch === "late") {
     await step.commit({
-      phase: "inspect", progress: { restoreTo: progress.restoreTo }, nextAt: deps.now(), outcome: "dispatch-late",
+      phase: "inspect", progress: { ...carry }, nextAt: deps.now(), outcome: "dispatch-late",
       updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() },
     });
     return { nextAt: deps.now(), outcome: "dispatch-late" };
@@ -440,7 +454,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   const recorded = await step.adopt({ runnerId } as EngineRunner, appId, {
     phase: "verify",
-    progress: { step: "verify", runnerId, since: now, restoreTo: progress.restoreTo },
+    progress: { step: "verify", runnerId, since: now, ...carry },
     nextAt: now + pollMs,
     outcome: "created",
   });
@@ -757,7 +771,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   const progress = state.operation.progress as ScaleProgress;
   if (progress.step === "retire") return continueRetirement(step, progress);
   if (progress.restoreTo !== undefined || progress.step === "create" || progress.step === "verify") {
-    // The old runner is gone. A replacement grows the pool back to its size.
+    // A create-first replacement grows the pool by one; a retire-first one grows it back.
     return scale(step, progress.restoreTo);
   }
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
@@ -768,9 +782,22 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
-  // A replacement retires first, then creates: capacity dips by one meanwhile.
-  const restoreTo = state.operation.kind === "replace-runner" ? state.runners.filter(occupying).length : undefined;
-  return startRetirement(step, runner, restoreTo);
+  if (state.operation.kind === "replace-runner") {
+    const occupied = state.runners.filter(occupying).length;
+    const { limits } = state;
+    const poolLimit = Math.min(limits.poolCeiling ?? 0, limits.operatingMaximum ?? limits.poolCeiling ?? 0);
+    if (occupied < poolLimit && limits.fleetCeiling !== null && limits.fleetOccupied < limits.fleetCeiling) {
+      // Headroom allows the successor first, so healthy capacity never dips.
+      await step.commit({
+        phase: "inspect", progress: { restoreTo: occupied + 1, thenRetire: runner.runnerId }, nextAt: now,
+        outcome: "replacement-first",
+      });
+      return { nextAt: now, outcome: "replacement-first" };
+    }
+    // Without headroom, retire first and create after: capacity dips by one meanwhile.
+    return startRetirement(step, runner, occupied);
+  }
+  return startRetirement(step, runner, undefined);
 }
 
 async function startRetirement(step: Stepper, runner: EngineRunner, restoreTo: number | undefined): Promise<AdvanceResult> {
@@ -944,7 +971,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         return step.reconciled(false, phase.kind === "done" ? "retired" : "retirement-released", { updateRunner: runnerChange(decision.state, now) });
       }
       if (phase.kind === "done") {
-        if (state.operation.kind === "retire-runner") {
+        // A retirement, or a create-first replacement whose successor already runs, is complete.
+        if (state.operation.kind === "retire-runner" || (state.operation.kind === "replace-runner" && progress.restoreTo === undefined)) {
           return step.finish("done", null, { updateRunner: runnerChange(decision.state, now) });
         }
         // Scale and replacement continue from the new pool size.
