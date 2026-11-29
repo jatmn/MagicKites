@@ -1168,6 +1168,20 @@ test("a stranded delete isn't resent to an app that no longer matches its bindin
   expect(outcomes).not.toContain("delete-resent");
   expect(renamed.calls.remove).toEqual([one.runner.appId!]);
 
+  // Bunny replaced the pod but kept the app's ID, name and image.
+  const repodded = await fixture();
+  const pod = await strandedDelete(repodded);
+  const getOverview = repodded.deps.bunny.getOverview;
+  let replaced = false;
+  repodded.deps.bunny.getOverview = async (appId) => {
+    const overview = await getOverview(appId);
+    return replaced ? { ...overview, regions: [{ region: "DE", pods: [{ ...overview.regions[0]!.pods[0]!, name: "pod-new" }] }] } : overview;
+  };
+  expect(await runUntil(repodded, pod.id, repodded.now + 6 * 3_600_000, (outcome) => {
+    if (outcome === "delete-app-sent") replaced = true;
+  })).not.toContain("delete-resent");
+  expect(repodded.calls.remove).toEqual([pod.runner.appId!]);
+
   const revoked = await fixture();
   const two = await strandedDelete(revoked);
   // The initiator loses the pool once the first delete has gone out.
