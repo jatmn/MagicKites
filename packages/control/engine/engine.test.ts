@@ -1508,9 +1508,10 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.create).toHaveLength(2);
 });
 
-test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries"] as const)(
+test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries", "recovered idle amid busy drain"] as const)(
   "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {
-    const idleCount = scenario === "busy amid idle retries" ? 65 : 5;
+    const atCutoff = scenario === "busy amid idle retries" || scenario === "recovered idle amid busy drain";
+    const idleCount = atCutoff ? 65 : 5;
     const ceiling = idleCount + 2;
     const f = await fixture({ poolCeiling: ceiling, fleetCeiling: ceiling, quota: ceiling + 1 });
     const fill = await f.submit("pool-a", "scale", { runners: ceiling - 1 });
@@ -1537,18 +1538,34 @@ test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle re
     }
     const recovered = ready[0]!;
     if (scenario === "recovered idle") unavailable.delete(recovered.appId);
-    if (scenario === "busy amid idle retries") {
+    if (atCutoff) {
       for (let retry = 0; retry < 6; retry++) {
         const [failed] = await runPass({ ...f.deps, store: f.store });
         expect(await run(f, failed!.operationId!)).toEqual(["retirement-identity-unknown"]);
         f.advanceTime(60_000);
       }
     }
+    const recoveredAtCutoff = ready[6];
+    if (scenario === "recovered idle amid busy drain") unavailable.delete(recoveredAtCutoff!.appId);
     const [recovery] = await runPass({ ...f.deps, store: f.store });
-    if (scenario === "busy fallback" || scenario === "busy amid idle retries") {
+    if (scenario === "busy fallback" || atCutoff) {
       expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("retirement-started");
       expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("pause-agent-sent");
       expect(f.calls.remove).toEqual([]);
+      if (scenario === "recovered idle amid busy drain") {
+        f.advanceTime(15_000);
+        let busyDrain = await advance(f.deps, recovery!.operationId!);
+        for (let step = 0; step < 8 && busyDrain.outcome !== "drain-job-running" && busyDrain.nextAt !== null; step++) {
+          f.advanceTime(Math.max(0, busyDrain.nextAt - f.now));
+          busyDrain = await advance(f.deps, recovery!.operationId!);
+        }
+        expect(busyDrain.outcome).toBe("drain-job-running");
+        const [idle] = await runPass({ ...f.deps, store: f.store });
+        expect(idle?.outcome).toBe("submitted");
+        expect((await run(f, idle!.operationId!, true, 80)).at(-1)).toBe("done");
+        expect(f.calls.remove).toEqual([recoveredAtCutoff!.appId!]);
+        expect(f.agentState(f.registrations[idleCount]!.id)).toMatchObject({ busy: true, paused: true });
+      }
     } else {
       expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
       expect(f.calls.remove).toEqual([scenario === "recovered idle" ? recovered.appId! : healthy.appId!]);

@@ -878,7 +878,8 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown") {
       return step.finish("deferred", "budget-shutdown-released");
     }
-    const bound = await bindRetirement(step, runner, true);
+    const idleRecovery = (state.operation.target as { recoveryLane?: string }).recoveryLane === "idle";
+    const bound = await bindRetirement(step, runner, !idleRecovery);
     if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound, undefined);
   }
@@ -1043,6 +1044,8 @@ async function anotherRunnerWorking(deps: EngineDependencies, state: EngineState
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
+  const shutdown = progress.retirement.plan.shutdown === true ||
+    (state.operation.target as { shutdown?: boolean; recoveryLane?: string }).recoveryLane === "idle";
   const runnerChange = (retirement: RetirementState, at: number) => {
     const runnerState = runnerStateFor(retirement);
     return { runnerId: progress.runnerId, state: runnerState, ...(runnerState === "deleted" ? { deletedAt: at } : {}) };
@@ -1112,7 +1115,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       app.podIds.every((podId) => podId === plan.podId) && (app.podIds.length > 0 || app.activeInstances === 0);
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       // A shutdown's delete is resent only while its hold still stands.
-      (plan.shutdown !== true || await shutdownHeld() === true) &&
+      (!shutdown || await shutdownHeld() === true) &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
@@ -1127,7 +1130,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
       // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
       // settle window isn't restarted for a delete that never went out.
-      const check = plan.shutdown === true
+      const check = shutdown
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
         : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
@@ -1158,7 +1161,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const { plan } = progress.retirement;
   // Unreadable budgets don't count as released here: readback of what was already sent goes on, and the
   // dispatch check below withholds any new pause or delete.
-  const holdReleased = plan.shutdown === true && await shutdownHeld() === false;
+  const holdReleased = shutdown && await shutdownHeld() === false;
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
     ? (holdReleased ? Math.max(plan.earliestAt + 1, Math.min(plan.deadline, now)) : plan.deadline)
@@ -1233,7 +1236,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
-      if (plan.shutdown === true && command.kind !== "resume-agent") {
+      if (shutdown && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
         if (check === null) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };

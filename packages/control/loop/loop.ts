@@ -203,21 +203,21 @@ async function passPool(
   }
 
   const occupied = pool.runners.length;
+  const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
   let result: PoolPassResult;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if (pool.shutdownRecovery) {
-    result = { poolId: pool.poolId, outcome: "operation-active", operationId: pool.shutdownRecovery };
   } else if (budget.shutdown && pool.activeCapacityOperation?.unresolvedCreate) {
-    // The ambiguous runner has no safely bound app. Keep its original operation fenced,
-    // while retiring one independently verified runner under the same shutdown hold.
+    // Keep the ambiguous create fenced. An idle drain can proceed while a busy runner finishes its job.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidate = await shutdownRecoveryCandidate(deps, pool.poolId, ready, observed, now);
+    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now);
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
       ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runner.runnerId}`, "retire-runner",
-        { runnerId: candidate.runner.runnerId, shutdown: true, idleRetry: candidate.idleRetry },
+        { runnerId: candidate.runner.runnerId, shutdown: true, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
         candidate.runner.runnerId, now, "budget-shutdown-recovery")
-      : { poolId: pool.poolId, outcome: "operation-active", operationId: pool.activeCapacityOperation.id };
+      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
+  } else if (activeRecovery) {
+    result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
     result = await shutdownWithoutPolicy(deps, lease, pool, now);
@@ -338,30 +338,33 @@ async function passPool(
 }
 
 async function shutdownRecoveryCandidate(
-  deps: LoopDependencies, poolId: string, ready: LoopPool["runners"], observed: Observed, now: number,
+  deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number,
 ) {
   const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
-  const select = async (idle: boolean) => {
+  const select = async (lane: "idle" | "busy") => {
+    if (pool.shutdownRecovery[lane]) return;
+    const idle = lane === "idle";
     let oldest: { runner: (typeof working)[number]; finishedAt: number } | undefined;
     for (const runner of working) {
       if (observed.idleRunners.has(runner.runnerId) !== idle) continue;
-      const attempt = await lastIntentAttempt(deps.store, poolId, `shutdown-recovery:${runner.runnerId}`);
+      const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
       // Within each group, first attempts get a turn even after an older cooldown expires.
-      if (!attempt) return { runner, idleRetry: undefined };
+      if (!attempt) return { runner, lane, idleRetry: undefined };
       const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (attempt.attempts - 1));
       if (attempt.finishedAt !== null && now - attempt.finishedAt >= wait &&
           (!oldest || attempt.finishedAt < oldest.finishedAt)) {
         oldest = { runner, finishedAt: attempt.finishedAt };
       }
     }
-    if (oldest) return { runner: oldest.runner, idleRetry: idle || undefined };
+    if (oldest) return { runner: oldest.runner, lane, idleRetry: idle || undefined };
   };
-  const idle = await select(true);
+  const idle = await select("idle");
   // An untried idle runner gets its first turn. After repeated failed idle retries,
   // an eligible busy runner gets the slot even if more idle retries are due.
-  if (idle && (!idle.idleRetry || !working.some(({ runnerId }) => !observed.idleRunners.has(runnerId)) ||
-      !await idleRecoveryRetriesExhausted(deps.store, poolId, maxConsecutiveIdleRecoveryRetries))) return idle;
-  return await select(false) ?? idle;
+  if (idle && (!idle.idleRetry || pool.shutdownRecovery.busy ||
+      !working.some(({ runnerId }) => !observed.idleRunners.has(runnerId)) ||
+      !await idleRecoveryRetriesExhausted(deps.store, pool.poolId, maxConsecutiveIdleRecoveryRetries))) return idle;
+  return await select("busy") ?? idle;
 }
 
 /** Drain a pool with no scaling policy to zero under a shutdown hold. */
