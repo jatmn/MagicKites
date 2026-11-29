@@ -455,68 +455,129 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
+    expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
+      .toEqual({ image_namespace: null, image_name: null, image_digest: null });
     for (const table of ["pool_activity", "runner_activity", "capacity_policy", "capacity_reservations", "pods", "pod_registrations"]) {
       expect(tableExists(observe, table)).toBe(true);
     }
   });
 });
 
-test("control tables enforce their scope, ownership and uniqueness rules", () => {
+test("pool image pins are complete and contain valid components", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    seedPools(observe);
+
+    const digest = `sha256:${"a".repeat(64)}`;
+    const pin = observe.query(`UPDATE pools SET image_namespace = ?, image_name = ?, image_digest = ?
+      WHERE pool_id = 'pool-a'`);
+    pin.run("ci", "runner", digest);
+    expect(() => pin.run("ci", null, digest)).toThrow("pools_image_pin_complete");
+    expect(() => pin.run(null, "runner", digest)).toThrow("pools_image_pin_complete");
+    expect(() => pin.run("ci", "runner", null)).toThrow("pools_image_pin_complete");
+    // Bind the value so SQLite receives the NUL and trailing bytes.
+    expect(() => pin.run("ci\0extra", "runner", digest)).toThrow("pools_image_namespace");
+    expect(() => pin.run("ci", "runner\0extra", digest)).toThrow("pools_image_name");
+    for (const invalid of [
+      `sha256:${"g".repeat(64)}`, `sha256:${"A".repeat(64)}`, `sha512:${"a".repeat(64)}`, `${digest}\0extra`,
+    ]) {
+      expect(() => pin.run("ci", "runner", invalid)).toThrow("pools_image_digest");
+    }
+    pin.run(null, null, null);
+  });
+});
+
+test("activity rows preserve observation times and refresh ownership", () => {
   return withStore(({ first, observe }) => {
     expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
     seedPools(observe);
     addRunner(observe, "one", "pool-a", 1, "app-a");
     addRunner(observe, "two", "pool-a", 2, "app-b");
-    const rejects = (sql: string) => expect(() => observe.run(sql)).toThrow();
+    const refreshId = operationId(first.submitOperation(submission({ kind: "replace-runner", runnerId: "one" })));
 
-    const digest = "x'" + "ab".repeat(32) + "'";
-    observe.run(`UPDATE runners SET telemetry_token_hash = ${digest} WHERE runner_id = 'one'`);
-    rejects(`UPDATE runners SET telemetry_token_hash = ${digest} WHERE runner_id = 'two'`);
-    rejects("UPDATE runners SET telemetry_token_hash = x'ab' WHERE runner_id = 'two'");
+    const poolActivity = observe.query(`INSERT INTO pool_activity
+      (pool_id, generation, state, observed_at, idle_since, snapshot_json) VALUES (?, 0, ?, 10, ?, '{}')`);
+    poolActivity.run("pool-a", "idle", 10);
+    expect(() => poolActivity.run("pool-b", "active", 5)).toThrow("idle_since IS NULL OR state = 'idle'");
+    expect(() => poolActivity.run("pool-b", "idle", 11)).toThrow("idle_since <= observed_at");
+    expect(() => poolActivity.run("missing", "idle", 5)).toThrow("FOREIGN KEY constraint failed");
 
-    const policy = (columns: string) => `
-      INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
-        operating_maximum, scaling_json, actor_type, actor_id, changed_at) VALUES (${columns}, 'github', '1234', 1)`;
-    observe.run(policy("'fleet', '*', 1, 20, 10, NULL, NULL"));
-    observe.run(policy("'pool', 'pool-a', 1, NULL, 6, 4, '{\"mode\":\"fixed\"}'"));
-    rejects(policy("'pool', 'pool-a', 1, NULL, 6, 4, NULL"));
-    rejects(policy("'fleet', 'pool-a', 2, 20, 10, NULL, NULL"));
-    rejects(policy("'fleet', '*', 2, 20, 10, 4, NULL"));
-    rejects(policy("'pool', 'pool-a', 2, 5, 6, 4, NULL"));
-    rejects(policy("'pool', 'pool-a', 2, NULL, 4, 6, NULL"));
-    rejects(policy("'pool', 'pool-a', 2, NULL, 6, 4, 'not json'"));
+    const runnerActivity = observe.query(`INSERT INTO runner_activity (runner_id, generation, last_job_id,
+      last_finished_at, refreshed_generation, refresh_operation_id, observed_at) VALUES (?, 3, ?, ?, ?, ?, 10)`);
+    runnerActivity.run("one", "job", 10, 3, refreshId);
+    expect(() => runnerActivity.run("two", "job", 9, 4, null)).toThrow("refreshed_generation <= generation");
+    expect(() => runnerActivity.run("two", "job", null, null, null)).toThrow("last_job_id IS NULL OR last_finished_at IS NOT NULL");
+    expect(() => runnerActivity.run("two", null, 11, null, null)).toThrow("last_finished_at <= observed_at");
+    expect(() => runnerActivity.run("two", null, 9, 3, refreshId)).toThrow("FOREIGN KEY constraint failed");
+    // Buildkite can supply a finish time without its job ID.
+    runnerActivity.run("two", null, 9, null, null);
+  });
+});
 
-    observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
-      VALUES ('pool-a', 0, 'idle', 10, 5, '{}')`);
-    rejects(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
-      VALUES ('pool-b', 0, 'active', 10, 5, '{}')`);
-    rejects(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
-      VALUES ('missing', 0, 'idle', 10, 5, '{}')`);
+test("capacity policy and reservations are recorded against their own scope", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    seedPools(observe);
+    const operation = operationId(first.submitOperation(submission()));
+    const policy = observe.query(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota,
+      admin_ceiling, operating_maximum, scaling_json, actor_type, actor_id, changed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'github', '1234', 1)`);
+    const scaling = '{"mode":"fixed","shutdownQuietMinutes":0,"runnerRefreshMinutes":null}';
+    policy.run("fleet", "*", 1, 20, 10, null, null);
+    policy.run("pool", "pool-a", 1, null, 6, 6, null);
+    policy.run("pool", "pool-a", 2, null, 6, 6, scaling);
+    // An Admin ceiling change preserves the Manager's saved maximum and scaling.
+    policy.run("pool", "pool-a", 3, null, 4, 6, scaling);
+    expect(observe.query(`SELECT admin_ceiling, operating_maximum, scaling_json FROM capacity_policy
+      WHERE scope_kind = 'pool' AND scope_id = 'pool-a' ORDER BY revision DESC LIMIT 1`).get())
+      .toEqual({ admin_ceiling: 4, operating_maximum: 6, scaling_json: scaling });
 
-    observe.run(`INSERT INTO runner_activity (runner_id, generation, last_job_id, last_finished_at,
-      refreshed_generation, observed_at) VALUES ('one', 3, 'job', 9, 3, 10)`);
-    rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, last_finished_at,
-      refreshed_generation, observed_at) VALUES ('two', 3, 'job', 9, 4, 10)`);
-    // A finish time can be known without its job ID, but not the other way round.
-    rejects(`INSERT INTO runner_activity (runner_id, generation, last_job_id, observed_at) VALUES ('two', 0, 'job', 10)`);
-    observe.run(`INSERT INTO runner_activity (runner_id, generation, last_finished_at, observed_at) VALUES ('two', 0, 9, 10)`);
+    expect(() => policy.run("pool", "pool-a", 3, null, 4, 6, scaling)).toThrow("UNIQUE constraint failed: capacity_policy");
+    expect(() => policy.run("fleet", "pool-a", 2, 20, 10, null, null)).toThrow("scope_id = '*'");
+    expect(() => policy.run("fleet", "*", 2, 20, 10, 4, null)).toThrow("operating_maximum IS NULL");
+    expect(() => policy.run("pool", "pool-a", 4, 5, 6, 4, scaling)).toThrow("application_quota IS NULL");
+    expect(() => policy.run("pool", "pool-a", 4, null, 6, 4, "not json")).toThrow("json_valid(scaling_json)");
+    expect(() => policy.run("pool", "missing", 1, null, 6, 4, scaling)).toThrow("FOREIGN KEY constraint failed");
 
-    rejects(`INSERT INTO capacity_reservations (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until)
-      VALUES ('missing-operation', 'pool', 'pool-a', 1, 10, 20)`);
+    const reserve = observe.query(`INSERT INTO capacity_reservations
+      (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until, released_at)
+      VALUES (?, ?, ?, 1, 10, 20, ?)`);
+    reserve.run(operation, "pool", "pool-a", null);
+    // A create intent that never creates an app can give back its reservation early.
+    reserve.run(operation, "fleet", "*", 15);
+    expect(() => reserve.run(operation, "fleet", "wrong", null)).toThrow("scope_id = '*'");
+    expect(() => reserve.run(operation, "pool", "pool-b", null)).toThrow("FOREIGN KEY constraint failed");
+    expect(() => reserve.run(operation, "pool", "missing", null)).toThrow("FOREIGN KEY constraint failed");
+    expect(() => reserve.run("missing-operation", "fleet", "*", null)).toThrow("FOREIGN KEY constraint failed");
+  });
+});
 
-    observe.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-1', 'one', 'app-a', 'DE', 1, 2)");
-    rejects("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-2', 'missing', 'app-a', 'DE', 1, 2)");
-    observe.run("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 1, 2)");
-    rejects("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', 'agent', 'ci-01', 3, 2)");
+test("runner tokens and pod registration history enforce identity", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    seedPools(observe);
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    addRunner(observe, "two", "pool-a", 2, "app-b");
 
-    // A pinned image must be sha256 and 64 lowercase hex characters.
-    observe.run(`UPDATE pools SET image_digest = 'sha256:${"a".repeat(64)}' WHERE pool_id = 'pool-a'`);
-    rejects(`UPDATE pools SET image_digest = 'sha256:${"g".repeat(64)}' WHERE pool_id = 'pool-a'`);
-    rejects(`UPDATE pools SET image_digest = 'sha256:${"A".repeat(64)}' WHERE pool_id = 'pool-a'`);
-    rejects(`UPDATE pools SET image_digest = 'sha512:${"a".repeat(64)}' WHERE pool_id = 'pool-a'`);
-    // Bound so SQLite receives the whole value, NUL and trailing bytes included.
-    expect(() => observe.query("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'")
-      .run(`sha256:${"a".repeat(64)}\0extra`)).toThrow();
-    observe.run("UPDATE pools SET image_digest = NULL WHERE pool_id = 'pool-a'");
+    const setToken = observe.query("UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = ?");
+    const digest = Buffer.alloc(32, 0xab);
+    setToken.run(digest, "one");
+    expect(() => setToken.run(digest, "two")).toThrow("UNIQUE constraint failed: runners.telemetry_token_hash");
+    expect(() => setToken.run(Buffer.from([0xab]), "two")).toThrow("length(telemetry_token_hash) = 32");
+
+    const pod = observe.query(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+      VALUES (?, ?, ?, 'DE', 1, 2)`);
+    pod.run("pod-1", "one", "app-a");
+    expect(() => pod.run("pod-2", "one", "app-b")).toThrow("FOREIGN KEY constraint failed");
+    expect(() => pod.run("pod-2", "missing", "app-a")).toThrow("FOREIGN KEY constraint failed");
+
+    const register = observe.query(`INSERT INTO pod_registrations
+      (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-1', ?, ?, ?, ?)`);
+    register.run("agent-1", "ci-01", 1, 2);
+    register.run("agent-2", "ci-02", 3, 4);
+    expect(() => register.run("agent-1", "ci-01", 1, 2)).toThrow("UNIQUE constraint failed: pod_registrations");
+    expect(() => register.run("agent-3", "ci-03", 5, 4)).toThrow("last_seen_at >= first_seen_at");
+    expect(observe.query("SELECT agent_name FROM pod_registrations ORDER BY first_seen_at").all())
+      .toEqual([{ agent_name: "ci-01" }, { agent_name: "ci-02" }]);
   });
 });
