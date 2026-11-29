@@ -57,7 +57,7 @@ printf 204
     .map((name) => JSON.parse(readFileSync(join(dirs.posts, name), "utf8")));
   /** A shell line that runs the hooks' mark script for a job, as a hook would. */
   const marks = (job: string, ...events: string[]) => events
-    .map((event) => `BK_BUNNY_TELEMETRY_STATE="${dirs.state}" BUILDKITE_JOB_ID=${job} sh "${mark}" ${event}`).join("\n");
+    .map((event) => `BK_BUNNY_TELEMETRY_STATE="${dirs.state}" BK_BUNNY_TELEMETRY_CGROUP="${dirs.cgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" ${event}`).join("\n");
   return { ...dirs, root, run, payloads, marks };
 }
 
@@ -111,6 +111,47 @@ exit 0
   expect(fifth).toMatchObject({ job: null, finished: [] });
 });
 
+test("a job's record keeps its own counters when the next job starts before the next report", () => {
+  const f = fixture();
+  const next = "2f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  const step = join(f.root, "step.sh");
+  const cpu = (usec: number) => `printf 'usage_usec ${usec}\\nthrottled_usec 1500000\\n' > "${f.cgroup}/cpu.stat"`;
+  writeFileSync(step, `case $1 in
+  1) ${f.marks(job, "job-start").replaceAll("\n", "; ")} ;;
+  2) ${cpu(7_000_000)}; ${f.marks(job, "finished").replaceAll("\n", "; ")}; ${cpu(9_000_000)}; ${f.marks(next, "job-start").replaceAll("\n", "; ")} ;;
+esac
+exit 0
+`);
+  expect(f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "3", ON_POST: step }).exitCode).toBe(0);
+  const third = f.payloads()[2];
+  // Two seconds of CPU were the first job's; the next job's are its own, and the builds directory is now the next job's.
+  expect(third.finished).toEqual([expect.objectContaining({ id: job, cpuSeconds: 2, diskGrowthBytes: null })]);
+  expect(third.job).toMatchObject({ id: next, cpuSeconds: 0 });
+});
+
+test("a hook's temporary job file is left for the hook to rename", () => {
+  const f = fixture();
+  mkdirSync(join(f.state, "jobs"), { recursive: true });
+  writeFileSync(join(f.state, "jobs", `${job}.tmp`), "started=1\n");
+  expect(f.run().exitCode).toBe(0);
+  expect(existsSync(join(f.state, "jobs", `${job}.tmp`))).toBe(true);
+});
+
+test("an outage longer than three jobs still sends every record, three at a time", () => {
+  const f = fixture();
+  const ids = [1, 2, 3, 4].map((n) => `${n}f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f`);
+  const step = join(f.root, "step.sh");
+  writeFileSync(step, `[ "$1" = 1 ] && { ${ids.map((id) => f.marks(id, "job-start", "finished").replaceAll("\n", "; ")).join("; ")}; }; exit 0\n`);
+  expect(f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "5", ON_POST: step, FAIL_CALLS: "2" }).exitCode).toBe(0);
+  const [, second, third, fourth, fifth] = f.payloads();
+  const sent = (payload: { finished: Array<{ id: string }> }) => payload.finished.map(({ id }) => id);
+  expect(sent(second)).toHaveLength(3);
+  // The failed batch is sent again, then the fourth record, then nothing.
+  expect(sent(third)).toEqual(sent(second));
+  expect([...sent(third), ...sent(fourth)].sort()).toEqual([...ids].sort());
+  expect(sent(fifth)).toEqual([]);
+});
+
 test("a record the manager refuses as malformed is dropped rather than resent forever", () => {
   const f = fixture();
   const step = join(f.root, "step.sh");
@@ -132,9 +173,11 @@ test("the hooks' mark script keeps one file per job, and does nothing with telem
   expect(call("job-start")).toBe(0);
   expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
   expect(call("checkout-start")).toBe(0);
-  expect(call("finished")).toBe(0);
-  const keys = readFileSync(join(f.state, "jobs", job), "utf8").trim().split("\n").map((line) => line.split("=")[0]);
-  expect(keys).toEqual(["started", "checkout-start", "finished"]);
+  expect(call("finished", { BK_BUNNY_TELEMETRY_CGROUP: f.cgroup })).toBe(0);
+  const lines = readFileSync(join(f.state, "jobs", job), "utf8").trim().split("\n");
+  expect(lines.map((line) => line.split("=")[0])).toEqual(["started", "checkout-start", "cpu-usec", "oom-kill", "throttled-usec", "finished"]);
+  // The container's counters as the job ended.
+  expect(lines.slice(2, 5)).toEqual(["cpu-usec=5000000", "oom-kill=2", "throttled-usec=1500000"]);
   expect(existsSync(join(f.state, "current"))).toBe(false);
   // A job ID that isn't one is ignored; so is everything with telemetry off.
   expect(call("job-start", { BUILDKITE_JOB_ID: "../../etc" })).toBe(0);

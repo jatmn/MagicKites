@@ -166,7 +166,10 @@ export function createManager(parts: ManagerParts) {
     metrics,
     usage,
     budgets,
-    telemetry: createTelemetryRoute({ store: parts.store, telemetry, now }),
+    telemetry: createTelemetryRoute({
+      store: parts.store, telemetry, now,
+      livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+    }),
     stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

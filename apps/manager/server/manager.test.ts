@@ -1414,6 +1414,14 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   expect((await report({ ...sample, finished: [{ id: second, startedAt: 5, finishedAt: 1 }, { id: second, startedAt: 1, finishedAt: 5 }] })).status).toBe(204);
   expect(f.observe.query("SELECT count(*) AS n FROM job_resources WHERE job_id = ?").get(second)).toEqual({ n: 1 });
 
+  // A pod Bunny lists for the runner's app, before the history collector has stored it, is taken.
+  f.providers.overview = async () => overview("pod-new");
+  f.advance(60_000);
+  expect((await report({ ...sample, pod: "pod-new", job: null, finished: [] })).status).toBe(204);
+  // One that Bunny doesn't list for that app is still refused.
+  f.advance(20_000);
+  expect((await report({ ...sample, pod: "pod-elsewhere", job: null, finished: [] })).status).toBe(403);
+
   // A flood is rate-limited per runner.
   const statuses = [];
   for (let n = 0; n < 4; n++) statuses.push((await report(sample)).status);

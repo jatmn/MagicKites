@@ -19,7 +19,12 @@ case ${1-} in
         [ -f "$state/jobs/$job" ] && printf '%s=%s\n' "$1" "$now" >> "$state/jobs/$job" 2>/dev/null
         ;;
     finished)
-        [ -f "$state/jobs/$job" ] && printf 'finished=%s\n' "$now" >> "$state/jobs/$job" 2>/dev/null
+        # The container's counters as the job ends, so the job's record isn't measured from a later job.
+        cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
+        counter() { [ -f "$2" ] && while read -r name value _; do [ "$name" = "$1" ] && printf '%s' "$value" && break; done < "$2"; }
+        [ -f "$state/jobs/$job" ] && printf 'cpu-usec=%s\noom-kill=%s\nthrottled-usec=%s\nfinished=%s\n' \
+            "$(counter usage_usec "$cgroup/cpu.stat")" "$(counter oom_kill "$cgroup/memory.events")" \
+            "$(counter throttled_usec "$cgroup/cpu.stat")" "$now" >> "$state/jobs/$job" 2>/dev/null
         rm -f "$state/current"
         # Wake the reporter so the record goes out before the runner might stop.
         reporter=$(cat "$state/reporter.pid" 2>/dev/null) && case $reporter in ''|*[!0-9]*) ;; *) kill -USR1 "$reporter" 2>/dev/null ;; esac

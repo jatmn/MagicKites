@@ -151,8 +151,28 @@ async function readBody(request: Request): Promise<string> {
  * must belong to a live runner and the pod to that runner's app. Each runner
  * is rate-limited. Reports grant no reads and trigger nothing.
  */
-export function createTelemetryRoute(options: { store: BatchRunner; telemetry: TelemetryStore; now?: () => number }) {
+export function createTelemetryRoute(options: {
+  store: BatchRunner;
+  telemetry: TelemetryStore;
+  /**
+   * The pods Bunny lists for an app right now. Stored pods come from closed chart minutes, so a pod
+   * younger than its first collection is checked here instead.
+   */
+  livePods?: (appId: string) => Promise<readonly string[]>;
+  now?: () => number;
+}) {
   const now = options.now ?? Date.now;
+  // One live read per app a minute at most, whatever the runner sends; a failed read counts as no pods.
+  const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
+  const livePods = (appId: string): Promise<readonly string[]> => {
+    const time = now();
+    const cached = live.get(appId);
+    if (cached && time - cached.at < 60_000) return cached.pods;
+    if (live.size > 1_000) for (const [key, entry] of live) if (time - entry.at >= 60_000) live.delete(key);
+    const pods = (options.livePods?.(appId) ?? Promise.resolve([])).catch(() => [] as readonly string[]);
+    live.set(appId, { at: time, pods });
+    return pods;
+  };
   return async function handle(request: Request): Promise<Response> {
     try {
       if (request.method !== "POST") throw new Refused(405, "method-not-allowed");
@@ -186,8 +206,10 @@ export function createTelemetryRoute(options: { store: BatchRunner; telemetry: T
       }
       const pod = body.pod;
       if (typeof pod !== "string" || !podPattern.test(pod)) throw new Refused(400, "invalid-pod");
-      // The pod must be one the manager has seen in this runner's app.
-      if (!await podInApp(options.store, pod, runner.appId)) throw new Refused(403, "unknown-pod");
+      // The pod must be one the manager has seen in this runner's app, stored or listed by Bunny now.
+      if (!await podInApp(options.store, pod, runner.appId) && !(await livePods(runner.appId)).includes(pod)) {
+        throw new Refused(403, "unknown-pod");
+      }
       const owner: TelemetryRunner = runner;
       const podId: string = pod;
 

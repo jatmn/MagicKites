@@ -127,31 +127,43 @@ while :; do
     current=$(cat "$state/current" 2>/dev/null) || current=
     # shellcheck disable=SC2254 # the pattern is a glob on purpose
     case $current in $uuid_pattern) ;; *) current= ;; esac
-    if [ -n "$current" ] && [ "$current" != "$tracked" ] && [ -f "$state/jobs/$current" ]; then
-        # A job seen for the first time: follow its counters from here.
-        tracked=$current
-        base_cpu=$cpu base_oom=$oom base_throttled=$throttled peak=$memory
-        size=$(builds_bytes)
-        base_builds=$size
+    # This round's numbers belong to the tracked job only while no newer job has started.
+    quiet=
+    if [ -z "$current" ] || [ "$current" = "$tracked" ]; then quiet=1; fi
+    if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
+        peak=$memory
     fi
-    if [ -n "$tracked" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then peak=$memory; fi
 
-    # Every finished job becomes one record. A job never seen running gets no measurements.
+    # Every finished job becomes one record, before a newer job takes over the counters. A job never
+    # seen running gets no measurements.
     for file in "$state/jobs"/*; do
         [ -f "$file" ] || continue
         id=${file##*/}
+        # Published job files only: a hook's temporary file is the hook's to rename.
         # shellcheck disable=SC2254
-        case $id in $uuid_pattern) ;; *) rm -f "$file"; continue ;; esac
+        case $id in $uuid_pattern) ;; *) continue ;; esac
         finished=$(whole "$(job_value "$file" finished)")
         [ "$finished" = null ] && continue
         started=$(whole "$(job_value "$file" started)")
         checkout=$(increase "$(whole "$(job_value "$file" checkout-end)")" "$(whole "$(job_value "$file" checkout-start)")")
         artifact=$(increase "$(whole "$(job_value "$file" artifact-end)")" "$(whole "$(job_value "$file" artifact-start)")")
         if [ "$id" = "$tracked" ]; then
-            size=$(builds_bytes)
+            # The counters the finish hook read as the job ended; without them, this round's, unless a
+            # newer job has run since. The builds directory is measured only while no newer job has.
+            end_cpu=$(whole "$(job_value "$file" cpu-usec)")
+            end_oom=$(whole "$(job_value "$file" oom-kill)")
+            end_throttled=$(whole "$(job_value "$file" throttled-usec)")
+            growth=null
+            if [ -n "$quiet" ]; then
+                [ "$end_cpu" = null ] && end_cpu=$cpu
+                [ "$end_oom" = null ] && end_oom=$oom
+                [ "$end_throttled" = null ] && end_throttled=$throttled
+                size=$(builds_bytes)
+                growth=$(difference "$size" "$base_builds")
+            fi
             measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"oomKills":%s,"throttledSeconds":%s' \
-                "$peak" "$(seconds "$(increase "$cpu" "$base_cpu")")" "$(difference "$size" "$base_builds")" \
-                "$(increase "$oom" "$base_oom")" "$(seconds "$(increase "$throttled" "$base_throttled")")")
+                "$peak" "$(seconds "$(increase "$end_cpu" "$base_cpu")")" "$growth" \
+                "$(increase "$end_oom" "$base_oom")" "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
             tracked=
         else
             measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"oomKills":null,"throttledSeconds":null'
@@ -162,9 +174,20 @@ while :; do
         fi
         rm -f "$file"
     done
-    # Keep the three newest unsent records at most.
-    tail -n 3 "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished"
-    finished_records=$(tr '\n' ',' < "$state/finished" | sed 's/,$//')
+    if [ -n "$current" ] && [ "$current" != "$tracked" ] && [ -f "$state/jobs/$current" ]; then
+        # A job seen for the first time: follow its counters from here.
+        tracked=$current
+        base_cpu=$cpu base_oom=$oom base_throttled=$throttled peak=$memory
+        size=$(builds_bytes)
+        base_builds=$size
+    fi
+
+    # Keep at most 100 unsent records. Each report carries the oldest three, and only those are dropped
+    # once taken, so an outage longer than three jobs still sends every record.
+    tail -n 100 "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished"
+    head -n 3 "$state/finished" > "$state/batch"
+    sent=$(wc -l < "$state/batch" | tr -d ' ')
+    finished_records=$(tr '\n' ',' < "$state/batch" | sed 's/,$//')
 
     job=null
     if [ -n "$tracked" ]; then
@@ -179,7 +202,9 @@ while :; do
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.
     status=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --connect-timeout 2 \
         --config "$config" --data-binary "@$state/report.json" "$url" 2>/dev/null) || status=000
-    case $status in 2??|400|413) : > "$state/finished" ;; esac
+    case $status in
+        2??|400|413) tail -n +$((sent + 1)) "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished" ;;
+    esac
 
     [ "$rounds" -gt 0 ] && [ "$round" -ge "$rounds" ] && exit 0
     sleep "$interval" & wait $! 2>/dev/null
