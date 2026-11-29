@@ -217,6 +217,8 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   // The caller authorizes every request, including replays, and hashes the validated action.
   submitOperation(command: OperationSubmission): OperationSubmissionResult {
     return immediate(this.#db, () => {
+      // A fenced submission commits only while its lease is held, in the same transaction.
+      if (command.fence && !this.#hasLeaseAt(command.fence, this.#now())) return { status: "lease_lost" };
       const state = this.#db.query<SubmissionState, [ReturnType<typeof submissionStateArgs>]>(
         submissionStateSql,
       ).get(submissionStateArgs(command));

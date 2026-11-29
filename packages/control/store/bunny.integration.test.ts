@@ -347,5 +347,10 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect((await loadEngineState(second, engineOperation.operationId))!.operation)
     .toMatchObject({ phase: "apply", generation: 1, uncertain: true, progress: { step: "create" } });
 
+  // A fenced submission from a stale lease commits nothing; the current fence is accepted.
+  const fenced = { ...command, poolId: "pool-engine", requestKey: "fenced", requestHash: "fenced", expectedRevision: 1, deadline: Number.MAX_SAFE_INTEGER };
+  expect(await second.submitOperation({ ...fenced, fence: initialLease })).toEqual({ status: "lease_lost" });
+  expect(await second.submitOperation({ ...fenced, fence: takeover })).toMatchObject({ status: "conflict", reason: "active_operation" });
+
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

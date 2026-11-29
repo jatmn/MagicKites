@@ -334,3 +334,46 @@ test("a job that starts and finishes between polls postpones the scale-down", as
   expect(await passEvery(f, 31)).toMatchObject({ outcome: "steady", demand: { reason: "cooldown" } });
   expect(await passEvery(f, 29)).toMatchObject({ outcome: "submitted", target: 1 });
 }, 30_000);
+
+test("a pass that lost its lease mid-observation submits nothing", async () => {
+  const f = await fixture(fixed(2));
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (queue) => {
+    // A successor takes the lease while this pass reads Buildkite.
+    f.advance(86_400_001);
+    f.store.claimLease("successor", 86_400_000);
+    return listAgents(queue);
+  };
+  const results = await runPass(f.deps);
+  expect(results.some(({ outcome }) => outcome === "submitted")).toBe(false);
+  expect(f.operations()).toEqual([]);
+});
+
+test("a refresh's create-first overlap doesn't supersede it, and a full pool defers refresh", async () => {
+  const f = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), { ceiling: 2 });
+  f.addRunner(f.now - 61 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  // The successor exists while the original is still there.
+  f.addRunner();
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
+  expect(f.observe.query("SELECT reason FROM operations").get()).toEqual({ reason: "idle-refresh" });
+
+  const full = await fixture(fixed(1, { runnerRefreshMinutes: 60 }), { ceiling: 1 });
+  full.addRunner(full.now - 61 * minute);
+  expect((await runPass(full.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(full.operations()).toEqual([]);
+});
+
+test("a superseded attempt doesn't hold back the response to new work", async () => {
+  const f = await fixture(activity({ idleMin: 1, busyTarget: 3, poolIdleMinutes: 1 }));
+  const first = f.addRunner();
+  f.addRunner();
+  await runPass(f.deps);
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 1 });
+  f.status.set(first.agentId, { busy: job(5), paused: false });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded" });
+  // The engine winds the superseded scale-down up as deferred at its deadline.
+  f.finishAll("deferred");
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 3 });
+});

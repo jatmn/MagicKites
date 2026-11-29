@@ -218,8 +218,10 @@ async function passPool(
     const missing = missingPilotGates(deps.verified);
     if (active) {
       // A control-loop operation that no longer matches the target winds down so the pass can recompute.
+      // A create-first refresh briefly runs one runner over its steady size, so
+      // only a target outside that overlap makes it stale.
       const stale = !active.finished && active.initiatorType === "system" &&
-        (active.kind === "replace-runner" ? target !== occupied : JSON.parse(active.target).runners !== target);
+        (active.kind === "replace-runner" ? target < occupied - 1 || target > occupied : JSON.parse(active.target).runners !== target);
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
     } else if (stopPending) {
@@ -232,12 +234,14 @@ async function passPool(
     } else if (target !== occupied) {
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
-      result = { ...await submit(deps, pool, intent, "scale", { runners: target }, undefined, now), demand, target };
+      result = { ...await submit(deps, lease, pool, intent, "scale", { runners: target }, undefined, now), demand, target };
     } else if (deps.writesEnabled && !missing.length && observed.activity.complete &&
         (demand.reason === "fixed" || demand.reason === "warm" || demand.reason === "manual") &&
-        pool.runners.every(({ state }) => state === "ready")) {
+        pool.runners.every(({ state }) => state === "ready") &&
+        // A refresh creates the successor first, so it needs room for one more runner.
+        occupied < Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling) && fleetOccupied < fleetCeiling) {
       // Refresh only from complete evidence, at a settled target, with every runner ready.
-      result = { ...await refresh(deps, pool, policy, observed, now), demand, target };
+      result = { ...await refresh(deps, lease, pool, policy, observed, now), demand, target };
     } else {
       result = { poolId: pool.poolId, outcome: "steady", demand, target };
     }
@@ -259,6 +263,7 @@ async function passPool(
 /** Refresh one used runner whose own idle timer expired, once per idle spell. */
 async function refresh(
   deps: LoopDependencies,
+  lease: LeaseIdentity,
   pool: LoopPool,
   policy: ScalingPolicy,
   observed: Observed,
@@ -272,13 +277,14 @@ async function refresh(
     .sort((a, b) => a.lastFinishedAt! - b.lastFinishedAt!);
   const runner = due[0];
   if (!runner) return { poolId: pool.poolId, outcome: "steady" };
-  const submitted = await submit(deps, pool, `refresh:${runner.runnerId}:${runner.generation}`, "replace-runner",
+  const submitted = await submit(deps, lease, pool, `refresh:${runner.runnerId}:${runner.generation}`, "replace-runner",
     { runnerId: runner.runnerId }, runner.runnerId, now);
   return { ...submitted, refreshRunnerId: runner.runnerId };
 }
 
 async function submit(
   deps: LoopDependencies,
+  lease: LeaseIdentity,
   pool: LoopPool,
   intentId: string,
   kind: string,
@@ -290,7 +296,7 @@ async function submit(
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
   // Back off after deferrals in a row, whatever their intent, so a deferral
   // that never clears doesn't resubmit every pass.
-  const recent = await recentSystemAttempts(deps.store, pool.poolId);
+  const recent = (await recentSystemAttempts(deps.store, pool.poolId)).filter(({ reason }) => reason !== "superseded");
   const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
   const streak = deferrals === -1 ? recent.length : deferrals;
   if (streak > 0 && recent[0]!.finishedAt !== null) {
@@ -300,6 +306,7 @@ async function submit(
   const attempt = (last?.attempts ?? 0) + 1;
   const requestKey = `loop:${intentId}:${attempt}`;
   const result = await deps.store.submitOperation({
+    fence: lease,
     poolId: pool.poolId,
     runnerId,
     requestKey,

@@ -246,6 +246,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         return reply({ error: `conflict-${result.reason}`, ...result }, 409);
       case "not_found":
         return reply({ error: "not-found", resource: result.resource }, 404);
+      case "lease_lost":
+        // Only fenced control-loop submissions report this; a route never passes a fence.
+        return reply({ error: "operations-unavailable" }, 503);
     }
   }
 

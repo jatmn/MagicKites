@@ -207,11 +207,13 @@ export async function lastIntentAttempt(store: BatchRunner, poolId: string, inte
  */
 export async function recentSystemAttempts(store: BatchRunner, poolId: string, limit = 8) {
   const [rows] = await store.runBatch([{
-    sql: `SELECT id, phase, finished_at AS finishedAt FROM operations
+    sql: `SELECT id, phase, finished_at AS finishedAt, reason FROM operations
       WHERE pool_id = $poolId AND initiator_type = 'system' ORDER BY rowid DESC LIMIT $limit`,
     args: { $poolId: poolId, $limit: limit },
   }]);
-  return rows!.map((row) => ({ id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt) }));
+  return rows!.map((row) => ({
+    id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt), reason: String(row.reason),
+  }));
 }
 
 /**
@@ -224,7 +226,8 @@ export async function supersedeOperation(store: BatchRunner, lease: LeaseIdentit
   await store.runBatch([
     leaseGuard(lease),
     {
-      sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now)
+      // The reason marks a deliberate supersession, which doesn't count toward retry backoff.
+      sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
         WHERE id = $id AND finished_at IS NULL AND initiator_type = 'system'`,
       args: { $id: operationId, $now: now },
     },

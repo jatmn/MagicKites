@@ -63,13 +63,15 @@ async function shutdown(signal: string): Promise<void> {
   log("stopping", { signal });
   // Release the lease first so a slow request can't delay the replacement
   // manager, then give in-flight reads part of Bunny's 30-second grace period.
-  // Finish the pass and the operation step in progress before handing the lease over.
-  await loop.stop().catch(() => log("loop-stop-failed"));
-  await pump.stop().catch(() => log("pump-stop-failed"));
+  // Give the pass and the operation step in flight a bounded wait, so the
+  // lease is released well inside Bunny's 30-second grace period. A step cut
+  // short leaves its intent recorded for the next holder to read back.
+  await loop.stop(5_000).catch(() => log("loop-stop-failed"));
+  await pump.stop(12_000).catch(() => log("pump-stop-failed"));
   await lease.stop().catch(() => log("lease-release-failed"));
   const drained = await Promise.race([
     server.stop().then(() => true),
-    new Promise<false>((resolve) => setTimeout(resolve, 20_000, false)),
+    new Promise<false>((resolve) => setTimeout(resolve, 8_000, false)),
   ]);
   if (!drained) await server.stop(true);
   process.exit(0);
