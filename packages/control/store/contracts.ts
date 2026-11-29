@@ -148,6 +148,13 @@ export class ControlStoreBusyError extends Error {
   }
 }
 
+export class IncompatibleMigrationHistoryError extends Error {
+  constructor() {
+    super("The control store migration history is incompatible");
+    this.name = "IncompatibleMigrationHistoryError";
+  }
+}
+
 export const databaseTime = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 export const pruneExpiredSessionsSql = `
   DELETE FROM web_sessions WHERE expires_at <= ${databaseTime}

@@ -6,6 +6,7 @@ import {
   bootstrap,
   ControlStoreBusyError,
   findSessionSql,
+  IncompatibleMigrationHistoryError,
   insertOperationArgs,
   insertOperationSql,
   insertSessionArgs,
@@ -156,7 +157,7 @@ export class SqliteControlStore implements SessionStore {
       // Versions past this binary's list come from a newer manager. Migrations
       // are additive, so an older image can roll back onto that schema.
       if (applied.some(({ version }, index) => index < migrations.length && migrations[index]!.version !== version)) {
-        throw new Error("The control store migration history is incompatible");
+        throw new IncompatibleMigrationHistoryError();
       }
 
       const record = this.#db.query<unknown, [number, number]>(`

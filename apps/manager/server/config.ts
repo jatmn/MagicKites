@@ -61,11 +61,13 @@ function isOrigin(value: string): boolean {
 }
 
 function isDatabaseUrl(value: string): boolean {
+  if (!/^(?:https?|libsql):\/\/[^/?#\\]/i.test(value)) return false;
   try {
-    const url = new URL(value);
-    if (url.username || url.password) return false;
+    // The database client parses libSQL hosts as HTTPS hosts.
+    const url = new URL(value.replace(/^libsql:/i, "https:"));
+    if (!url.hostname || url.username || url.password) return false;
     // Plain HTTP is only for a local reference server.
-    return url.protocol === "https:" || url.protocol === "libsql:" ||
+    return url.protocol === "https:" ||
       (url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname));
   } catch {
     return false;
@@ -76,7 +78,9 @@ const printable = /^[\x21-\x7e]+$/;
 
 export function readConfig(environment: Record<string, string | undefined>): ManagerConfig {
   const value = (name: string) => environment[name]?.trim() ?? "";
-  const missing = required.filter((name) => value(name) === "");
+  const missing = required.filter((name) => name === "BK_BUNNY_GRANTS"
+    ? environment[name] === undefined
+    : value(name) === "");
   const invalid: string[] = [];
   const check = (name: string, valid: (value: string) => boolean) => {
     if (value(name) !== "" && !valid(value(name))) invalid.push(name);
@@ -103,7 +107,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
 
   let grants: GitHubGrants | undefined;
-  if (value("BK_BUNNY_GRANTS") !== "") {
+  if (environment.BK_BUNNY_GRANTS !== undefined) {
     try {
       grants = new GitHubGrants(value("BK_BUNNY_GRANTS"));
     } catch {

@@ -31,9 +31,10 @@ export interface FleetSources {
 // until the capacity policy records its own target.
 const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
+// A refresh can outlive an HTTP response and span several provider requests.
+const observationLifetimeMs = 60_000;
 
-function connection(registration: BuildkiteRegistration) {
-  const state = registration.connectionState;
+function connection(state: BuildkiteRegistration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
   return offlineStates.has(state) ? "offline" as const : "unknown" as const;
 }
@@ -47,7 +48,7 @@ function agentSnapshot(
   return {
     id: registration.id,
     name: registration.name,
-    connection: connection(registration),
+    connection: connection(status?.connectionState ?? registration.connectionState),
     activity: activity === "busy" ? "busy" : activity === "idle" ? "idle" : "unknown",
     paused: status?.paused ?? null,
     // The read adapters supply only the job ID. Its label and link come later.
@@ -131,20 +132,18 @@ export function createFleetReader(sources: FleetSources) {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
-    if (registrations === null) {
-      // Keep what is known through a Buildkite outage.
+    const matches = registrations?.filter((registration) =>
+      registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
+    // A failed or ambiguous list cannot replace a previously matched registration.
+    if (!matches || matches.length > 1) {
       if (knownId) keep.set(key, knownId);
       return { agent: "unknown", release: null };
     }
-    const matches = registrations.filter((registration) =>
-      registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
-    // Two registrations claiming one pod can't be attributed.
-    if (matches.length > 1) return { agent: "unknown", release: null };
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
       const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
-      return { agent: agentSnapshot(match, status), release: match.runnerRelease };
+      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease };
     }
 
     // The queue list holds only connected and stopping agents, so its silence
@@ -166,7 +165,7 @@ export function createFleetReader(sources: FleetSources) {
     }
   }
 
-  async function observe(pool: PoolRecord): Promise<PoolSnapshot["current"]> {
+  async function observe(pool: PoolRecord, known: ReadonlyMap<string, string>) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
@@ -178,7 +177,6 @@ export function createFleetReader(sources: FleetSources) {
           throw error;
         }))),
     ]);
-    const known = knownRegistrations.get(pool.poolId) ?? new Map<string, string>();
     const keep = new Map<string, string>();
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
@@ -196,15 +194,16 @@ export function createFleetReader(sources: FleetSources) {
         pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
       };
     }));
-    knownRegistrations.set(pool.poolId, keep);
-    return { runners };
+    return { runners, registrations: keep };
   }
 
   function entryFor(pool: PoolRecord) {
     const time = now();
     const entry = observations.get(pool.poolId);
     // Age an observation from when it finished, so a slow read isn't stale on arrival.
-    if (entry && (entry.settledAt === null || time - entry.settledAt < maxAgeMs)) return entry;
+    if (entry && (entry.settledAt === null
+      ? time - entry.startedAt < observationLifetimeMs
+      : time - entry.settledAt < maxAgeMs)) return entry;
     const next = {
       startedAt: time,
       settledAt: null as number | null,
@@ -212,8 +211,13 @@ export function createFleetReader(sources: FleetSources) {
       lastObservedAt: entry?.lastObservedAt ?? null,
       current: null as PoolSnapshot["current"],
     };
-    next.pending = observe(pool).then((observed) => {
-      Object.assign(next, { current: observed, lastObservedAt: time, settledAt: now() });
+    next.pending = observe(pool, knownRegistrations.get(pool.poolId) ?? new Map()).then(({ runners, registrations }) => {
+      if (observations.get(pool.poolId) !== next) return;
+      const completedAt = now();
+      next.current = { runners };
+      next.lastObservedAt = completedAt;
+      next.settledAt = completedAt;
+      knownRegistrations.set(pool.poolId, registrations);
     }, () => {
       next.settledAt = now();
     });

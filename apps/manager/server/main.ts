@@ -45,7 +45,10 @@ const server = Bun.serve({
   idleTimeout: 30,
   fetch: (request, server) => app(request, server.requestIP(request)?.address ?? "unknown"),
 });
-lease.start();
+lease.start(() => {
+  log("incompatible-migration-history");
+  process.exit(1);
+});
 log("listening", { port: config.port });
 
 let stopping = false;

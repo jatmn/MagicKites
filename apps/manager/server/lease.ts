@@ -1,4 +1,6 @@
-import type { LeaseIdentity, ManagerLease } from "../../../packages/control/store/contracts.ts";
+import {
+  IncompatibleMigrationHistoryError, type LeaseIdentity, type ManagerLease,
+} from "../../../packages/control/store/contracts.ts";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -55,9 +57,9 @@ export class LeaseKeeper {
     return this.#lease;
   }
 
-  start(): void {
+  start(onIncompatibleHistory: () => void): void {
     if (this.#stopped || this.#timer || this.#running) return;
-    this.#schedule(0);
+    this.#schedule(0, onIncompatibleHistory);
   }
 
   /** One claim or renewal attempt. Exposed for tests; start() repeats it. */
@@ -86,16 +88,22 @@ export class LeaseKeeper {
     }
   }
 
-  #schedule(delay: number): void {
+  #schedule(delay: number, onIncompatibleHistory: () => void): void {
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.step().catch((error: unknown) => {
+      this.#running = this.step().catch(async (error: unknown) => {
+        if (error instanceof IncompatibleMigrationHistoryError) {
+          this.#stopped = true;
+          await this.#release().catch(() => this.#log("lease-release-failed"));
+          onIncompatibleHistory();
+          return;
+        }
         // A failed renewal can't prove the lease is still held.
         this.#lease = null;
         this.#log("lease-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
         this.#running = null;
-        if (!this.#stopped) this.#schedule(this.#intervalMs);
+        if (!this.#stopped) this.#schedule(this.#intervalMs, onIncompatibleHistory);
       });
     }, delay);
   }
@@ -106,6 +114,10 @@ export class LeaseKeeper {
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     await this.#running;
+    await this.#release();
+  }
+
+  async #release(): Promise<void> {
     const lease = this.#lease;
     this.#lease = null;
     if (lease) await this.#store.releaseLease(lease);

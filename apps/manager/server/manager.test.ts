@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
@@ -59,6 +60,10 @@ async function fixture(options: { grants?: string } = {}) {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
     agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
+    status: async (): Promise<BuildkiteAgentStatus> => ({
+      connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
+      pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
+    }),
     sessionFailure: false,
     /** Runs on each session lookup, for example to move the clock. */
     slowSession: () => {},
@@ -88,10 +93,7 @@ async function fixture(options: { grants?: string } = {}) {
     buildkite: {
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
-      getAgentStatus: async () => (calls.status++, {
-        connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
-        pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
-      }),
+      getAgentStatus: async () => (calls.status++, providers.status()),
     },
     assets: await loadAssets(directory),
     holderId: "manager-a",
@@ -254,6 +256,9 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   providers.agents = async () => [registration()];
   expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "connected" });
   advance(10_000);
+  providers.agents = async () => [registration(), registration({ id: "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" })];
+  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  advance(10_000);
   providers.agents = async () => [];
   providers.agent = async () => registration({ connectionState: "disconnected" });
   expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "offline", activity: "unknown" });
@@ -313,11 +318,18 @@ test("rate-limits sign-in starts and repeated denials per client address", async
     expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   }
   const junk = { Cookie: `__Host-bk-bunny-session=${"A".repeat(43)}` };
+  // Logout rejects these requests before reading the session.
+  for (let attempt = 0; attempt < 120; attempt++) {
+    expect((await send("/auth/logout", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(403);
+  }
   for (let attempt = 0; attempt < 120; attempt++) {
     expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(401);
   }
   expect((await send("/v1/fleet", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
-  expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(429);
+  expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
+  expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
+  expect((await send("/auth/logout", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(403);
   expect((await send("/v1/fleet", { peer: "198.51.100.10", headers: junk })).status).toBe(401);
 });
 
@@ -348,6 +360,36 @@ test("a manager that loses its lease stops claiming to hold it and keeps the app
   await second.lease.stop();
 });
 
+test("the startup loop reports incompatible migration history and releases the lease", async () => {
+  const { lease, observe, store } = await fixture();
+  observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (2, 1)");
+  const failure = Promise.withResolvers<boolean>();
+  lease.start(() => failure.resolve(true));
+  expect(await Promise.race([failure.promise, Bun.sleep(250).then(() => false)])).toBe(true);
+  expect(lease.schemaReady).toBe(false);
+  expect(store.claimLease("replacement", 30_000)?.fence).toBe(2);
+});
+
+test("uses detailed agent connection state and reports failed status reads as unknown", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+
+  const status = await providers.status();
+  providers.status = async () => ({ ...status, connectionState: "disconnected", activity: { kind: "offline" } });
+  const disconnected = await fleet();
+  expect(disconnected.pools[0].runners[0].pods[0].agent).toMatchObject({ connection: "offline" });
+  expect(disconnected.totals.connectedAgents).toBe(0);
+
+  advance(10_000);
+  providers.status = async () => { throw new ProviderError("unavailable"); };
+  const unavailable = await fleet();
+  expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
+  expect(unavailable.totals.connectedAgents).toBeNull();
+});
+
 test("reports a runner's release from its registrations, not the pool's target", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
@@ -361,8 +403,8 @@ test("reports a runner's release from its registrations, not the pool's target",
   expect((await pool()).runners[0].release).toBe("");
 });
 
-test("answers within its budget when a provider is slow and reuses the late observation", async () => {
-  const { send, lease, observe, providers, calls } = await fixture();
+test("answers within its budget and reuses a late observation with its completion time", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture();
   await lease.step();
   seed(observe);
   const session = await signIn(send);
@@ -373,11 +415,38 @@ test("answers within its budget when a provider is slow and reuses the late obse
   expect(performance.now() - started).toBeLessThan(2_000);
   expect((await response.json()).pool).toMatchObject({ status: "unknown", lastObservedAt: null });
 
+  advance(12_000);
   slow.resolve(overview());
   await Bun.sleep(0);
   const late = (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
-  expect(late).toMatchObject({ status: "observed", observed: 1 });
+  expect(late).toMatchObject({ status: "observed", observed: 1, lastObservedAt: 1_800_000_012_000 });
   expect(calls.overview).toBe(1);
+});
+
+test("replaces a stalled observation and ignores its late registration updates", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
+
+  const oldStatus = Promise.withResolvers<BuildkiteAgentStatus>();
+  const healthyStatus = await providers.status();
+  providers.status = () => oldStatus.promise;
+  expect((await pool()).status).toBe("unknown");
+
+  advance(60_000);
+  const newId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  providers.agents = async () => [registration({ id: newId })];
+  providers.status = async () => healthyStatus;
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId });
+
+  oldStatus.resolve(healthyStatus);
+  await Bun.sleep(0);
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
+  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId, connection: "offline" });
 });
 
 test("a slow session lookup shrinks the provider wait so the fleet request still answers", async () => {
