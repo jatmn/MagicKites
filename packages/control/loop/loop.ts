@@ -220,7 +220,7 @@ async function passPool(
     if (target < occupied && demand.reason === "closed" && availability.source === "schedule" && schedule &&
         policy.shutdownQuietMinutes > 0) {
       const deadline = shutdownQuietDeadline(observed.activity, policy, schedule.currentTransition.at, now, freshnessMs);
-      if (deadline === null || now < deadline) {
+      if (deadline === null || observed.activity.observedAt < deadline) {
         stopPending = true;
         target = occupied;
       }
@@ -292,10 +292,13 @@ async function refresh(
   steady: number,
   now: number,
 ): Promise<PoolPassResult> {
-  if (policy.runnerRefreshMinutes === null) return { poolId: pool.poolId, outcome: "steady" };
+  const { observedAt } = observed.activity;
+  if (policy.runnerRefreshMinutes === null || observedAt > now || now - observedAt > freshnessMs) {
+    return { poolId: pool.poolId, outcome: "steady" };
+  }
   const due = observed.runners.filter((runner) =>
     observed.idleRunners.has(runner.runnerId) && runner.lastFinishedAt !== null &&
-    now >= runner.lastFinishedAt + policy.runnerRefreshMinutes! * minute &&
+    observedAt >= runner.lastFinishedAt + policy.runnerRefreshMinutes! * minute &&
     runner.refreshedGeneration !== runner.generation)
     .sort((a, b) => a.lastFinishedAt! - b.lastFinishedAt!);
   const runner = due[0];

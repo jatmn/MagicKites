@@ -203,6 +203,74 @@ test("a job finishing during the registration poll is recorded for its pool and 
   ]);
 });
 
+test("a cooldown waits for completion evidence through the deadline", async () => {
+  const f = await fixture(activity({ poolIdleMinutes: 1 }));
+  f.addRunner(f.now);
+  f.addRunner();
+  await runPass(f.deps);
+  f.advance(minute - 1_000);
+  const getAgentStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    if (registration.id === f.registrations[0]!.id) {
+      f.advance(2_000);
+      f.registrations[0]!.lastJobFinishedAt = new Date(f.now).toISOString();
+    }
+    return getAgentStatus(registration);
+  };
+
+  // The job finished after the list result but before the status response.
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2, demand: { reason: "cooldown" } });
+  expect(f.operations()).toEqual([]);
+
+  f.deps.buildkite.getAgentStatus = getAgentStatus;
+  expect((await runPass(f.deps))[0]).toMatchObject({
+    outcome: "steady", target: 2, demand: { reason: "cooldown", nextAt: f.now + minute },
+  });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 1 });
+});
+
+test("a scheduled stop waits for a registration sample through the quiet deadline", async () => {
+  const schedule = { timeZone: "UTC", weekdays: [1], startMinute: 360, endMinute: 601, openingTarget: 1 };
+  const f = await fixture(fixed(1, { shutdownQuietMinutes: 1 }), { schedule });
+  f.addRunner();
+  await runPass(f.deps);
+  f.advance(2 * minute - 1_000);
+  const getAgentStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    f.advance(2_000);
+    return getAgentStatus(registration);
+  };
+
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "stop-pending", target: 1 });
+  expect(f.operations()).toEqual([]);
+
+  f.deps.buildkite.getAgentStatus = getAgentStatus;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0 });
+});
+
+test("an idle refresh needs a fresh registration sample through its deadline", async () => {
+  const f = await fixture(fixed(1, { runnerRefreshMinutes: 1 }));
+  f.addRunner(f.now - minute + 1_000);
+  const getAgentStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    f.advance(2_000);
+    return getAgentStatus(registration);
+  };
+
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(f.operations()).toEqual([]);
+
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    f.advance(4 * minute);
+    return getAgentStatus(registration);
+  };
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(f.operations()).toEqual([]);
+
+  f.deps.buildkite.getAgentStatus = getAgentStatus;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", refreshRunnerId: "runner-1" });
+});
+
 const job = (n: number) => `9f8e7d6c-5b4a-4c3d-8e2f-${String(n).padStart(12, "0")}`;
 
 test("a scheduled close waits for the quiet time, and a late job restarts it", async () => {
