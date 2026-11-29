@@ -1376,6 +1376,7 @@ test("a final budget read that outlasts the dispatch window sends no create", as
 
 test("a shutdown superseded while it waits on a busy runner releases the pause at once", async () => {
   const f = await fixture();
+  const deadlines: number[] = [];
   await poolOf(f, 1);
   await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
   f.agentState(f.registrations[0]!.id).busy = true;
@@ -1386,10 +1387,40 @@ test("a shutdown superseded while it waits on a busy runner releases the pause a
     outcomes.push(result.outcome);
     // The control loop supersedes it once the drain is waiting on the job.
     if (result.outcome === "drain-job-running") f.observe.run("UPDATE operations SET deadline = ? WHERE id = ?", [f.now, id]);
+    if (result.outcome === "retirement-started" || result.outcome === "resume-agent-sent") {
+      deadlines.push((f.observe.query("SELECT json_extract(progress_json, '$.retirement.plan.deadline') AS deadline FROM operations WHERE id = ?").get(id) as { deadline: number }).deadline);
+    }
     if (result.nextAt === null) break;
     if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
   }
   expect(outcomes.filter((outcome) => outcome === "drain-job-running")).toHaveLength(1);
+  expect(f.calls.resume).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
+  // The shortened deadline stopped new mutations, but the resume's stored plan kept the pause's own lifetime,
+  // so a resume left unconfirmed isn't read back as an expired pause.
+  expect(deadlines).toHaveLength(2);
+  expect(deadlines[1]).toBe(deadlines[0]);
+});
+
+test("a shutdown whose hold is released while it waits on a busy runner releases the pause and deletes nothing", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const id = await f.submit("pool-a", "scale", { runners: 0, shutdown: true });
+  const outcomes: string[] = [];
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.outcome === "drain-job-running") {
+      // An Admin releases the hold; the job then finishes.
+      f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
+      f.agentState(f.registrations[0]!.id).busy = false;
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(f.calls.pause).toHaveLength(1);
   expect(f.calls.resume).toHaveLength(1);
   expect(f.calls.remove).toEqual([]);
 });

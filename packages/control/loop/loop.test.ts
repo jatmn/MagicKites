@@ -636,6 +636,19 @@ test("an exhausted block budget latches a hold that stops growth, keeps running 
   expect(f.observe.query("SELECT count(*) AS n FROM budget_events WHERE kind = 'hold-latched'").get()).toEqual({ n: 1 });
 });
 
+test("an ordinary drain to zero is superseded when a shutdown hold latches, so the shutdown can pause busy runners", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  seedSpend(f);
+  await budget(f, { kind: "pool", id: "pool-a" }, "shutdown", 500_000);
+  // A control-loop drain to zero already running, without the shutdown's busy-runner barrier.
+  f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+      initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+    VALUES ('op-stop', 'pool-a', 'k-stop', 'h', 0, 'scale', 1, '{"runners":0}', 'system', 'control-loop', 'policy', 2, 'drain', ?, ?)`,
+    [f.now, f.now + 3_600_000]);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "superseded", target: 0, demand: { reason: "shutdown-hold" } });
+});
+
 test("a shutdown budget drains its pool to zero with one operation across passes", async () => {
   const f = await fixture(fixed(1));
   f.addRunner();

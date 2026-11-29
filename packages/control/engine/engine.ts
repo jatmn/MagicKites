@@ -1063,13 +1063,24 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   }
 
   // A superseded operation's earlier deadline applies to its drain too, so a drain waiting on a running
-  // job (a shutdown) releases its pause as soon as the operation is superseded.
+  // job (a shutdown) releases its pause as soon as the operation is superseded. A shutdown drain whose
+  // hold has since been released ends the same way: it releases its pause and sends nothing new.
   const { plan } = progress.retirement;
+  let holdReleased = false;
+  if (!finished && plan.shutdown) {
+    const budgets = await readBudgets(deps.store, [state.pool.poolId]);
+    holdReleased = budgets.fleet.hold?.mode !== "shutdown" && budgets.pools.get(state.pool.poolId)?.hold?.mode !== "shutdown";
+  }
   const effectiveDeadline = finished ? plan.deadline
-    : Math.max(plan.earliestAt + 1, Math.min(plan.deadline, state.operation.deadline));
+    : Math.max(plan.earliestAt + 1, Math.min(plan.deadline, state.operation.deadline, holdReleased ? now : Infinity));
   const retirement = effectiveDeadline === plan.deadline ? progress.retirement
     : { ...progress.retirement, plan: { ...plan, deadline: effectiveDeadline } };
-  const decision = advanceRetirement(retirement, { ...input(observation), now });
+  // The shortened deadline only stops new mutations. What is persisted keeps the plan's own deadline,
+  // which bounds the pause it may hold, so a later readback doesn't treat that pause as expired early.
+  const keepPlan = (next: RetirementState): RetirementState =>
+    next.plan.deadline === plan.deadline ? next : { ...next, plan: { ...next.plan, deadline: plan.deadline } };
+  const raw = advanceRetirement(retirement, { ...input(observation), now });
+  const decision = "state" in raw ? { ...raw, state: keepPlan(raw.state) } : raw;
   switch (decision.kind) {
     case "wait":
       return step.later(decision.nextAt, `drain-${decision.reason}`);
@@ -1100,7 +1111,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       };
       const { command } = decision;
       // A superseded operation sends no new pause or delete; it still releases its own pause.
-      if (deps.now() >= state.operation.deadline && command.kind !== "resume-agent") return skip("superseded");
+      if ((deps.now() >= state.operation.deadline || holdReleased) && command.kind !== "resume-agent") return skip("superseded");
       // Re-read the providers just before sending: the same decision must still follow.
       const fresh = await observeDrain(deps, state, progress.retirement);
       const recheck = advanceRetirement(progress.retirement, input(fresh));

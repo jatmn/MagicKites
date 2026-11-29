@@ -372,6 +372,9 @@ test("a shutdown drain pauses a busy runner, keeps the pause while its job runs,
   expect(drained.phase.kind).toBe("drain");
   // The job is still running: wait under the pause rather than releasing it.
   expect(step(drained, evidence(start + 30_000, { ...busy, agent: { ...busy.agent, pause } }))).toMatchObject({ kind: "wait", reason: "job-running" });
+  // Someone resumed the agent while its job runs: the barrier is gone, so the drain doesn't keep waiting on it.
+  expect(step(drained, evidence(start + 30_000, { ...busy, agent: { ...busy.agent, pause: { state: "unpaused" } } })))
+    .toMatchObject({ kind: "transition", state: { phase: { kind: "release", reason: "pause-changed" } } });
   // The job finished: collect final usage, then delete.
   const idle = evidence(start + 40_000, { agent: { pause }, scope: { generation: 3 } });
   expect(step(drained, idle)).toMatchObject({ kind: "collect-final-usage" });

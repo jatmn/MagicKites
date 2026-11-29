@@ -435,7 +435,12 @@ export function advanceRetirement(state: RetirementState, input: DrainInput): Re
   const busy = activity.state !== "idle" || agent.activity !== "idle";
   if (plan.shutdown === true) {
     // A shutdown drain keeps its pause while a job runs: no new job starts, and the running one finishes.
-    if (busy && phase.kind === "drain") return wait(now, plan.deadline, "job-running");
+    // The wait holds only while that pause is still the one it set; a lost or changed pause goes through
+    // the usual cleanup, since the agent could take another job when this one ends.
+    if (busy && phase.kind === "drain") {
+      if (!samePause(plan, phase.pause, agent.pause, now)) return defer(state, input, "pause-changed");
+      return wait(now, plan.deadline, "job-running");
+    }
   } else if (activity.generation !== plan.activityGeneration || busy) {
     return defer(state, input, "activity-changed");
   }

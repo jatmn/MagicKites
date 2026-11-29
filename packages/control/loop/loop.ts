@@ -255,7 +255,7 @@ async function passPool(
       // successor doesn't count, but a policy that now wants another runner at
       // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
       // A scheduled close still in its quiet time keeps it, as it keeps the pool.
-      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number };
+      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean };
       const steadyTarget = (() => {
         if (recorded.steady === undefined) return null;
         const atSteady = targetFor(recorded.steady);
@@ -264,7 +264,8 @@ async function passPool(
       const stale = !active.finished && active.initiatorType === "system" &&
         (active.kind === "replace-runner"
           ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
-          : recorded.runners !== target);
+          // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
+          : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold"));
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
     } else if (stopPending) {
