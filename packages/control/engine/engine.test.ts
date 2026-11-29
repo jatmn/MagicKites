@@ -990,6 +990,50 @@ test("an automatic retire-first upgrade keeps the original if no other runner ta
   expect(f.calls.resume).toHaveLength(1);
 });
 
+test("an automatic retire-first upgrade keeps the original if a hold lands while it reads the spare runner, or budgets can't be read", async () => {
+  for (const trouble of ["hold", "unreadable"] as const) {
+    const f = await fixture({ quota: 3 });
+    const [runner, other] = await poolOf(f, 2);
+    const id = await store_submit_system(f, runner!.id, { retireFirst: true });
+    let armed = false;
+    const getAgentStatus = f.deps.buildkite.getAgentStatus;
+    f.deps.buildkite.getAgentStatus = async (registration) => {
+      // While the engine reads the spare runner just before the delete, a hold latches or the database stops answering.
+      if (armed && registration.bunnyAppId === other!.appId && lastOutcome(f, id) === "delete-app-proposed") {
+        armed = false;
+        if (trouble === "hold") {
+          await fleetBudget(f, {
+            limit: 1_000_000, spend: 2_000_000, allowance: 0,
+            hold: { mode: "block", latchedAtMs: f.now, periodStartMs: utcBudgetPeriod(f.now).startMs, policyRevision: 1, reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: f.now },
+          });
+        } else {
+          const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+          let failures = 1;
+          f.deps.store = Object.assign(Object.create(null), f.deps.store, {
+            runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+              if (failures > 0 && statements.some(({ sql }) => sql.includes("FROM budget_policy"))) { failures--; throw new Error("database unavailable"); }
+              return runBatch(statements);
+            },
+          });
+        }
+      }
+      return getAgentStatus(registration);
+    };
+    const outcomes: string[] = [];
+    for (let step = 0; step < 60; step++) {
+      const result = await advance(f.deps, id);
+      outcomes.push(result.outcome);
+      if (result.outcome === "final-usage-collected") armed = true;
+      if (result.nextAt === null) break;
+      if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    }
+    expect(outcomes).toContain(trouble === "hold" ? "budget-hold" : "budget-unknown");
+    expect(f.calls.remove).toEqual([]);
+    // The original's pause is released rather than left in place.
+    expect(f.calls.resume).toHaveLength(1);
+  }
+});
+
 test("an automatic retire-first upgrade keeps the original if a budget hold lands during its drain", async () => {
   const f = await fixture({ quota: 3 });
   const [runner] = await poolOf(f, 2);

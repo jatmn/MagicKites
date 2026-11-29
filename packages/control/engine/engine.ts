@@ -1190,10 +1190,12 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const retireFirst = state.operation.initiatorType === "system" &&
         (state.operation.target as { retireFirst?: unknown }).retireFirst === true;
       if (command.kind === "delete-app" && retireFirst && !progress.successor) {
-        const budgets = await readBudgets(deps.store, [state.pool.poolId]);
+        if (!await anotherRunnerWorking(deps, state, progress.runnerId)) return skip("no-other-runner");
+        // The budget is read after the provider reads, which take longest, and an unreadable one keeps the original.
+        const budgets = await readBudgets(deps.store, [state.pool.poolId]).catch(() => null);
+        if (!budgets) return skip("budget-unknown");
         const { decision: verdict, admission } = admitRunner(budgets.fleet, budgets.pools.get(state.pool.poolId)!, deps.now());
         if (!admission) return skip(`budget-${verdict.fleet.denial ?? verdict.pool.denial}`);
-        if (!await anotherRunnerWorking(deps, state, progress.runnerId)) return skip("no-other-runner");
       }
       if (command.kind === "delete-app" && progress.successor) {
         const successor = state.runners.find(({ runnerId }) => runnerId === progress.successor);
