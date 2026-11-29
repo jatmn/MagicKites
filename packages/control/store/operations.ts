@@ -250,8 +250,8 @@ export interface OperationStep {
   fromPhase: OperationPhase;
   phase: OperationPhase;
   nextAt: number;
-  /** A new window for draining the abandoned successor after a rollback. */
-  rollback?: { digest: string; deadline: number };
+  /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
+  resumeUpgrade?: { digest: string; deadline: number };
   progress: unknown;
   now: number;
   /** Set when the step finishes the operation. */
@@ -332,13 +332,16 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         AND ${pendingStep}
     )`, { $id: step.operationId, $generation: step.expectedGeneration }),
   ];
-  if (step.rollback) statements.push(guard("rollback", `EXISTS (
+  if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id AND pools.image_digest = $digest
+      AND NOT EXISTS (SELECT 1 FROM budget_state
+        WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
+          AND json_extract(hold_json, '$.mode') = 'shutdown')
       AND NOT EXISTS (SELECT 1 FROM operations AS other WHERE other.pool_id = original.pool_id
         AND other.id <> original.id AND other.affects_capacity = 1
         AND (other.finished_at IS NULL OR other.provider_effect_uncertain = 1))
-  )`, { $id: step.operationId, $digest: step.rollback.digest }));
+  )`, { $id: step.operationId, $digest: step.resumeUpgrade.digest }));
   const runner = step.insertRunner;
   if (runner) {
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
@@ -412,7 +415,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
       $errorCode: step.errorCode ?? null,
       $uncertain: step.uncertain ? 1 : 0,
-      $deadline: step.rollback?.deadline ?? null,
+      $deadline: step.resumeUpgrade?.deadline ?? null,
     },
   }, {
     sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
