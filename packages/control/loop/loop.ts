@@ -210,23 +210,7 @@ async function passPool(
     // The ambiguous runner has no safely bound app. Keep its original operation fenced,
     // while retiring one independently verified runner under the same shutdown hold.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidates = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId))
-      .sort((left, right) => Number(observed.idleRunners.has(right.runnerId)) - Number(observed.idleRunners.has(left.runnerId)));
-    let candidate: (typeof candidates)[number] | undefined;
-    let oldestAttempt = Infinity;
-    // Visit untried runners first, then retry the one that has waited longest. Idle wins ties.
-    for (const runner of candidates) {
-      const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
-      if (!attempt) {
-        candidate = runner;
-        break;
-      }
-      const finishedAt = attempt.finishedAt;
-      if (finishedAt !== null && now - finishedAt >= retryBackoffMs && finishedAt < oldestAttempt) {
-        candidate = runner;
-        oldestAttempt = finishedAt;
-      }
-    }
+    const candidate = await shutdownRecoveryCandidate(deps, pool.poolId, ready, observed, now);
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
       ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runnerId}`, "retire-runner",
         { runnerId: candidate.runnerId, shutdown: true }, candidate.runnerId, now, "budget-shutdown-recovery")
@@ -348,6 +332,29 @@ async function passPool(
       : runner),
   });
   return budget.reason ? { ...result, budget: budget.reason } : result;
+}
+
+async function shutdownRecoveryCandidate(
+  deps: LoopDependencies, poolId: string, ready: LoopPool["runners"], observed: Observed, now: number,
+) {
+  const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
+  // The only recovery slot can stay busy for hours. Use it for eligible idle runners first.
+  for (const idle of [true, false]) {
+    let oldest: { runner: (typeof working)[number]; finishedAt: number } | undefined;
+    for (const runner of working) {
+      if (observed.idleRunners.has(runner.runnerId) !== idle) continue;
+      const attempt = await lastIntentAttempt(deps.store, poolId, `shutdown-recovery:${runner.runnerId}`);
+      // Within each group, first attempts get a turn even after an older cooldown expires.
+      if (!attempt) return runner;
+      // Repeated failures leave room for busy recovery even with many unreadable idle runners.
+      const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (attempt.attempts - 1));
+      if (attempt.finishedAt !== null && now - attempt.finishedAt >= wait &&
+          (!oldest || attempt.finishedAt < oldest.finishedAt)) {
+        oldest = { runner, finishedAt: attempt.finishedAt };
+      }
+    }
+    if (oldest) return oldest.runner;
+  }
 }
 
 /** Drain a pool with no scaling policy to zero under a shutdown hold. */

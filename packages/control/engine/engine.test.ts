@@ -1508,35 +1508,46 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.create).toHaveLength(2);
 });
 
-test("ambiguous-create shutdown reaches an untried runner after earlier cooldowns expire", async () => {
-  const f = await fixture({ poolCeiling: 7, fleetCeiling: 7 });
-  const fill = await f.submit("pool-a", "scale", { runners: 6 });
-  expect((await run(f, fill, true, 40)).at(-1)).toBe("done");
-  const ready = f.runners();
-  const unavailable = new Set(ready.slice(0, 5).map(({ appId }) => appId));
-  const healthy = ready[5]!;
-  f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
-  const create = await f.submit("pool-a", "scale", { runners: 7 });
-  await advance(f.deps, create);
-  f.advanceTime(120_000);
-  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
-  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
-  const overview = f.deps.bunny.getOverview;
-  f.deps.bunny.getOverview = async (appId) => {
-    if (unavailable.has(appId)) throw new ProviderError("unavailable");
-    return overview(appId);
-  };
-  for (let pass = 0; pass < unavailable.size; pass++) {
+test.each(["untried idle", "recovered idle", "busy fallback"] as const)(
+  "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {
+    const f = await fixture({ poolCeiling: 7, fleetCeiling: 7 });
+    const fill = await f.submit("pool-a", "scale", { runners: 6 });
+    expect((await run(f, fill, true, 40)).at(-1)).toBe("done");
+    const ready = f.runners();
+    const unavailable = new Set(ready.slice(0, 5).map(({ appId }) => appId));
+    const healthy = ready[5]!;
+    if (scenario !== "untried idle") f.agentState(f.registrations[5]!.id).busy = true;
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: 7 });
+    await advance(f.deps, create);
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const overview = f.deps.bunny.getOverview;
+    f.deps.bunny.getOverview = async (appId) => {
+      if (unavailable.has(appId)) throw new ProviderError("unavailable");
+      return overview(appId);
+    };
+    for (let pass = 0; pass < unavailable.size; pass++) {
+      const [recovery] = await runPass({ ...f.deps, store: f.store });
+      expect(await run(f, recovery!.operationId!)).toEqual(["retirement-identity-unknown"]);
+      if (scenario !== "busy fallback" || pass < unavailable.size - 1) f.advanceTime(60_000);
+    }
+    const recovered = ready[0]!;
+    if (scenario === "recovered idle") unavailable.delete(recovered.appId);
     const [recovery] = await runPass({ ...f.deps, store: f.store });
-    expect(await run(f, recovery!.operationId!)).toEqual(["retirement-identity-unknown"]);
-    f.advanceTime(60_000);
-  }
-  // The first runner's five-minute cooldown has now expired. The healthy runner has never been tried.
-  const [recovery] = await runPass({ ...f.deps, store: f.store });
-  expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
-  expect(f.calls.remove).toEqual([healthy.appId!]);
-  expect(await f.view(create)).toMatchObject({ uncertain: true });
-});
+    if (scenario === "busy fallback") {
+      // No idle retry is due yet, so the busy runner can be paused while it finishes its job.
+      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("retirement-started");
+      expect((await advance(f.deps, recovery!.operationId!)).outcome).toBe("pause-agent-sent");
+      expect(f.calls.remove).toEqual([]);
+    } else {
+      expect((await run(f, recovery!.operationId!, true, 80)).at(-1)).toBe("done");
+      expect(f.calls.remove).toEqual([scenario === "recovered idle" ? recovered.appId! : healthy.appId!]);
+    }
+    expect(await f.view(create)).toMatchObject({ uncertain: true });
+  },
+);
 
 test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
   const released = await fixture();
