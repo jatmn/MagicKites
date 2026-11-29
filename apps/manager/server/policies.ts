@@ -169,6 +169,11 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
     const ceiling = policy.adminCeiling ?? 0;
     const operatingMaximum = Math.min(policy.operatingMaximum ?? ceiling, ceiling);
 
+    // The control loop applies schedules and manual starts and stops only through a scaling policy,
+    // so without one they would be saved and shown but change nothing.
+    const turnsOn = (setting === "schedule" && body.schedule !== null) || (setting === "override" && body.override !== null);
+    if (turnsOn && !policy.scalingJson) throw new RequestError(422, "scaling-policy-required");
+
     switch (setting) {
       case "schedule": {
         let scheduleJson: string | null = null;

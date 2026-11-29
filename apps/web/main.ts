@@ -74,6 +74,7 @@ let signedOut = false;
 let displayedAccess: FleetAccess | null = null;
 let currentSession: Session | null = null;
 let capacityShownFor: number | null = null;
+let capacityLoading = false;
 const settingsDialog = byId<HTMLDialogElement>("settings");
 const fleetCapacity = byId("fleet-capacity");
 
@@ -96,12 +97,13 @@ function resetAccountViews() {
   currentSession = null;
   capacityShownFor = null;
   fleetCapacity.replaceChildren();
+  delete fleetCapacity.dataset.dirty;
   fleetCapacity.hidden = true;
   if (settingsDialog.open) settingsDialog.close();
 }
 
+/** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
 function clearFleet() {
-  displayedAccess = null;
   identity.hidden = true;
   accountName.replaceChildren();
   accountRole.replaceChildren();
@@ -121,6 +123,7 @@ function clearFleet() {
 
 function showSignedOut() {
   resetAccountViews();
+  displayedAccess = null;
   signedOut = true;
   clearFleet();
   search.value = "";
@@ -399,7 +402,6 @@ async function poll() {
     if (!sessionResponse.ok) throw new Error("session-unavailable");
     const session = await sessionResponse.json() as Session;
     if (controller.signal.aborted) return;
-    currentSession = session;
     signIn.hidden = true;
     accountLoaded = true;
     if (!sameAccess(displayedAccess, session)) {
@@ -408,6 +410,8 @@ async function poll() {
       search.value = "";
       renderNotice("Loading fleet observations…");
     }
+    // Set after any reset, so the first render's pool cards offer Settings.
+    currentSession = session;
 
     const response = await fetch("/v1/fleet", init());
     if (response.status === 401 || response.status === 403) {
@@ -424,10 +428,14 @@ async function poll() {
     }
     renderFleet(data);
     displayedAccess = data.access;
-    // Render the fleet capacity form once per account so a poll doesn't clear what is being typed.
-    if (capacityShownFor !== session.githubUserId) {
-      capacityShownFor = session.githubUserId;
-      void renderFleetCapacity(fleetCapacity, session);
+    // Load the fleet capacity form until it succeeds, then refresh it each poll unless someone is editing it.
+    const editing = fleetCapacity.contains(document.activeElement) || fleetCapacity.dataset.dirty === "1";
+    if (!capacityLoading && (capacityShownFor !== session.githubUserId || !editing)) {
+      const account = session.githubUserId;
+      capacityLoading = true;
+      void renderFleetCapacity(fleetCapacity, session, undefined, true).then((loaded) => {
+        if (loaded && currentSession?.githubUserId === account) capacityShownFor = account;
+      }).finally(() => { capacityLoading = false; });
     }
     accountName.textContent = session.login;
     accountRole.textContent = roleLabels[session.role];

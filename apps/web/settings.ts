@@ -124,6 +124,11 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     if (!can("edit-schedule") && !can("edit-scaling-policy")) {
       sections.push(el("p", { class: "muted" }, "Your role can view these settings but not change them."));
     }
+    // Schedules and manual starts and stops act through the scaling policy, so they wait for one.
+    const needsPolicy = current.scaling === null;
+    if (needsPolicy) {
+      sections.push(el("p", { class: "muted" }, "Save a scaling policy below before setting a schedule or starting and stopping the pool."));
+    }
 
     // Schedule.
     const schedule = current.schedule;
@@ -144,7 +149,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     const scheduleForm = el("form", { class: "settings-form" });
     scheduleForm.append(field("Time zone", timeZone, "An IANA name such as Europe/Berlin."), days,
       field("Opens", start), field("Closes", end), field("Runners at opening", opening));
-    if (can("edit-schedule")) {
+    if (can("edit-schedule") && !needsPolicy) {
       const saveSchedule = el("button", { class: "button primary", type: "submit" }, "Save schedule");
       scheduleForm.append(saveSchedule);
       if (schedule) {
@@ -167,7 +172,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     sections.push(section(schedule ? "Schedule" : "Schedule (off: always open unless stopped)", scheduleForm));
 
     // Manual start and stop.
-    if (can("set-manual-override")) {
+    if (can("set-manual-override") && !needsPolicy) {
       const count = numberInput("count", current.override?.count ?? "", 1, false);
       const startNow = el("button", { class: "button secondary", type: "button" }, "Start now");
       const stopNow = el("button", { class: "button secondary", type: "button" }, "Stop now");
@@ -281,17 +286,20 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
 }
 
 /** The Admin's fleet capacity form: the Bunny application quota and the fleet ceiling. */
-export async function renderFleetCapacity(container: HTMLElement, session: EditorSession, message = "") {
+export async function renderFleetCapacity(container: HTMLElement, session: EditorSession, message = "", keepOnFailure = false): Promise<boolean> {
   if (!session.capabilities.installation.includes("set-application-quota")) {
     container.hidden = true;
-    return;
+    return true;
   }
   const response = await send("/v1/policies/fleet", session, "GET").catch(() => null);
   if (!response?.ok) {
-    container.hidden = true;
-    return;
+    // A refresh that fails keeps the form shown; a first load that fails stays hidden and is retried.
+    if (!keepOnFailure || !container.childElementCount) container.hidden = true;
+    return false;
   }
   const policy = await response.json() as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null };
+  // Someone started typing while the policy was read: leave their input alone.
+  if (keepOnFailure && container.dataset.dirty === "1") return true;
   const quota = numberInput("applicationQuota", policy.applicationQuota, 0);
   const ceiling = numberInput("fleetCeiling", policy.fleetCeiling, 0);
   const status = el("p", { class: "muted", role: "status" },
@@ -299,6 +307,7 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
   const form = el("form", { class: "settings-form" });
   form.append(field("Bunny application quota", quota, "From the Bunny dashboard. Counts every app in the account."),
     field("Fleet ceiling", ceiling), el("button", { class: "button primary", type: "submit" }, "Save fleet capacity"), status);
+  form.addEventListener("input", () => { container.dataset.dirty = "1"; });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const quotaValue = wholeNumber(quota);
@@ -312,10 +321,14 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
     }).catch(() => null);
     const result = saved?.ok ? "Saved." : saved ? await failure(saved) : "The manager didn't answer.";
     // Re-render after a save or conflict, keeping the result visible.
-    if (saved?.ok || saved?.status === 409) await renderFleetCapacity(container, session, result);
-    else status.textContent = result;
+    if (saved?.ok || saved?.status === 409) {
+      delete container.dataset.dirty;
+      await renderFleetCapacity(container, session, result);
+    } else status.textContent = result;
   });
   const heading = el("h2", {}, "Fleet capacity");
+  delete container.dataset.dirty;
   container.replaceChildren(heading, form);
   container.hidden = false;
+  return true;
 }

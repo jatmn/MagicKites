@@ -156,6 +156,9 @@ export async function setPoolCapacity(
           $actor: change.actorId, $now: change.now,
         },
       },
+      // Advance the pool revision too, so an operation computed from the old policy, such as one a
+      // control-loop pass is about to submit, fails admission.
+      { sql: "UPDATE pools SET revision = revision + 1 WHERE pool_id = $poolId", args: { $poolId: change.poolId } },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError) return null;

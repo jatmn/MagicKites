@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setPoolCapacity } from "../store/policy.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -537,4 +538,41 @@ test("a job on the successor supersedes the refresh when the Activity policy wan
   const successor = f.addRunner();
   f.status.set(successor.agentId, { busy: job(7), paused: false });
   expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded", target: 2 });
+});
+
+test("a scaling policy saved while a pass waits on Buildkite makes that pass's operation stale", async () => {
+  const f = await fixture(fixed(1), { ceiling: 3 });
+  f.addRunner();
+  f.addRunner();
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (queue) => {
+    // Fixed 2 is saved after the pass read Fixed 1.
+    await setPoolCapacity(f.store, {
+      poolId: "pool-a", expectedRevision: 2, scalingJson: JSON.stringify(fixed(2)), actorId: "1234", now: f.now,
+    });
+    f.deps.buildkite.listAgents = listAgents;
+    return listAgents(queue);
+  };
+  const [result] = await runPass(f.deps);
+  expect(result!.outcome).not.toBe("submitted");
+  expect(f.operations()).toEqual([]);
+  // The next pass reads Fixed 2 and keeps both runners.
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2 });
+});
+
+test("a fleet ceiling saved while a pass waits on Buildkite makes that pass's operation stale", async () => {
+  const f = await fixture(fixed(2), { ceiling: 3 });
+  f.addRunner();
+  f.addRunner();
+  await setFleetCapacity(f.store, { applicationQuota: 20, fleetCeiling: 1, expectedRevision: 1, actorId: "1234", now: f.now });
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async (queue) => {
+    // The ceiling is raised after the pass read 1.
+    await setFleetCapacity(f.store, { applicationQuota: 20, fleetCeiling: 10, expectedRevision: 2, actorId: "1234", now: f.now });
+    f.deps.buildkite.listAgents = listAgents;
+    return listAgents(queue);
+  };
+  expect((await runPass(f.deps))[0]!.outcome).not.toBe("submitted");
+  expect(f.operations()).toEqual([]);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2 });
 });
