@@ -79,29 +79,3 @@ test("a step written by an older manager, without the activity time, still moves
   }]);
   expect((await readActivity(f.store, ["pool-0"]))[0]).toMatchObject({ operation: { id: old } });
 });
-
-test("an operation that finishes between the feed's candidate read and its final read is still shown", async () => {
-  const f = await fixture();
-  for (let n = 0; n < 120; n++) await f.finishedOperation("pool-0");
-  const revision = Number((await f.store.runBatch([{ sql: "SELECT revision FROM pools WHERE pool_id = 'pool-0'" }]))[0]![0]!.revision);
-  const submitted = f.store.submitOperation({ poolId: "pool-0", requestKey: "late", requestHash: "late", expectedRevision: revision, kind: "pause-agent",
-    affectsCapacity: false, targetJson: "{}", initiatorType: "github", initiatorId: "1", reason: "t", policyRevision: 0, deadline: f.now + 60_000 });
-  if (submitted.status !== "accepted") throw new Error(submitted.status);
-  let finished = false;
-  const store = {
-    runBatch: async (statements: Parameters<typeof f.store.runBatch>[0]) => {
-      const rows = await f.store.runBatch(statements);
-      // Right after the candidate read, the operation finishes on its first step.
-      if (!finished && statements.some(({ sql }) => sql.includes("$recentLimit"))) {
-        finished = true;
-        f.advance(1_000);
-        await commitOperationStep(f.store, f.lease, {
-          operationId: submitted.operationId, expectedGeneration: 0, fromPhase: "inspect", phase: "done", nextAt: f.now, progress: {}, now: f.now,
-          finished: true, outcome: "pause-agent-sent",
-        });
-      }
-      return rows;
-    },
-  };
-  expect((await readActivity(store, ["pool-0"]))[0]).toMatchObject({ operation: { id: submitted.operationId } });
-});

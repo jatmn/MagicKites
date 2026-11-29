@@ -33,35 +33,18 @@ const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json
 export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
   // The most recently active operations, by their latest step: the fleet's for a caller with every pool,
-  // otherwise each pool's, read newest first from the activity indexes. Twice the feed's length per pool is
-  // plenty, since the final order uses the same time. A large grant is read a hundred pools per statement.
-  const pools = poolIds === "*" ? [] : [...new Set(poolIds)];
+  // otherwise each granted pool's, all in the same statement as the rows so they describe one moment. For
+  // each pool, the time of its Nth-newest step comes from the (pool_id, activity_at) index, and the pool's
+  // operations at or after it are read from the same index; the fleet's come from the activity_at index.
+  // Twice the feed's length per pool is plenty, since the final order uses the same time.
   const recentLimit = limit * 2;
-  const recent: number[] = [];
-  // The newest step when the candidates are read. The final read also takes anything that stepped since, so
-  // an operation that finishes between the two reads isn't missed. A minute's margin allows for the clocks of
-  // two managers during a handover.
-  let mark = 0;
-  if (pools.length) {
-    const [rows] = await store.runBatch([{ sql: "SELECT coalesce(max(activity_at), 0) AS mark FROM operations" }]);
-    mark = Math.max(0, Number(rows![0]!.mark) - 60_000);
-  }
-  for (let start = 0; start < pools.length; start += 100) {
-    const chunk = pools.slice(start, start + 100);
-    const chunkArgs: Record<string, unknown> = { $recentLimit: recentLimit };
-    chunk.forEach((poolId, index) => { chunkArgs[`$pool${index}`] = poolId; });
-    const [rows] = await store.runBatch([{
-      sql: chunk.map((_, index) => `SELECT * FROM (SELECT rowid AS id FROM operations WHERE pool_id = $pool${index}
-          AND activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit)`).join(" UNION ALL "),
-      args: chunkArgs,
-    }]);
-    recent.push(...rows!.map((row) => Number(row.id)));
-  }
   const recentCandidates = poolIds === "*"
     ? { sql: "SELECT rowid FROM operations WHERE activity_at IS NOT NULL ORDER BY activity_at DESC LIMIT $recentLimit", args: { $recentLimit: recentLimit } }
     : {
-      sql: "SELECT value FROM json_each($recent) UNION ALL SELECT rowid FROM operations WHERE activity_at >= $mark",
-      args: { $recent: JSON.stringify(recent), $mark: mark },
+      sql: `SELECT recent.rowid FROM json_each($pools) AS granted JOIN operations AS recent ON recent.pool_id = granted.value
+          AND recent.activity_at >= coalesce((SELECT nth.activity_at FROM operations AS nth WHERE nth.pool_id = granted.value
+            AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
+      args: { $recentOffset: recentLimit - 1 },
     };
   const [operations, settings, budgets, capacity] = await store.runBatch([
     {
