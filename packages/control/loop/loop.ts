@@ -210,8 +210,16 @@ async function passPool(
     // The ambiguous runner has no safely bound app. Keep its original operation fenced,
     // while retiring one independently verified runner under the same shutdown hold.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidate = ready.find(({ runnerId }) => observed.idleRunners.has(runnerId))
-      ?? ready.find(({ runnerId }) => observed.workingRunners.has(runnerId));
+    const candidates = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId))
+      .sort((left, right) => Number(observed.idleRunners.has(right.runnerId)) - Number(observed.idleRunners.has(left.runnerId)));
+    let candidate: (typeof candidates)[number] | undefined;
+    for (const runner of candidates) {
+      const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
+      if (attempt?.finishedAt == null || now - attempt.finishedAt >= retryBackoffMs) {
+        candidate = runner;
+        break;
+      }
+    }
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
       ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runnerId}`, "retire-runner",
         { runnerId: candidate.runnerId, shutdown: true }, candidate.runnerId, now, "budget-shutdown-recovery")

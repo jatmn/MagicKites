@@ -879,7 +879,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.finish("deferred", "budget-shutdown-released");
     }
     const bound = await bindRetirement(step, runner, true);
-    if (typeof bound === "string") return step.later(now + pollMs, "retirement-identity-unknown");
+    if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound, undefined);
   }
   if (state.operation.kind === "replace-runner") {

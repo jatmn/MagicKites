@@ -1508,6 +1508,28 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.create).toHaveLength(2);
 });
 
+test("ambiguous-create shutdown can skip one runner whose Bunny identity stays unreadable", async () => {
+  const f = await fixture();
+  const [unavailable, healthy] = await poolOf(f, 2);
+  f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+  const create = await f.submit("pool-a", "scale", { runners: 3 });
+  await advance(f.deps, create);
+  f.advanceTime(120_000);
+  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+  await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+  const overview = f.deps.bunny.getOverview;
+  f.deps.bunny.getOverview = async (appId) => {
+    if (appId === unavailable!.appId) throw new ProviderError("unavailable");
+    return overview(appId);
+  };
+  const [first] = await runPass({ ...f.deps, store: f.store });
+  expect(await run(f, first!.operationId!)).toEqual(["retirement-identity-unknown"]);
+  const [second] = await runPass({ ...f.deps, store: f.store });
+  expect((await run(f, second!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([healthy!.appId!]);
+  expect(await f.view(create)).toMatchObject({ uncertain: true });
+});
+
 test("a budget shutdown retires nothing once its hold is gone, and pauses a busy runner while its hold stands", async () => {
   const released = await fixture();
   await poolOf(released, 1);
