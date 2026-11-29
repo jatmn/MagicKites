@@ -322,6 +322,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // Drain an unverified app directly instead of promoting it from registration.
   if (target === 0 && state.operation.kind === "scale" && state.operation.initiatorType !== "system" &&
       (progress.step === undefined || progress.step === "verify") && live.some(({ state }) => state === "starting")) {
+    const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
+    if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+    if (check.hold) return step.finish("deferred", "budget-shutdown-active");
     return chooseRetirement(step, live, false, true);
   }
 
@@ -1031,6 +1034,21 @@ async function chooseRetirement(
   for (const runner of live) {
     if ((runner.state !== "ready" && !(includeStarting && runner.state === "starting")) || !runner.appId) continue;
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
+    if (runner.state === "starting" && matches.every(({ connectionState }) =>
+      connectionState === "disconnected" || connectionState === "lost" || connectionState === "stopped")) {
+      // An authoritative 404 and no live registration let us settle the stored row without sending a delete.
+      const absent = await deps.bunny.getApp(runner.appId).then(() => false,
+        (error) => error instanceof ProviderError && error.kind === "not-found");
+      if (absent) {
+        const nextAt = deps.now();
+        await step.commit({
+          phase: "inspect", progress: { restoreTo: (state.operation.progress as ScaleProgress).restoreTo },
+          nextAt, outcome: "starting-app-absent",
+          updateRunner: { runnerId: runner.runnerId, state: "deleted", expectedState: "starting", deletedAt: nextAt },
+        });
+        return { nextAt, outcome: "starting-app-absent" };
+      }
+    }
     // A drain binds to the registration's release tag, so one without it can't be retired safely.
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.
@@ -1273,6 +1291,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const finished = state.operation.finishedAt !== null;
   const shutdown = progress.retirement.plan.shutdown === true ||
     (state.operation.target as { shutdown?: boolean; recoveryLane?: string }).recoveryLane === "idle";
+  const manualCleanup = progress.wasStarting === true && !shutdown && state.operation.initiatorType !== "system";
   const runnerChange = (retirement: RetirementState, at: number) => {
     const lifecycle = runnerStateFor(retirement);
     const runnerState = lifecycle === "ready" && (progress.wasStarting || progress.unverifiedSmoke) ? "starting" : lifecycle;
@@ -1348,6 +1367,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       // A shutdown's delete is resent only while its hold still stands.
       (!shutdown || await shutdownHeld() === true) &&
+      (!manualCleanup || await shutdownHeld() === false) &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
       // A new delete needs the initiator's current grant; without it the operation only reads back.
@@ -1366,8 +1386,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const check = progress.rollbackDigest !== undefined
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest)
           .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
-        : shutdown
+        : shutdown || manualCleanup
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
+          .then((check) => check && { lease: check.lease, hold: check.hold === shutdown })
         : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       if (check === null || !check.hold) {
@@ -1398,6 +1419,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   // Unreadable budgets don't count as released here: readback of what was already sent goes on, and the
   // dispatch check below withholds any new pause or delete.
   const holdReleased = shutdown && await shutdownHeld() === false ||
+    manualCleanup && await shutdownHeld() === true ||
     progress.rollbackDigest !== undefined && (state.pool.image?.digest !== progress.rollbackDigest || await shutdownHeld() === true);
   // A released hold ends a shutdown drain whether the operation still runs or reads back, so its pause is released.
   const effectiveDeadline = finished
@@ -1472,11 +1494,11 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         if (!check) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
         if (check.hold || !check.pinMatches) return skip("superseded");
-      } else if (shutdown && command.kind !== "resume-agent") {
+      } else if ((shutdown || manualCleanup) && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null);
         if (check === null) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-        if (!check.hold) return skip("superseded");
+        if (check.hold !== shutdown) return skip("superseded");
       } else if (!await leaseStillHeld(deps.store, step.lease)) {
         return { nextAt: null, outcome: "lease-lost-before-dispatch" };
       }
