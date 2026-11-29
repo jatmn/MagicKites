@@ -1135,3 +1135,61 @@ test("a create-first replacement superseded once its successor is ready keeps bo
   expect(f.calls.pause).toEqual([]);
   expect(f.runners().filter(({ state }) => state === "ready")).toHaveLength(2);
 });
+
+/** A scale-down whose delete Bunny accepts uncertainly but never carries out; the agent is gone. */
+async function strandedDelete(f: Awaited<ReturnType<typeof fixture>>) {
+  const [runner] = await poolOf(f, 1);
+  f.behaviour.remove = (appId) => {
+    for (const registration of f.registrations) if (registration.bunnyAppId === appId) registration.connectionState = "disconnected";
+    return Promise.reject(new ProviderWriteError("unavailable", undefined, { uncertain: true }));
+  };
+  const id = await f.submit("pool-a", "scale", { runners: 0 });
+  return { runner: runner!, id };
+}
+
+async function runUntil(f: Awaited<ReturnType<typeof fixture>>, id: string, until: number, each: (outcome: string) => void = () => {}) {
+  const outcomes: string[] = [];
+  for (let step = 0; step < 1000 && f.now < until; step++) {
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    each(result.outcome);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  return outcomes;
+}
+
+test("a stranded delete isn't resent to an app that no longer matches its binding, or without the initiator's grant", async () => {
+  const renamed = await fixture();
+  const one = await strandedDelete(renamed);
+  const outcomes = await runUntil(renamed, one.id, renamed.now + 6 * 3_600_000, (outcome) => {
+    if (outcome === "delete-app-sent") renamed.apps.find(({ id }) => id === one.runner.appId)!.name = "someone-elses-app";
+  });
+  expect(outcomes).not.toContain("delete-resent");
+  expect(renamed.calls.remove).toEqual([one.runner.appId!]);
+
+  const revoked = await fixture();
+  const two = await strandedDelete(revoked);
+  // The initiator loses the pool once the first delete has gone out.
+  expect(await runUntil(revoked, two.id, revoked.now + 6 * 3_600_000, (outcome) => {
+    if (outcome === "delete-app-sent") revoked.deps.authorized = () => false;
+  })).not.toContain("delete-resent");
+  expect(revoked.calls.remove).toEqual([two.runner.appId!]);
+});
+
+test("after a resend the app gets a fresh settle window before a reconnected agent counts as kept", async () => {
+  const f = await fixture();
+  const { runner, id } = await strandedDelete(f);
+  let resentAt = 0;
+  const outcomes = await runUntil(f, id, f.now + 4 * 3_600_000, (outcome) => {
+    if (outcome !== "delete-resent") return;
+    resentAt = f.now;
+    // Bunny accepted the resend asynchronously; the agent reconnects a minute later.
+    f.registrations.find(({ bunnyAppId }) => bunnyAppId === runner.appId)!.connectionState = "connected";
+  });
+  expect(outcomes).toContain("delete-resent");
+  const kept = outcomes.indexOf("retirement-expired");
+  // Not kept until the window from the resend has passed.
+  expect(kept === -1 || f.now >= resentAt + 2 * 3_600_000).toBe(true);
+  expect(f.runners()[0]!.state).not.toBe("ready");
+});

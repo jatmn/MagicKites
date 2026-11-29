@@ -973,17 +973,25 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     // kept. Without a delete in question, a present app is simply kept.
     const kept = app.state === "present" &&
       (!deleting || (membership.complete && membership.matchingAgentIds.length > 0));
-    if (kept && (!deleting || now >= progress.retirement.plan.deadline + deleteSettleMs)) {
+    // The settle window runs from the latest delete that may have been sent.
+    const settleFrom = Math.max(progress.retirement.plan.deadline, progress.deleteResentAt ?? 0);
+    if (kept && (!deleting || now >= settleFrom + deleteSettleMs)) {
       return step.reconciled(false, "retirement-expired", { updateRunner: { runnerId: progress.runnerId, state: "ready" } });
     }
     // Past the settle window, an app still present with no registration shows the delete didn't
     // take. That readback is definite, so send the delete again, at most once per window, and keep
     // reading back until the app is gone.
-    const stranded = deleting && app.state === "present" && membership.complete && membership.matchingAgentIds.length === 0 &&
+    // The app must still be the one the retirement bound: same ID, name, image and pod. A renamed or
+    // changed app stays fenced for readback or an operator.
+    const { plan } = progress.retirement;
+    const bound = app.state === "present" && app.appId === plan.appId && app.name === plan.appName &&
+      app.repository === plan.imageRepository && app.digest === plan.imageDigest;
+    const stranded = deleting && bound && membership.complete && membership.matchingAgentIds.length === 0 &&
       (agent.state === "disconnected" || agent.state === "lost" || agent.state === "stopped") && deps.writesEnabled &&
       missingPilotGates(deps.verified).length === 0 &&
-      now >= progress.retirement.plan.deadline + deleteSettleMs &&
-      (progress.deleteResentAt === undefined || now >= progress.deleteResentAt + deleteSettleMs);
+      // A new delete needs the initiator's current grant; without it the operation only reads back.
+      deps.authorized(state.operation) &&
+      now >= settleFrom + deleteSettleMs;
     if (stranded) {
       await step.commit({
         phase: state.operation.phase, progress: { ...progress, deleteResentAt: now }, nextAt: now + reconcileMs,
