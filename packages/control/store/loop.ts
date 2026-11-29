@@ -84,6 +84,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
           LEFT JOIN operations AS active ON active.pool_id = pools.pool_id AND active.affects_capacity = 1
             AND (active.finished_at IS NULL OR active.provider_effect_uncertain = 1)
+        WHERE pools.archived_at IS NULL
         ORDER BY pools.pool_id`,
     },
     {

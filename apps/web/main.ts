@@ -3,7 +3,7 @@ import {
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
-import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
+import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity, send } from "./settings.ts";
 import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
@@ -212,6 +212,32 @@ function renderPool(pool: Pool) {
     settings.type = "button";
     settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
     panel.append(settings);
+  }
+  if (session?.capabilities.pool.includes("delete-pool") && pool.observed === 0 && pool.revision !== null) {
+    const remove = node("button", "button secondary", "Delete empty pool");
+    remove.type = "button";
+    const status = node("p", "notice");
+    status.setAttribute("role", "status");
+    remove.addEventListener("click", async () => {
+      if (currentSession !== session || !window.confirm(`Remove empty pool ${pool.name} from management? Its history is kept.`)) return;
+      remove.disabled = true;
+      status.textContent = "Deleting pool…";
+      try {
+        const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}`, session, "DELETE", { revision: pool.revision });
+        if (response.status === 204) {
+          await poll();
+          return;
+        }
+        status.textContent = response.status === 409
+          ? "The pool changed or still has work in progress. Review it before trying again."
+          : "The pool could not be deleted.";
+      } catch {
+        status.textContent = "The manager did not answer. Refresh before trying again.";
+      } finally {
+        remove.disabled = false;
+      }
+    });
+    panel.append(remove, status);
   }
   return panel;
 }

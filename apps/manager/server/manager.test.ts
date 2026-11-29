@@ -886,6 +886,32 @@ test("operation routes enforce role, pool grant, CSRF and staged writes before t
   await manager.pump.stop();
 });
 
+test("an Admin can remove an empty settled pool and its credential while keeping history", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, namePattern: "aux-%02d" }))).status).toBe(201);
+  const remove = (pool: string, revision: number) => f.send(`/v1/pools/${pool}`, write({ revision }, "DELETE"));
+  expect(await (await remove("pool-a", 0)).json()).toEqual({ error: "pool-not-empty" });
+  expect(await (await remove("pool-c", 1)).json()).toEqual({ error: "revision-conflict" });
+  const operation = f.store.submitOperation({
+    poolId: "pool-c", requestKey: "delete-test", requestHash: "delete-test", expectedRevision: 0,
+    kind: "scale", affectsCapacity: true, targetJson: '{"runners":0}', initiatorType: "github", initiatorId: "1234",
+    reason: "test", policyRevision: 0, deadline: 1_800_000_060_000,
+  });
+  expect(operation.status).toBe("accepted");
+  expect(await (await remove("pool-c", 1)).json()).toEqual({ error: "operation-active" });
+  f.observe.query("UPDATE operations SET phase = 'done', finished_at = ? WHERE pool_id = 'pool-c'").run(1_800_000_000_000);
+  expect((await remove("pool-c", 1)).status).toBe(204);
+  expect((await remove("pool-c", 2)).status).toBe(404);
+  expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual(["pool-a", "pool-b"]);
+  expect(f.observe.query("SELECT archived_by AS actor, hex(encrypted_agent_token) AS token FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual({ actor: "1234", token: "00" });
+  expect(f.observe.query("SELECT phase FROM operations WHERE pool_id = 'pool-c'").get()).toEqual({ phase: "done" });
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+});
+
 test("an authorized replay returns its operation even after the pool has grown", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.lease.step();

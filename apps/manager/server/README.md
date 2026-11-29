@@ -30,6 +30,8 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
+A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
+
 | Route | Who | Request and result |
 | --- | --- | --- |
 | `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `ci-linux-%02d`), `agentToken`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`. The agent token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. Allowed while writes are off, because it changes no provider state. `201`, `409` if the ID exists, or `409` `name-pattern-overlaps` if the text before the slot overlaps another pool's. |
