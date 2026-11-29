@@ -1,0 +1,336 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SqliteControlStore } from "../store/sqlite.ts";
+import { createPool, setFleetCapacity } from "../store/operations.ts";
+import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
+import { runPass, type LoopDependencies } from "./loop.ts";
+import { pilotGates } from "../engine/engine.ts";
+
+const queueId = "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
+const digest = `sha256:${"b".repeat(64)}`;
+const minute = 60_000;
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+  for (const step of cleanup.splice(0).reverse()) step();
+});
+
+async function fixture(scaling: object | null, options: { schedule?: object; ceiling?: number } = {}) {
+  const directory = mkdtempSync(join(tmpdir(), "loop-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, "store.sqlite");
+  // Monday 2026-11-30 10:00 UTC.
+  let now = Date.parse("2026-11-30T10:00:00Z");
+  const store = new SqliteControlStore(filename, () => now);
+  const observe = new Database(filename);
+  cleanup.push(() => observe.close(), () => store.close());
+  let lease: { holderId: string; fence: number } | null = store.claimLease("loop-test", 86_400_000)!;
+  store.applyMigrations(lease);
+  await createPool(store, {
+    poolId: "pool-a", orgSlug: "org", clusterId: "cluster", queueId, queueKey: "ci-linux", region: "DE",
+    registryId: "1", namePattern: "ci-%02d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: options.ceiling ?? 3, actorId: "1234", now,
+    namePrefix: "ci-",
+  });
+  await setFleetCapacity(store, { applicationQuota: 20, fleetCeiling: 10, expectedRevision: 0, actorId: "1234", now });
+  if (scaling) {
+    observe.query(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+      scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', 2, ?, ?, ?, 'github', '1234', 1)`)
+      .run(options.ceiling ?? 3, options.ceiling ?? 3, JSON.stringify(scaling));
+  }
+  if (options.schedule) observe.query("UPDATE pools SET schedule_json = ?").run(JSON.stringify(options.schedule));
+
+  const registrations: BuildkiteRegistration[] = [];
+  const status = new Map<string, { busy: string | null; paused: boolean }>();
+  const deps: LoopDependencies = {
+    store,
+    lease: () => lease,
+    buildkite: {
+      listAgents: async () => registrations.map((registration) => ({ ...registration })),
+      getAgentStatus: async (registration) => {
+        const state = status.get(registration.id) ?? { busy: null, paused: false };
+        return {
+          connectionState: "connected", activity: state.busy ? { kind: "busy", jobId: state.busy } : { kind: "idle" },
+          paused: state.paused, pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null,
+        };
+      },
+    },
+    writesEnabled: true,
+    verified: new Set(pilotGates),
+    now: () => now,
+  };
+
+  let slots = 0;
+  function addRunner(lastFinishedAt: number | null = null) {
+    const slot = ++slots;
+    const appId = `app-${slot}`;
+    observe.query(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+      create_request_key, created_at) VALUES (?, 'pool-a', ?, ?, ?, ?, 'ready', ?, 1)`)
+      .run(`runner-${slot}`, slot, `ci-${slot}`, appId, digest, `k-${slot}`);
+    const id = crypto.randomUUID();
+    registrations.push({
+      id, graphqlId: "QWdlbnQ=", name: `ci-${slot}`, queue: "ci-linux", connectionState: "connected",
+      bunnyAppId: appId, bunnyPodId: `pod-${slot}`, bunnyRegion: "DE", runnerRelease: "0.2.0", jobId: null,
+      lastJobFinishedAt: lastFinishedAt === null ? null : new Date(lastFinishedAt).toISOString(),
+    });
+    return { runnerId: `runner-${slot}`, agentId: id };
+  }
+  const operations = () => observe.query(
+    "SELECT kind, target_json AS target, initiator_type AS initiator, intent_id AS intent, request_key AS key, runner_id AS runner FROM operations ORDER BY rowid",
+  ).all() as Array<{ kind: string; target: string; initiator: string; intent: string; key: string; runner: string | null }>;
+  const finishAll = (phase = "done") => observe.query(
+    "UPDATE operations SET phase = ?, finished_at = ? WHERE finished_at IS NULL",
+  ).run(phase, now);
+  return {
+    store, observe, deps, registrations, status, addRunner, operations, finishAll,
+    advance(ms: number) { now += ms; },
+    dropLease() { lease = null; },
+    get now() { return now; },
+  };
+}
+
+test("without a scaling policy a pass observes and records its heartbeat but submits nothing", async () => {
+  const f = await fixture(null);
+  f.addRunner();
+  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
+  expect(f.operations()).toEqual([]);
+  expect(f.observe.query("SELECT state, generation FROM pool_activity").get()).toEqual({ state: "idle", generation: 0 });
+  expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: f.now });
+});
+
+test("a Fixed pool below its count gets one system scale operation, not one per pass", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  const [first] = await runPass(f.deps);
+  expect(first).toMatchObject({ outcome: "submitted", target: 2, demand: { reason: "fixed" } });
+  expect(f.operations()).toEqual([expect.objectContaining({
+    kind: "scale", target: '{"runners":2}', initiator: "system", runner: null,
+  })]);
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
+  expect(f.operations()).toHaveLength(1);
+});
+
+test("an observed job raises an Activity pool to its busy target, clamped by the ceiling", async () => {
+  const f = await fixture({ mode: "activity", idleMin: 1, busyTarget: 5, poolIdleMinutes: 60, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  const { agentId } = f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1 });
+  f.status.set(agentId, { busy: "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", paused: false });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 3, demand: { reason: "busy", count: 5 } });
+  expect(f.observe.query("SELECT state, generation FROM pool_activity").get()).toEqual({ state: "active", generation: 1 });
+});
+
+test("closing time asks for zero runners and a deferred attempt waits before retrying", async () => {
+  const f = await fixture(
+    { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    { schedule: { timeZone: "UTC", weekdays: [1], startMinute: 6 * 60, endMinute: 9 * 60, openingTarget: 1 } },
+  );
+  f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0, demand: { reason: "closed" } });
+  f.finishAll("deferred");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "attempt-backoff" });
+  f.advance(5 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+  expect(f.operations().map(({ key }) => key.split(":").at(-1))).toEqual(["1", "2"]);
+});
+
+test("an idle runner past its own timer is refreshed once per idle spell, and a busy one never", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: 120 });
+  const idle = f.addRunner(f.now - 3 * 60 * minute);
+  const busy = f.addRunner(f.now - 5 * 60 * minute);
+  f.status.set(busy.agentId, { busy: "1f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f", paused: false });
+  const [result] = await runPass(f.deps);
+  expect(result).toMatchObject({ outcome: "submitted", refreshRunnerId: idle.runnerId });
+  expect(f.operations()).toEqual([expect.objectContaining({ kind: "replace-runner", runner: idle.runnerId, initiator: "system" })]);
+  f.finishAll();
+  f.advance(10 * minute);
+  // The same idle spell has had its refresh.
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(f.operations()).toHaveLength(1);
+});
+
+test("a manager without the lease runs no pass", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  f.dropLease();
+  expect(await runPass(f.deps)).toEqual([]);
+  expect(f.operations()).toEqual([]);
+});
+
+test("missing registrations leave the evidence incomplete and keep an Activity pool's runners", async () => {
+  const f = await fixture({ mode: "activity", idleMin: 1, busyTarget: 3, poolIdleMinutes: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  f.addRunner();
+  f.addRunner();
+  f.registrations.pop();
+  f.advance(10 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2, demand: { reason: "unknown" } });
+  expect(f.observe.query("SELECT state FROM pool_activity").get()).toEqual({ state: "unknown" });
+});
+
+const fixed = (count: number, extra: object = {}) =>
+  ({ mode: "fixed", fixedCount: count, shutdownQuietMinutes: 10, runnerRefreshMinutes: null, ...extra });
+const activity = (extra: object = {}) =>
+  ({ mode: "activity", idleMin: 1, busyTarget: 3, poolIdleMinutes: 60, shutdownQuietMinutes: 10, runnerRefreshMinutes: null, ...extra });
+/** Run a pass each minute for `minutes` minutes, as the manager does, and return the last result. */
+async function passEvery(f: Awaited<ReturnType<typeof fixture>>, minutes: number) {
+  let last;
+  for (let n = 0; n < minutes; n++) {
+    f.advance(minute);
+    last = (await runPass(f.deps))[0];
+  }
+  return last!;
+}
+
+const job = (n: number) => `9f8e7d6c-5b4a-4c3d-8e2f-${String(n).padStart(12, "0")}`;
+
+test("a scheduled close waits for the quiet time, and a late job restarts it", async () => {
+  // Open 06:00-09:00 UTC on Mondays; the fixture's clock is Monday 10:00.
+  const schedule = { timeZone: "UTC", weekdays: [1], startMinute: 360, endMinute: 540, openingTarget: 1 };
+  const f = await fixture(fixed(1, { shutdownQuietMinutes: 120 }), { schedule });
+  const { agentId } = f.addRunner();
+  // Closed at 09:00; the first idle observation is now, so the quiet time ends at 12:00.
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "stop-pending", target: 1, demand: { reason: "closed" } });
+  expect(await passEvery(f, 60)).toMatchObject({ outcome: "stop-pending" });
+  // A late job at 11:00 restarts the two-hour quiet time from when it finishes.
+  f.status.set(agentId, { busy: job(1), paused: false });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "stop-pending" });
+  f.status.set(agentId, { busy: null, paused: false });
+  // The quiet time counts from the first idle observation after the job.
+  expect(await passEvery(f, 120)).toMatchObject({ outcome: "stop-pending" });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 0 });
+}, 30_000);
+
+test("a manual stop applies at once, without the quiet time", async () => {
+  const f = await fixture(fixed(1, { shutdownQuietMinutes: 120 }));
+  f.addRunner();
+  f.observe.run("UPDATE pools SET override_kind = 'stop'");
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 0, demand: { reason: "closed" } });
+});
+
+test("a window opening starts an Activity pool at its warm minimum", async () => {
+  const schedule = { timeZone: "UTC", weekdays: [1], startMinute: 9 * 60 + 59, endMinute: 18 * 60, openingTarget: 2 };
+  const f = await fixture(activity({ idleMin: 2 }), { schedule });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2, demand: { reason: "warm" } });
+});
+
+test("the 2-5-2 timeline: burst on a job, hold through the cooldown, return after it", async () => {
+  const f = await fixture(activity({ idleMin: 2, busyTarget: 5, poolIdleMinutes: 60 }), { ceiling: 5 });
+  const first = f.addRunner();
+  f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 2 });
+  f.advance(5 * minute);
+  f.status.set(first.agentId, { busy: job(2), paused: false });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 5, demand: { reason: "busy" } });
+  f.finishAll();
+  for (let n = 0; n < 3; n++) f.addRunner();
+  f.status.set(first.agentId, { busy: null, paused: false });
+  f.registrations[0]!.lastJobFinishedAt = new Date(f.now + minute).toISOString();
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady", target: 5, demand: { reason: "cooldown" } });
+  expect(await passEvery(f, 59)).toMatchObject({ outcome: "steady", target: 5, demand: { reason: "cooldown" } });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 2, demand: { reason: "warm" } });
+}, 30_000);
+
+test("a pending control-loop scale-down winds down when work arrives", async () => {
+  const f = await fixture(activity({ idleMin: 1, busyTarget: 3, poolIdleMinutes: 1 }));
+  const first = f.addRunner();
+  f.addRunner();
+  await runPass(f.deps);
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "submitted", target: 1 });
+  f.status.set(first.agentId, { busy: job(3), paused: false });
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "superseded", target: 3 });
+  const { deadline } = f.observe.query("SELECT deadline FROM operations").get() as { deadline: number };
+  expect(deadline).toBe(f.now);
+});
+
+test("with writes off or pilot checks missing the loop observes without submitting", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  f.deps.writesEnabled = false;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "writes-disabled", target: 2 });
+  f.deps.writesEnabled = true;
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify(fixed(0 + 1)));
+  f.addRunner();
+  f.deps.verified = new Set();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "retirement-not-verified", target: 1 });
+  expect(f.operations()).toEqual([]);
+});
+
+test("deferrals in a row back off exponentially whatever their intent", async () => {
+  const f = await fixture(fixed(2));
+  for (const wait of [5, 10, 20]) {
+    expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
+    f.finishAll("deferred");
+    f.advance((wait - 1) * minute);
+    expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "attempt-backoff" });
+    f.advance(minute);
+  }
+});
+
+test("targets are clamped by the operating maximum and the fleet ceiling left for the pool", async () => {
+  const f = await fixture(fixed(3), { ceiling: 3 });
+  f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
+    actor_type, actor_id, changed_at) SELECT 'pool', 'pool-a', 3, 3, 2, scaling_json, 'github', '1', 1
+    FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2`);
+  expect((await runPass(f.deps))[0]).toMatchObject({ target: 2 });
+  f.finishAll("deferred");
+  f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
+    actor_type, actor_id, changed_at) VALUES ('fleet', '*', 2, 20, 1, 'github', '1', 1)`);
+  f.advance(10 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ target: 1 });
+});
+
+test("refresh needs complete evidence, an unpaused idle runner, its own timer and a new idle spell", async () => {
+  const f = await fixture(fixed(2, { runnerRefreshMinutes: 60 }));
+  const due = f.addRunner(f.now - 61 * minute);
+  const paused = f.addRunner(f.now - 90 * minute);
+  f.status.set(paused.agentId, { busy: null, paused: true });
+  // The paused runner is never chosen; the other one is due.
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", refreshRunnerId: due.runnerId });
+  f.finishAll();
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  // A new job and a later finish start a new idle spell, which may be refreshed again after its timer.
+  f.status.set(due.agentId, { busy: job(4), paused: false });
+  f.advance(minute);
+  await runPass(f.deps);
+  f.status.set(due.agentId, { busy: null, paused: false });
+  f.registrations[0]!.lastJobFinishedAt = new Date(f.now).toISOString();
+  f.advance(30 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  f.advance(31 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", refreshRunnerId: due.runnerId });
+  // Incomplete evidence holds refresh off.
+  f.finishAll();
+  f.registrations.pop();
+  f.registrations[0]!.lastJobFinishedAt = new Date(f.now - 2 * 60 * minute).toISOString();
+  f.advance(10 * minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+});
+
+test("a hidden job keeps a pool active", async () => {
+  const f = await fixture(activity({ idleMin: 1, busyTarget: 2 }));
+  const { agentId } = f.addRunner();
+  f.status.set(agentId, { busy: null, paused: false });
+  f.deps.buildkite.getAgentStatus = async () => ({
+    connectionState: "connected", activity: { kind: "busy", jobId: null }, paused: false,
+    pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null,
+  });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2, demand: { reason: "busy" } });
+  void agentId;
+});
+
+test("a job that starts and finishes between polls postpones the scale-down", async () => {
+  const f = await fixture(activity({ idleMin: 1, busyTarget: 2, poolIdleMinutes: 60 }));
+  f.addRunner();
+  f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ demand: { reason: "cooldown" } });
+  expect(await passEvery(f, 29)).toMatchObject({ outcome: "steady", demand: { reason: "cooldown" } });
+  // Discovered only through its finish time, 30 seconds before this pass.
+  f.registrations[1]!.lastJobFinishedAt = new Date(f.now + 30_000).toISOString();
+  expect(await passEvery(f, 1)).toMatchObject({ outcome: "steady" });
+  // Without it the cooldown would have ended at 60 minutes.
+  expect(await passEvery(f, 31)).toMatchObject({ outcome: "steady", demand: { reason: "cooldown" } });
+  expect(await passEvery(f, 29)).toMatchObject({ outcome: "submitted", target: 1 });
+}, 30_000);

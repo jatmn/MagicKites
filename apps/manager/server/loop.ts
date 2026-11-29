@@ -1,0 +1,76 @@
+import { runPass, type LoopDependencies } from "../../../packages/control/loop/loop.ts";
+
+export interface ControlLoopOptions {
+  loop: LoopDependencies;
+  /** True only while this manager holds the lease and the schema is ready. */
+  holdsLease(): boolean;
+  /** Called after a pass submitted an operation, so the engine starts at once. */
+  onSubmitted(): void;
+  intervalMs?: number;
+  log?: (event: string, detail?: Record<string, string | number>) => void;
+}
+
+/**
+ * Runs one control-loop pass every 60 seconds, and at once when kicked,
+ * while this manager holds the lease. A pass that overruns delays the next
+ * one rather than overlapping it.
+ */
+export class ControlLoop {
+  readonly #options: ControlLoopOptions;
+  readonly #intervalMs: number;
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #running: Promise<void> | null = null;
+  #again = false;
+  #stopped = false;
+
+  constructor(options: ControlLoopOptions) {
+    this.#options = options;
+    this.#intervalMs = options.intervalMs ?? 60_000;
+  }
+
+  start(): void {
+    if (!this.#stopped) this.#schedule(0);
+  }
+
+  kick(): void {
+    if (this.#stopped) return;
+    if (this.#running) {
+      this.#again = true;
+      return;
+    }
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#schedule(0);
+  }
+
+  /** One pass. Exposed for tests. */
+  async pass(): Promise<void> {
+    if (!this.#options.holdsLease()) return;
+    const results = await runPass(this.#options.loop);
+    for (const result of results) {
+      this.#options.log?.("loop-pool", { pool: result.poolId, outcome: result.outcome });
+    }
+    if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
+  }
+
+  #schedule(delay: number): void {
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      this.#running = this.pass().catch((error: unknown) => {
+        this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
+      }).finally(() => {
+        this.#running = null;
+        if (this.#stopped) return;
+        const again = this.#again;
+        this.#again = false;
+        this.#schedule(again ? 0 : this.#intervalMs);
+      });
+    }, delay);
+  }
+
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timer = null;
+    await this.#running;
+  }
+}

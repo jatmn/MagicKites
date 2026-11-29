@@ -1,0 +1,240 @@
+import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
+import type { LeaseIdentity } from "./contracts";
+import { occupyingStates } from "./operations";
+
+const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
+const latestPolicy = (column: string, kind: string, id: string) => `
+  (SELECT ${column} FROM capacity_policy WHERE scope_kind = '${kind}' AND scope_id = ${id}
+   ORDER BY revision DESC LIMIT 1)`;
+
+export interface LoopRunner {
+  runnerId: string;
+  appId: string | null;
+  state: string;
+  /** The runner's activity row, if the loop has observed it. */
+  activity: {
+    generation: number;
+    activeJobId: string | null;
+    lastJobId: string | null;
+    refreshOperationId: string | null;
+    lastFinishedAt: number | null;
+    refreshedGeneration: number | null;
+  } | null;
+}
+
+export interface LoopPool {
+  poolId: string;
+  revision: number;
+  queueId: string;
+  queueKey: string;
+  scheduleJson: string | null;
+  override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  scalingJson: string | null;
+  poolCeiling: number | null;
+  operatingMaximum: number | null;
+  policyRevision: number;
+  /** The last persisted observePool result. */
+  activityJson: string | null;
+  /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
+  activeCapacityOperation: {
+    id: string; kind: string; target: string; initiatorType: string; finished: boolean;
+  } | null;
+  runners: LoopRunner[];
+}
+
+export interface LoopState {
+  fleetCeiling: number | null;
+  fleetOccupied: number;
+  pools: LoopPool[];
+}
+
+function int(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Invalid stored integer");
+  return value;
+}
+const optionalInt = (value: unknown) => value === null || value === undefined ? null : int(value);
+const optionalText = (value: unknown) => typeof value === "string" ? value : null;
+
+/** Everything one control-loop pass reads, from one consistent snapshot. */
+export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
+  const [fleet, pools, runners] = await store.runBatch([
+    {
+      sql: `SELECT ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS fleetCeiling,
+        (SELECT count(*) FROM runners WHERE state IN (${occupying})) AS fleetOccupied`,
+    },
+    {
+      sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
+          schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
+          override_until AS overrideUntil,
+          ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
+          ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
+          ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
+          coalesce(${latestPolicy("revision", "pool", "pools.pool_id")}, 0) AS policyRevision,
+          pool_activity.snapshot_json AS activityJson,
+          active.id AS activeId, active.kind AS activeKind, active.target_json AS activeTarget,
+          active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt
+        FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
+          LEFT JOIN operations AS active ON active.pool_id = pools.pool_id AND active.affects_capacity = 1
+            AND (active.finished_at IS NULL OR active.provider_effect_uncertain = 1)
+        ORDER BY pools.pool_id`,
+    },
+    {
+      sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, app_id AS appId, state,
+          runner_activity.generation, runner_activity.active_job_id AS activeJobId,
+          runner_activity.last_job_id AS lastJobId, runner_activity.refresh_operation_id AS refreshOperationId,
+          runner_activity.last_finished_at AS lastFinishedAt,
+          runner_activity.refreshed_generation AS refreshedGeneration
+        FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
+        WHERE runners.state IN (${occupying})
+        ORDER BY runners.pool_id, runners.slot`,
+    },
+  ]);
+  const byPool = new Map<string, LoopRunner[]>();
+  for (const row of runners!) {
+    const list = byPool.get(String(row.poolId)) ?? [];
+    list.push({
+      runnerId: String(row.runnerId),
+      appId: optionalText(row.appId),
+      state: String(row.state),
+      activity: row.generation === null || row.generation === undefined ? null : {
+        generation: int(row.generation),
+        activeJobId: optionalText(row.activeJobId),
+        lastJobId: optionalText(row.lastJobId),
+        refreshOperationId: optionalText(row.refreshOperationId),
+        lastFinishedAt: optionalInt(row.lastFinishedAt),
+        refreshedGeneration: optionalInt(row.refreshedGeneration),
+      },
+    });
+    byPool.set(String(row.poolId), list);
+  }
+  return {
+    fleetCeiling: optionalInt(fleet![0]!.fleetCeiling),
+    fleetOccupied: int(fleet![0]!.fleetOccupied),
+    pools: pools!.map((row: BatchRow) => ({
+      poolId: String(row.poolId),
+      revision: int(row.revision),
+      queueId: String(row.queueId),
+      queueKey: String(row.queueKey),
+      scheduleJson: optionalText(row.scheduleJson),
+      override: row.overrideKind === "open" || row.overrideKind === "stop"
+        ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
+        : null,
+      scalingJson: optionalText(row.scalingJson),
+      poolCeiling: optionalInt(row.poolCeiling),
+      operatingMaximum: optionalInt(row.operatingMaximum),
+      policyRevision: int(row.policyRevision),
+      activityJson: optionalText(row.activityJson),
+      activeCapacityOperation: typeof row.activeId === "string"
+        ? {
+          id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),
+          initiatorType: String(row.activeInitiator), finished: row.activeFinishedAt !== null,
+        }
+        : null,
+      runners: byPool.get(String(row.poolId)) ?? [],
+    })),
+  };
+}
+
+export interface RunnerActivityUpdate {
+  runnerId: string;
+  generation: number;
+  activeJobId: string | null;
+  lastJobId: string | null;
+  lastFinishedAt: number | null;
+  refreshedGeneration: number | null;
+  refreshOperationId: string | null;
+}
+
+/** Persist one pool's observation, its runners' activity and the pass heartbeat under the fence. */
+export async function recordObservation(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  observation: {
+    poolId: string;
+    activity: { generation: number; state: string; observedAt: number; idleSince: number | null };
+    snapshotJson: string;
+    runners: readonly RunnerActivityUpdate[];
+  },
+): Promise<void> {
+  const { activity } = observation;
+  await store.runBatch([
+    leaseGuard(lease),
+    {
+      sql: `INSERT INTO pool_activity (pool_id, generation, state, observed_at, idle_since, snapshot_json)
+        VALUES ($poolId, $generation, $state, $observedAt, $idleSince, $snapshot)
+        ON CONFLICT (pool_id) DO UPDATE SET generation = excluded.generation, state = excluded.state,
+          observed_at = excluded.observed_at, idle_since = excluded.idle_since, snapshot_json = excluded.snapshot_json`,
+      args: {
+        $poolId: observation.poolId, $generation: activity.generation, $state: activity.state,
+        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: observation.snapshotJson,
+      },
+    },
+    ...observation.runners.map((runner) => ({
+      sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, last_job_id, last_finished_at,
+          refreshed_generation, refresh_operation_id, observed_at)
+        VALUES ($runnerId, $generation, $activeJobId, $lastJobId, $lastFinishedAt, $refreshed, $refreshOperation, $observedAt)
+        ON CONFLICT (runner_id) DO UPDATE SET generation = excluded.generation, active_job_id = excluded.active_job_id,
+          last_job_id = excluded.last_job_id, last_finished_at = excluded.last_finished_at,
+          refreshed_generation = excluded.refreshed_generation, refresh_operation_id = excluded.refresh_operation_id,
+          observed_at = excluded.observed_at`,
+      args: {
+        $runnerId: runner.runnerId, $generation: runner.generation, $activeJobId: runner.activeJobId,
+        $lastJobId: runner.lastJobId, $lastFinishedAt: runner.lastFinishedAt, $refreshed: runner.refreshedGeneration,
+        $refreshOperation: runner.refreshOperationId, $observedAt: activity.observedAt,
+      },
+    })),
+  ]);
+}
+
+/** The latest attempt for a control-loop intent, so a pass doesn't repeat one too soon. */
+export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT id, phase, finished_at AS finishedAt, provider_effect_uncertain AS uncertain,
+        (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent) AS attempts
+      FROM operations WHERE pool_id = $poolId AND intent_id = $intent
+      ORDER BY rowid DESC LIMIT 1`,
+    args: { $poolId: poolId, $intent: intentId },
+  }]);
+  const row = rows![0];
+  return row
+    ? { id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt), attempts: int(row.attempts) }
+    : null;
+}
+
+/**
+ * The pool's recent control-loop operations, newest first, so a pass can back
+ * off after repeated deferrals whatever their intent.
+ */
+export async function recentSystemAttempts(store: BatchRunner, poolId: string, limit = 8) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT id, phase, finished_at AS finishedAt FROM operations
+      WHERE pool_id = $poolId AND initiator_type = 'system' ORDER BY rowid DESC LIMIT $limit`,
+    args: { $poolId: poolId, $limit: limit },
+  }]);
+  return rows!.map((row) => ({ id: String(row.id), phase: String(row.phase), finishedAt: optionalInt(row.finishedAt) }));
+}
+
+/**
+ * Bring a control-loop operation's deadline forward to now, so the engine
+ * winds it down at its next step: it finishes an in-flight create or
+ * retirement safely and starts nothing new. Only unfinished system
+ * operations are superseded; a person's request runs as asked.
+ */
+export async function supersedeOperation(store: BatchRunner, lease: LeaseIdentity, operationId: string, now: number): Promise<void> {
+  await store.runBatch([
+    leaseGuard(lease),
+    {
+      sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now)
+        WHERE id = $id AND finished_at IS NULL AND initiator_type = 'system'`,
+      args: { $id: operationId, $now: now },
+    },
+  ]);
+}
+
+/** Record that a pass ran. The dashboard shows the heartbeat's age. */
+export async function recordHeartbeat(store: BatchRunner, lease: LeaseIdentity, now: number): Promise<void> {
+  await store.runBatch([
+    leaseGuard(lease),
+    { sql: "UPDATE manager_lease SET last_heartbeat_at = $now WHERE id = 1", args: { $now: now } },
+  ]);
+}

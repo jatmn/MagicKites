@@ -9,6 +9,7 @@ import { LeaseKeeper, type LeaseStore } from "./lease.ts";
 import { createFleetReader, withFleetDeadline, type FleetSources } from "./observe.ts";
 import { createOperationRoutes, type OperationRoutesOptions } from "./operations.ts";
 import { OperationPump } from "./pump.ts";
+import { ControlLoop } from "./loop.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
@@ -89,8 +90,9 @@ export function createManager(parts: ManagerParts) {
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
-      authorized: (operation) => operation.initiatorType === "github" &&
-        config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId }),
+      // The control loop acts on stored policy. A person's operation needs their current grant.
+      authorized: (operation) => operation.initiatorType === "system" || (operation.initiatorType === "github" &&
+        config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId })),
       verified: config.verified,
       terminationGracePeriodSeconds: 60,
       now,
@@ -98,6 +100,15 @@ export function createManager(parts: ManagerParts) {
     },
     // Hold off until the schema is ready, as well as holding the lease.
     holdsLease: () => lease.lease !== null && lease.schemaReady,
+    log: parts.log,
+  });
+  const loop = new ControlLoop({
+    loop: {
+      store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite, now, log: parts.log,
+      writesEnabled: config.writesEnabled, verified: config.verified,
+    },
+    holdsLease: () => lease.lease !== null && lease.schemaReady,
+    onSubmitted: () => pump.kick(),
     log: parts.log,
   });
   const operations = createOperationRoutes({
@@ -127,5 +138,5 @@ export function createManager(parts: ManagerParts) {
       denied: new RateLimiter(120, 60_000, parts.now),
     },
   });
-  return { app, lease, pump };
+  return { app, lease, pump, loop };
 }
