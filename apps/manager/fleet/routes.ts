@@ -46,6 +46,18 @@ interface PodSnapshot {
   readonly egressBytesPerSecond: number | null;
 }
 
+/** What the runner itself reported about a pod: its own claims, shown as such. */
+export interface ReportedSnapshot {
+  readonly receivedAt: number;
+  readonly memoryBytes: number | null;
+  readonly memoryPressure: number | null;
+  readonly oomKills: number | null;
+  readonly throttledSeconds: number | null;
+  readonly buildsBytes: number | null;
+  readonly leftovers: readonly string[];
+  readonly job: { readonly id: string; readonly peakMemoryBytes: number | null; readonly cpuSeconds: number | null } | null;
+}
+
 interface RunnerSnapshot {
   readonly id: string;
   readonly name: string;
@@ -72,6 +84,8 @@ interface FleetRoutesOptions {
   authorize(request: Request): Promise<FleetAccess | null>;
   /** Restrict the lookup to this server-resolved scope before reading providers. */
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
+  /** A pod's latest runner telemetry while fresh. */
+  reported?(podId: string): ReportedSnapshot | null;
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -102,7 +116,7 @@ function buildkiteLink(value: string | null): string | null {
   }
 }
 
-function projectPod(pod: PodSnapshot) {
+function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) {
   const agent = pod.agent;
   const job = agent && agent !== "unknown" ? agent.job : null;
   return {
@@ -126,10 +140,12 @@ function projectPod(pod: PodSnapshot) {
     ephemeralBytes: pod.ephemeralBytes,
     ephemeralLimitBytes: pod.ephemeralLimitBytes,
     egressBytesPerSecond: pod.egressBytesPerSecond,
+    // Labelled as the runner's own report; nothing else reads it.
+    reported: reported?.(pod.id) ?? null,
   };
 }
 
-function projectPool(pool: PoolSnapshot) {
+function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported"]) {
   return {
     id: pool.id,
     revision: pool.revision ?? null,
@@ -141,7 +157,7 @@ function projectPool(pool: PoolSnapshot) {
     lastObservedAt: pool.lastObservedAt,
     observed: pool.current?.runners.length ?? null,
     runners: pool.current?.runners.map(({ id, name, state, release, digest, pods }) => ({
-      id, name, state, release, digest, pods: pods.map(projectPod),
+      id, name, state, release, digest, pods: pods.map((pod) => projectPod(pod, reported)),
     })) ?? null,
   };
 }
@@ -155,7 +171,7 @@ function sumKnown(values: readonly (number | null)[]): number | null {
   return sum;
 }
 
-function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[]) {
+function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported?: FleetRoutesOptions["reported"]) {
   const runners = pools.flatMap((pool) => (pool.current?.runners ?? []).map((runner) => ({ pool, runner })));
   const pods = runners.flatMap(({ runner }) => runner.pods);
   const complete = pools.every((pool) => pool.current !== null);
@@ -185,13 +201,13 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[]) {
       ramBytes: complete ? sumKnown(pods.map(({ ramBytes }) => ramBytes)) : null,
       ramLimitBytes: complete ? sumKnown(pods.map(({ ramLimitBytes }) => ramLimitBytes)) : null,
     },
-    pools: pools.map(projectPool),
+    pools: pools.map((pool) => projectPool(pool, reported)),
   };
 }
 
 export type FleetResponse = ReturnType<typeof makeFleet>;
 
-export function createFleetRoutes({ authorize, readPools }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, reported }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -214,10 +230,10 @@ export function createFleetRoutes({ authorize, readPools }: FleetRoutesOptions) 
 
       if (id) {
         const pool = pools.find((pool) => pool.id === id);
-        return pool ? reply({ pool: projectPool(pool) }) : reply({ error: "not-found" }, 404);
+        return pool ? reply({ pool: projectPool(pool, reported) }) : reply({ error: "not-found" }, 404);
       }
-      if (pathname === "/v1/fleet") return reply(makeFleet(access, pools));
-      return reply({ pools: pools.map(projectPool) });
+      if (pathname === "/v1/fleet") return reply(makeFleet(access, pools, reported));
+      return reply({ pools: pools.map((pool) => projectPool(pool, reported)) });
     } catch {
       return reply({ error: "fleet-unavailable" }, 503);
     }

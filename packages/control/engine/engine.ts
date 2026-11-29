@@ -67,8 +67,20 @@ export interface EngineDependencies {
   /** Pilot checks the operator recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   terminationGracePeriodSeconds: number;
+  /**
+   * Where runners post telemetry (`POST /v1/telemetry` on the manager's public URL). Each runner the
+   * engine creates gets this URL and its own token; only the token's hash is stored. Unset, runners
+   * report nothing.
+   */
+  telemetryUrl?: string;
   now(): number;
   newId(): string;
+}
+
+/** A new random telemetry token and the SHA-256 digest stored in its place. */
+async function telemetryToken(): Promise<{ token: string; hash: Uint8Array }> {
+  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+  return { token, hash: new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))) };
 }
 
 /** Operator-recorded pilot checks that retirement depends on. */
@@ -415,6 +427,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (!admission) return step.finish("deferred", `budget-${decision.fleet.denial ?? decision.pool.denial}`);
 
   const runnerId = deps.newId();
+  // A fresh token per runner, so replacing a runner rotates it and a deleted runner's stops working.
+  const telemetry = deps.telemetryUrl ? await telemetryToken() : null;
   // The dispatch window starts when the intent is recorded, not when the step began reading.
   const intentAt = deps.now();
   // The reads above may have taken the operation past its deadline.
@@ -430,7 +444,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       insertRunner: {
         runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest,
         createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
-        target, accountApps: apps.length,
+        target, accountApps: apps.length, telemetryTokenHash: telemetry?.hash,
       },
     });
   } catch (error) {
@@ -477,6 +491,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         BUILDKITE_AGENT_TOKEN: agentToken,
         BUILDKITE_AGENT_QUEUE: pool.queueKey,
         BUILDKITE_AGENT_NAME: plannedName,
+        ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,
     });

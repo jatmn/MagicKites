@@ -25,6 +25,8 @@ effective-dated rate cards the usage estimate prices with, and Bunny's
 `monthlyCost` samples per runner app. Migration 6 adds budgets: every
 revision of the fleet and pool budgets, each scope's latched hold with the
 usage it was judged on, and an audit of policy changes, holds and releases.
+Migration 7 adds `job_resources`, one row per finished job a runner
+reported through telemetry, kept 400 days and never read by any decision.
 
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image

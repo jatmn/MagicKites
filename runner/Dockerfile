@@ -9,6 +9,7 @@ RUN groupadd --gid 10001 buildkite-agent \
     && useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent \
     && install -d -m 0750 -o buildkite-agent -g buildkite-agent \
         /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
+        /var/lib/buildkite-agent/telemetry \
     && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks \
     && case "$RUNNER_RELEASE" in \
         ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
@@ -19,6 +20,11 @@ RUN groupadd --gid 10001 buildkite-agent \
 COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint
 COPY --chmod=0555 bootstrap.sh /usr/local/bin/bunny-buildkite-bootstrap
+# Runner telemetry: the reporter the entrypoint starts when the manager set it
+# up, and the global hooks that record job phases for it.
+COPY --chmod=0555 telemetry.sh /usr/local/bin/bunny-telemetry-reporter
+COPY --chmod=0555 telemetry-mark.sh /usr/local/bin/bunny-telemetry-mark
+COPY --chmod=0555 hooks/ /etc/buildkite-agent/hooks/
 # Image recipients get the project license. Builds pass the repository root as
 # the "project" build context.
 COPY --from=project --chmod=0444 LICENSE.md /usr/share/doc/magickites/LICENSE.md

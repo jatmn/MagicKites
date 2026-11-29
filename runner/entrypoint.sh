@@ -57,8 +57,20 @@ configure_start() {
     unset BUILDKITE_AGENT_SPAWN_PER_CPU
 }
 
+# Runner telemetry, when the manager set it up: start the reporter in the
+# background at low priority, and keep its token out of the agent's and jobs'
+# environment. The reporter never holds up the agent, and the agent still
+# receives the container's signals first.
+start_telemetry() {
+    if [[ -n ${BK_BUNNY_TELEMETRY_URL-} && -n ${BK_BUNNY_TELEMETRY_TOKEN-} && -n ${BUNNYNET_MC_PODID-} ]]; then
+        nice -n 19 /usr/local/bin/bunny-telemetry-reporter < /dev/null > /dev/null 2>&1 &
+    fi
+    unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN
+}
+
 if [[ ${1-} == start ]]; then
     configure_start "${@:2}"
+    start_telemetry
 fi
 
 exec /usr/local/bin/buildkite-agent-entrypoint "$@"

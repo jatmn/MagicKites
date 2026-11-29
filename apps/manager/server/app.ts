@@ -26,6 +26,8 @@ export interface ManagerAppOptions {
   usage: Handler;
   /** `GET /v1/budgets`, budget edits and hold release. */
   budgets: Handler;
+  /** `POST /v1/telemetry`, from runners with their own bearer token. */
+  telemetry: Handler;
   /** `GET /v1/stream`. */
   stream: Handler;
   assets: ReadonlyMap<string, StaticAsset>;
@@ -132,12 +134,13 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isMetrics = path === "/v1/metrics";
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
+    const isTelemetry = path === "/v1/telemetry";
     const isStream = path === "/v1/stream";
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);
     const isFleet = !isOperations && !isPolicy &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isStream) {
+    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isTelemetry || isStream) {
       if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
       if (loginRoutes.has(path)) {
         const wait = options.limits.login.blockedFor(peer);
@@ -157,6 +160,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isStream ? options.stream(canonical)
         : isUsage ? options.usage(canonical)
         : isBudget ? options.budgets(canonical)
+        : isTelemetry ? options.telemetry(canonical)
         : isFleet ? options.fleet(canonical) : options.auth(canonical, peer));
       if (credentialedApi && (response.status === 401 || response.status === 403)) {
         options.limits.denied.hit(peer);

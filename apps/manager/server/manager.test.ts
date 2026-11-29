@@ -361,6 +361,7 @@ test("rate-limits sign-in starts and repeated denials per client address", async
   expect((await send("/v1/stream", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/usage", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/budgets", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
+  expect((await send("/v1/telemetry", { method: "POST", peer: "198.51.100.9", headers: junk })).status).toBe(400);
   expect((await send("/v1/session", { peer: "198.51.100.9", headers: junk })).status).toBe(429);
   expect((await send("/v1/session", { peer: "198.51.100.9" })).status).toBe(401);
   expect((await send("/auth/github/start", { peer: "198.51.100.9" })).status).toBe(302);
@@ -1353,4 +1354,94 @@ test("budgets: Admins edit them, only all-pool callers see the fleet's, and a ho
   const managerWrite = await sessionWithCsrf(manager.send);
   expect((await manager.send("/v1/budgets/fleet", managerWrite({ ...body, runnerAllowanceMicrodollars: 0 }, "PUT"))).status).toBe(403);
   expect((await manager.send("/v1/budgets/fleet/release-hold", managerWrite(ack, "POST"))).status).toBe(403);
+});
+
+test("telemetry takes only a live runner's own token, for its own pod, and shows as reported by the runner", async () => {
+  const f = await fixture({ grants: "1234:read-only:*" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'request-b', 1)`);
+  const token = "a".repeat(43);
+  const other = "b".repeat(43);
+  const hash = (value: string) => new Uint8Array(new Bun.CryptoHasher("sha256").update(value).digest());
+  f.observe.query("UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-a'").run(hash(token));
+  f.observe.query("UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-b'").run(hash(other));
+  for (const [pod, runner, app] of [["pod-1", "runner-a", "app-a"], ["pod-b", "runner-b", "app-b"]]) {
+    f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('${pod}', '${runner}', '${app}', 'DE', 1, 1)`);
+  }
+  const job = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  const report = (body: unknown, headers: Record<string, string> = {}, bearer = token) => f.send("/v1/telemetry", {
+    method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json", ...headers },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const sample = {
+    pod: "pod-1",
+    sample: { memoryBytes: 512, memoryPressure: 1.5, oomKills: 0, throttledSeconds: 2, buildsBytes: 4096, leftovers: ["node"] },
+    job: { id: job, peakMemoryBytes: 900, cpuSeconds: 12 },
+    finished: [{ id: job, startedAt: 100, finishedAt: 160, peakMemoryBytes: 900, cpuSeconds: 12, diskGrowthBytes: -5, oomKills: 0 }],
+  };
+  expect((await report(sample, {}, "")).status).toBe(401);
+  expect((await report(sample, {}, "c".repeat(43))).status).toBe(401);
+  expect((await report(sample, { Cookie: "session=1" })).status).toBe(400);
+  // Another runner's pod, or a pod the manager hasn't seen, is refused.
+  expect((await report({ ...sample, pod: "pod-b" })).status).toBe(403);
+  expect((await report({ ...sample, pod: "pod-unknown" }, {}, other)).status).toBe(403);
+  expect((await report("x".repeat(5000))).status).toBe(413);
+  expect((await report({ ...sample, pod: "pod-b", sample: { leftovers: ["/usr/bin/env FOO=bar"] } }, {}, other)).status).toBe(400);
+
+  f.advance(20_000);
+  expect((await report(sample)).status).toBe(204);
+  // A runner resending a finished job doesn't record it twice.
+  f.advance(20_000);
+  expect((await report(sample)).status).toBe(204);
+  expect(f.observe.query("SELECT job_id, pod_id, peak_memory_bytes, disk_growth_bytes FROM job_resources").all())
+    .toEqual([{ job_id: job, pod_id: "pod-1", peak_memory_bytes: 900, disk_growth_bytes: -5 }]);
+
+  const session = await signIn(f.send);
+  const fleet = await (await f.send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const pod = fleet.pools.flatMap((pool: { runners: Array<{ pods: unknown[] }> }) => pool.runners.flatMap(({ pods }) => pods))
+    .find(({ id }: { id: string }) => id === "pod-1");
+  expect(pod.reported).toMatchObject({ memoryBytes: 512, oomKills: 0, buildsBytes: 4096, leftovers: ["node"], job: { id: job, peakMemoryBytes: 900 } });
+
+  // Another runner claiming the same job ID gets its own row and can't displace this one.
+  expect((await report({ ...sample, pod: "pod-b", job: null, finished: [{ ...sample.finished[0], peakMemoryBytes: 1 }] }, {}, other)).status).toBe(204);
+  expect(f.observe.query("SELECT runner_id, peak_memory_bytes FROM job_resources ORDER BY runner_id").all())
+    .toEqual([{ runner_id: "runner-a", peak_memory_bytes: 900 }, { runner_id: "runner-b", peak_memory_bytes: 1 }]);
+  // A bad finished record is skipped, not refused, so the rest of the report still lands.
+  f.advance(20_000);
+  const second = "1f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  expect((await report({ ...sample, finished: [{ id: second, startedAt: 5, finishedAt: 1 }, { id: second, startedAt: 1, finishedAt: 5 }] })).status).toBe(204);
+  expect(f.observe.query("SELECT count(*) AS n FROM job_resources WHERE job_id = ?").get(second)).toEqual({ n: 1 });
+
+  // A pod Bunny lists for the runner's app, before the history collector has stored it, is taken.
+  f.providers.overview = async () => overview("pod-new");
+  f.advance(60_000);
+  expect((await report({ ...sample, pod: "pod-new", job: null, finished: [] })).status).toBe(204);
+  // One that Bunny doesn't list for that app is still refused.
+  f.advance(20_000);
+  expect((await report({ ...sample, pod: "pod-elsewhere", job: null, finished: [] })).status).toBe(403);
+
+  // A flood is rate-limited per runner.
+  const statuses = [];
+  for (let n = 0; n < 4; n++) statuses.push((await report(sample)).status);
+  expect(statuses).toContain(429);
+  // A deleted runner's token stops working.
+  f.observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
+  f.advance(60_000);
+  expect((await report(sample)).status).toBe(401);
+});
+
+test("a flood of made-up telemetry tokens is limited before it loads the database", async () => {
+  const f = await fixture({ grants: "1234:read-only:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const statuses = new Set<number>();
+  for (let n = 0; n < 150; n++) {
+    const response = await f.send("/v1/telemetry", {
+      method: "POST", headers: { Authorization: `Bearer ${String(n).padStart(43, "x")}`, "Content-Type": "application/json" }, body: "{}",
+    });
+    statuses.add(response.status);
+  }
+  expect([...statuses].sort()).toEqual([401, 429]);
 });
