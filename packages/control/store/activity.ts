@@ -40,7 +40,9 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
           coalesce((SELECT max(occurred_at) FROM operation_events WHERE operation_id = o.id), o.finished_at, o.next_at) AS at,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
-        FROM operations AS o WHERE ${scope("o.pool_id")} ORDER BY o.rowid DESC LIMIT $limit`,
+        FROM operations AS o WHERE ${scope("o.pool_id")}
+        -- By each operation's latest step, so a long drain that just finished isn't crowded out by newer submissions.
+        ORDER BY at DESC, o.rowid DESC LIMIT $limit`,
       args,
     },
     {

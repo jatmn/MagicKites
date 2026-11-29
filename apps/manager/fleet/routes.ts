@@ -76,7 +76,11 @@ export interface PoolSnapshot {
   readonly region: string;
   readonly desired: number;
   readonly lastObservedAt: number | null;
-  readonly current: { readonly runners: readonly RunnerSnapshot[] } | null;
+  readonly current: {
+    readonly runners: readonly RunnerSnapshot[];
+    /** Whether Buildkite's queue list was read for this observation; false during a Buildkite outage. */
+    readonly agentsReadable?: boolean;
+  } | null;
 }
 
 interface FleetRoutesOptions {

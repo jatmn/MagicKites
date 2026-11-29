@@ -1507,6 +1507,16 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
   const activity = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
   expect(activity.map(({ kind, poolId }: { kind: string; poolId: string }) => [kind, poolId])).toEqual([["operation", "pool-a"], ["capacity", "pool-a"]]);
   expect(activity[0]).toMatchObject({ actor: "github:1234", action: "scale", operation: { id: "op-pool-a", phase: "apply", finished: false } });
+  // Fifty newer submissions don't crowd out an older operation that just took a step.
+  for (let n = 0; n < 50; n++) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+      VALUES ('op-old-${n}', 'pool-a', 'k-old-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, 1)`);
+  }
+  f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+    VALUES ('op-pool-a', 1, ${now + 5}, 'github', '1234', 'apply', 'drain', 'retirement-started')`);
+  const crowded = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
+  expect(crowded[0]).toMatchObject({ kind: "operation", operation: { id: "op-pool-a" } });
   const alerts = (await (await f.send("/v1/alerts", { headers: { Cookie: session } })).json()).alerts as Array<{ kind: string; poolId?: string }>;
   expect(alerts.some(({ kind, poolId }) => kind === "operation-overdue" && poolId === "pool-a")).toBe(true);
   expect(alerts.some(({ poolId }) => poolId === "pool-b")).toBe(false);

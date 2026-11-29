@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { computeAlerts } from "./activity.ts";
+import { computeAlerts, createActivityRoutes } from "./activity.ts";
+import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 
 const now = 1_800_000_000_000;
@@ -65,6 +66,14 @@ test("pod, agent and observation trouble each raise their alert", () => {
   ]);
 });
 
+test("a queue read that finds no agent for a ready pod flags the pod; a failed read flags the pool", () => {
+  const read = pool([pod({ agent: "unknown" })]);
+  const empty = { ...read, current: { ...read.current!, agentsReadable: true } };
+  const failed = { ...read, current: { ...read.current!, agentsReadable: false } };
+  expect(computeAlerts({ pools: [empty], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["unregistered-pod"]);
+  expect(computeAlerts({ pools: [failed], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["agents-unknown"]);
+});
+
 test("pods of runners being created or retired, and one old restart, raise nothing", () => {
   const starting = pool([pod({ status: "Pending", agent: "unknown" }), pod({ id: "pod-2" })], {}, "starting");
   const once = pool([pod({ containers: [{ id: "c", name: "runner", ready: true, restarts: 1, exitCode: 0 }] })]);
@@ -82,4 +91,17 @@ test("budget holds and warnings raise alerts for the scopes given", () => {
   const alerts = computeAlerts({ pools: [], facts: healthy, budgets: [{ ...base, hold: null }, { ...base, scope: { kind: "fleet", id: "*" }, hold }, stale], now });
   expect(alerts.map(({ kind, severity }) => [kind, severity])).toEqual([["budget-warning", "warning"], ["budget-hold", "critical"], ["budget-usage-stale", "warning"]]);
   expect(alerts[1]!.message).toContain("drained to zero");
+});
+
+test("the alerts request answers within its budget even when the session lookup is slow", async () => {
+  const route = createActivityRoutes({
+    readPrincipal: () => new Promise(() => {}), grants: new GitHubGrants("1234:read-only:*"),
+    store: { runBatch: () => new Promise(() => {}) } as never, readPools: async () => [], bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+    alertsBudgetMs: 50,
+  });
+  const started = Date.now();
+  const response = await route(new Request("https://ci-admin.example.test/v1/alerts"));
+  expect(response.status).toBe(503);
+  expect(response.headers.get("Retry-After")).toBe("5");
+  expect(Date.now() - started).toBeLessThan(1_000);
 });

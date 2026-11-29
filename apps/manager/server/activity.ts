@@ -19,6 +19,8 @@ export interface ActivityRoutesOptions {
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
   bunny: Pick<BunnyClient, "getLogs">;
   now?: () => number;
+  /** The whole alerts request's budget. Seven seconds by default. */
+  alertsBudgetMs?: number;
 }
 
 const minute = 60_000;
@@ -109,8 +111,9 @@ export function computeAlerts(input: {
       alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s observations are out of date.` });
     }
     const pods = pool.current.runners.flatMap((runner) => runner.pods.map((pod) => ({ runner, pod })));
-    // Buildkite answered for this pool if any pod has a known agent; otherwise its silence shows nothing.
-    const agentsReadable = pods.some(({ pod }) => pod.agent !== "unknown");
+    // Whether Buildkite's queue list was read: a read that found no agent for a pod shows the pod has none,
+    // while a failed read shows nothing. Observations that don't say are judged by any known agent.
+    const agentsReadable = pool.current.agentsReadable ?? pods.some(({ pod }) => pod.agent !== "unknown");
     if (!agentsReadable && pods.some(({ runner }) => runner.state === "ready")) {
       alerts.push({ kind: "agents-unknown", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s agents can't be confirmed at Buildkite right now.` });
     }
@@ -200,7 +203,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     }
   }
 
-  return async function route(request: Request): Promise<Response> {
+  async function handle(request: Request, deadline: number): Promise<Response> {
     if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
     try {
       const user = await options.readPrincipal(request);
@@ -216,7 +219,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         const time = now();
         const [pools, facts, budgets] = await Promise.all([
           // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
-          withFleetDeadline(time + alertsBudgetMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
+          withFleetDeadline(deadline - 500, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
           readAlertFacts(options.store, poolIds, time),
           readBudgets(options.store, poolIds),
         ]);
@@ -227,6 +230,25 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       return reply({ error: "not-found" }, 404);
     } catch {
       return reply({ error: "activity-unavailable" }, 503);
+    }
+  }
+
+  return async function route(request: Request): Promise<Response> {
+    const budget = options.alertsBudgetMs ?? alertsBudgetMs;
+    const deadline = now() + budget;
+    if (new URL(request.url).pathname !== "/v1/alerts") return handle(request, deadline);
+    // The whole alerts request, from the session lookup to the store reads, answers within its budget,
+    // so the dashboard gets a 503 to retry rather than aborting a slow request itself.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<Response>((resolve) => {
+      timer = setTimeout(() => resolve(Response.json({ error: "activity-unavailable" }, {
+        status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "5" },
+      })), budget);
+    });
+    try {
+      return await Promise.race([handle(request, deadline), expired]);
+    } finally {
+      clearTimeout(timer);
     }
   };
 }

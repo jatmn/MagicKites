@@ -69,7 +69,7 @@ const detailContent = byId("detail-content");
 let completeCoverage = false;
 let rows: ContainerRow[] = [];
 let detailKey: string | null = null;
-let logsView: { runnerId: string; section: HTMLElement } | null = null;
+let logsView: { key: string; section: HTMLElement } | null = null;
 let sortField: SortField = "worker";
 let sortDirection: SortDirection = "ascending";
 let inFlight: AbortController | null = null;
@@ -370,16 +370,19 @@ function renderDetail(row: ContainerRow) {
     ])] : []),
   );
   // Container logs, read on request for roles that may see them; they can include agent and hook output.
-  // The section is kept across the view's refreshes, so loaded lines stay until another runner is shown.
+  // They are this row's pod and container only. The section is kept across the view's refreshes, so
+  // loaded lines stay until another runner, pod or container is shown.
   if (currentSession?.capabilities.pool.includes("view-logs")) {
-    if (logsView?.runnerId !== runner.id) {
+    const where = { runnerId: runner.id, pod: pod.id, container: container.name };
+    const key = JSON.stringify(where);
+    if (logsView?.key !== key) {
       const section = node("section", "dialog-section");
       const button = node("button", "button secondary", "Show recent logs") as HTMLButtonElement;
       button.type = "button";
       const output = node("div");
-      button.addEventListener("click", () => void loadLogs(runner.id, output));
+      button.addEventListener("click", () => void loadLogs(where, output));
       section.append(node("h3", undefined, "Logs"), button, output);
-      logsView = { runnerId: runner.id, section };
+      logsView = { key, section };
     }
     detailContent.append(logsView.section);
   }

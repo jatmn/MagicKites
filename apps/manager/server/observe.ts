@@ -206,17 +206,17 @@ export function createFleetReader(sources: FleetSources) {
         pods: pods.map(({ pod, region, agent }) => podSnapshot(pod, region, overview!, agent)),
       };
     }));
-    return { runners, registrations: keep };
+    return { runners, registrations: keep, agentsReadable: registrations !== null };
   }
 
   function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
     const attempt = ++observation.attempt;
-    const pending = observe(pool, observation).then(({ runners, registrations }) => {
+    const pending = observe(pool, observation).then(({ runners, registrations, agentsReadable }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      observation.result = { attempt, completedAt, current: { runners } };
+      observation.result = { attempt, completedAt, current: { runners, agentsReadable } };
       observation.lastObservedAt = completedAt;
       observation.registrations = registrations;
     }, () => {

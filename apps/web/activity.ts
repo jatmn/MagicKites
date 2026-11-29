@@ -10,7 +10,7 @@ async function getJson<T>(path: string): Promise<T> {
 }
 
 /** A panel that reloads every minute while shown. */
-function panel(container: HTMLElement, title: string, render: (body: HTMLElement, heading: HTMLElement) => Promise<void>) {
+function panel(container: HTMLElement, title: string, render: (body: HTMLElement) => Promise<string | void>) {
   const status = el("p", { class: "muted", role: "status" });
   const body = el("div");
   const heading = el("h2", {}, title);
@@ -21,8 +21,10 @@ function panel(container: HTMLElement, title: string, render: (body: HTMLElement
     const current = ++request;
     try {
       const fresh = el("div");
-      await render(fresh, heading);
+      const label = await render(fresh);
+      // Only the newest response changes the panel: its heading and its list together.
       if (current !== request) return;
+      heading.textContent = label || title;
       body.replaceChildren(...fresh.childNodes);
       status.textContent = "";
     } catch {
@@ -50,10 +52,8 @@ function panel(container: HTMLElement, title: string, render: (body: HTMLElement
 
 /** Alerts for what the session can see: shown here only, never sent anywhere. */
 export function createAlerts(container: HTMLElement) {
-  return panel(container, "Alerts", async (body, heading) => {
+  return panel(container, "Alerts", async (body) => {
     const { alerts } = await getJson<{ alerts: AlertView[] }>("/v1/alerts");
-    // The open count, so it shows even with the list scrolled away.
-    heading.textContent = alerts.length ? `Alerts (${alerts.length} open)` : "Alerts";
     if (!alerts.length) {
       body.append(el("p", { class: "muted" }, "No alerts."));
       return;
@@ -65,6 +65,8 @@ export function createAlerts(container: HTMLElement) {
       list.append(item);
     }
     body.append(list);
+    // The open count, so it shows even with the list scrolled away.
+    return `Alerts (${alerts.length} open)`;
   });
 }
 
@@ -86,15 +88,16 @@ export function createActivity(container: HTMLElement) {
   });
 }
 
-/** Up to 200 recent log lines for a runner, read through the manager and never kept. */
-export async function loadLogs(runnerId: string, target: HTMLElement): Promise<void> {
+/** Up to 200 recent log lines for one runner's pod and container, read through the manager and never kept. */
+export async function loadLogs(where: { runnerId: string; pod: string; container: string }, target: HTMLElement): Promise<void> {
   target.replaceChildren(el("p", { class: "muted" }, "Loading logs…"));
   try {
-    const { items } = await getJson<{ items: Array<{ timestamp: string; container: string | null; message: string }> }>(
-      `/v1/runners/${encodeURIComponent(runnerId)}/logs?limit=200`);
+    const params = new URLSearchParams({ limit: "200", pod: where.pod, container: where.container });
+    const { items } = await getJson<{ items: Array<{ timestamp: string; pod: string | null; container: string | null; message: string }> }>(
+      `/v1/runners/${encodeURIComponent(where.runnerId)}/logs?${params}`);
     const pre = el("pre", { class: "logs" });
     pre.textContent = items.length
-      ? items.map(({ timestamp, container, message }) => `${timestamp} ${container ?? ""} ${message}`).join("\n")
+      ? items.map(({ timestamp, pod, container, message }) => `${timestamp} ${pod ?? ""} ${container ?? ""} ${message}`).join("\n")
       : "No log lines in the last 15 minutes.";
     target.replaceChildren(pre);
   } catch {
