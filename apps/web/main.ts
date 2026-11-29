@@ -146,6 +146,11 @@ function openFleetStream(session: Session) {
   });
   source.addEventListener("end", fallback);
   source.addEventListener("error", fallback);
+  source.addEventListener("rollover", () => {
+    if (fleetStream !== source || document.hidden || !sameAccess(currentSession, session)) return;
+    closeFleetStream();
+    openFleetStream(session);
+  });
   watch();
 }
 
@@ -525,6 +530,8 @@ async function poll(force = false) {
       }
       if (!response.ok) throw new Error("fleet-unavailable");
       data = await response.json() as FleetResponse;
+      // The direct response supersedes any stream snapshot received while this request ran.
+      streamedFleet = null;
     }
     if (controller.signal.aborted) return;
     if (!sameAccess(session, data.access)) {

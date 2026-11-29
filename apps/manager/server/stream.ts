@@ -93,7 +93,10 @@ export function createStreamRoute(options: {
           send("fleet", body);
           void publishActivity();
           timer = setInterval(() => void next(), intervalMs);
-          ended = setTimeout(close, lifetimeMs);
+          ended = setTimeout(() => {
+            send("rollover", "{}");
+            close();
+          }, lifetimeMs);
           request.signal.addEventListener("abort", close);
         }, close);
       },
