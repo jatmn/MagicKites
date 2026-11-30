@@ -8,7 +8,7 @@ import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
-import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient, type BuildkiteAgentStatus, type BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
@@ -1312,7 +1312,7 @@ test("pool setup discovers authorized provider choices and a pinned image withou
     clusters: [{ id: newPool.clusterId, name: "CI cluster" }, { id: secondCluster, name: "Second cluster" }],
     registries: [{ id: "4821", name: "Runner images" }],
     regions: [{ id: "DE", name: "Frankfurt", hasCapacity: true }, { id: "NY", name: "New York", hasCapacity: false }],
-    releaseRegistryId: "registry", canGenerateAgentToken: true, podCeiling: defaultPodResourceCeiling,
+    releaseRegistryId: "registry", canGenerateAgentToken: true, podCeiling: minimumPodResourceCeiling,
   });
   const queues = await f.send(`/v1/setup/queues?clusterId=${newPool.clusterId}`, { headers });
   expect(await queues.json()).toEqual({ queues: [{ id: queueId, key: "ci-linux" }] });
@@ -1980,7 +1980,7 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   expect(updated.status).toBe(200);
   expect(await updated.json()).toEqual({
     configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" },
-    podCeiling: defaultPodResourceCeiling,
+    podCeiling: minimumPodResourceCeiling,
   });
   expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
   const cookie = write(null).headers.Cookie;
@@ -3617,7 +3617,7 @@ test("pool create and configuration validate runner resources against Bunny's ac
   expect(reads).toBe(1);
 });
 
-test("validation uses a recent app allocation when the Bunny account ceiling is unavailable", async () => {
+test("validation retains a verified app allocation when the Bunny account ceiling is unavailable", async () => {
   const f = await fixture({ grants: "1234:admin:*", setupFetch: async (url) => {
     expect(url.pathname).toBe("/mc/limits");
     return Response.json({}, { status: 403 });
@@ -3630,6 +3630,7 @@ test("validation uses a recent app allocation when the Bunny account ceiling is 
   const write = await sessionWithCsrf(f.send);
   const headers = { Cookie: write(null).headers.Cookie };
   expect((await f.send("/v1/fleet", { headers })).status).toBe(200);
+  f.advance(31_000);
   const setup = await f.send("/v1/pools/pool-a/configuration", { headers });
   expect(await setup.json()).toMatchObject({ podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 } });
 
@@ -3638,4 +3639,36 @@ test("validation uses a recent app allocation when the Bunny account ceiling is 
   }));
   expect(invalid.status).toBe(400);
   expect(await invalid.json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+});
+
+test("uses trial bounds until a Bunny ceiling is verified and retains verified bounds when the read fails", async () => {
+  let available = false;
+  const f = await fixture({ grants: "1234:admin:*", setupFetch: async (url) => {
+    expect(url.pathname).toBe("/mc/limits");
+    return available
+      ? Response.json({ maxCpuMilliCoresPerPod: 8_000, maxMemoryBytesPerPod: 32 * 2 ** 30 })
+      : Response.json({}, { status: 403 });
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const create = (limits: object) => f.send("/v1/pools", write({ ...newPool, runnerResources: { limits, overrides: [] } }));
+  const request = { limits: {}, overrides: [{ slot: 1, cpuMillis: 2_000, memoryMiB: 8_192 }] };
+  const edit = (revision: number) => f.send(`/v1/pools/${newPool.id}/configuration`,
+    write({ runnerResources: request, revision }, "PUT"));
+
+  expect((await create({ cpuMillis: 1_001 })).status).toBe(400);
+  expect((await create({ memoryMiB: 4_097 })).status).toBe(400);
+  expect((await create({ cpuMillis: 1_000, memoryMiB: 4_096 })).status).toBe(201);
+  expect((await edit(0)).status).toBe(400);
+
+  available = true;
+  f.advance(31_000);
+  const config = `/v1/pools/${newPool.id}/configuration`;
+  expect(await (await f.send(config, { headers })).json()).toMatchObject({
+    podCeiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
+  });
+  available = false;
+  f.advance(31_000);
+  expect(await (await edit(0)).json()).toMatchObject({ configuration: { revision: 1, runnerResources: request } });
 });

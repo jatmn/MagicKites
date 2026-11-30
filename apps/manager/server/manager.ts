@@ -1,7 +1,7 @@
 import { AnalyticsLive } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
-import { defaultPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
@@ -71,22 +71,28 @@ export function createManager(parts: ManagerParts) {
   });
   const now = parts.now ?? Date.now;
   type BunnyPodLimits = Awaited<ReturnType<NonNullable<ManagerParts["bunny"]["getPodLimits"]>>>;
-  let accountLimits: { expiresAt: number; result: Promise<BunnyPodLimits | null> } | undefined;
-  let overviewLimits: { expiresAt: number; values: BunnyPodLimits } | undefined;
+  let accountLimits: { expiresAt: number; result: Promise<void> } | undefined;
+  const lastVerified: Partial<PodResourceCeiling> = {};
   const podLimitAgeMs = 30_000;
 
-  async function readPodCeiling(): Promise<PodResourceCeiling> {
+  function rememberPodLimits(values: BunnyPodLimits) {
+    for (const key of ["cpuMillis", "memoryBytes"] as const) {
+      const value = values[key];
+      if (value !== null && Number.isSafeInteger(value) && value > 0) lastVerified[key] = value;
+    }
+  }
+
+  async function readPodCeiling(fallback = defaultPodResourceCeiling): Promise<PodResourceCeiling> {
     if (parts.bunny.getPodLimits && (!accountLimits || accountLimits.expiresAt <= now())) {
       accountLimits = {
         expiresAt: now() + podLimitAgeMs,
-        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500)).catch(() => null),
+        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500)).then(rememberPodLimits, () => {}),
       };
     }
-    const account = await accountLimits?.result;
-    const overview = overviewLimits && overviewLimits.expiresAt > now() ? overviewLimits.values : null;
+    await accountLimits?.result;
     return {
-      cpuMillis: account?.cpuMillis || overview?.cpuMillis || defaultPodResourceCeiling.cpuMillis,
-      memoryBytes: account?.memoryBytes || overview?.memoryBytes || defaultPodResourceCeiling.memoryBytes,
+      cpuMillis: lastVerified.cpuMillis ?? fallback.cpuMillis,
+      memoryBytes: lastVerified.memoryBytes ?? fallback.memoryBytes,
     };
   }
   // Runners' own reports, kept in memory for the container view only.
@@ -98,12 +104,7 @@ export function createManager(parts: ManagerParts) {
     bunny: { async getOverview(appId) {
       const overview = await parts.bunny.getOverview(appId);
       const { cpuCores, ramBytes } = overview.limits;
-      if ((cpuCores ?? 0) > 0 || (ramBytes ?? 0) > 0) {
-        overviewLimits = {
-          expiresAt: now() + podLimitAgeMs,
-          values: { cpuMillis: cpuCores === null ? null : Math.round(cpuCores * 1_000), memoryBytes: ramBytes },
-        };
-      }
+      rememberPodLimits({ cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
       return overview;
     } },
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
@@ -228,7 +229,7 @@ export function createManager(parts: ManagerParts) {
     verified: config.verified,
     organization: config.buildkiteOrg,
     listApps: listInventory,
-    readPodCeiling,
+    readPodCeiling: () => readPodCeiling(minimumPodResourceCeiling),
     poolSaveBudgetMs: parts.poolSaveBudgetMs,
     queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey
       ? parts.buildkite.getQueueKey(clusterId, queueId, signal) : Promise.reject(new Error("queue-verification-unavailable")),

@@ -237,3 +237,27 @@ test("each global hook marks its own job phase", () => {
     "pre-artifact": "artifact-start", "post-artifact": "artifact-end", "pre-exit": "finished",
   });
 });
+
+test.each([true, false])("samples the quota and uses matching job counters when attached is %s", (attached) => {
+  const f = fixture();
+  const leaf = join(f.cgroup, "job");
+  mkdirSync(leaf);
+  const stat = join(leaf, "cpu.stat");
+  writeFileSync(stat, `throttled_usec ${4_500_000}\n`);
+  const step = join(f.root, "step");
+  writeFileSync(step, `
+${attached ? "" : "unset BK_BUNNY_JOB_CPU_CGROUP"}
+case "$1" in
+  1) ${f.marks(job, "job-start")} ;;
+  2) printf 'throttled_usec %s\\n' ${7_500_000} > "${stat}"
+     printf 'usage_usec %s\\nthrottled_usec %s\\n' ${5_000_000} ${2_500_000} > "${join(f.cgroup, "cpu.stat")}"
+     ${f.marks(job, "finished")} ;;
+esac
+`);
+  const result = f.run({ ON_POST: step, BK_BUNNY_TELEMETRY_ROUNDS: "3", BK_BUNNY_JOB_CPU_CGROUP: leaf });
+  expect(result.exitCode).toBe(0);
+  const [first, , finished] = f.payloads();
+  expect(first.sample).toMatchObject({ memoryBytes: 1000, throttledSeconds: 4.5 });
+  expect(finished.sample.throttledSeconds).toBe(7.5);
+  expect(finished.finished).toEqual([expect.objectContaining({ id: job, throttledSeconds: attached ? 3 : 1 })]);
+});

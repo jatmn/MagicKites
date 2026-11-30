@@ -19,6 +19,8 @@ export interface PodResourceCeiling {
 
 export const bytesPerMiB = 2 ** 20;
 export const defaultPodResourceCeiling: PodResourceCeiling = { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 };
+// Trial accounts have the smallest documented Bunny allocation.
+export const minimumPodResourceCeiling: PodResourceCeiling = { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 };
 export const maxRunnerSlot = 1_000;
 
 export function invalidRunnerLimit(

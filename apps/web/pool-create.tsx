@@ -5,7 +5,7 @@ import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } fro
 import { read } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
-import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
+import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
 
 const heading = "pool-create-heading";
@@ -111,7 +111,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const formRef = useRef<HTMLFormElement>(null);
   const digestReview = useRef<HTMLDivElement>(null);
   const [choices, setChoices] = useState<SetupOptions | null>();
-  const podCeiling = choices?.podCeiling ?? defaultPodResourceCeiling;
+  const podCeiling = choices?.podCeiling ?? minimumPodResourceCeiling;
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
   const [queue, setQueue] = useState(emptyQueue);
   const [manualQueue, setManualQueue] = useState(false);

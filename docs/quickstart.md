@@ -178,10 +178,12 @@ variable to leave that resource at Bunny's ceiling.
 
 The image derives a spawn cap from whole CPU cores with a minimum of one.
 The runner starts at most one agent per pod. With writable cgroup v2
-controllers, it caps the CPU bandwidth and memory of the agent and all
-native job processes in a child cgroup. Check the runner logs for a warning
-if the runtime cannot enforce a configured limit. Jobs on external services
-need limits set there. For a manager-controlled pool, set the defaults and
+controllers, the bundled bootstrap puts native job processes in a limited
+child cgroup. The agent and telemetry reporter stay under the pod's own
+ceiling, and telemetry reads throttling from the cgroup with the job's CPU
+quota. Check the runner logs for a warning if the runtime cannot enforce a
+configured limit. Jobs on external services need limits set there. For a
+manager-controlled pool, set the defaults and
 runner-slot overrides in the [manager dashboard](managed-deployment.md#runner-cpu-and-memory-limits).
 
 ## Runner telemetry

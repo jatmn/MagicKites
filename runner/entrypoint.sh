@@ -72,7 +72,7 @@ validate_resource_limit() {
 }
 
 warn_unenforced() {
-    printf 'bunny runner: warning: configured native job %s limit could not be enforced (cgroup v2 controller or delegation unavailable)\n' "$1" >&2
+    printf 'bunny runner: warning: configured native job %s limit could not be enforced (bundled bootstrap or writable cgroup v2 controller unavailable)\n' "$1" >&2
 }
 
 # Only enable controllers on a private cgroup. Enabling a controller
@@ -95,36 +95,64 @@ set_cgroup_limit() {
     [[ -w $group/$controller.max ]] && printf '%s\n' "$limit" > "$group/$controller.max"
 }
 
-# The agent and every native job descendant inherit the limits of this child.
-# Staying inside the runner's original cgroup preserves Bunny's enclosing limits.
-limit_agent_tree() {
+# Custom launch modes may bypass the bundled native bootstrap.
+uses_native_bootstrap() {
+    local config=/etc/buildkite-agent/buildkite-agent.cfg
+    [[ ${BUILDKITE_AGENT_CONFIG:-$config} == "$config" && -z ${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-} &&
+       ${BUILDKITE_EXECUTOR:-exec} == exec && ${BUILDKITE_KUBERNETES_EXEC:-false} == false ]] || return 1
+    while (( $# > 0 )); do
+        case $1 in
+            --config|--config=*|--bootstrap-script|--bootstrap-script=*|--kubernetes-exec|--kubernetes-exec=*) return 1 ;;
+            --executor=exec) ;;
+            --executor) [[ ${2-} == exec ]] || return 1; shift ;;
+            --executor=*) return 1 ;;
+        esac
+        shift
+    done
+}
+
+# The runner's original cgroup stays the parent so Bunny's limits still apply.
+# Keep the control plane and jobs in separate leaves: an internal cgroup must
+# be empty before cgroup v2 can enable its controllers for children.
+limit_native_jobs() {
     local cpu=${BK_BUNNY_JOB_CPU_MILLIS-} memory=${BK_BUNNY_JOB_MEMORY_MIB-}
     [[ -n $cpu || -n $memory ]] || return 0
-    local mount=/sys/fs/cgroup membership current group line private=false
+    local mount=/sys/fs/cgroup membership current job_group agent_group line private=false
     local cpu_applied=false memory_applied=false
-    if [[ -r /proc/self/cgroup && $(stat -f -c %T "$mount" 2>/dev/null) == cgroup2fs ]]; then
+    local quote="'" escaped_quote="'\\''"
+    if uses_native_bootstrap "$@" && [[ -r /proc/self/cgroup && $(stat -f -c %T "$mount" 2>/dev/null) == cgroup2fs ]]; then
         while IFS= read -r line; do
             if [[ $line == 0::/* ]]; then
                 membership=${line#0::}
                 break
             fi
         done < /proc/self/cgroup
-        if [[ -n ${membership-} && $membership != */../* && $membership != */.. ]]; then
+        # Buildkite expands environment references in its bootstrap command.
+        if [[ -n ${membership-} && $membership != *'$'* && $membership != */../* && $membership != */.. ]]; then
             current=${mount}${membership%/}
             if [[ -w $current/cgroup.procs ]]; then
                 if private_cgroup "$current" 2>/dev/null; then private=true; fi
-                if group=$(mktemp -d "$current/magickites.XXXXXXXX" 2>/dev/null); then
-                    if [[ -w $group/cgroup.procs ]] && { printf '%s\n' "$$" > "$group/cgroup.procs"; } 2>/dev/null; then
+                if job_group=$(mktemp -d "$current/magickites-jobs.XXXXXXXX" 2>/dev/null); then
+                    if [[ -w $job_group/cgroup.procs ]] &&
+                        agent_group=$(mktemp -d "$current/magickites-agent.XXXXXXXX" 2>/dev/null) &&
+                        { printf '%s\n' "$$" > "$agent_group/cgroup.procs"; } 2>/dev/null; then
                         if [[ -n $cpu ]] &&
-                            set_cgroup_limit cpu "$((cpu * 1000)) $((1000 * 1000))" "$current" "$group" "$private" 2>/dev/null; then
+                            set_cgroup_limit cpu "$((cpu * 1000)) $((1000 * 1000))" "$current" "$job_group" "$private" 2>/dev/null; then
                             cpu_applied=true
                         fi
                         if [[ -n $memory ]] &&
-                            set_cgroup_limit memory "$((memory * 1024 * 1024))" "$current" "$group" "$private" 2>/dev/null; then
+                            set_cgroup_limit memory "$((memory * 1024 * 1024))" "$current" "$job_group" "$private" 2>/dev/null; then
                             memory_applied=true
                         fi
+                    elif [[ -n ${agent_group-} ]]; then
+                        rmdir -- "$agent_group" 2>/dev/null || true
+                    fi
+                    if $cpu_applied || $memory_applied; then
+                        # Buildkite parses this command into argv before merging job env.
+                        export BUILDKITE_BOOTSTRAP_SCRIPT_PATH="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup '${job_group//"$quote"/"$escaped_quote"}'"
+                        if $cpu_applied; then export BK_BUNNY_JOB_CPU_CGROUP="$job_group"; fi
                     else
-                        rmdir -- "$group" 2>/dev/null || true
+                        rmdir -- "$job_group" 2>/dev/null || true
                     fi
                 fi
             fi
@@ -146,8 +174,10 @@ start_telemetry() {
 }
 
 if [[ ${1-} == start ]] && configure_start "${@:2}"; then
-    limit_agent_tree
+    unset BK_BUNNY_JOB_CPU_CGROUP
+    limit_native_jobs "${@:2}"
     start_telemetry
+    unset BK_BUNNY_JOB_CPU_CGROUP
 fi
 
 exec /usr/local/bin/buildkite-agent-entrypoint "$@"

@@ -8,7 +8,7 @@ import { ProviderError, ProviderWriteError } from "../../../packages/providers/h
 import type { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import {
-  defaultPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
+  minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
   type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -185,7 +185,7 @@ function parseAction(body: Record<string, unknown>): Action {
  */
 export function createOperationRoutes(options: OperationRoutesOptions) {
   const now = options.now ?? Date.now;
-  const readPodCeiling = options.readPodCeiling ?? (async () => defaultPodResourceCeiling);
+  const readPodCeiling = options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
   // The editor gives the request nine seconds. Leave time for the guarded save and response.
   const poolSaveBudgetMs = options.poolSaveBudgetMs ?? 7_000;
 

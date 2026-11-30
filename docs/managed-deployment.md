@@ -474,23 +474,26 @@ that resource governed by Bunny's ceiling.
 
 Bunny provides a fixed ceiling per pod. It is normally **8 cores and 32 GiB**
 and is **1 core and 4 GiB** on trial accounts. The manager validates settings
-against the account ceiling or a recent app allocation when available. It
-uses 8 cores and 32 GiB as its fallback. Fleet shows observed pod usage, the settings
-resolved at runner launch, and the Bunny ceiling. Pod readings use the app
-overview's allocation when available. A configured value in Fleet describes
-what the runner was asked to apply. Check the runner logs for enforcement
-warnings.
+against the last verified account ceiling or app allocation, which it keeps
+in memory through read failures. For resources it has yet to verify, saves
+are capped at the trial allowance of 1 core and 4 GiB. Fleet shows observed pod
+usage, the settings resolved at runner launch, and the Bunny ceiling. Pod
+readings use the app overview's allocation when available, and Fleet uses
+the standard account allowance as its display fallback. A configured value
+describes what the runner was asked to apply. Check the runner logs for
+enforcement warnings.
 
 Use a runner image that supports these settings. The manager passes them as
 container environment variables. The image bounds spawn to whole CPU cores
 with a minimum of one and retains a maximum of one agent per pod for reliable
-registration and drain. For native jobs it applies CPU bandwidth and memory
-limits in a Linux cgroup v2 child covering the agent and its job processes.
-The requested controllers must be available in a writable hierarchy inside
-the pod. For each limit the runtime cannot apply, the runner logs a warning
-and continues under Bunny's ceiling. Processes run by external services are
-outside this cgroup. Job code shares the agent's user, so the limits are for
-trusted workloads.
+registration and drain. The bundled native bootstrap joins a Linux cgroup v2
+with the configured CPU bandwidth and memory limits before starting checkout,
+hooks, or job commands. The agent and reporter run in a separate cgroup under
+the pod's own ceiling. When a job CPU quota is active, telemetry reads
+throttling from the job cgroup. If the bootstrap or writable controllers are
+unavailable, the runner warns and continues under Bunny's ceiling. External
+services need their own limits. Job code shares the agent's user, so the limits
+are for trusted workloads.
 
 ## Validate retirement after the first smoke build
 

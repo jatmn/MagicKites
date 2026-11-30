@@ -13,7 +13,10 @@ case $job in *[!0-9a-f-]*|'') exit 0 ;; esac
 failed=0
 case ${1-} in
     job-start)
-        printf 'started=%s\n' "$now" > "$state/jobs/$job.tmp" 2>/dev/null &&
+        {
+            printf 'started=%s\n' "$now" &&
+            if [ -n "${BK_BUNNY_JOB_CPU_CGROUP-}" ]; then printf 'job-cpu-quota=1\n'; fi
+        } > "$state/jobs/$job.tmp" 2>/dev/null &&
             mv "$state/jobs/$job.tmp" "$state/jobs/$job" 2>/dev/null &&
             printf '%s\n' "$job" > "$state/current" 2>/dev/null || exit 1
         ;;
@@ -21,12 +24,13 @@ case ${1-} in
         [ -f "$state/jobs/$job" ] && printf '%s=%s\n' "$1" "$now" >> "$state/jobs/$job" 2>/dev/null || exit 1
         ;;
     finished)
-        # The container's counters as the job ends, so the job's record isn't measured from a later job.
+        # Snapshot the same counters the reporter used while the job was running.
         cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
+        job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP:-$cgroup}
         counter() { [ -f "$2" ] && while read -r name value _; do [ "$name" = "$1" ] && printf '%s' "$value" && break; done < "$2"; }
         [ -f "$state/jobs/$job" ] && printf 'cpu-usec=%s\noom-kill=%s\nthrottled-usec=%s\nfinished=%s\n' \
             "$(counter usage_usec "$cgroup/cpu.stat")" "$(counter oom_kill "$cgroup/memory.events")" \
-            "$(counter throttled_usec "$cgroup/cpu.stat")" "$now" >> "$state/jobs/$job" 2>/dev/null || failed=1
+            "$(counter throttled_usec "$job_cpu_cgroup/cpu.stat")" "$now" >> "$state/jobs/$job" 2>/dev/null || failed=1
         rm -f "$state/current" || failed=1
         # Wake the reporter so the record goes out before the runner might stop.
         reporter=$(cat "$state/reporter.pid" 2>/dev/null) && case $reporter in ''|*[!0-9]*) ;; *) kill -USR1 "$reporter" 2>/dev/null ;; esac
