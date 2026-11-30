@@ -28,7 +28,8 @@ export interface ManagerParts {
     Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
-  buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
+  buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
   upgradeSmoke?: EngineDependencies["upgradeSmoke"];
@@ -149,6 +150,8 @@ export function createManager(parts: ManagerParts) {
     poolArchiveEnabled: config.poolArchiveEnabled,
     verified: config.verified,
     organization: config.buildkiteOrg,
+    queueKey: (clusterId, queueId) => parts.buildkite.getQueueKey
+      ? parts.buildkite.getQueueKey(clusterId, queueId) : Promise.reject(new Error("queue-verification-unavailable")),
     now,
     onSubmitted: () => pump.kick(),
     onFleetStopped: () => loop.kick(),

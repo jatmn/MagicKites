@@ -4,6 +4,7 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
@@ -13,7 +14,9 @@ import {
   findOperationByKey,
   readFleetCapacity,
   readPoolCapacity,
+  readPoolConfiguration,
   readOperationView,
+  setEmptyPoolConfiguration,
   setFleetCapacity,
 } from "../../../packages/control/store/operations.ts";
 
@@ -33,6 +36,7 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
+  queueKey(clusterId: string, queueId: string): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
@@ -212,6 +216,57 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ revision });
   }
 
+  async function poolConfigurationRoute(request: Request, poolId: string): Promise<Response> {
+    const user = await principal(request);
+    if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    if (request.method === "GET") {
+      const configuration = await readPoolConfiguration(options.store, poolId);
+      return configuration ? reply({ configuration }) : reply({ error: "not-found" }, 404);
+    }
+    if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
+    const body = await readJson(request);
+    const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
+    const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision, actor: String(user.githubUserId), now: now() };
+    if (Object.hasOwn(body, "namePattern")) {
+      require(user, "set-runner-name-pattern", poolId);
+      const pattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
+      if (!validNamePattern(pattern)) throw new RequestError(400, "invalid-field", "namePattern");
+      change.name = { pattern, prefix: namePrefix(pattern) };
+    }
+    if (Object.hasOwn(body, "region")) {
+      require(user, "set-pool-region", poolId);
+      change.region = textField(body, "region", /^[A-Za-z0-9-]+$/, 32);
+    }
+    if (Object.hasOwn(body, "queue")) {
+      require(user, "change-pool-queue", poolId);
+      const queue = object(body.queue);
+      change.queue = {
+        clusterId: textField(queue, "clusterId", uuid), queueId: textField(queue, "queueId", uuid),
+        queueKey: textField(queue, "queueKey", /^[A-Za-z0-9][A-Za-z0-9_-]*$/, 100),
+      };
+    }
+    if (change.queue || Object.hasOwn(body, "agentToken")) {
+      require(user, "change-agent-token", poolId);
+      if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
+      change.token = await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
+    }
+    if (!change.name && !change.region && !change.queue && !change.token) throw new RequestError(400, "empty-configuration-change");
+    if (change.queue) {
+      const queue = change.queue;
+      let key: string;
+      try {
+        key = await options.queueKey(queue.clusterId, queue.queueId);
+      } catch (error) {
+        if (error instanceof ProviderError && error.kind === "not-found") throw new RequestError(422, "queue-identity-mismatch", "queueId");
+        throw new RequestError(503, "queue-verification-unavailable");
+      }
+      if (key !== queue.queueKey) throw new RequestError(422, "queue-identity-mismatch", "queueKey");
+    }
+    const result = await setEmptyPoolConfiguration(options.store, change);
+    if (result === "saved") return reply({ configuration: await readPoolConfiguration(options.store, poolId) });
+    return reply({ error: result }, result === "not-found" ? 404 : 409);
+  }
+
   async function fleetOperationsRoute(request: Request): Promise<Response> {
     if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
     const user = await principal(request);
@@ -329,11 +384,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
 
   return async function handle(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    const configuration = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/.exec(pathname);
     const pool = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(pathname);
     const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
     const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
+      if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
       if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
       if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
       if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {

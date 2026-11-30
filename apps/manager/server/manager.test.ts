@@ -148,6 +148,7 @@ async function fixture(options: {
       read: async () => "pending",
     },
     buildkite: {
+      getQueueKey: async () => "changed",
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
       getAgentStatus: async () => (calls.status++, providers.status()),
@@ -992,6 +993,61 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
   await f.pump.stop();
 });
 
+test("an empty pool can be reconfigured with scoped roles and a fresh queue token", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, namePattern: "aux-%02d" }))).status).toBe(201);
+  const edit = (pool: string, body: object) => f.send(`/v1/pools/${pool}/configuration`, write(body, "PUT"));
+  const path = "/v1/pools/pool-c/configuration";
+  const token = "rotated-private-queue-token";
+  const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
+  expect((await edit("pool-c", { revision: 0, queue, agentToken: token })).status).toBe(400);
+  expect(await (await edit("pool-c", { revision: 0, queue: { ...queue, queueKey: "different" },
+    agentToken: token, confirmedQueueToken: true })).json()).toEqual({ error: "queue-identity-mismatch", field: "queueKey" });
+  expect(await (await edit("pool-a", { revision: 0, region: "UK" })).json()).toEqual({ error: "pool-not-empty" });
+  const updated = await edit("pool-c", { revision: 0, region: "UK", namePattern: "worker-%02d",
+    queue, agentToken: token, confirmedQueueToken: true });
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toEqual({ configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" } });
+  expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
+  const cookie = write(null).headers.Cookie;
+  const result = await f.send(path, { headers: { Cookie: cookie } });
+  expect(await result.text()).not.toContain(token);
+  async function expectConfigurationActivity(response: Response) {
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).not.toContain(token);
+    expect(JSON.parse(body).activity).toContainEqual(expect.objectContaining({
+      at: 1_800_000_000_000, kind: "operation", poolId: "pool-c", actor: "github:1234", action: "pool-configuration",
+      operation: expect.objectContaining({
+        phase: "done", target: { namePattern: "worker-%02d", queue, region: "UK", tokenRotated: true },
+      }),
+    }));
+  }
+  await expectConfigurationActivity(await f.send("/v1/activity", { headers: { Cookie: cookie } }));
+  await f.lease.stop();
+  const scoped = createManager({
+    ...f.parts, config: { ...f.parts.config, grants: new GitHubGrants("1234:read-only:pool-c") },
+  });
+  try {
+    await scoped.lease.step();
+    await expectConfigurationActivity(await scoped.app(new Request("http://10.0.0.5:3000/v1/activity", {
+      headers: { Host: "ci-admin.example.test", Cookie: cookie },
+    }), "203.0.113.1"));
+  } finally {
+    await scoped.lease.stop();
+  }
+
+  const manager = await fixture({ grants: "1234:manager:pool-a" });
+  await manager.lease.step();
+  seed(manager.observe);
+  const managerWrite = await sessionWithCsrf(manager.send);
+  expect((await manager.send("/v1/pools/pool-a/configuration", managerWrite({ revision: 0, region: "UK" }, "PUT"))).status).toBe(403);
+  expect((await manager.send(path, { headers: { Cookie: managerWrite(null).headers.Cookie } })).status).toBe(404);
+});
+
 test("staging an archive-aware manager leaves existing pools untouched", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.lease.step();
@@ -1023,6 +1079,10 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
   f.observe.query("UPDATE operations SET phase = 'done', finished_at = ? WHERE pool_id = 'pool-c'").run(1_800_000_000_000);
   expect((await remove("pool-c", 1)).status).toBe(204);
   expect((await remove("pool-c", 2)).status).toBe(404);
+  const configuration = (poolId: string) => `/v1/pools/${poolId}/configuration`;
+  expect((await f.send(configuration("pool-c"), { headers: { Cookie: write(null).headers.Cookie } })).status).toBe(404);
+  expect((await f.send(configuration("pool-c"), write({ revision: 2, region: "UK" }, "PUT"))).status).toBe(404);
+  expect((await f.send(configuration("pool-b"), write({ revision: 0, namePattern: "aux-%02d" }, "PUT"))).status).toBe(200);
   expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual(["pool-a", "pool-b"]);
   expect(f.observe.query("SELECT archived_by AS actor, hex(encrypted_agent_token) AS token FROM pools WHERE pool_id = 'pool-c'").get())
     .toEqual({ actor: "1234", token: "00" });

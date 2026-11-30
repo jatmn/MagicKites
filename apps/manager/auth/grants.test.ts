@@ -11,7 +11,7 @@ const managerActions: Capability[] = [
   "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern",
 ];
 const adminPoolActions: Capability[] = [
-  "delete-pool", "change-pool-queue", "change-agent-token", "change-pool-release",
+  "delete-pool", "change-pool-queue", "change-agent-token", "set-pool-region", "change-pool-release",
   "upgrade", "rollback", "set-capacity-ceiling", "edit-budget-policy",
   "raise-budget", "release-hold",
 ];
