@@ -12,6 +12,7 @@ import { withFleetDeadline } from "./observe.ts";
 
 /** The alerts request answers within this, like the fleet request. */
 const alertsBudgetMs = 7_000;
+const responseReserveMs = 500;
 
 export interface ActivityRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
@@ -62,7 +63,7 @@ function reply(data: unknown, status = 200): Response {
 export function computeAlerts(input: {
   pools: readonly PoolSnapshot[];
   facts: AlertFacts;
-  budgets: readonly StoredBudget[];
+  budgets: readonly StoredBudget[] | null;
   inventoryStartupFailure?: ProviderFailure | null;
   collectionFailures?: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>>;
   now: number;
@@ -129,7 +130,10 @@ export function computeAlerts(input: {
       message: `The manager's database is at ${Math.round(facts.databaseBytes / databaseLimitBytes * 100)}% of Bunny Database's 1 GB limit.`,
     });
   }
-  for (const budget of input.budgets) {
+  if (input.budgets === null) alerts.push({
+    kind: "budget-details-unavailable", severity: "warning", message: "Budget details could not be loaded.",
+  });
+  for (const budget of input.budgets ?? []) {
     const name = budget.scope.kind === "fleet" ? "The fleet budget" : `Pool ${budget.scope.id}'s budget`;
     const poolId = budget.scope.kind === "pool" ? budget.scope.id : undefined;
     if (budget.hold) {
@@ -229,6 +233,22 @@ export function computeAlerts(input: {
 export function createActivityRoutes(options: ActivityRoutesOptions) {
   const now = options.now ?? Date.now;
 
+  async function readBudgetDetails(poolIds: "*" | readonly string[], deadline: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const remaining = Math.max(0, deadline - now());
+    const waitMs = remaining - Math.min(responseReserveMs, Math.floor(remaining / 4));
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), waitMs);
+    });
+    try {
+      return await Promise.race([readBudgets(options.store, poolIds), expired]);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async function logs(request: Request, user: AuthenticatedPrincipal, runnerId: string): Promise<Response> {
     const runner = await readRunnerApp(options.store, runnerId);
     if (!runner || !options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: runner.poolId })) {
@@ -297,12 +317,12 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         const time = now();
         const [pools, facts, budgets] = await Promise.all([
           // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
-          withFleetDeadline(deadline - 500, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
+          withFleetDeadline(deadline - responseReserveMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
           readAlertFacts(options.store, poolIds, time),
-          readBudgets(options.store, poolIds),
+          readBudgetDetails(poolIds, deadline),
         ]);
         // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
-        const visible = [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
+        const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
         return reply({ alerts: computeAlerts({
           pools, facts, budgets: visible, now: time, collectionFailures: options.collectionFailures?.(),
           inventoryStartupFailure: poolIds === "*" ? options.inventoryStartupFailure?.() : null,

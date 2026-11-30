@@ -2391,6 +2391,39 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
   expect(crowded[0]).toMatchObject({ kind: "operation", operation: { id: "op-pool-a" } });
 });
 
+test("alerts retain scoped budget read failures and unrelated alerts during a budget outage", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  for (const poolId of ["pool-a", "pool-b"]) {
+    f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+      VALUES (?, 1, 'unknown', ?, '{"budgetFailure":"budget-unavailable"}')`, [poolId, now]);
+  }
+  f.providers.overview = async () => overview("unknown-pod");
+  const cookie = await signIn(f.send);
+  const runBatch = f.store.runBatch.bind(f.store);
+  let budgetUnavailable = true;
+  f.store.runBatch = async (statements) => {
+    if (budgetUnavailable && statements.some(({ sql }) => sql.includes("FROM s LEFT JOIN budget_state"))) {
+      throw new Error("private budget diagnostic");
+    }
+    return runBatch(statements);
+  };
+  const readAlerts = () => f.send("/v1/alerts", { headers: { Cookie: cookie } });
+  const response = await readAlerts();
+  expect(response.status).toBe(200);
+  isPrivate(response);
+  const { alerts } = await response.json();
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "budget-unavailable", poolId: "pool-a" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "budget-details-unavailable" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+  expect(JSON.stringify(alerts)).not.toMatch(/pool-b|private budget diagnostic/);
+
+  budgetUnavailable = false;
+  expect((await (await readAlerts()).json()).alerts).not.toContainEqual(expect.objectContaining({ kind: "budget-details-unavailable" }));
+});
+
 test("a pod two registrations claim raises an ambiguous-agent alert rather than an unregistered one", async () => {
   const f = await fixture({ grants: "1234:read-only:pool-a" });
   await f.lease.step();

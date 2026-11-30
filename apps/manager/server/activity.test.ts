@@ -126,3 +126,20 @@ test("the alerts request answers within its budget even when the session lookup 
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(Date.now() - started).toBeLessThan(1_000);
 });
+
+test("a stalled budget read leaves time to return the other alerts", async () => {
+  const route = createActivityRoutes({
+    readPrincipal: async () => ({ githubUserId: 1234, login: "reader", role: "read-only" }),
+    grants: new GitHubGrants("1234:read-only:pool-a"),
+    store: {
+      runBatch: async (statements) => statements.some(({ sql }) => sql.includes("FROM s LEFT JOIN budget_state"))
+        ? new Promise(() => {}) : statements.map(() => []),
+    },
+    readPools: async () => [pool([], { current: null })],
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+    alertsBudgetMs: 100,
+  });
+  const response = await route(new Request("https://ci-admin.example.test/v1/alerts"));
+  expect(response.status).toBe(200);
+  expect((await response.json()).alerts).toContainEqual(expect.objectContaining({ kind: "provider-stale", poolId: "pool-a" }));
+});

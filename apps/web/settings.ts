@@ -415,11 +415,13 @@ export function cancelFleetCapacity(container: HTMLElement) {
   capacityLoads.set(container, (capacityLoads.get(container) ?? 0) + 1);
 }
 
-export async function renderFleetCapacity(container: HTMLElement, session: EditorSession, message = "", keepOnFailure = false): Promise<boolean> {
+export async function renderFleetCapacity(container: HTMLElement, session: EditorSession, message = "", preserveDraft = false): Promise<boolean> {
   if (!session.capabilities.installation.includes("set-application-quota")) {
     container.hidden = true;
     return true;
   }
+  const currentForm = container.querySelector("form");
+  if (currentForm?.dataset.saving === "1") return true;
   const load = (capacityLoads.get(container) ?? 0) + 1;
   capacityLoads.set(container, load);
   const response = await send("/v1/policies/fleet", session, "GET").catch(() => null);
@@ -440,7 +442,7 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
       const retry = el("button", { class: "button secondary", type: "button", "data-capacity-retry": "" }, "Retry");
       retry.addEventListener("click", async () => {
         retry.disabled = true;
-        await renderFleetCapacity(container, session, message);
+        await renderFleetCapacity(container, session, message, preserveDraft);
         retry.disabled = false;
       });
       container.append(retry);
@@ -448,18 +450,28 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
     container.hidden = false;
     return false;
   }
-  // Someone focused or typed in the form while the policy was read: leave their input alone.
-  if (keepOnFailure && (container.dataset.dirty === "1" || container.contains(document.activeElement))) return true;
+  // The retry button is outside the form. Its focus does not count as editing.
+  if (preserveDraft && currentForm && !currentForm.inert &&
+      (container.dataset.dirty === "1" || currentForm.contains(document.activeElement))) {
+    const retry = container.querySelector("[data-capacity-retry]");
+    if (retry) {
+      retry.remove();
+      const status = container.querySelector('[role="status"]');
+      if (status) status.textContent = message;
+    }
+    return true;
+  }
   const quota = numberInput("applicationQuota", policy.applicationQuota, 0);
   const ceiling = numberInput("fleetCeiling", policy.fleetCeiling, 0);
   const status = el("p", { class: "muted", role: "status" },
     message || (policy.actorId === "bunny-quota-error" ? "Bunny refused a runner at its application limit. Enter the quota to admit runners again." : ""));
   const form = el("form", { class: "settings-form" });
   form.append(field("Bunny application quota", quota, "From the Bunny dashboard. Counts every app in the account."),
-    field("Fleet ceiling", ceiling), el("button", { class: "button primary", type: "submit" }, "Save fleet capacity"), status);
+    field("Fleet ceiling", ceiling), el("button", { class: "button primary", type: "submit" }, "Save fleet capacity"));
   form.addEventListener("input", () => { container.dataset.dirty = "1"; });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (form.inert || !container.contains(form)) return;
     const quotaValue = wholeNumber(quota);
     const ceilingValue = wholeNumber(ceiling);
     if (quotaValue === null || ceilingValue === null) {
@@ -468,19 +480,31 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
     }
     // A refresh that started before the save must not repaint the old values over its result.
     cancelFleetCapacity(container);
-    const saved = await send("/v1/policies/fleet", session, "PUT", {
-      applicationQuota: quotaValue, fleetCeiling: ceilingValue, revision: policy.revision,
-    }).catch(() => null);
-    const result = saved?.ok ? "Saved." : saved ? await failure(saved) : "The manager didn't answer.";
-    // Re-render after a save or conflict, keeping the result visible.
-    if (saved?.ok || saved?.status === 409) {
-      delete container.dataset.dirty;
-      await renderFleetCapacity(container, session, result);
-    } else status.textContent = result;
+    form.inert = true;
+    form.dataset.saving = "1";
+    status.textContent = "Saving…";
+    let needsReload = false;
+    try {
+      const saved = await send("/v1/policies/fleet", session, "PUT", {
+        applicationQuota: quotaValue, fleetCeiling: ceilingValue, revision: policy.revision,
+      }).catch(() => null);
+      if (!container.contains(form)) return;
+      needsReload = saved?.ok === true || saved?.status === 409;
+      if (needsReload) {
+        const message = saved?.ok ? "Saved." : "Fleet capacity changed before this save.";
+        delete container.dataset.dirty;
+        delete form.dataset.saving;
+        await renderFleetCapacity(container, session, message);
+      } else status.textContent = saved ? await failure(saved) : "The manager didn't answer.";
+    } finally {
+      delete form.dataset.saving;
+      // This form's revision is obsolete after a save or conflict. Only a reload replaces it.
+      form.inert = needsReload;
+    }
   });
   const heading = el("h2", {}, "Fleet capacity");
   delete container.dataset.dirty;
-  container.replaceChildren(heading, form);
+  container.replaceChildren(heading, form, status);
   container.hidden = false;
   return true;
 }
