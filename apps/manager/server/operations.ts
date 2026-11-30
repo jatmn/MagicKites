@@ -41,7 +41,7 @@ export interface OperationRoutesOptions {
   verified: ReadonlySet<PilotGate>;
   organization: string;
   setup?: Partial<Pick<BuildkiteReadClient, "listClusters" | "listQueues"> &
-    Pick<BunnyClient, "listRegistries" | "listRegions" | "resolveImageDigest"> &
+    Pick<BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest"> &
     Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
@@ -62,6 +62,7 @@ const idempotencyKeyPattern = /^[A-Za-z0-9_.:-]{8,128}$/;
 const imagePart = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const imageTag = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const setupRegistryId = /^(?:[0-9]{1,20}|dockerhub|github)$/;
 const imageDigestPattern = /^sha256:[0-9a-f]{64}$/;
 const printable = /^[\x21-\x7e]+$/;
 const hour = 3_600_000;
@@ -244,17 +245,29 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         const queues = await setup?.listQueues?.(clusterId, signal).catch(() => null);
         return queues ? reply({ queues }) : reply({ error: "queue-discovery-unavailable" }, 503);
       }
+      case "/v1/setup/image-repositories": {
+        const params = Object.fromEntries(url.searchParams);
+        const registryId = textField(params, "registryId", setupRegistryId);
+        const prefix = params.prefix ? textField(params, "prefix", /^[a-z0-9][a-z0-9./_-]*$/, 100) : "";
+        const repositories = await setup?.listImageRepositories?.(registryId, prefix, signal).catch(() => null);
+        return repositories ? reply({ repositories }) : reply({ error: "image-repositories-unavailable" }, 503);
+      }
+      case "/v1/setup/image-tags":
       case "/v1/setup/image-digest": {
         const params = Object.fromEntries(url.searchParams);
-        const registryId = textField(params, "registryId", /^(?:[0-9]{1,20}|dockerhub|github)$/);
-        const image = {
+        const registryId = textField(params, "registryId", setupRegistryId);
+        const repository = {
           namespace: textField(params, "namespace", imagePart, 100),
           name: textField(params, "name", imagePart, 100),
-          tag: textField(params, "tag", imageTag, 100),
         };
+        if (url.pathname === "/v1/setup/image-tags") {
+          const tags = await setup?.listImageTags?.(registryId, repository, signal).catch(() => null);
+          return tags ? reply({ tags }) : reply({ error: "image-tags-unavailable" }, 503);
+        }
+        const tag = textField(params, "tag", imageTag, 100);
         try {
-          const digest = await setup?.resolveImageDigest?.(registryId, image, signal);
-          if (digest && imageDigestPattern.test(digest)) return reply({ digest });
+          const digest = await setup?.resolveImageDigest?.(registryId, { ...repository, tag }, signal);
+          if (digest && imageDigestPattern.test(digest)) return reply({ digest, platform: "linux/amd64" });
         } catch (error) {
           if (error instanceof ProviderError && (error.kind === "not-found" || error.status === 422)) {
             return reply({ error: "image-digest-unavailable" }, 422);

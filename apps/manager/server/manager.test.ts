@@ -145,6 +145,8 @@ async function fixture(options: {
       getLogs: async (appId, query) => providers.logs(appId, query),
       listRegistries: bunnySetup?.listRegistries.bind(bunnySetup),
       listRegions: bunnySetup?.listRegions.bind(bunnySetup),
+      listImageRepositories: bunnySetup?.listImageRepositories.bind(bunnySetup),
+      listImageTags: bunnySetup?.listImageTags.bind(bunnySetup),
       resolveImageDigest: bunnySetup?.resolveImageDigest.bind(bunnySetup),
     },
     bunnyWrite: {
@@ -1266,11 +1268,33 @@ test("pool setup discovers authorized provider choices and a pinned image withou
         expect(url.searchParams.get("nextCursor")).toBe("eu-next");
         return Response.json({ items: [{ id: "NY", name: "New York", hasCapacity: false }], cursor: null, meta: { totalItems: 2 } });
       }
-      if (url.pathname === "/mc/registries/digest") {
+      if (url.pathname.startsWith("/mc/registries/")) {
         expect(init.method).toBe("POST");
         expect(init.redirect).toBe("error");
-        expect(JSON.parse(String(init.body))).toEqual({ registryId: "4821", imageNamespace: "jatmn", imageName: "runner", tag: "0.2.0" });
-        return Response.json({ imageNamespace: "jatmn", image: "runner", tag: "0.2.0", digest: newPool.image.digest });
+        const request = JSON.parse(String(init.body));
+        if (url.pathname === "/mc/registries/images") {
+          expect(request).toEqual({ registryId: "4821" });
+          return Response.json([
+            { namespace: "jatmn", id: "runner" }, { namespace: "jatmn", id: "jatmn/runner" },
+            { namespace: "example", id: "other" },
+          ]);
+        }
+        if (url.pathname === "/mc/registries/public-images/search") {
+          expect(request).toEqual({ registryId: "github", prefix: "jatmn", size: 25 });
+          return Response.json([{ namespace: "jatmn", id: "runner" }]);
+        }
+        if (url.pathname === "/mc/registries/tags/paged") {
+          expect(request).toEqual({ registryId: "4821", imageNamespace: "jatmn", imageName: "runner", limit: 100 });
+          return Response.json({ items: [{ name: "0.2.0" }, { name: "0.1.0" }, { name: "0.2.0" }, { name: "invalid:tag" }],
+            cursor: "ignored-first-page-cursor" });
+        }
+        expect(url.pathname).toBe("/mc/registries/config-suggestions");
+        expect(request.registryId).toBe("4821");
+        expect(request.imageNamespace).toBe("jatmn");
+        expect(request.imageName).toBe("runner");
+        expect(["0.2.0", "arm-only"]).toContain(request.tag);
+        return Response.json({ digest: request.tag === "0.2.0" ? newPool.image.digest : null,
+          documentationPending: true, registryUrl: "https://credential-hint.invalid" });
       }
     }
     throw new Error("unexpected fixture route");
@@ -1290,14 +1314,27 @@ test("pool setup discovers authorized provider choices and a pinned image withou
   });
   const queues = await f.send(`/v1/setup/queues?clusterId=${newPool.clusterId}`, { headers });
   expect(await queues.json()).toEqual({ queues: [{ id: queueId, key: "ci-linux" }] });
-  const digest = await f.send("/v1/setup/image-digest?registryId=4821&namespace=jatmn&name=runner&tag=0.2.0", { headers });
-  expect(await digest.json()).toEqual({ digest: newPool.image.digest });
+  for (const registryId of ["4821", "github"]) {
+    const repositories = await f.send(`/v1/setup/image-repositories?registryId=${registryId}&prefix=jatmn`, { headers });
+    expect(await repositories.json()).toEqual({ repositories: [{ namespace: "jatmn", name: "runner" }] });
+  }
+  const imageQuery = "registryId=4821&namespace=jatmn&name=runner";
+  const tags = await f.send(`/v1/setup/image-tags?${imageQuery}`, { headers });
+  expect(await tags.json()).toEqual({ tags: ["0.2.0", "0.1.0"] });
+  const digest = await f.send(`/v1/setup/image-digest?${imageQuery}&tag=0.2.0`, { headers });
+  expect(await digest.json()).toEqual({ digest: newPool.image.digest, platform: "linux/amd64" });
+  const missing = await f.send(`/v1/setup/image-digest?${imageQuery}&tag=arm-only`, { headers });
+  expect(missing.status).toBe(503);
+  expect(await missing.json()).toEqual({ error: "image-digest-unavailable" });
   const rejected = await f.send("/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0", { headers });
   expect(await rejected.json()).toEqual({ error: "invalid-field", field: "registryId" });
 
   const scoped = await fixture({ grants: "1234:admin:pool-a", setupFetch: async () => { throw new Error("must not read providers"); } });
   await scoped.lease.step();
-  expect((await scoped.send(path, { headers: { Cookie: await signIn(scoped.send) } })).status).toBe(403);
+  const scopedHeaders = { Cookie: await signIn(scoped.send) };
+  for (const denied of [path, "/v1/setup/image-repositories", "/v1/setup/image-tags", "/v1/setup/image-digest"]) {
+    expect((await scoped.send(denied, { headers: scopedHeaders })).status).toBe(403);
+  }
 });
 
 test("only explicit authorized pool creation generates a verified queue token and encrypts it", async () => {

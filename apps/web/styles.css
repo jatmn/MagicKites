@@ -349,6 +349,7 @@ dialog::backdrop { background: #172c39ab; }
 
 .settings-dialog { width: min(44rem, calc(100vw - 2rem)); }
 .settings-form, .settings-actions { display: grid; gap: .7rem; margin-top: .6rem; }
+.digest-review { overflow-wrap: anywhere; }
 .settings-actions { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); align-items: end; }
 .field { display: grid; gap: .25rem; font-size: .82rem; color: var(--muted); }
 .field input, .field select {

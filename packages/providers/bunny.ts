@@ -247,9 +247,12 @@ export interface BunnyRegionChoice {
   hasCapacity: boolean;
 }
 
-export interface BunnyImageReference {
+export interface BunnyImageRepository {
   namespace: string;
   name: string;
+}
+
+export interface BunnyImageReference extends BunnyImageRepository {
   tag: string;
 }
 
@@ -303,18 +306,55 @@ export class BunnyClient {
     }, signal);
   }
 
+  async #readRegistry(path: string, body: object, signal?: AbortSignal) {
+    return readProviderJson({
+      url: new URL(`registries/${path}`, apiRoot), fetch: this.#fetch, signal,
+      headers: { AccessKey: this.#accessKey }, body,
+    });
+  }
+
+  async listImageRepositories(registryId: string, prefix: string, signal?: AbortSignal): Promise<BunnyImageRepository[]> {
+    if (!registryIdPattern.test(registryId) || prefix.length > 100 || (prefix && !imagePrefixPattern.test(prefix))) {
+      throw new ProviderError("invalid-request");
+    }
+    const isPublic = registryId === "dockerhub" || registryId === "github";
+    if (isPublic && !prefix) throw new ProviderError("invalid-request");
+    const response = isPublic
+      ? await this.#readRegistry("public-images/search", { registryId, prefix, size: 25 }, signal)
+      : await this.#readRegistry("images", { registryId }, signal);
+    const matches = new Map<string, BunnyImageRepository>();
+    for (const value of items(response)) {
+      const entry = record(value);
+      if (!validImagePart(entry.namespace) || !validImagePart(entry.id)) continue;
+      const namespace = entry.namespace;
+      const name = entry.id.startsWith(namespace + "/") ? entry.id.slice(namespace.length + 1) : entry.id;
+      if (!validImagePart(name)) continue;
+      const repository = `${namespace}/${name}`;
+      if (!repository.startsWith(prefix) && !name.startsWith(prefix)) continue;
+      matches.set(repository, { namespace, name });
+      if (matches.size === 25) break;
+    }
+    return [...matches.values()];
+  }
+
+  async listImageTags(registryId: string, image: BunnyImageRepository, signal?: AbortSignal): Promise<string[]> {
+    if (!registryIdPattern.test(registryId) || !validImagePart(image.namespace) || !validImagePart(image.name)) {
+      throw new ProviderError("invalid-request");
+    }
+    const response = record(await this.#readRegistry("tags/paged", {
+      registryId, imageNamespace: image.namespace, imageName: image.name, limit: 100,
+    }, signal));
+    return [...new Set(items(response.items).slice(0, 100).map(value => record(value).name).filter(validImageTag))];
+  }
+
   async resolveImageDigest(registryId: string, image: BunnyImageReference, signal?: AbortSignal): Promise<string> {
-    if (!/^(?:[0-9]{1,20}|dockerhub|github)$/.test(registryId) ||
-        !imagePartPattern.test(image.namespace) || image.namespace.length > 100 ||
-        !imagePartPattern.test(image.name) || image.name.length > 100 ||
-        !imageTagPattern.test(image.tag) || image.tag.length > 100) throw new ProviderError("invalid-request");
-    const result = record(await readProviderJson({
-      url: new URL("registries/digest", apiRoot), fetch: this.#fetch, signal,
-      headers: { AccessKey: this.#accessKey },
-      body: { registryId, imageNamespace: image.namespace, imageName: image.name, tag: image.tag },
-    }));
-    if (result.imageNamespace !== image.namespace || result.image !== image.name || result.tag !== image.tag ||
-        typeof result.digest !== "string" || !digestPattern.test(result.digest)) throw new ProviderError("invalid-response");
+    if (!registryIdPattern.test(registryId) || !validImagePart(image.namespace) || !validImagePart(image.name) ||
+        !validImageTag(image.tag)) throw new ProviderError("invalid-request");
+    // Bunny's configuration suggestions pin the manifest for its supported platform, Linux AMD64.
+    const result = record(await this.#readRegistry("config-suggestions", {
+      registryId, imageNamespace: image.namespace, imageName: image.name, tag: image.tag,
+    }, signal));
+    if (typeof result.digest !== "string" || !digestPattern.test(result.digest)) throw new ProviderError("invalid-response");
     return result.digest;
   }
 
@@ -420,8 +460,19 @@ export interface RunnerAppRequest {
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 // Use Bunny's image grammar with lowercase Docker repository names and namespaces.
+const registryIdPattern = /^(?:[0-9]{1,20}|dockerhub|github)$/;
+const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
 const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
+
+function validImagePart(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 100 && imagePartPattern.test(value);
+}
+
+function validImageTag(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 100 && imageTagPattern.test(value);
+}
+
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
