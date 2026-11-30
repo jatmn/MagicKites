@@ -4,6 +4,8 @@ import type { LeaseIdentity } from "./contracts";
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
+const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
+  OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
 
 export type OperationPhase =
   | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";
@@ -11,6 +13,7 @@ export type OperationPhase =
 export interface EnginePool {
   poolId: string;
   revision: number;
+  clusterId: string;
   queueId: string;
   queueKey: string;
   region: string;
@@ -131,7 +134,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
   const [operations, pools, runners, limits] = await store.runBatch([
     { sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args },
     {
-      sql: `SELECT pools.pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest
@@ -169,6 +172,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     pool: {
       poolId: text(pool.poolId),
       revision: integer(pool.revision),
+      clusterId: text(pool.clusterId),
       queueId: text(pool.queueId),
       queueKey: text(pool.queueKey),
       region: text(pool.region),
@@ -202,13 +206,13 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
 }
 
 /**
- * Operations whose next step is due, oldest first: unfinished ones, and
- * finished ones whose provider effect is still unresolved and needs readback.
+ * Operations whose next step is due, oldest first. Finished operations can
+ * still need provider readback or smoke verification after a shutdown.
  */
 export async function listDueOperations(store: BatchRunner, now: number, limit: number): Promise<string[]> {
   const [rows] = await store.runBatch([{
     sql: `SELECT id FROM operations
-      WHERE (finished_at IS NULL OR provider_effect_uncertain = 1) AND next_at <= $now
+      WHERE ${pendingStep} AND next_at <= $now
       ORDER BY next_at, id LIMIT $limit`,
     args: { $now: now, $limit: limit },
   }]);
@@ -234,6 +238,7 @@ export interface NewRunner {
 export interface RunnerChange {
   runnerId: string;
   state: string;
+  expectedState?: string;
   appId?: string;
   deletedAt?: number;
 }
@@ -245,6 +250,8 @@ export interface OperationStep {
   fromPhase: OperationPhase;
   phase: OperationPhase;
   nextAt: number;
+  /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
+  resumeUpgrade?: { digest: string; deadline: number };
   progress: unknown;
   now: number;
   /** Set when the step finishes the operation. */
@@ -322,9 +329,19 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     leaseGuard(lease),
     guard("operation", `EXISTS (
       SELECT 1 FROM operations WHERE id = $id AND generation = $generation
-        AND (finished_at IS NULL OR provider_effect_uncertain = 1)
+        AND ${pendingStep}
     )`, { $id: step.operationId, $generation: step.expectedGeneration }),
   ];
+  if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
+    SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
+    WHERE original.id = $id AND pools.image_digest = $digest
+      AND NOT EXISTS (SELECT 1 FROM budget_state
+        WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
+          AND json_extract(hold_json, '$.mode') = 'shutdown')
+      AND NOT EXISTS (SELECT 1 FROM operations AS other WHERE other.pool_id = original.pool_id
+        AND other.id <> original.id AND other.affects_capacity = 1
+        AND (other.finished_at IS NULL OR other.provider_effect_uncertain = 1))
+  )`, { $id: step.operationId, $digest: step.resumeUpgrade.digest }));
   const runner = step.insertRunner;
   if (runner) {
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
@@ -359,10 +376,11 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     }
     statements.push({
       sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt
-        WHERE runner_id = $runnerId AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)`,
+        WHERE runner_id = $runnerId AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
+          AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
-        $runnerId: change.runnerId, $id: step.operationId,
+        $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
       },
     }, guard("runner", "changes() = 1"));
     if (change.state === "deleted") {
@@ -387,7 +405,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   statements.push({
     sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,
         generation = generation + 1, finished_at = $finishedAt, error_code = $errorCode,
-        provider_effect_uncertain = $uncertain
+        provider_effect_uncertain = $uncertain, deadline = coalesce($deadline, deadline)
       WHERE id = $id`,
     args: {
       $id: step.operationId,
@@ -397,6 +415,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
       $errorCode: step.errorCode ?? null,
       $uncertain: step.uncertain ? 1 : 0,
+      $deadline: step.resumeUpgrade?.deadline ?? null,
     },
   }, {
     sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
@@ -426,7 +445,7 @@ export async function rescheduleOperation(
     leaseGuard(lease),
     {
       sql: `UPDATE operations SET next_at = $nextAt
-        WHERE id = $id AND generation = $generation AND (finished_at IS NULL OR provider_effect_uncertain = 1)`,
+        WHERE id = $id AND generation = $generation AND ${pendingStep}`,
       args: { $id: operationId, $generation: generation, $nextAt: nextAt },
     },
   ]);
@@ -467,16 +486,21 @@ export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): 
  * shutdown's pause or delete goes out only if this manager still holds the lease and a shutdown hold on the
  * fleet or the pool still stands.
  */
-export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }>;
+export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest: string):
+  Promise<{ lease: boolean; hold: boolean; pinMatches: boolean }>;
+export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest?: string) {
   const [rows] = await store.runBatch([{
     sql: `SELECT
         EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
         EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
-          AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold`,
-    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+          AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
+        EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND image_digest = $digest) AS pinMatches`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $digest: rollbackDigest ?? null },
   }]);
   const row = rows![0]!;
-  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
+  const result = { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
+  return rollbackDigest === undefined ? result : { ...result, pinMatches: Number(row.pinMatches) === 1 };
 }
 
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */

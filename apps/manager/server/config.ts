@@ -28,6 +28,7 @@ export interface ManagerConfig {
   managerRelease: string;
   /** BK_BUNNY_RELEASE_REGISTRY_ID: the Bunny registry that pulls the project's published images, if any. */
   releaseRegistryId?: string;
+  upgradeSmokePipeline?: string;
 }
 
 const required = [
@@ -110,6 +111,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("BUNNY_DATABASE_URL", isDatabaseUrl);
   check("BUNNY_DATABASE_AUTH_TOKEN", (token) => printable.test(token));
   check("BK_BUNNY_WRITES", (writes) => writes === "off" || writes === "on");
+  check("BK_BUNNY_UPGRADE_SMOKE_PIPELINE", (slug) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(slug));
   if (value("SESSION_KEY") !== "" && value("SESSION_KEY") === value("SECRETS_KEY")) {
     invalid.push("SECRETS_KEY");
   }
@@ -159,5 +161,6 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     releaseChannel: releaseChannel as "stable" | "prerelease",
     managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
     ...(releaseRegistryId ? { releaseRegistryId } : {}),
+    upgradeSmokePipeline: value("BK_BUNNY_UPGRADE_SMOKE_PIPELINE") || undefined,
   };
 }

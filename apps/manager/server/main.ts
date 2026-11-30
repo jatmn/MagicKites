@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
+import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
 import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
 import { loadAssets } from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
@@ -36,6 +37,8 @@ const { app, lease, pump, loop, releaseWatcher } = createManager({
   buildkite: new BuildkiteReadClient(buildkiteCredentials),
   bunnyWrite: new BunnyWriteClient({ accessKey: config.bunnyApiKey }),
   buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
+  upgradeSmoke: config.upgradeSmokePipeline
+    ? new BuildkiteUpgradeSmoke({ ...buildkiteCredentials, pipeline: config.upgradeSmokePipeline }) : undefined,
   assets: await loadAssets(config.assetsDirectory),
   holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
   log,
