@@ -9,11 +9,12 @@ const usage = `Usage:
   bun --no-env-file --env-file=<private-env-file> tools/managed-preflight.ts
       --cluster <uuid> --queue <key> --region <code> --registry <id>
       --manager-image <namespace/name:tag> --runner-image <namespace/name:tag>
-      [--private-github <owner/repo>]
+      [--private-github <owner/repo>] [--generate-agent-token]
 
 Use the planned manager environment. For private GitHub.com App checkout, an
 optional BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN can read repository connections
-without granting that scope to the deployed manager. See docs/managed-deployment.md.`;
+without granting that scope to the deployed manager. Use --generate-agent-token
+to check write_clusters for dashboard token generation. See docs/managed-deployment.md.`;
 
 type Check = { status: "PASS" | "FAIL" | "MANUAL"; detail: string };
 const pass = (detail: string): Check => ({ status: "PASS", detail });
@@ -30,8 +31,9 @@ function readOptions(args: string[]) {
     cluster: { type: "string" }, queue: { type: "string" },
     region: { type: "string" }, registry: { type: "string" },
     "manager-image": { type: "string" }, "runner-image": { type: "string" }, "private-github": { type: "string" },
+    "generate-agent-token": { type: "boolean", default: false },
   } });
-  const { cluster, queue, region, registry, "private-github": repository } = values;
+  const { cluster, queue, region, registry, "private-github": repository, "generate-agent-token": generateAgentToken } = values;
   const manager = imageReference(values["manager-image"]);
   const runner = imageReference(values["runner-image"]);
   if (!cluster || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cluster) ||
@@ -41,7 +43,7 @@ function readOptions(args: string[]) {
       (repository !== undefined && !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository))) {
     throw new Error("Invalid preflight options");
   }
-  return { cluster, queue, region, registry, manager, runner, repository };
+  return { cluster, queue, region, registry, manager, runner, repository, generateAgentToken };
 }
 
 async function runCheck(check: () => Promise<Check>, recovery: string, manualOnPermission?: string): Promise<Check> {
@@ -134,9 +136,18 @@ export async function runManagedPreflight(
   const results = await Promise.all([
     runCheck(async () => {
       const scopes = await buildkite.getAccessTokenScopes(signal);
-      const missing = ["read_agents", "read_clusters", "graphql"].filter(scope => !scopes.includes(scope));
-      if (missing.length) return fail(`Buildkite API token lacks ${missing.join(", ")}. Enable the listed scopes for the manager token.`);
-      return pass("Buildkite API token has agent read, cluster read, and GraphQL access.");
+      const required = ["read_agents", "read_clusters", "graphql"];
+      if (options.generateAgentToken) required.push("write_clusters");
+      const missing = required.filter(scope => !scopes.includes(scope));
+      if (missing.length) {
+        const fallback = missing.includes("write_clusters")
+          ? " To skip dashboard generation, supply a manually created queue-scoped agent token and rerun without --generate-agent-token."
+          : "";
+        return fail(`Buildkite API token lacks ${missing.join(", ")}. Enable the listed scopes for the manager token.${fallback}`);
+      }
+      return pass(options.generateAgentToken
+        ? "Buildkite API token has write_clusters for generation and the required read scopes."
+        : "Buildkite API token has agent read, cluster read, and GraphQL access.");
     }, "Could not read Buildkite token scopes. Check BUILDKITE_API_TOKEN and its network restrictions."),
     queue,
     options.repository ? checkGitHubRepository(
@@ -168,7 +179,10 @@ export async function runManagedPreflight(
   for (const { status, detail } of checks) report(`${status} ${detail}`);
   const callback = new URL("/auth/github/callback", config.publicUrl);
   report(`MANUAL Confirm the database token is Full Access and the GitHub OAuth App Redirect URI is ${callback.href}.`);
-  if (config.writesEnabled) report("MANUAL Start the target deployment with BK_BUNNY_WRITES=off until the CDN and pilot checks pass.");
+  if (config.writesEnabled) report("MANUAL Start the deployment with BK_BUNNY_WRITES=off until CDN and read-only access checks pass.");
+  if (options.generateAgentToken) {
+    report("MANUAL Confirm the token owner can manage agent tokens in the cluster and that Buildkite queue restrictions are enabled.");
+  }
   if (options.repository) report("MANUAL Confirm the pilot pipeline uses the full-access GitHub connection for its repository.");
   report("MANUAL Confirm the pipeline uses the intended repository, cluster and queue. If pasting an agent token, confirm it permits checkout and jobs.");
   if (checks.some(({ status }) => status === "FAIL")) {

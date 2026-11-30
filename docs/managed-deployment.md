@@ -54,7 +54,9 @@ release assets. [Bunny image registries](https://bunny.net/docs/magic-containers
    [Self-hosted code access](https://buildkite.com/docs/agent/self-hosted/code-access)
 3. To use a manually created token, open **Agent Tokens** and select
    **Selected queues** with only the pilot queue. You can skip this step if
-   you plan to let the manager generate a token when you create the pool. Enable **Run jobs**, **Upload steps**, **Upload artifacts**,
+   you plan to let the manager generate one. Run preflight with
+   `--generate-agent-token` for that path. For a manually created token, enable
+   **Run jobs**, **Upload steps**, **Upload artifacts**,
    and **Write build metadata** for the smoke pipeline. Enable **Code repository
    access** for GitHub App checkout or **Read secrets** for the SSH secret.
    Keep the token for **Create pool**. [Scoped agent tokens](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
@@ -165,6 +167,13 @@ bun --no-env-file --env-file="$config_file" tools/managed-preflight.ts \
   --runner-image ci/bk-bunny:0.1.0-pilot.1 \
   --private-github owner/pilot-repo
 ```
+
+Add `--generate-agent-token` if you plan to have **Create pool** generate
+the agent token. Preflight then checks that the manager API token has
+`write_clusters`. If the scope is missing, add it or use a manually created,
+queue-scoped agent token and rerun without the flag. Also confirm that the API
+token owner can manage agent tokens in the cluster and that Buildkite queue
+restrictions are enabled. [Buildkite agent-token creation](https://buildkite.com/docs/apis/rest-api/clusters/agent-tokens#create-a-token)
 
 Use `--private-github owner/repo` for GitHub.com App token checkout. Omit it
 for SSH, public repositories, or GitHub Enterprise Server, and verify the
@@ -317,24 +326,10 @@ resuming sign-in. Keep the restriction in place if the check failed.
   response. Check the default Bunny hostname too. The server returns `421`
   for a host that differs from `PUBLIC_URL`. Check that fleet and activity
   events arrive promptly through the CDN.
-- Run the applicable [provider pilot checks](provider-capabilities.md) and
-  [retirement checks](../packages/control/drain/README.md#pilot-gates) on
-  disposable resources. Use a disposable manager with writes enabled for
-  scenarios that require mutations. Keep writes off on the target manager
-  during preflight. The
-  [roadmap](../buildkite-magic-containers-plan.md#validate-private-pilots)
-  lists the hosted lifecycle and recovery scenarios.
-- Set `BK_BUNNY_VERIFIED` to a comma-separated list of the supported checks
-  that passed. Retirement requires `registration-mapping`,
-  `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and
-  `scoped-delete`. The sixth supported value is `usage-estimate`. Record
-  other results, such as CDN stream latency, in the
-  [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
-  An unknown gate name prevents the manager from starting.
-- Once the checks relevant to the installation have passed, set
-  `BK_BUNNY_WRITES=on` and redeploy the manager. Keep the `usage-estimate`
-  gate unset until you've compared modeled usage with Bunny's charges.
-  Enforcing budgets require validated, sufficiently fresh usage.
+- When the CDN and read-only access checks pass, set `BK_BUNNY_WRITES=on`
+  and redeploy the same disposable manager app. Leave `BK_BUNNY_VERIFIED` unset
+  for the first Fixed runner. With writes enabled, the manager can grow the
+  pool. Automatic retirement stays disabled while its checks are unset.
 
 ## Configure the first pool
 
@@ -393,6 +388,24 @@ resuming sign-in. Keep the restriction in place if the check failed.
    **Code repository access** before retrying. Record the build URL or job
    ID, image digest, and observed result in the pilot record.
 
+## Validate retirement after the first smoke build
+
+With the pilot runner and successful smoke build in place, run the applicable
+[provider pilot checks](provider-capabilities.md) and
+[retirement checks](../packages/control/drain/README.md#pilot-gates) on
+disposable resources. The
+[hosted pilot checklist](../buildkite-magic-containers-plan.md#validate-private-pilots)
+covers lifecycle and recovery scenarios.
+
+Once the retirement checks pass, set `BK_BUNNY_VERIFIED` to the verified values
+and redeploy. Retirement requires `registration-mapping`,
+`per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and `scoped-delete`.
+Leave retirement disabled if any of those checks is missing. The sixth
+supported value is `usage-estimate`. Add it after comparing modeled usage with
+Bunny's charges. Enforcing budgets require validated, sufficiently fresh usage.
+An unknown gate name prevents startup. Record other results, including CDN
+stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
+
 ## Pilot an upgrade and rollback
 
 1. Build and push two runner versions to the same image repository in the
@@ -403,8 +416,8 @@ resuming sign-in. Keep the restriction in place if the check failed.
    least two. Leave a spare runner slot under the fleet ceiling and a spare app
    slot under Bunny's account quota. Any enforcing budget must allow the
    extra runner while both versions are up.
-3. Enable provider writes on the disposable manager and record the five passed
-   retirement checks. Set `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to a trusted
+3. With writes enabled and the five retirement checks recorded, set
+   `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to a trusted
    pipeline in the pool's Buildkite cluster. Configure the smoke job and its
    upload queue using the [manager server reference](../apps/manager/server/README.md).
 4. Sign in as a pool Admin. The dashboard offers discovered releases for

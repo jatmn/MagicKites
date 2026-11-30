@@ -127,6 +127,21 @@ test("verifies managed setup through the actual read clients without provisionin
     [request.type, request.stmt?.sql])).toEqual([["execute", "SELECT 1 AS ready"], ["close", undefined]]);
 });
 
+test("checks write_clusters only when the operator plans dashboard agent token generation", async () => {
+  const generate = [...args, "--generate-agent-token"];
+  const missing = await run(fakeProvider(), environment, generate);
+  expect(missing.code).toBe(1);
+  expect(missing.output).toContain("Buildkite API token lacks write_clusters");
+  expect(missing.output).toContain("manually created queue-scoped agent token");
+  const allowed = fakeProvider({ "/v2/access-token": { scopes: ["read_agents", "read_clusters", "graphql", "write_clusters"] } });
+  const result = await run(allowed, environment, generate);
+  expect(result.code).toBe(0);
+  expect(result.output).toContain("PASS Buildkite API token has write_clusters");
+  expect(result.output).toContain("MANUAL Confirm the token owner can manage agent tokens");
+  expect(allowed.calls.some(({ url }) => url.pathname.endsWith("/tokens"))).toBe(false);
+  expect((await run(fakeProvider())).code).toBe(0);
+});
+
 test("blocks a limited-only organization and a code-access App that cannot see the selected repo", async () => {
   const limited = fakeProvider({ [connections]: [{ id: connection, type: "github_restricted_app" }] });
   expect(await run(limited)).toMatchObject({
