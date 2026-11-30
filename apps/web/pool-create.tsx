@@ -10,7 +10,8 @@ const heading = "pool-create-heading";
 const fieldLabels = {
   id: "Pool ID", namePattern: "Runner name pattern", region: "Bunny region", adminCeiling: "Pool runner ceiling",
   clusterId: "Buildkite cluster UUID", queueId: "Buildkite queue UUID", queueKey: "Buildkite queue key", agentToken: "Queue-scoped agent token",
-  registryId: "Bunny registry", repository: "Image repository", tag: "Image tag", digest: "Image digest",
+  registryId: "Bunny registry", repository: "Image repository", namespace: "Image namespace", imageName: "Image name",
+  tag: "Image tag", digest: "Image digest",
 } as const;
 type FieldName = keyof typeof fieldLabels;
 type Choice = { value: string; label: string };
@@ -26,6 +27,7 @@ interface SetupOptions {
 }
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
+const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const reviewStatus = "Review the pinned digest below before creating the pool.";
 
@@ -115,6 +117,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [registryId, setRegistryId] = useState("");
   const [manualRegistry, setManualRegistry] = useState(false);
   const [repository, setRepository] = useState("");
+  const [manualImage, setManualImage] = useState(false);
+  const [manualImageParts, setManualImageParts] = useState({ namespace: "", name: "" });
   const [tag, setTag] = useState("");
   const [repositoryChoices, setRepositoryChoices] = useState<BunnyImageRepository[]>([]);
   const [tagChoices, setTagChoices] = useState<string[]>([]);
@@ -123,8 +127,12 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
-  const imageRepository = repositoryChoices.find(({ namespace, name }) => `${namespace}/${name}` === repository.trim()) ??
-    parseRepository(repository.trim());
+  const manualRepository = { namespace: manualImageParts.namespace.trim(), name: manualImageParts.name.trim() };
+  const badManualField = !imagePartPattern.test(manualRepository.namespace) ? "namespace"
+    : !imagePartPattern.test(manualRepository.name) ? "imageName" : null;
+  const imageRepository = manualImage ? (badManualField ? null : manualRepository)
+    : repositoryChoices.find(({ namespace, name }) => `${namespace}/${name}` === repository.trim()) ??
+      parseRepository(repository.trim());
   const imageIdentity = JSON.stringify([registryId.trim(), imageRepository?.namespace, imageRepository?.name, tag.trim()]);
   const currentPin = pin?.identity === imageIdentity ? pin : undefined;
   const pinnedDigest = currentPin?.digest.trim() ?? "";
@@ -137,8 +145,12 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     { value: "github", label: "Public GitHub Container Registry" },
     { value: "dockerhub", label: "Public Docker Hub" },
   ];
+  const configuredRegistry = choices?.releaseRegistryId;
+  if (configuredRegistry && !registries.some(({ value }) => value === configuredRegistry)) {
+    registries.unshift({ value: configuredRegistry, label: `Configured registry (${configuredRegistry})` });
+  }
   const discoverRegion = !manualRegion && regions.length > 0 && (!region || regions.some(({ value }) => value === region));
-  const discoverRegistry = !manualRegistry && !!choices?.registries && (!registryId || registries.some(({ value }) => value === registryId));
+  const discoverRegistry = !manualRegistry && (!registryId || registries.some(({ value }) => value === registryId));
   useEffect(() => () => imageRequest.current?.abort(), []);
 
   useEffect(() => {
@@ -206,6 +218,20 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     clearPin();
   }
 
+  function changeManualImageParts(parts: BunnyImageRepository) {
+    setManualImageParts(parts);
+    setTagChoices([]);
+    clearPin();
+  }
+
+  function showRepositoryError() {
+    if (manualImage && badManualField) {
+      showFieldError(badManualField, `Enter a valid ${fieldLabels[badManualField].toLowerCase()}.`);
+    } else {
+      showFieldError("repository", "Enter the repository as namespace/name, or enter the image parts separately.");
+    }
+  }
+
   async function lookup(kind: ImageLookup) {
     if (saving.current) return;
     if (!registryId.trim()) {
@@ -213,7 +239,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       return;
     }
     if (kind !== "repositories" && !imageRepository) {
-      showFieldError("repository", "Enter the repository as namespace/name.");
+      showRepositoryError();
       return;
     }
     if (kind === "repositories" && !repository.trim() && (registryId === "github" || registryId === "dockerhub")) {
@@ -291,7 +317,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       return;
     }
     if (!imageRepository) {
-      showFieldError("repository", "Enter the repository as namespace/name.");
+      showRepositoryError();
       return;
     }
     if (!digestPattern.test(pinnedDigest)) {
@@ -337,7 +363,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         setStatus("The manager could not confirm this cluster, queue and key together. Check the queue selection before saving.");
         return;
       }
-      const invalidField = problem?.field === "namespace" || problem?.field === "name" ? "repository" : problem?.field;
+      const invalidField = problem?.field === "namespace" ? (manualImage ? "namespace" : "repository")
+        : problem?.field === "name" ? (manualImage ? "imageName" : "repository") : problem?.field;
       if (problem?.error === "pool-creation-in-progress") {
         setStatus("Another pool save still holds this ID or name pattern. Check Pools and, if the pool is absent, check the cluster's Agent Tokens before trying again.");
       }
@@ -462,7 +489,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
             clearPin();
           }, choices: discoverRegistry ? registries : undefined,
           hint: discoverRegistry ? undefined : "Enter a Bunny registry ID, github, or dockerhub." })}
-          {choices?.registries && <label>
+          <label>
             <input type="checkbox" checked={!discoverRegistry} onChange={(event) => {
               setManualRegistry(event.target.checked);
               if (!event.target.checked && !registries.some(({ value }) => value === registryId)) {
@@ -472,19 +499,35 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
                 clearPin();
               }
             }} /> Enter registry ID manually
-          </label>}
-          {field("repository", { maxLength: 201, value: repository, placeholder: "owner/runner", onChange: (event) => changeRepository(event.target.value),
+          </label>
+          <label>
+            <input type="checkbox" checked={manualImage} onChange={(event) => {
+              if (event.target.checked && imageRepository && !manualImageParts.namespace && !manualImageParts.name) {
+                setManualImageParts(imageRepository);
+              }
+              setManualImage(event.target.checked);
+              setTagChoices([]);
+              clearPin();
+            }} /> Enter the image parts separately
+          </label>
+          {manualImage ? <>
+            {field("namespace", { maxLength: 128, value: manualImageParts.namespace, onChange: (event) =>
+              changeManualImageParts({ ...manualImageParts, namespace: event.target.value }) })}
+            {field("imageName", { maxLength: 128, value: manualImageParts.name, onChange: (event) =>
+              changeManualImageParts({ ...manualImageParts, name: event.target.value }) })}
+          </> : field("repository", { maxLength: 201, value: repository, placeholder: "owner/runner",
+            onChange: (event) => changeRepository(event.target.value),
             hint: "Enter namespace/name, or find a repository in the selected registry." })}
           {field("tag", { maxLength: 100, value: tag, onChange: (event) => {
             setTag(event.target.value);
             clearPin();
           } })}
-          <ImageChoices label="Matching repository" name="matchingRepository"
-            choices={repositoryChoices.map(({ namespace, name }) => `${namespace}/${name}`)} onSelect={changeRepository} />
+          {!manualImage && <ImageChoices label="Matching repository" name="matchingRepository"
+            choices={repositoryChoices.map(({ namespace, name }) => `${namespace}/${name}`)} onSelect={changeRepository} />}
           <ImageChoices label="Available tag" name="availableTag" choices={tagChoices} onSelect={(value) => { setTag(value); clearPin(); }} />
         </div>
         <div className="settings-actions">
-          <Button type="button" onClick={() => void lookup("repositories")}>Find repositories</Button>
+          {!manualImage && <Button type="button" onClick={() => void lookup("repositories")}>Find repositories</Button>}
           <Button type="button" onClick={() => void lookup("tags")}>Load tags</Button>
           <Button type="button" onClick={() => void lookup("digest")}>Resolve Linux AMD64 digest</Button>
         </div>
@@ -498,7 +541,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         {digestPattern.test(pinnedDigest) && <div className="notice digest-review" ref={digestReview} tabIndex={-1}>
           <strong>{currentPin?.source === "manual" ? "Manually supplied digest" : "Resolved Linux AMD64 digest"}</strong>
           <p><code>{pinnedDigest}</code></p>
-          <p>Create pool saves this digest for {repository}:{tag} in {registries.find(({ value }) => value === registryId)?.label ?? registryId}.</p>
+          <p>Create pool saves this digest for {imageRepository?.namespace}/{imageRepository?.name}:{tag} in {registries.find(({ value }) => value === registryId)?.label ?? registryId}.</p>
         </div>}
       </fieldset>
       <div className="form-footer">
