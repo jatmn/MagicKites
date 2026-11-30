@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,6 +61,7 @@ async function fixture(options: {
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
   setupFetch?: ProviderFetch;
+  preflightFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
@@ -103,6 +104,7 @@ async function fixture(options: {
   const bunnySetup = options.setupFetch && new BunnyClient({ accessKey: "fixture-bunny-key", fetch: options.setupFetch });
   const buildkiteOptions = { organization: "example-org", token: "fixture-buildkite-api-token", fetch: options.setupFetch };
   const buildkiteSetup = options.setupFetch && new BuildkiteReadClient(buildkiteOptions);
+  const buildkitePreflight = options.preflightFetch && new BuildkiteReadClient({ ...buildkiteOptions, fetch: options.preflightFetch });
   const buildkiteSetupWrite = options.setupFetch && new BuildkiteWriteClient(buildkiteOptions);
   const parts: ManagerParts = {
     streamIntervalMs: options.streamIntervalMs,
@@ -170,6 +172,8 @@ async function fixture(options: {
       read: async () => "pending",
     },
     buildkite: {
+      preflightAgentToken: buildkitePreflight?.preflightAgentToken.bind(buildkitePreflight) ??
+        (async () => ({ status: "verified", warnings: [] })),
       getQueueKey: buildkiteSetup?.getQueueKey.bind(buildkiteSetup) ?? (async () => "changed"),
       listClusters: buildkiteSetup?.listClusters.bind(buildkiteSetup),
       listQueues: buildkiteSetup?.listQueues.bind(buildkiteSetup),
@@ -1241,6 +1245,97 @@ const newPool = {
   image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
 };
 
+test.each([401, 403])("pool creation cannot save an agent token rejected with HTTP %i", async (status) => {
+  const log = mock(() => {});
+  const f = await fixture({ grants: "1234:admin:*", log, preflightFetch: async (url) => {
+    if (url.pathname === "/v3/token") return Response.json({ error: newPool.agentToken }, { status });
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: newPool.queueKey, hosted: false });
+    throw new Error("Unexpected request");
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const rejected = await f.send("/v1/pools", write(newPool));
+  expect(rejected.status).toBe(422);
+  const body = await rejected.text();
+  expect(body).not.toContain(newPool.agentToken);
+  expect(JSON.parse(body)).toMatchObject({
+    error: `agent-token-auth-${status}`, field: "agentToken", message: expect.stringContaining("IP allow list"),
+  });
+  expect(log).toHaveBeenCalledWith("agent-token-preflight", {
+    status: "rejected", message: expect.stringContaining(`HTTP ${status}`),
+  });
+  expect(JSON.stringify(log.mock.calls)).not.toContain(newPool.agentToken);
+  expect(f.created).toHaveLength(0);
+  expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = ?").get(newPool.id)).toBeNull();
+});
+
+test("the manager preflights both initial saves and token-only rotations against the saved queue", async () => {
+  const log = mock(() => {});
+  const scopedTokenId = crypto.randomUUID();
+  const replacement = "fake-rotation-value";
+  const requests: string[] = [];
+  const queuePath = `/v2/organizations/example-org/clusters/${newPool.clusterId}/queues/${queueId}`;
+  let presentedToken = newPool.agentToken;
+  let identityQueueId = queueId;
+  let identityStatus = 200;
+  let scopeForbidden = false;
+  const f = await fixture({ grants: "1234:admin:*", log, preflightFetch: async (url, init) => {
+    requests.push(url.pathname);
+    if (url.pathname === "/v3/token") {
+      expect(new Headers(init.headers).get("Authorization")).toBe(`Token ${presentedToken}`);
+      return Response.json({
+        uuid: scopedTokenId, organization_slug: "example-org", cluster_uuid: newPool.clusterId,
+        token_type: "cluster", organization_queue_uuid: identityQueueId, cluster_name: newPool.agentToken,
+      }, { status: identityStatus });
+    }
+    if (url.pathname === queuePath) return Response.json({ id: queueId, key: newPool.queueKey, hosted: false });
+    if (url.pathname.endsWith(`/tokens/${scopedTokenId}`)) {
+      if (scopeForbidden) return new Response(null, { status: 403 });
+      return Response.json({ id: scopedTokenId, allow_all_queues: false, allowed_queue_ids: [queueId], permissions: ["run_jobs"] });
+    }
+    throw new Error("Unexpected request");
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const created = await f.send("/v1/pools", write(newPool));
+  expect(created.status).toBe(201);
+  const createdBody = await created.text();
+  expect(JSON.parse(createdBody).agentTokenPreflight).toEqual({ status: "verified", warnings: [] });
+  expect(createdBody).not.toContain(newPool.agentToken);
+  const stored = () => f.observe.query("SELECT revision, encrypted_agent_token AS sealed FROM pools WHERE pool_id = ?").get(newPool.id);
+  const before = stored();
+  const rotate = () => f.send(`/v1/pools/${newPool.id}/configuration`, write({
+    revision: 0, agentToken: replacement, confirmedQueueToken: true,
+  }, "PUT"));
+  presentedToken = replacement;
+  identityQueueId = crypto.randomUUID();
+  scopeForbidden = true;
+  const mismatch = await rotate();
+  expect(mismatch.status).toBe(422);
+  expect(await mismatch.json()).toMatchObject({ error: "agent-token-queue-mismatch", field: "agentToken" });
+  expect(stored()).toEqual(before);
+
+  identityStatus = 403;
+  expect((await rotate()).status).toBe(422);
+  expect(stored()).toEqual(before);
+  requests.length = 0;
+  identityStatus = 503;
+  const rotated = await rotate();
+  expect(rotated.status).toBe(200);
+  const rotatedBody = await rotated.text();
+  expect(JSON.parse(rotatedBody).agentTokenPreflight).toMatchObject({
+    status: "unverified", warnings: expect.arrayContaining([expect.stringContaining("before scaling out")]),
+  });
+  expect(rotatedBody).not.toContain(replacement);
+  expect(requests).toContain(queuePath);
+  expect(stored()).toMatchObject({ revision: 1 });
+  expect(stored()).not.toEqual(before);
+  const logs = JSON.stringify(log.mock.calls);
+  for (const value of [newPool.agentToken, replacement, scopedTokenId, newPool.clusterId, queueId, identityQueueId]) {
+    expect(logs).not.toContain(value);
+  }
+});
+
 test("pool setup discovers authorized provider choices and a pinned image without exposing credentials", async () => {
   const secondCluster = "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
   const clusterPath = "/v2/organizations/example-org/clusters";
@@ -1740,7 +1835,9 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
 
   const created = await f.send("/v1/pools", write(newPool));
   expect(created.status).toBe(201);
-  expect(await created.json()).toEqual({ poolId: "pool-c", revision: 0 });
+  expect(await created.json()).toEqual({
+    poolId: "pool-c", revision: 0, agentTokenPreflight: { status: "verified", warnings: [] },
+  });
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
   const stored = f.observe.query("SELECT encrypted_agent_token AS token FROM pools WHERE pool_id = 'pool-c'").get() as { token: Uint8Array };
   expect(Buffer.from(stored.token).toString()).not.toContain("fixture-private-agent-token");
@@ -1962,7 +2059,17 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
 });
 
 test("an empty pool can be reconfigured with scoped roles and a fresh queue token", async () => {
-  const f = await fixture({ grants: "1234:admin:*" });
+  const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
+  const f = await fixture({ grants: "1234:admin:*", preflightFetch: async (url) => {
+    if (url.pathname === "/v3/token") return Response.json({});
+    if (url.pathname.endsWith(`/queues/${newPool.queueId}`)) {
+      return Response.json({ id: newPool.queueId, key: newPool.queueKey, hosted: false });
+    }
+    if (url.pathname.endsWith(`/queues/${queue.queueId}`)) {
+      return Response.json({ id: queue.queueId, key: queue.queueKey, hosted: false });
+    }
+    throw new Error("Unexpected request");
+  } });
   await f.lease.step();
   seed(f.observe);
   const write = await sessionWithCsrf(f.send);
@@ -1970,17 +2077,17 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   const edit = (pool: string, body: object) => f.send(`/v1/pools/${pool}/configuration`, write(body, "PUT"));
   const path = "/v1/pools/pool-c/configuration";
   const token = "rotated-private-queue-token";
-  const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
   expect((await edit("pool-c", { revision: 0, queue, agentToken: token })).status).toBe(400);
   expect(await (await edit("pool-c", { revision: 0, queue: { ...queue, queueKey: "different" },
-    agentToken: token, confirmedQueueToken: true })).json()).toEqual({ error: "queue-identity-mismatch", field: "queueKey" });
+    agentToken: token, confirmedQueueToken: true })).json()).toMatchObject({ error: "agent-token-queue-key-mismatch", field: "queueKey" });
   expect(await (await edit("pool-a", { revision: 0, region: "UK" })).json()).toEqual({ error: "pool-not-empty" });
   const updated = await edit("pool-c", { revision: 0, region: "UK", namePattern: "worker-%02d",
     queue, agentToken: token, confirmedQueueToken: true });
   expect(updated.status).toBe(200);
-  expect(await updated.json()).toEqual({
+  expect(await updated.json()).toMatchObject({
     configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" },
     podCeiling: minimumPodResourceCeiling,
+    agentTokenPreflight: { status: "unverified" },
   });
   expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
   const cookie = write(null).headers.Cookie;

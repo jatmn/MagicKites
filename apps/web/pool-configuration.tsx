@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
+import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
@@ -27,6 +29,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const nextRow = useRef(0);
   const [status, setStatus] = useState("Loading configuration…");
   const [pending, setPending] = useState(false);
+  const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const saving = useRef(false);
   const can = (capability: string) => session.capabilities.pool.includes(capability);
@@ -84,7 +87,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     }
     if (can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
-        setStatus("Enter the new agent token and confirm its queue access.");
+        setStatus("Enter the new agent token and confirm the selected queue.");
         return;
       }
       change.agentToken = token;
@@ -101,19 +104,23 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       const response = await send(path, session, "PUT", { ...change, revision: current.revision });
       if (!active()) return;
       if (response.ok) {
-        dismiss();
+        const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
+        if (!active()) return;
+        const warnings = result?.agentTokenPreflight?.warnings;
+        if (warnings?.length) setSavedWarnings(warnings);
+        else dismiss();
         onSaved();
         return;
       }
-      const problem = await response.json().catch(() => null) as { error?: string; field?: string } | null;
+      const problem = await response.json().catch(() => null) as { error?: string; field?: string; message?: string } | null;
       if (!active()) return;
-      setStatus(problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
+      setStatus(problem?.message ?? (problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
         : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for the pool to drain and for existing operations to finish."
         : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
         : problem?.error === "name-pattern-app-conflict" ? "This runner name pattern matches a Bunny app. Choose a different pattern."
         : problem?.error === "app-inventory-unavailable" ? "Bunny app names could not be checked. Try again."
         : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against the current Bunny per-pod ceiling."
-        : problem?.field ? `Check the ${problem.field} field.` : "The configuration could not be saved.");
+        : problem?.field ? `Check the ${problem.field} field.` : "The configuration could not be saved."));
     } catch {
       if (active()) setStatus("The manager did not answer. Reopen the configuration to check whether it saved.");
     } finally {
@@ -128,6 +135,11 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         onInput={resetConfirm ? () => setConfirmed(false) : undefined} />
     </label>;
   }
+
+  if (savedWarnings.length) return <>
+    <DialogHeading id={heading} close={dismiss}>Runner configuration saved</DialogHeading>
+    <PoolTokenWarnings warnings={savedWarnings} />
+  </>;
 
   return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
@@ -174,7 +186,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         </div>
         {can("change-agent-token") && <label className="field-check">
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          I confirmed that the new token can register on this queue.
+          I selected the new token for this queue.
         </label>}
       </fieldset>
       <div className="form-footer"><Button type="submit" variant="default" disabled={pending}>Save configuration</Button></div>

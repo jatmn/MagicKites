@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ComponentProps, type FormEvent } from "react";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
-import type { BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
+import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
+import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
@@ -106,6 +107,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const [status, setStatus] = useState("");
+  const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
   const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
   const [focusField, setFocusField] = useState<string>();
   const formRef = useRef<HTMLFormElement>(null);
@@ -375,14 +377,22 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       });
       if (!active()) return;
       if (response.status === 201) {
-        dismiss();
+        const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
+        if (!active()) return;
+        const warnings = result?.agentTokenPreflight?.warnings;
+        if (warnings?.length) setSavedWarnings(warnings);
+        else dismiss();
         refresh();
         return;
       }
-      const problem = await response.json().catch(() => null) as { error?: string; field?: string } | null;
+      const problem = await response.json().catch(() => null) as { error?: string; field?: string; message?: string } | null;
       if (!active()) return;
       if (mint && generationRefusals.get(problem?.error ?? "") !== response.status) {
         showUnconfirmedGeneration();
+        return;
+      }
+      if (problem?.message) {
+        setStatus(problem.message);
         return;
       }
       if (problem?.error === "agent-token-creation-refused" || problem?.error === "agent-token-generation-disabled") {
@@ -427,6 +437,11 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     setGenerationUnconfirmed(true);
     setStatus("The manager could not confirm creation. Check Pools and the cluster's Agent Tokens for this pool before trying again.");
   }
+
+  if (savedWarnings.length) return <>
+    <DialogHeading id={heading} close={dismiss}>Pool created</DialogHeading>
+    <PoolTokenWarnings warnings={savedWarnings} />
+  </>;
 
   return <>
     <DialogHeading id={heading} close={dismiss} disabled={pending} cancel>Create pool</DialogHeading>
@@ -515,7 +530,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         <div hidden={generateToken}>
           {field("agentToken", { type: "password", autoComplete: "new-password", maxLength: 512,
             required: !generateToken, disabled: generateToken,
-            hint: "Restrict the token to the selected queue in Buildkite. Setup cannot verify a pasted token before agent registration." })}
+            hint: "Restrict the token to the selected queue in Buildkite. The manager checks it when you save." })}
         </div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>

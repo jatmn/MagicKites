@@ -5,7 +5,7 @@ import { missingPilotGates, type PilotGate } from "../../../packages/control/eng
 import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { ProviderError, ProviderWriteError } from "../../../packages/providers/http.ts";
-import type { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
+import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import {
   minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
@@ -50,6 +50,7 @@ export interface OperationRoutesOptions {
   readPodCeiling?(): Promise<PodResourceCeiling>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
+  preflightAgentToken: BuildkiteReadClient["preflightAgentToken"];
   queueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
@@ -73,7 +74,7 @@ const printable = /^[\x21-\x7e]+$/;
 const hour = 3_600_000;
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly field?: string) {
+  constructor(readonly status: number, readonly code: string, readonly field?: string, readonly detail?: string) {
     super(code);
   }
 }
@@ -260,6 +261,28 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
   }
 
+  async function verifyPastedAgentToken(
+    token: string, queue: BuildkitePoolQueue, deadline: number, requestSignal: AbortSignal,
+  ): Promise<AgentTokenPreflight> {
+    const remaining = Math.floor(deadline - performance.now());
+    const timeoutMessage = "The pool save expired before the Buildkite agent token preflight completed. Try again.";
+    const timeout = () => {
+      options.log?.("agent-token-preflight", { status: "rejected", message: timeoutMessage });
+      return new RequestError(503, "agent-token-preflight-timeout", "agentToken", timeoutMessage);
+    };
+    if (remaining <= 0 || requestSignal.aborted) throw timeout();
+    const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(remaining)]);
+    const result = await options.preflightAgentToken(token, queue, signal, now);
+    if (requestSignal.aborted) throw timeout();
+    if (result.status === "rejected") {
+      options.log?.("agent-token-preflight", { status: result.status, message: result.message });
+      throw new RequestError(result.code === "agent-token-queue-unavailable" ? 503 : 422, result.code, result.field, result.message);
+    }
+    if (signal.aborted || performance.now() >= deadline) throw timeout();
+    options.log?.("agent-token-preflight", { status: result.status, message: result.warnings.join(" ") });
+    return result;
+  }
+
   async function setupRoute(request: Request, url: URL): Promise<Response> {
     const user = await principal(request);
     require(user, "create-pool");
@@ -343,7 +366,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     // The drain decisions bind to the queue key, so it takes the same identifier form.
     const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
     const runnerResources = Object.hasOwn(body, "runnerResources") ? parseRunnerResources(body.runnerResources, await readPodCeiling()) : undefined;
-    const encryptedAgentToken = generate ? async () => {
+    const agentToken = generate ? undefined : textField(body, "agentToken", printable, 512);
+    let agentTokenPreflight: AgentTokenPreflight | undefined;
+    const encryptedAgentToken = agentToken === undefined ? async () => {
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0 || request.signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]);
@@ -362,7 +387,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         }
         throw new UnconfirmedPoolTokenWrite();
       }
-    } : await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
+    } : await options.secrets.seal(poolId, agentToken);
 
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
@@ -383,14 +408,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         actorId: String(user.githubUserId),
         now: now(),
         namePrefix: namePrefix(namePattern),
-      }, () => verifyNamePattern(namePattern, deadline, request.signal));
+      }, async () => {
+        await Promise.all([
+          verifyNamePattern(namePattern, deadline, request.signal),
+          agentToken === undefined ? undefined : verifyPastedAgentToken(agentToken, { clusterId, queueId, queueKey }, deadline, request.signal)
+            .then((result) => { agentTokenPreflight = result; }),
+        ]);
+      });
     } catch (error) {
       if (error instanceof UnconfirmedPoolTokenWrite) throw new RequestError(503, "agent-token-creation-unconfirmed");
       throw error;
     }
     switch (created) {
       case "created":
-        return reply({ poolId, revision: 0 }, 201);
+        return reply({ poolId, revision: 0, agentTokenPreflight }, 201);
       case "exists":
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":
@@ -460,30 +491,33 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       // The store checks this revision again when committing the edit.
       change.runnerResources = parseRunnerResources(body.runnerResources, await readPodCeiling(), saved.runnerResources);
     }
+    let agentTokenPreflight: AgentTokenPreflight | undefined;
     if (change.queue || Object.hasOwn(body, "agentToken")) {
       require(user, "change-agent-token", poolId);
       if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
-      change.token = await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
-    }
-    if (!change.name && !change.region && !change.queue && !change.token && !change.runnerResources) {
-      throw new RequestError(400, "empty-configuration-change");
-    }
-    if (change.queue) {
-      const queue = change.queue;
-      let key: string;
-      try {
-        key = await options.queueKey(queue.clusterId, queue.queueId);
-      } catch (error) {
-        if (error instanceof ProviderError && error.kind === "not-found") throw new RequestError(422, "queue-identity-mismatch", "queueId");
-        throw new RequestError(503, "queue-verification-unavailable");
+      const token = textField(body, "agentToken", printable, 512);
+      const current = await readPoolConfiguration(options.store, poolId);
+      if (!current) throw new RequestError(404, "not-found");
+      if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
+      const queue = change.queue ?? {
+        clusterId: String(current.clusterId), queueId: String(current.queueId), queueKey: String(current.queueKey),
+      };
+      agentTokenPreflight = await verifyPastedAgentToken(token, queue, deadline, request.signal);
+      change.token = await options.secrets.seal(poolId, token);
+      if (performance.now() >= deadline || request.signal.aborted) {
+        const message = "The pool save expired after the Buildkite agent token preflight. Try again.";
+        options.log?.("agent-token-preflight", { status: "rejected", message });
+        throw new RequestError(503, "agent-token-preflight-timeout", "agentToken", message);
       }
-      if (key !== queue.queueKey) throw new RequestError(422, "queue-identity-mismatch", "queueKey");
+    }
+    if (!change.name && !change.region && !change.token && !change.runnerResources) {
+      throw new RequestError(400, "empty-configuration-change");
     }
     const result = await setEmptyPoolConfiguration(options.store, change,
       (pattern) => verifyNamePattern(pattern, deadline, request.signal));
     if (result === "saved") {
       const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
-      return reply({ configuration, podCeiling });
+      return reply({ configuration, podCeiling, agentTokenPreflight });
     }
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
@@ -627,7 +661,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         submit || operation || pathname === "/v1/policies/fleet" ? 405 : 404);
     } catch (error) {
       if (error instanceof RequestError) {
-        return reply({ error: error.code, ...(error.field ? { field: error.field } : {}) }, error.status);
+        return reply({ error: error.code, field: error.field, message: error.detail }, error.status);
       }
       return reply({ error: "operations-unavailable" }, 503);
     }

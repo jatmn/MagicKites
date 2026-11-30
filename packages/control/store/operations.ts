@@ -712,8 +712,11 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
   const row = rows![0];
   if (!row) return null;
   const { revision, runnerResourcesJson, ...configuration } = row;
-  return { ...configuration, revision: integer(revision), ...(typeof runnerResourcesJson === "string"
-    ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}) };
+  return {
+    ...configuration, revision: integer(revision),
+    clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
+    ...(typeof runnerResourcesJson === "string" ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
+  };
 }
 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
