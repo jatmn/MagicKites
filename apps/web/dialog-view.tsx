@@ -70,14 +70,17 @@ export function createRouteDialogs(placeholder: HTMLDialogElement) {
     visible = undefined;
   }
 
+  function suspendOutside(scope: string | undefined) {
+    if (!visible || visible.scope === scope) return;
+    const previous = visible;
+    // Keep the editor mounted off the page so its form and request state survive.
+    previous.controls.suspend();
+    if (visible === previous) remove(previous);
+  }
+
   function show(scope: string | undefined) {
     if (visible?.scope === scope) return;
-    if (visible) {
-      const previous = visible;
-      // Keep the editor mounted off the page so its form and request state survive.
-      previous.controls.suspend();
-      if (visible === previous) remove(previous);
-    }
+    suspendOutside(scope);
     if (scope === undefined) return;
     const next = drafts.get(scope);
     if (!next) return;
@@ -87,6 +90,7 @@ export function createRouteDialogs(placeholder: HTMLDialogElement) {
   }
 
   return {
+    suspendOutside,
     show,
     open(scope: string, mount: (dialog: HTMLDialogElement, onDismiss: () => void) => DialogControls) {
       show(scope);

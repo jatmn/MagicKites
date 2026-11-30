@@ -302,9 +302,14 @@ function renderPage(focus = false) {
 
   renderRunnerTable();
   if (section !== "settings" && maintenanceDialog.open) maintenanceDialog.close();
-  poolCreation.show(section === "setup" && canCreate ? "setup" : undefined);
-  poolEditors.show(section === "pools" && (pool || !data) ? poolId : undefined);
+  const creationScope = section === "setup" && canCreate ? "setup" : undefined;
+  const editorScope = section === "pools" && (pool || !data) ? poolId : undefined;
+  poolCreation.suspendOutside(creationScope);
+  poolEditors.suspendOutside(editorScope);
+  // A restored modal records this page's heading as its return focus.
   if (focus && section && !document.querySelector("dialog[open]")) heading.focus();
+  poolCreation.show(creationScope);
+  poolEditors.show(editorScope);
 }
 
 function renderRunnerTable() {
