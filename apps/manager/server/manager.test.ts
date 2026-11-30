@@ -1247,7 +1247,7 @@ test.each([401, 403])("pool creation cannot save an agent token rejected with HT
   const log = mock(() => {});
   const f = await fixture({ grants: "1234:admin:*", log, preflightFetch: async (url) => {
     if (url.pathname === "/v3/token") return Response.json({ error: newPool.agentToken }, { status });
-    if (url.pathname.endsWith("/queues")) return Response.json([{ id: queueId, key: newPool.queueKey, hosted: false }]);
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: newPool.queueKey, hosted: false });
     throw new Error("Unexpected request");
   } });
   await f.lease.step();
@@ -1272,20 +1272,25 @@ test("the manager preflights both initial saves and token-only rotations against
   const scopedTokenId = crypto.randomUUID();
   const replacement = "fake-rotation-value";
   const requests: string[] = [];
+  const queuePath = `/v2/organizations/example-org/clusters/${newPool.clusterId}/queues/${queueId}`;
+  let presentedToken = newPool.agentToken;
+  let identityQueueId = queueId;
   let identityStatus = 200;
+  let scopeForbidden = false;
   const f = await fixture({ grants: "1234:admin:*", log, preflightFetch: async (url, init) => {
     requests.push(url.pathname);
     if (url.pathname === "/v3/token") {
-      expect(new Headers(init.headers).get("Authorization")).toBe(`Token ${identityStatus === 200 ? newPool.agentToken : replacement}`);
+      expect(new Headers(init.headers).get("Authorization")).toBe(`Token ${presentedToken}`);
       return Response.json({
         uuid: scopedTokenId, organization_slug: "example-org", cluster_uuid: newPool.clusterId,
-        token_type: "cluster", organization_queue_key: newPool.queueKey, cluster_name: newPool.agentToken,
+        token_type: "cluster", organization_queue_uuid: identityQueueId, cluster_name: newPool.agentToken,
       }, { status: identityStatus });
     }
-    if (url.pathname.endsWith("/queues")) return Response.json([{ id: queueId, key: newPool.queueKey, hosted: false }]);
-    if (url.pathname.endsWith(`/tokens/${scopedTokenId}`)) return Response.json({
-      id: scopedTokenId, allow_all_queues: false, allowed_queue_ids: [queueId], permissions: ["run_jobs"],
-    });
+    if (url.pathname === queuePath) return Response.json({ id: queueId, key: newPool.queueKey, hosted: false });
+    if (url.pathname.endsWith(`/tokens/${scopedTokenId}`)) {
+      if (scopeForbidden) return new Response(null, { status: 403 });
+      return Response.json({ id: scopedTokenId, allow_all_queues: false, allowed_queue_ids: [queueId], permissions: ["run_jobs"] });
+    }
     throw new Error("Unexpected request");
   } });
   await f.lease.step();
@@ -1300,6 +1305,14 @@ test("the manager preflights both initial saves and token-only rotations against
   const rotate = () => f.send(`/v1/pools/${newPool.id}/configuration`, write({
     revision: 0, agentToken: replacement, confirmedQueueToken: true,
   }, "PUT"));
+  presentedToken = replacement;
+  identityQueueId = crypto.randomUUID();
+  scopeForbidden = true;
+  const mismatch = await rotate();
+  expect(mismatch.status).toBe(422);
+  expect(await mismatch.json()).toMatchObject({ error: "agent-token-queue-mismatch", field: "agentToken" });
+  expect(stored()).toEqual(before);
+
   identityStatus = 403;
   expect((await rotate()).status).toBe(422);
   expect(stored()).toEqual(before);
@@ -1312,11 +1325,11 @@ test("the manager preflights both initial saves and token-only rotations against
     status: "unverified", warnings: expect.arrayContaining([expect.stringContaining("before scaling out")]),
   });
   expect(rotatedBody).not.toContain(replacement);
-  expect(requests.some((path) => path.endsWith(`/${newPool.clusterId}/queues`))).toBe(true);
+  expect(requests).toContain(queuePath);
   expect(stored()).toMatchObject({ revision: 1 });
   expect(stored()).not.toEqual(before);
   const logs = JSON.stringify(log.mock.calls);
-  for (const value of [newPool.agentToken, replacement, scopedTokenId, newPool.clusterId, queueId]) {
+  for (const value of [newPool.agentToken, replacement, scopedTokenId, newPool.clusterId, queueId, identityQueueId]) {
     expect(logs).not.toContain(value);
   }
 });
@@ -2047,10 +2060,12 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   const queue = { clusterId: newPool.clusterId, queueId: crypto.randomUUID(), queueKey: "changed" };
   const f = await fixture({ grants: "1234:admin:*", preflightFetch: async (url) => {
     if (url.pathname === "/v3/token") return Response.json({});
-    if (url.pathname.endsWith("/queues")) return Response.json([
-      { id: newPool.queueId, key: newPool.queueKey, hosted: false },
-      { id: queue.queueId, key: queue.queueKey, hosted: false },
-    ]);
+    if (url.pathname.endsWith(`/queues/${newPool.queueId}`)) {
+      return Response.json({ id: newPool.queueId, key: newPool.queueKey, hosted: false });
+    }
+    if (url.pathname.endsWith(`/queues/${queue.queueId}`)) {
+      return Response.json({ id: queue.queueId, key: queue.queueKey, hosted: false });
+    }
     throw new Error("Unexpected request");
   } });
   await f.lease.step();
