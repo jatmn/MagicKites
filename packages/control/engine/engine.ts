@@ -304,7 +304,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const { deps, state, now } = step;
   const { pool } = state;
   const progress = state.operation.progress as ScaleProgress;
-  const target = restoreTo ?? progress.restoreTo ?? (state.operation.target as { runners?: unknown }).runners;
+  const requested = state.operation.target as { runners?: unknown; shutdown?: boolean; fleetStop?: boolean };
+  const target = restoreTo ?? progress.restoreTo ?? requested.runners;
   if (typeof target !== "number" || !Number.isSafeInteger(target) || target < 0) {
     return step.finish("needs_attention", "invalid-target");
   }
@@ -314,7 +315,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
   };
   const live = state.runners.filter(occupying);
-  const budgetShutdown = live.length > target && (state.operation.target as { shutdown?: boolean }).shutdown === true;
+  const budgetShutdown = live.length > target && requested.shutdown === true;
   if (budgetShutdown && progress.step !== "create") {
     const budgets = await readBudgets(deps.store, [pool.poolId]);
     const held = budgets.fleet.hold?.mode === "shutdown" || budgets.pools.get(pool.poolId)?.hold?.mode === "shutdown";
@@ -372,6 +373,14 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.later(now + pollMs, "readback-pending");
   }
 
+  if (live.length > target && requested.fleetStop === true) {
+    const stop = await leaseAndFleetStop(deps.store, step.lease, pool.poolId);
+    if (!stop.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+    if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
+    // Retire registered idle successors directly; registration does not substitute for smoke verification.
+    if (!live.some(({ state }) => state === "creating")) return chooseRetirement(step, live, "fleet-stop");
+  }
+
   if (progress.step === "verify") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
     if (!runner?.appId) return step.finish("needs_attention", "runner-missing");
@@ -419,10 +428,6 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
   }
   if (live.length > target) {
-    if ((state.operation.target as { fleetStop?: boolean }).fleetStop === true &&
-        !(await leaseAndFleetStop(deps.store, step.lease, pool.poolId)).hold) {
-      return step.finish("deferred", "fleet-stop-cleared");
-    }
     return chooseRetirement(step, live, budgetShutdown ? "shutdown" : "ordinary");
   }
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
@@ -1031,7 +1036,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
 
 /** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
 async function chooseRetirement(
-  step: Stepper, live: readonly EngineRunner[], mode: "ordinary" | "shutdown" | "manual-cleanup" = "ordinary",
+  step: Stepper, live: readonly EngineRunner[], mode: "ordinary" | "shutdown" | "manual-cleanup" | "fleet-stop" = "ordinary",
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const shutdown = mode === "shutdown";

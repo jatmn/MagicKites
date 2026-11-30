@@ -337,6 +337,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id AND pools.image_digest = $digest
+      AND (json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1 OR NOT (${fleetStopPredicate}))
       AND NOT EXISTS (SELECT 1 FROM budget_state
         WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
           AND json_extract(hold_json, '$.mode') = 'shutdown')

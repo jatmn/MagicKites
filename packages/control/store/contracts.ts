@@ -1,5 +1,6 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
+import { fleetStopPredicate } from "./policy.ts";
 // A text import keeps the SQL inside a bundled manager.
 import migration001 from "../migrations/001.sql" with { type: "text" };
 import migration002 from "../migrations/002.sql" with { type: "text" };
@@ -214,6 +215,7 @@ export const submissionStateSql = `
            WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
              AND json_extract(hold_json, '$.mode') = 'shutdown')
            THEN $budgetShutdown = 0
+           WHEN $fleetStopScaleToZero = 1 AND (${fleetStopPredicate}) THEN 0
            ELSE $explicitScaleToZero = 0 OR EXISTS (SELECT 1 FROM runners AS original
              WHERE original.pool_id = $poolId AND original.deleted_at IS NULL
                AND original.runner_id = json_extract(parked.progress_json, '$.thenRetire'))
@@ -231,13 +233,16 @@ export function submissionStateArgs(command: OperationSubmission) {
   const recoveryLane = isShutdownRecovery(command.reason)
     ? (JSON.parse(command.targetJson) as { recoveryLane?: string }).recoveryLane ?? "busy"
     : null;
-  const scale = command.kind === "scale" ? JSON.parse(command.targetJson) as { shutdown?: boolean; runners?: number } | null : null;
+  const scale = command.kind === "scale"
+    ? JSON.parse(command.targetJson) as { shutdown?: boolean; fleetStop?: boolean; runners?: number } | null
+    : null;
   return {
     $poolId: command.poolId,
     $runnerId: command.runnerId ?? null,
     $requestKey: command.requestKey,
     $affectsCapacity: Number(command.affectsCapacity),
     $budgetShutdown: Number(command.initiatorType === "system" && scale?.shutdown === true),
+    $fleetStopScaleToZero: Number(command.initiatorType === "system" && scale?.fleetStop === true && scale.runners === 0),
     $explicitScaleToZero: Number(command.initiatorType !== "system" && scale?.runners === 0),
     $recoveryLane: recoveryLane,
   };

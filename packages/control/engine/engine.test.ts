@@ -1114,6 +1114,45 @@ test("lifting a shutdown hold lets a verified replacement finish in a full manua
   expect(f.calls.create).toHaveLength(2);
 });
 
+test.each(["pending", "passed"] as const)(
+  "a fleet stop drains the pool after shutdown parks an upgrade with smoke %s", async (smoke) => {
+    const f = await fixture({ poolCeiling: 2 });
+    const [original] = await poolOf(f, 1);
+    const upgraded = `sha256:${"c".repeat(64)}`;
+    f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [upgraded]);
+    f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => smoke };
+    const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
+    expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
+    expect((await advance(f.deps, upgrade)).outcome).toBe("created");
+    const successor = f.runners().find(({ id }) => id !== original!.id)!;
+    f.register(successor.appId!);
+    const getApp = f.deps.bunny.getApp;
+    f.deps.bunny.getApp = async (appId) => {
+      const app = await getApp(appId);
+      return appId === successor.appId
+        ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: upgraded })) }
+        : app;
+    };
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-intent");
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const parked = await advance(f.deps, upgrade);
+    expect(parked.outcome).toBe("upgrade-smoke-budget-shutdown");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+    f.observe.run("UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'");
+    f.advanceTime(5 * 60_000); // Let the control loop's backoff for the parked attempt expire.
+
+    expect((await advance(f.deps, upgrade)).outcome).toBe(smoke === "pending" ? "upgrade-smoke-pending" : "guard-resume-upgrade");
+    const [stop] = await runPass({ ...f.deps, store: f.store });
+    expect(stop?.outcome).toBe("submitted");
+    const outcomes = await run(f, stop!.operationId!, false, 80);
+    expect(outcomes.at(-1)).toBe("done");
+    expect(outcomes).not.toContain("registered");
+    expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);
+    expect(f.calls.create).toHaveLength(2);
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-superseded");
+  },
+);
+
 test.each(["before dispatch", "during rollback retirement"] as const)(
   "reselecting an upgrade pin %s preserves smoke verification", async (scenario) => {
     const f = await fixture({ poolCeiling: 2 });
