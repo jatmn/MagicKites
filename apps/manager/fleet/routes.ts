@@ -172,6 +172,7 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
     observed: pool.current?.runners.length ?? null,
+    agentsReadable: pool.current?.agentsReadable ?? null,
     runners: pool.current?.runners.map(({ id, name, state, release, digest, pods }) => ({
       id, name, state, release, digest, pods: pods.map((pod) => projectPod(pod, reported)),
     })) ?? null,

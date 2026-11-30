@@ -147,6 +147,8 @@ export interface AlertFacts {
   heartbeatAt: number | null;
   /** Unfinished operations well past their deadline, such as a drain waiting on a job. */
   overdue: Array<{ id: string; poolId: string; kind: string; deadline: number }>;
+  /** Live registration verification errors and timeouts, scoped to the caller. */
+  registration: Array<{ poolId: string; runnerId: string; runnerName: string; outcome: string }>;
   /** True while a Bunny quota refusal holds admission until an Admin enters the quota again. */
   quotaHold: boolean;
   /** The database's size in bytes, or null where it can't be read. */
@@ -158,16 +160,33 @@ const readbackGraceMs = 15 * 60_000;
 
 /** What the alerts need from the store, for the given pools. */
 export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<AlertFacts> {
-  const [lease, overdue, quota] = await store.runBatch([
+  const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
+  const [lease, overdue, quota, registration] = await store.runBatch([
     { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
     {
       sql: `SELECT id, pool_id AS poolId, kind, deadline FROM operations
         WHERE finished_at IS NULL AND deadline < $overdue AND ${scope("pool_id")} ORDER BY deadline LIMIT 20`,
-      args: { $overdue: now - readbackGraceMs, $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+      args: { ...args, $overdue: now - readbackGraceMs },
     },
     {
       sql: `SELECT application_quota AS quota, actor_id AS actor FROM capacity_policy
         WHERE scope_kind = 'fleet' AND scope_id = '*' ORDER BY revision DESC LIMIT 1`,
+    },
+    {
+      sql: `SELECT * FROM (
+          SELECT r.pool_id AS poolId, r.runner_id AS runnerId, r.planned_name AS runnerName,
+            'registration-timeout' AS outcome
+          FROM runners AS r WHERE r.state = 'starting' AND r.registration_timeout IS NOT NULL AND ${scope("r.pool_id")}
+          UNION ALL
+          SELECT r.pool_id AS poolId, r.runner_id AS runnerId, r.planned_name AS runnerName,
+            (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS outcome
+          FROM operations AS o JOIN runners AS r ON r.runner_id = json_extract(o.progress_json, '$.runnerId')
+            AND r.pool_id = o.pool_id
+          WHERE o.affects_capacity = 1 AND o.finished_at IS NULL AND o.phase = 'verify'
+            AND json_extract(o.progress_json, '$.step') = 'verify' AND ${scope("o.pool_id")}
+        ) WHERE outcome = 'registration-timeout' OR outcome LIKE 'registration-unknown-%'
+        ORDER BY poolId, runnerName`,
+      args,
     },
   ]);
   const heartbeat = lease![0]?.at;
@@ -184,6 +203,9 @@ export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly
   return {
     heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
     overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),
+    registration: registration!.map((row) => ({
+      poolId: String(row.poolId), runnerId: String(row.runnerId), runnerName: String(row.runnerName), outcome: String(row.outcome),
+    })),
     quotaHold: latest !== undefined && Number(latest.quota) === 0 && latest.actor === "bunny-quota-error",
     databaseBytes,
   };

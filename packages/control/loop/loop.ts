@@ -60,6 +60,7 @@ export interface PoolPassResult {
 interface Observed {
   activity: PoolActivity;
   runners: RunnerActivityUpdate[];
+  recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
@@ -86,6 +87,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const idleRunners = new Set<string>();
   const workingRunners = new Set<string>();
   const runners: RunnerActivityUpdate[] = [];
+  const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
   for (const runner of pool.runners) {
     // A runner still being created has no app to match a registration to.
@@ -99,6 +101,12 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
       // A runner still starting, or one without a single connected registration, leaves the evidence incomplete.
       complete = false;
       continue;
+    }
+    // Ready still requires the expected release, and a failed release upgrade still needs
+    // its smoke proof. The same queue read can recover ordinary runners at a steady target.
+    if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
+        registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion)) {
+      recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
     }
     const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
     if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
@@ -141,7 +149,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, freshnessMs);
-  return { activity, runners, idleRunners, workingRunners };
+  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations };
 }
 
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
@@ -337,6 +345,7 @@ async function passPool(
     poolId: pool.poolId,
     activity: observed.activity,
     snapshotJson: JSON.stringify(observed.activity),
+    recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
       : runner),

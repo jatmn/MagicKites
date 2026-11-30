@@ -78,6 +78,22 @@ export function computeAlerts(input: {
       message: `A ${operation.kind} operation is still running ${Math.round((now - operation.deadline) / minute)} minutes past its deadline.`,
     });
   }
+  const registrationReadFailures = new Set<string>();
+  for (const { poolId, runnerId, runnerName, outcome } of facts.registration) {
+    if (outcome === "registration-timeout") {
+      alerts.push({
+        kind: outcome, severity: "warning", poolId, runnerId,
+        message: `${runnerName} did not verify its Buildkite registration within 15 minutes.`,
+      });
+    } else {
+      const reason = outcome.slice("registration-unknown-".length);
+      registrationReadFailures.add(poolId);
+      alerts.push({
+        kind: "registration-read-failed", severity: "warning", poolId, runnerId,
+        message: `Buildkite could not be read while verifying ${runnerName} (${reason}).`,
+      });
+    }
+  }
   if (facts.databaseBytes !== null && facts.databaseBytes > databaseLimitBytes * 0.7) {
     alerts.push({
       kind: "database-size", severity: "warning",
@@ -114,8 +130,11 @@ export function computeAlerts(input: {
     // Whether Buildkite's queue list was read: a read that found no agent for a pod shows the pod has none,
     // while a failed read shows nothing. Observations that don't say are judged by any known agent.
     const agentsReadable = pool.current.agentsReadable ?? pods.some(({ pod }) => pod.agent !== "unknown");
-    if (!agentsReadable && pods.some(({ runner }) => runner.state === "ready")) {
-      alerts.push({ kind: "agents-unknown", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s agents can't be confirmed at Buildkite right now.` });
+    const hasAffectedRunners = pool.current.agentsReadable === false
+      ? pool.current.runners.some(({ state }) => state === "starting" || state === "ready")
+      : pods.some(({ runner }) => runner.state === "ready");
+    if (!agentsReadable && hasAffectedRunners && !registrationReadFailures.has(pool.id)) {
+      alerts.push({ kind: "agents-unknown", severity: "warning", poolId: pool.id, message: `Buildkite could not be read for pool ${pool.name}.` });
     }
     for (const { runner, pod } of pods) {
       const where = { poolId: pool.id, runnerId: runner.id, podId: pod.id };

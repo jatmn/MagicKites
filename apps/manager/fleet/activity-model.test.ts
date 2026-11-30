@@ -9,6 +9,10 @@ test("describes operations with their progress and who started them, and setting
   expect(describeActivity(operation({}))).toBe("scale to 2 on pool pool-a, in progress (apply), started by GitHub user 1234.");
   expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "budget-hold" }), actor: "system:control-loop" }))
     .toBe("scale to 2 on pool pool-a, deferred: budget-hold, started by the control loop.");
+  expect(describeActivity(operation({ phase: "verify", lastOutcome: "registration-unknown-forbidden" })))
+    .toContain("in progress (verify): Buildkite could not be read (forbidden)");
+  expect(describeActivity(operation({ phase: "needs_attention", finished: true, errorCode: "registration-timeout" })))
+    .toContain("needs attention: Buildkite registration did not verify within 15 minutes");
   expect(describeActivity({ ...operation({ phase: "needs_attention", finished: true, uncertain: true }) }))
     .toContain("needs attention, still being confirmed");
   expect(describeActivity({ at: 1, kind: "settings", poolId: "pool-a", actor: "github:7", action: "override" }))

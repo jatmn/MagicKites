@@ -26,6 +26,8 @@ export interface EnginePool {
   image: { namespace: string; name: string; digest: string } | null;
 }
 
+export type RegistrationTimeout = "scale" | "upgrade";
+
 export interface EngineRunner {
   runnerId: string;
   slot: number;
@@ -35,6 +37,7 @@ export interface EngineRunner {
   /** The release tag the runner was created with, or null for a runner created before it was recorded. */
   releaseVersion: string | null;
   state: string;
+  registrationTimeout: RegistrationTimeout | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
 }
@@ -146,6 +149,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     {
       sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
+          registration_timeout AS registrationTimeout,
           coalesce(runner_activity.generation, 0) AS activityGeneration
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
@@ -194,6 +198,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       releaseDigest: text(runner.releaseDigest),
       releaseVersion: optionalText(runner.releaseVersion),
       state: text(runner.state),
+      registrationTimeout: runner.registrationTimeout === "scale" || runner.registrationTimeout === "upgrade"
+        ? runner.registrationTimeout : null,
       activityGeneration: integer(runner.activityGeneration),
     })),
     limits: {
@@ -241,6 +247,7 @@ export interface RunnerChange {
   runnerId: string;
   state: string;
   expectedState?: string;
+  registrationTimeout?: RegistrationTimeout;
   appId?: string;
   deletedAt?: number;
 }
@@ -379,12 +386,15 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         { $appId: change.appId, $runnerId: change.runnerId }));
     }
     statements.push({
-      sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt
+      sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
+          registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
+            ELSE coalesce($registrationTimeout, registration_timeout) END
         WHERE runner_id = $runnerId AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
           AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
         $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
+        $registrationTimeout: change.registrationTimeout ?? null,
       },
     }, guard("runner", "changes() = 1"));
     if (change.state === "deleted") {

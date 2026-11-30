@@ -23,7 +23,7 @@ function pool(pods: unknown[], overrides: Partial<PoolSnapshot> = {}, state = "r
   };
 }
 
-const healthy = { heartbeatAt: now - 30_000, overdue: [], quotaHold: false, databaseBytes: 1_000_000 };
+const healthy = { heartbeatAt: now - 30_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1_000_000 };
 
 test("a healthy fleet raises no alerts", () => {
   expect(computeAlerts({ pools: [pool([pod()])], facts: healthy, budgets: [], now })).toEqual([]);
@@ -45,7 +45,7 @@ test("pod, agent and observation trouble each raise their alert", () => {
       // Buildkite can't be read for this pool: one alert for the pool, none per pod.
       pool([pod({ id: "pod-7", agent: "unknown" })], { id: "pool-d", name: "Arm" }),
     ],
-    facts: { heartbeatAt: now - 10 * 60_000, overdue: [{ id: "op", poolId: "pool-a", kind: "scale", deadline: now - 30 * 60_000 }], quotaHold: true, databaseBytes: 800 * 1024 ** 2 },
+    facts: { heartbeatAt: now - 10 * 60_000, overdue: [{ id: "op", poolId: "pool-a", kind: "scale", deadline: now - 30 * 60_000 }], registration: [], quotaHold: true, databaseBytes: 800 * 1024 ** 2 },
     budgets: [],
     now,
   });
@@ -72,6 +72,21 @@ test("a queue read that finds no agent for a ready pod flags the pod; a failed r
   const failed = { ...read, current: { ...read.current!, agentsReadable: false } };
   expect(computeAlerts({ pools: [empty], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["unregistered-pod"]);
   expect(computeAlerts({ pools: [failed], facts: healthy, budgets: [], now }).map(({ kind }) => kind)).toEqual(["agents-unknown"]);
+});
+
+test("registration verification problems surface even without a completed Bunny observation", () => {
+  const starting = pool([], { current: null }, "starting");
+  const registration = [
+    { poolId: "pool-a", runnerId: "runner-a", runnerName: "ci-01", outcome: "registration-unknown-forbidden" },
+    { poolId: "pool-a", runnerId: "runner-b", runnerName: "ci-02", outcome: "registration-timeout" },
+  ];
+  const alerts = computeAlerts({ pools: [starting], facts: { ...healthy, registration }, budgets: [], now });
+  expect(alerts).toContainEqual(expect.objectContaining({
+    kind: "registration-read-failed", runnerId: "runner-a", message: "Buildkite could not be read while verifying ci-01 (forbidden).",
+  }));
+  expect(alerts).toContainEqual(expect.objectContaining({
+    kind: "registration-timeout", runnerId: "runner-b", message: "ci-02 did not verify its Buildkite registration within 15 minutes.",
+  }));
 });
 
 test("a pod claimed by two registrations is flagged as ambiguous, not as having no agent", () => {

@@ -1,6 +1,6 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import type { LeaseIdentity } from "./contracts";
-import { occupyingStates } from "./operations";
+import { occupyingStates, type RegistrationTimeout } from "./operations";
 import { fleetStopPredicate } from "./policy.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -14,6 +14,8 @@ export interface LoopRunner {
   state: string;
   /** The image digest the runner was created from. */
   releaseDigest: string;
+  releaseVersion: string | null;
+  registrationTimeout: RegistrationTimeout | null;
   /** The runner's activity row, if the loop has observed it. */
   activity: {
     generation: number;
@@ -30,6 +32,7 @@ export interface LoopPool {
   revision: number;
   queueId: string;
   queueKey: string;
+  desiredVersion: string;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
   fleetStop: boolean;
@@ -74,7 +77,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     },
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
-          schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
+          desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
@@ -107,7 +110,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     },
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, app_id AS appId, state,
-          release_digest AS releaseDigest,
+          release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
           runner_activity.generation, runner_activity.active_job_id AS activeJobId,
           runner_activity.last_job_id AS lastJobId, runner_activity.refresh_operation_id AS refreshOperationId,
           runner_activity.last_finished_at AS lastFinishedAt,
@@ -125,6 +128,9 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       appId: optionalText(row.appId),
       state: String(row.state),
       releaseDigest: String(row.releaseDigest),
+      releaseVersion: optionalText(row.releaseVersion),
+      registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
+        ? row.registrationTimeout : null,
       activity: row.generation === null || row.generation === undefined ? null : {
         generation: int(row.generation),
         activeJobId: optionalText(row.activeJobId),
@@ -144,6 +150,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       revision: int(row.revision),
       queueId: String(row.queueId),
       queueKey: String(row.queueKey),
+      desiredVersion: String(row.desiredVersion),
       scheduleJson: optionalText(row.scheduleJson),
       override: row.overrideKind === "open" || row.overrideKind === "stop"
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
@@ -189,6 +196,7 @@ export async function recordObservation(
     activity: { generation: number; state: string; observedAt: number; idleSince: number | null };
     snapshotJson: string;
     runners: readonly RunnerActivityUpdate[];
+    recoveredRegistrations?: readonly { runnerId: string; appId: string }[];
   },
 ): Promise<void> {
   const { activity } = observation;
@@ -204,6 +212,12 @@ export async function recordObservation(
         $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: observation.snapshotJson,
       },
     },
+    ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
+      sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
+        WHERE pool_id = $poolId AND runner_id = $runnerId AND app_id = $appId
+          AND state = 'starting' AND registration_timeout = 'scale'`,
+      args: { $poolId: observation.poolId, $runnerId: runnerId, $appId: appId },
+    })),
     ...observation.runners.map((runner) => ({
       sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, last_job_id, last_finished_at,
           refreshed_generation, refresh_operation_id, observed_at)
