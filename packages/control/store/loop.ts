@@ -68,6 +68,18 @@ function int(value: unknown): number {
 const optionalInt = (value: unknown) => value === null || value === undefined ? null : int(value);
 const optionalText = (value: unknown) => typeof value === "string" ? value : null;
 
+/** The shared fleet capacity that can be occupied by the caller's pools. */
+export async function readFleetTargetLimit(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<number | null> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS ceiling,
+      (SELECT count(*) FROM runners WHERE state IN (${occupying})
+        AND NOT ($all OR pool_id IN (SELECT value FROM json_each($pools)))) AS outsideScope`,
+    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+  }]);
+  const ceiling = optionalInt(rows![0]!.ceiling);
+  return ceiling === null ? null : Math.max(0, ceiling - int(rows![0]!.outsideScope));
+}
+
 /** Everything one control-loop pass reads, from one consistent snapshot. */
 export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   const [fleet, pools, runners] = await store.runBatch([

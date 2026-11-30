@@ -42,6 +42,7 @@ type Scope = Parameters<Parameters<typeof createFleetRoutes>[0]["readPools"]>[0]
 function fixture(scope: Scope | null, snapshots: readonly PoolSnapshot[] = [allowedPool, privatePool, unavailable]) {
   const queries: Scope[] = [];
   const fetch = createFleetRoutes({
+    readTargetLimit: async () => null,
     authorize: async () => scope && ({
       githubUserId, pools: "allPools" in scope ? "*" : scope.poolIds,
       csrfToken: "fixture-private-session-token",
@@ -176,6 +177,7 @@ test("returns private empty and sanitized error responses", async () => {
   expect(queries).toEqual([]);
 
   const deniedBackEnd = createFleetRoutes({
+    readTargetLimit: async () => null,
     authorize: async () => ({ githubUserId, pools: ["pool-a"] }),
     readPools: async () => { throw new Error("private provider body"); },
   });

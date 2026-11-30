@@ -35,6 +35,16 @@ const poolObservations = `
 const poolPolicyNotices = `
   SELECT a.pool_id AS poolId, ${policyNotice} AS notice ${poolObservations} AND (${policyNotice}) IS NOT NULL`;
 
+// Match the budget tuple captured when the loop made its decision. A release clears hold_json
+// without advancing hold_generation, so the presence of the hold matters as well as its generation.
+const targetBudgetState = (kind: "fleet" | "pool", id: string) => {
+  const filter = `scope_kind = '${kind}' AND scope_id = ${id}`;
+  return `json_array(
+    coalesce((SELECT max(revision) FROM budget_policy WHERE ${filter}), 0),
+    coalesce((SELECT hold_generation FROM budget_state WHERE ${filter}), 0),
+    coalesce((SELECT hold_json IS NOT NULL FROM budget_state WHERE ${filter}), 0))`;
+};
+
 function scopeArgs(poolIds: "*" | readonly string[]) {
   return { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
 }
@@ -57,7 +67,11 @@ export async function readPoolControlFacts(
     {
       sql: `SELECT a.pool_id AS poolId, ${policyNotice} AS notice, a.observed_at AS observedAt,
           CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.count') END AS targetCount,
-          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.revision') END AS targetRevision
+          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.revision') END AS targetRevision,
+          CASE WHEN json_valid(a.snapshot_json) THEN
+            json_extract(a.snapshot_json, '$.capacityTarget.budgets.fleet') = ${targetBudgetState("fleet", "'*'")}
+            AND json_extract(a.snapshot_json, '$.capacityTarget.budgets.pool') = ${targetBudgetState("pool", "a.pool_id")}
+          END AS targetBudgetsCurrent
         ${poolObservations}`,
       args,
     },
@@ -73,7 +87,7 @@ export async function readPoolControlFacts(
     const current: ObservedPoolControlFacts = {};
     if (typeof row.notice === "string") current.policyNotice = JSON.parse(row.notice) as PoolPolicyNotice;
     const { targetCount, targetRevision, observedAt } = row;
-    if (typeof targetCount === "number" && Number.isSafeInteger(targetCount) && targetCount >= 0 &&
+    if (row.targetBudgetsCurrent === 1 && typeof targetCount === "number" && Number.isSafeInteger(targetCount) && targetCount >= 0 &&
         typeof targetRevision === "number" && Number.isSafeInteger(targetRevision) && typeof observedAt === "number") {
       current.capacityTarget = { count: targetCount, revision: targetRevision, observedAt };
     }

@@ -376,7 +376,9 @@ async function passPool(
   const { submittedRevision, ...pass } = result;
   // A shutdown can work toward zero even when there is no policy or a recovery operation is active.
   const target = pass.target ?? (!budget.unavailable && (budget.shutdown || pool.fleetStop) ? 0 : null);
-  const capacityTarget = target === null ? undefined : { count: target, revision: submittedRevision ?? pool.revision };
+  const capacityTarget = target === null || !budget.targetBudgets ? undefined : {
+    count: target, revision: submittedRevision ?? pool.revision, budgets: budget.targetBudgets,
+  };
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,

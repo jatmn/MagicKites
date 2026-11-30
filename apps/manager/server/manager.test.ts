@@ -1637,6 +1637,93 @@ test("fleet desired follows saved policy while an admitted runner is still start
   }
 });
 
+test("fleet desired counts shared capacity only once", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  for (const [id, namePattern] of [["pool-c", "ci-linux-%02d"], ["pool-d", "ci-other-%02d"]] as const) {
+    expect((await f.send("/v1/pools", write({ ...newPool, id, namePattern }))).status).toBe(201);
+  }
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 2, revision: 0 }, "PUT"))).status).toBe(200);
+  for (const id of ["pool-c", "pool-d"]) {
+    expect((await f.send(`/v1/pools/${id}/scaling-policy`, write({
+      revision: 1, policy: { mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+    }, "PUT"))).status).toBe(200);
+  }
+  await f.loop.pass();
+  const response = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(response.status).toBe(200);
+  const fleet = await response.json();
+  expect(fleet.pools).toMatchObject([{ id: "pool-c", desired: 2, inFlight: 0 }, { id: "pool-d", desired: 2, inFlight: 0 }]);
+  expect(fleet.totals).toMatchObject({ desiredRunners: 2, inFlightRunners: 0 });
+});
+
+test.each(["fleet", "pool"] as const)("a budget edit and hold release invalidate the old scaling target (%s)", async (scopeKind) => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+  expect((await f.send("/v1/pools/pool-c/scaling-policy", write({
+    revision: 1, policy: { mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+  }, "PUT"))).status).toBe(200);
+  const target = async () => {
+    const response = await f.send("/v1/pools/pool-c", { headers: { Cookie: write(null).headers.Cookie } });
+    expect(response.status).toBe(200);
+    return (await response.json()).pool.desired;
+  };
+  await f.loop.pass();
+  expect(await target()).toBe(2);
+
+  const [scopeId, path] = scopeKind === "fleet" ? ["*", "/v1/budgets/fleet"] : ["pool-c", "/v1/budgets/pools/pool-c"];
+  const saved = await f.send(path, write({
+    revision: 0, mode: "shutdown", limitMicrodollars: 1_000_000, reserveMicrodollars: 0, warningMicrodollars: null,
+    runnerAllowanceMicrodollars: 0,
+  }, "PUT"));
+  expect(saved.status).toBe(200);
+  const targetAfterEdit = await target();
+  const now = 1_800_000_000_000;
+  const periodStartMs = Date.UTC(2027, 0, 1);
+  const hold = JSON.stringify({
+    mode: "shutdown", latchedAtMs: now, periodStartMs, policyRevision: 1,
+    reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: now - 60_000,
+  });
+  f.observe.run(`UPDATE budget_state SET hold_json = ?, hold_generation = 1, version = version + 1
+    WHERE scope_kind = ? AND scope_id = ?`, [hold, scopeKind, scopeId]);
+  await f.loop.pass();
+  expect(await target()).toBe(0);
+
+  const readingAgents = Promise.withResolvers<void>();
+  const agentsReady = Promise.withResolvers<void>();
+  const listAgents = f.providers.agents;
+  f.providers.agents = async (queue) => {
+    readingAgents.resolve();
+    await agentsReady.promise;
+    return listAgents(queue);
+  };
+  const stalePass = f.loop.pass();
+  await readingAgents.promise;
+  f.providers.agents = listAgents;
+  const usage = JSON.stringify({
+    periodStartMs, coveredThroughMs: now - 30_000, spendMicrodollars: 1, complete: true, source: "validated-estimate",
+  });
+  try {
+    f.observe.run("UPDATE budget_state SET usage_json = ? WHERE scope_kind = ? AND scope_id = ?", [usage, scopeKind, scopeId]);
+    const released = await f.send(`${path}/release-hold`, write({ confirmed: true, policyRevision: 1, holdGeneration: 1 }));
+    expect(released.status).toBe(200);
+    expect(await target()).toBeNull();
+  } finally {
+    agentsReady.resolve();
+    await stalePass;
+  }
+  expect(await target()).toBeNull();
+  expect(targetAfterEdit).toBeNull();
+  await f.loop.pass();
+  expect(await target()).toEqual(expect.any(Number));
+});
+
 test("pool settings editors check role, revision and limits, and a lower ceiling clamps saved targets", async () => {
   const admin = await fixture({ grants: "1234:admin:*", writes: false });
   await admin.lease.step();

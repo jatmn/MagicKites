@@ -5,6 +5,7 @@ import { missingPilotGates, type EngineDependencies } from "../../../packages/co
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { readArchivedPools } from "../../../packages/control/store/operations.ts";
 import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
+import { readFleetTargetLimit } from "../../../packages/control/store/loop.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
@@ -102,6 +103,7 @@ export function createManager(parts: ManagerParts) {
       return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
     },
     readPools,
+    readTargetLimit: (scope) => readFleetTargetLimit(parts.store, scope),
   });
   // The dashboard gives each request nine seconds. Answer within seven:
   // provider waits shrink to what the session lookup and pool read left, and
