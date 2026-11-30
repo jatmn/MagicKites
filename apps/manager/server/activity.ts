@@ -8,7 +8,7 @@ import { readActivity, readAlertFacts, readRunnerApp, type AlertFacts } from "..
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
-import { withFleetDeadline } from "./observe.ts";
+import { isBunnyReadyStatus, withFleetDeadline } from "./observe.ts";
 
 /** The alerts request answers within this, like the fleet request. */
 const alertsBudgetMs = 7_000;
@@ -197,7 +197,7 @@ export function computeAlerts(input: {
       const where = { poolId: pool.id, runnerId: runner.id, podId: pod.id };
       // Pods of runners being created or retired pass through other states on purpose.
       const settled = runner.state === "ready";
-      if (settled && !/^(running|active)$/i.test(pod.status)) {
+      if (settled && !isBunnyReadyStatus(pod.status)) {
         alerts.push({ kind: "pod-failing", severity: "critical", ...where, message: `${runner.name}'s pod is ${pod.status.toLowerCase()}.` });
       }
       const restarts = pod.containers.reduce((sum, { restarts: count }) => sum + (count ?? 0), 0);

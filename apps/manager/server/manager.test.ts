@@ -303,7 +303,9 @@ test("fleet container readiness follows Bunny status even when the agent and met
   ] as const) {
     providers.overview = async () => {
       const result = overview();
-      const container = result.regions[0]!.pods[0]!.containers[0]!;
+      const pod = result.regions[0]!.pods[0]!;
+      if (ready || status === "Failed") pod.status = status;
+      const container = pod.containers[0]!;
       container.status = status;
       container.restarts = 1;
       return result;
@@ -315,13 +317,18 @@ test("fleet container readiness follows Bunny status even when the agent and met
     const [pod] = fleet.pools[0].runners[0].pods;
     expect(pod.containers[0].ready).toBe(ready);
     expect(pod).toMatchObject({
+      status: ready || status === "Failed" ? status : "Running",
       cpuCores: 0.5, ramBytes: 0, agent: { connection: "connected" },
       containers: [{ status, ready }],
     });
     expect(fleet.totals.readyPods).toBe(ready ? 1 : 0);
     if (ready || status === "Failed") {
-      const { alerts } = await (await send("/v1/alerts", { headers })).json();
-      expect(alerts.some(({ kind }: { kind: string }) => kind === "container-restarts")).toBe(!ready);
+      const alertsResponse = await send("/v1/alerts", { headers });
+      expect(alertsResponse.status).toBe(200);
+      const { alerts } = await alertsResponse.json() as { alerts: Array<{ kind: string }> };
+      const kinds = alerts.map(({ kind }) => kind);
+      expect(kinds.includes("pod-failing")).toBe(!ready);
+      expect(kinds.includes("container-restarts")).toBe(!ready);
     }
   }
 });
