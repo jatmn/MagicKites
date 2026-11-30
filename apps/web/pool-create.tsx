@@ -130,9 +130,10 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const manualRepository = { namespace: manualImageParts.namespace.trim(), name: manualImageParts.name.trim() };
   const badManualField = !imagePartPattern.test(manualRepository.namespace) ? "namespace"
     : !imagePartPattern.test(manualRepository.name) ? "imageName" : null;
-  const imageRepository = manualImage ? (badManualField ? null : manualRepository)
-    : repositoryChoices.find(({ namespace, name }) => `${namespace}/${name}` === repository.trim()) ??
-      parseRepository(repository.trim());
+  const pickerRepository = repositoryChoices.find(({ namespace, name }) => `${namespace}/${name}` === repository.trim()) ??
+    parseRepository(repository.trim());
+  const splitRepository = badManualField ? null : manualRepository;
+  const imageRepository = manualImage ? splitRepository : pickerRepository;
   const imageIdentity = JSON.stringify([registryId.trim(), imageRepository?.namespace, imageRepository?.name, tag.trim()]);
   const currentPin = pin?.identity === imageIdentity ? pin : undefined;
   const pinnedDigest = currentPin?.digest.trim() ?? "";
@@ -222,6 +223,17 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     setManualImageParts(parts);
     setTagChoices([]);
     clearPin();
+  }
+
+  function changeImageEntryMode(separate: boolean) {
+    const prefill = separate && !manualImageParts.namespace && !manualImageParts.name ? pickerRepository : null;
+    if (prefill) setManualImageParts(prefill);
+    setManualImage(separate);
+    const next = separate ? prefill ?? splitRepository : pickerRepository;
+    if (next?.namespace !== imageRepository?.namespace || next?.name !== imageRepository?.name) {
+      setTagChoices([]);
+      clearPin();
+    }
   }
 
   function showRepositoryError() {
@@ -501,14 +513,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
             }} /> Enter registry ID manually
           </label>
           <label>
-            <input type="checkbox" checked={manualImage} onChange={(event) => {
-              if (event.target.checked && imageRepository && !manualImageParts.namespace && !manualImageParts.name) {
-                setManualImageParts(imageRepository);
-              }
-              setManualImage(event.target.checked);
-              setTagChoices([]);
-              clearPin();
-            }} /> Enter the image parts separately
+            <input type="checkbox" checked={manualImage} onChange={(event) => changeImageEntryMode(event.target.checked)} />
+            Enter the image parts separately
           </label>
           {manualImage ? <>
             {field("namespace", { maxLength: 128, value: manualImageParts.namespace, onChange: (event) =>
