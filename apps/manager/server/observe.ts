@@ -594,6 +594,7 @@ export function createFleetReader(sources: FleetSources) {
         queue: pool.queueKey,
         region: pool.region,
         inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
+        power: { off: pool.powerOff === true, remaining: pool.runners.length },
         lastObservedAt,
         queueAgents,
         current: projectContainers(pool, observed, queue),

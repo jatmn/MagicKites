@@ -27,6 +27,7 @@ import {
   type OperationSubmission,
   type OperationSubmissionResult,
   type PoolRecord,
+  type PoolRecordRow,
   type PoolSelection,
   type RunnerRecordRow,
   type SessionRecord,
@@ -223,7 +224,7 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   listPools(selection: PoolSelection): PoolRecord[] {
     const args = listPoolsArgs(selection);
     return immediate(this.#db, () => assemblePools(
-      this.#db.query<Omit<PoolRecord, "runners">, [typeof args]>(listPoolsSql).all(args),
+      this.#db.query<PoolRecordRow, [typeof args]>(listPoolsSql).all(args),
       this.#db.query<RunnerRecordRow, [typeof args]>(listRunnersSql).all(args),
     ));
   }

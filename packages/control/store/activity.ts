@@ -1,6 +1,7 @@
 import { parseStoredScalingPolicy, type PoolPolicyNotice } from "../activity/policy.ts";
 import type { BatchRunner } from "./batch";
 import type { InventoryFailure } from "./operations.ts";
+import { poolSettingsEvents } from "./policy.ts";
 
 export interface ActivityEntry {
   /** When it happened: the operation's latest step, or the event's time. */
@@ -160,7 +161,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
     },
     {
       sql: `SELECT pool_id AS poolId, occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, after_json AS after
-        FROM pool_events WHERE ${scope("pool_id")} ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
+        FROM ${poolSettingsEvents} WHERE ${scope("pool_id")} ORDER BY occurred_at DESC, event_order DESC LIMIT $limit`,
       args,
     },
     {

@@ -36,6 +36,7 @@ import {
   type OperationSubmission,
   type OperationSubmissionResult,
   type PoolRecord,
+  type PoolRecordRow,
   type PoolSelection,
   type RunnerRecordRow,
   type SessionRecord,
@@ -272,7 +273,7 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
     // One batch reads pools and runners from the same primary snapshot.
     const [pools, runners] = await immediate(
       this.database,
-      this.database.prepare<Omit<PoolRecord, "runners">>(listPoolsSql).bind(args),
+      this.database.prepare<PoolRecordRow>(listPoolsSql).bind(args),
       this.database.prepare<RunnerRecordRow>(listRunnersSql).bind(args),
     );
     return assemblePools(pools.rows, runners.rows);

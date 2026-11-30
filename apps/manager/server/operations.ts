@@ -8,6 +8,7 @@ import { ProviderError } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
+import { setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
   archivePool,
   createPool,
@@ -45,6 +46,8 @@ export interface OperationRoutesOptions {
   /** Called after a fleet capacity revision is committed. */
   onFleetCapacityChanged?: () => void;
   onFleetStopped?: () => void;
+  onPoolPowerChanged?: () => void;
+  log?: (event: string, detail: Record<string, string | number>) => void;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -153,6 +156,25 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const result = await archivePool(options.store, poolId, revision, String(user.githubUserId), now());
     if (result === "archived") return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
     return reply({ error: result }, result === "not-found" ? 404 : 409);
+  }
+
+  async function poolPowerRoute(request: Request, poolId: string): Promise<Response> {
+    if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
+    const user = await principal(request);
+    if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
+    const body = await readJson(request);
+    if (typeof body.off !== "boolean") throw new RequestError(400, "invalid-field", "off");
+    require(user, body.off ? "stop-pool" : "start-pool", poolId);
+    const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
+    try {
+      const result = await setPoolPower(options.store, poolId, revision, body.off, String(user.githubUserId), now());
+      if (result !== "saved") return reply({ error: result }, result === "not-found" ? 404 : 409);
+      options.onPoolPowerChanged?.();
+      return reply({ off: body.off }, 202);
+    } catch (error) {
+      options.log?.("pool-power-save-failed", { poolId, error: error instanceof Error ? error.name : "unknown" });
+      throw error;
+    }
   }
 
   function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
@@ -422,12 +444,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   return async function handle(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
     const configuration = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/.exec(pathname);
+    const power = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/power$/.exec(pathname);
     const pool = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(pathname);
     const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
     const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
       if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
+      if (power) return await poolPowerRoute(request, power[1]!);
       if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
       if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
       if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {

@@ -91,6 +91,8 @@ export interface PoolSnapshot {
   /** The current control-loop target, when there is a decision for this pool. */
   readonly desired?: number;
   readonly inFlight: number;
+  /** Stored runner rows still awaiting confirmed removal. */
+  readonly power?: { readonly off: boolean; readonly remaining: number };
   readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
   /** Null means the queue list was unavailable, including when no managed runners exist. */
@@ -189,6 +191,7 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     region: pool.region,
     desired: pool.desired ?? null,
     inFlight: pool.inFlight,
+    ...(pool.power ? { power: pool.power } : {}),
     ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,

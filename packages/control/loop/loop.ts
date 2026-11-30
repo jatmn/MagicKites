@@ -194,7 +194,9 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     const budget: PoolBudget = budgets?.get(pool.poolId) ??
       (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
     try {
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, budget));
+      // A pool's explicit Off hold can drain it even when budget evaluation fails.
+      const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
+      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits));
     } catch (error) {
       if (error instanceof GuardFailedError) return results;
       results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -387,7 +389,8 @@ async function passPool(
       policyNotice,
       capacityTarget,
       observationFailure: observed.readFailure,
-      budgetFailure: budget.unavailable ? "budget-unavailable" : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
+      budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
+        : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
     }),
     recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId

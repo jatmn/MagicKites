@@ -36,6 +36,7 @@ export interface LoopPool {
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
   fleetStop: boolean;
+  powerOff: boolean;
   scalingJson: string | null;
   poolCeiling: number | null;
   operatingMaximum: number | null;
@@ -78,7 +79,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
           desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
-          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
+          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
@@ -156,6 +157,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
         : null,
       fleetStop: Number(row.fleetStop) === 1,
+      powerOff: row.powerOff === 1,
       scalingJson: optionalText(row.scalingJson),
       poolCeiling: optionalInt(row.poolCeiling),
       operatingMaximum: optionalInt(row.operatingMaximum),

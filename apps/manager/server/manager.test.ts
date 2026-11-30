@@ -1598,6 +1598,45 @@ test("fleet stop skips archived pools and drains an active pool with no scaling 
   await f.pump.stop();
 });
 
+test("pool power is scoped and revision-checked, including for a pool without a policy", async () => {
+  const f = await fixture({ grants: "1234:manager:pool-a", writes: false });
+  await f.lease.step();
+  seed(f.observe);
+  await f.loop.stop();
+  await f.pump.stop();
+  const write = await sessionWithCsrf(f.send);
+  const power = (off: boolean, revision: number, poolId = "pool-a") =>
+    f.send(`/v1/pools/${poolId}/power`, write({ off, revision }, "PUT"));
+  expect((await power(true, 0, "pool-b")).status).toBe(404);
+  const missingCsrf = write({ off: true, revision: 0 }, "PUT");
+  delete (missingCsrf.headers as Record<string, string>)["X-CSRF-Token"];
+  expect((await f.send("/v1/pools/pool-a/power", missingCsrf)).status).toBe(401);
+  expect((await power(true, 1)).status).toBe(409);
+  expect((await power(true, 0)).status).toBe(202);
+
+  const headers = { Cookie: write(null).headers.Cookie };
+  const fleet = await (await f.send("/v1/fleet", { headers })).json();
+  expect(fleet.pools).toMatchObject([{ id: "pool-a", revision: 1, desired: 0, power: { off: true, remaining: 1 } }]);
+  expect((await power(false, 0)).status).toBe(409);
+  expect((await power(false, 1)).status).toBe(202);
+  expect(f.observe.query("SELECT pool_id, power_off, schedule_json, override_kind FROM pools ORDER BY pool_id").all()).toEqual([
+    { pool_id: "pool-a", power_off: 0, schedule_json: null, override_kind: null },
+    { pool_id: "pool-b", power_off: 0, schedule_json: null, override_kind: null },
+  ]);
+  const activity = await (await f.send("/v1/activity", { headers })).json();
+  expect(activity.activity.filter(({ action }: { action: string }) => action.startsWith("power-"))).toMatchObject([
+    { action: "power-on", poolId: "pool-a", actor: "github:1234" },
+    { action: "power-off", poolId: "pool-a", actor: "github:1234" },
+  ]);
+
+  const reader = await fixture();
+  await reader.lease.step();
+  seed(reader.observe);
+  const readOnly = await sessionWithCsrf(reader.send);
+  expect((await reader.send("/v1/pools/pool-a/power", readOnly({ off: true, revision: 0 }, "PUT"))).status).toBe(403);
+  await reader.pump.stop();
+});
+
 test("fleet stop confirms a large fleet within the manager body limit", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
   await f.lease.step();
