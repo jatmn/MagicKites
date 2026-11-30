@@ -112,11 +112,23 @@ export function createManager(parts: ManagerParts) {
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
+  let inventoryStartupFailure: ProviderFailure | null = null;
+  let inventoryHasSucceeded = false;
+  async function listInventory() {
+    const apps = await parts.bunny.listApps();
+    inventoryHasSucceeded = true;
+    inventoryStartupFailure = null;
+    return apps;
+  }
   const pump = new OperationPump({
     engine: {
       store: parts.store,
       lease: () => lease.lease,
-      bunny: parts.bunny,
+      bunny: {
+        listApps: listInventory,
+        getApp: (appId) => parts.bunny.getApp(appId),
+        getOverview: (appId) => parts.bunny.getOverview(appId),
+      },
       bunnyWrite: parts.bunnyWrite,
       buildkite: parts.buildkite,
       buildkiteWrite: parts.buildkiteWrite,
@@ -189,15 +201,14 @@ export function createManager(parts: ManagerParts) {
     now,
     log: parts.log,
   });
-  let inventoryStartupFailure: ProviderFailure | null = null;
   async function checkInventoryAtStartup(): Promise<void> {
     try {
-      await parts.bunny.listApps();
-      inventoryStartupFailure = null;
+      await listInventory();
     } catch (error) {
-      inventoryStartupFailure = providerFailure(error);
+      const failure = providerFailure(error);
+      if (!inventoryHasSucceeded) inventoryStartupFailure = failure;
       parts.log?.("inventory-startup-failed", {
-        level: "error", ...inventoryStartupFailure,
+        level: "error", ...failure,
         message: "Could not list Bunny apps. Check the Magic Containers read scope and wildcard app resource.",
       });
     }

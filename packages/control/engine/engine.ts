@@ -517,7 +517,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
-    return startRetirement(step, old, undefined, progress.successor);
+    return startRetirement(step, old, { successor: progress.successor });
   }
   if (live.length === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
@@ -1276,9 +1276,9 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (limits.fleetCeiling === null || limits.fleetOccupied - 1 >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
     if (occupied - 1 >= poolLimit) return step.finish("deferred", "pool-ceiling");
     // Without headroom, a person's replacement retires first and creates after: capacity dips by one meanwhile.
-    return startRetirement(step, runner, occupied);
+    return startRetirement(step, runner, { restoreTo: occupied, inventoryRead: true });
   }
-  return startRetirement(step, runner, undefined);
+  return startRetirement(step, runner);
 }
 
 /**
@@ -1364,8 +1364,7 @@ async function commitRetirement(
 async function startRetirement(
   step: Stepper,
   runner: EngineRunner,
-  restoreTo: number | undefined,
-  successor?: string,
+  { restoreTo, successor, inventoryRead }: { restoreTo?: number; successor?: string; inventoryRead?: true } = {},
 ): Promise<AdvanceResult> {
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
@@ -1374,8 +1373,11 @@ async function startRetirement(
     // Cleanup of an already timed-out upgrade must give the capacity operation
     // slot back immediately when the app cannot be bound to a safe drain.
     const timedOutUpgrade = runner.state === "starting" && runner.registrationTimeout === "upgrade";
-    return timedOutUpgrade || now >= state.operation.deadline
-      ? step.finish("deferred", "retirement-identity-unknown")
+    if (timedOutUpgrade || now >= state.operation.deadline) {
+      return step.finish("deferred", "retirement-identity-unknown");
+    }
+    return inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
   return commitRetirement(step, runner, bound, { restoreTo, successor });

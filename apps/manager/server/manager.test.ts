@@ -1701,6 +1701,54 @@ test("a failed Bunny startup inventory check is logged and visible to installati
   }
 });
 
+test.each([false, true])("a successful operation inventory read clears the startup warning (late failure: %s)", async (lateFailure) => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", writes: true, log: (event, detail) => events.push({ event, detail }) });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+
+  const inventory = f.parts.bunny.listApps;
+  const started = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<Awaited<ReturnType<typeof inventory>>>();
+  f.parts.bunny.listApps = () => {
+    started.resolve();
+    return failed.promise;
+  };
+  const probe = f.checkInventoryAtStartup();
+  await started.promise;
+  const alertKinds = async (): Promise<string[]> => {
+    const response = await f.send("/v1/alerts", { headers: { Cookie: write(null).headers.Cookie } });
+    expect(response.status).toBe(200);
+    return (await response.json()).alerts.map(({ kind }: { kind: string }) => kind);
+  };
+  const failProbe = () => failed.reject(new ProviderError("unavailable"));
+  try {
+    if (!lateFailure) {
+      failProbe();
+      await probe;
+      expect(await alertKinds()).toContain("inventory-startup-failed");
+    }
+    f.parts.bunny.listApps = inventory;
+    const accepted = await f.send("/v1/pools/pool-c/operations",
+      write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "recovered-inventory" }));
+    expect(accepted.status).toBe(202);
+    await f.pump.pass();
+    expect(f.created).toHaveLength(1);
+    if (lateFailure) {
+      failProbe();
+      await probe;
+    }
+    expect(await alertKinds()).not.toContain("inventory-startup-failed");
+    expect(events).toContainEqual(expect.objectContaining({ event: "inventory-startup-failed" }));
+  } finally {
+    failProbe();
+    await probe;
+    await f.pump.stop();
+  }
+});
+
 test("an expired manual stop isn't revived when the schedule is saved", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: false });
   await f.lease.step();

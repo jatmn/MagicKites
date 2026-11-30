@@ -84,6 +84,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
   let saving = false;
   let needsReload = false;
   let scalingDraft: Record<string, string> | null = null;
+  let conflictingScalingDraft: Record<string, string> | null = null;
   const path = (setting: string) => `/v1/pools/${encodeURIComponent(poolId)}/${setting}`;
 
   function syncControls() {
@@ -96,6 +97,11 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     const data = await response.json().catch(() => null) as { settings?: SettingsView } | null;
     if (!data?.settings || !Number.isSafeInteger(data.settings.policyRevision) ||
         !Array.isArray(data.settings.history)) return false;
+    if (view && scalingDraft && (view.scalingInvalid !== data.settings.scalingInvalid ||
+        JSON.stringify(view.scaling) !== JSON.stringify(data.settings.scaling))) {
+      conflictingScalingDraft = { ...conflictingScalingDraft, ...scalingDraft };
+      scalingDraft = null;
+    }
     view = data.settings;
     needsReload = false;
     status.textContent = message;
@@ -132,7 +138,10 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
         status.textContent = await failure(response);
         return;
       }
-      if (setting === "scaling-policy") scalingDraft = null;
+      if (setting === "scaling-policy") {
+        scalingDraft = null;
+        conflictingScalingDraft = null;
+      }
       // The successful PUT already returns the authoritative settings and revision.
       if (!await applySettings(response, "Saved.")) {
         await load("Saved.", "The change was saved, but fresh settings could not be loaded. Try reloading.");
@@ -282,10 +291,10 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     for (const [name, input] of Object.entries(scalingControls)) {
       const drafted = scalingDraft?.[name];
       if (drafted !== undefined) input.value = drafted;
+      input.addEventListener("input", () => {
+        scalingDraft = { ...scalingDraft, [name]: input.value };
+      });
     }
-    policyForm.addEventListener("input", () => {
-      scalingDraft = Object.fromEntries(Object.entries(scalingControls).map(([name, input]) => [name, input.value]));
-    });
     policyForm.append(
       field("Mode", mode),
       field("Runners (Fixed)", inputs.fixedCount),
@@ -299,6 +308,22 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
       policyForm.append(el("p", { class: "muted" }, "Some saved values are above today's limits and apply clamped."));
     }
     if (can("edit-scaling-policy")) {
+      if (conflictingScalingDraft) {
+        const conflict = el("div");
+        const reapply = el("button", { class: "button secondary", type: "button" }, "Reapply my scaling edits");
+        reapply.addEventListener("click", () => {
+          scalingDraft = { ...conflictingScalingDraft, ...scalingDraft };
+          conflictingScalingDraft = null;
+          for (const [name, input] of Object.entries(scalingControls)) {
+            const drafted = scalingDraft?.[name];
+            if (drafted !== undefined) input.value = drafted;
+          }
+          conflict.hidden = true;
+          status.textContent = "Review your reapplied edits before saving.";
+        });
+        conflict.append(el("p", { class: "notice" }, "The saved scaling policy changed. Review the current values before reapplying your edits."), reapply);
+        policyForm.append(conflict);
+      }
       policyForm.append(el("button", { class: "button primary", type: "submit" }, "Save policy"));
       policyForm.addEventListener("submit", (event) => {
         event.preventDefault();

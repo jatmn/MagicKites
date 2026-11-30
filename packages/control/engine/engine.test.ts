@@ -352,6 +352,33 @@ test("a Bunny inventory failure remains visible across retries and clears when c
   expect((await readPoolControlFacts(f.store, ["pool-a"])).get("pool-a")).toBeUndefined();
 });
 
+test("a successful replacement inventory read clears failures while retirement identity is pending", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  const [runner] = await poolOf(f, 1);
+  const replacement = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  const list = f.deps.bunny.listApps;
+  const failedList = async () => { throw new ProviderError("unavailable"); };
+  f.deps.bunny.listApps = failedList;
+  for (const retries of [1, 2]) {
+    const failed = await advance(f.deps, replacement);
+    expect(failed.inventoryFailure).toMatchObject({ retries });
+    f.advanceTime(failed.nextAt! - f.now);
+  }
+
+  f.deps.bunny.listApps = list;
+  f.deps.bunny.getApp = async () => { throw new ProviderError("unavailable"); };
+  const identityWait = await advance(f.deps, replacement);
+  expect(identityWait.outcome).toBe("retirement-identity-unknown");
+  expect((await readPoolControlFacts(f.store, ["pool-a"])).get("pool-a")).toBeUndefined();
+  expect((await readActivity(f.store, ["pool-a"])).find((entry) => entry.operation?.id === replacement)?.operation)
+    .toMatchObject({ lastOutcome: "retirement-identity-unknown" });
+  f.advanceTime(identityWait.nextAt! - f.now);
+
+  f.deps.bunny.listApps = failedList;
+  expect((await advance(f.deps, replacement)).inventoryFailure).toMatchObject({ retries: 1 });
+  expect(f.calls.remove).toEqual([]);
+});
+
 test("a manager that lost its lease sends nothing", async () => {
   const f = await fixture();
   const stale = f.deps.lease()!;
