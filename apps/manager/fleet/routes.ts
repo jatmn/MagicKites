@@ -32,6 +32,7 @@ export interface QueueAgentSnapshot extends AgentSnapshot {
 interface ContainerSnapshot {
   readonly id: string;
   readonly name: string;
+  readonly status?: string;
   readonly ready: boolean;
   readonly restarts: number | null;
   readonly exitCode: number | null;
@@ -161,7 +162,9 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
     region: pod.region,
     firstSeenAt: pod.firstSeenAt,
     status: pod.status,
-    containers: pod.containers.map(({ id, name, ready, restarts, exitCode }) => ({ id, name, ready, restarts, exitCode })),
+    containers: pod.containers.map(({ id, name, status, ready, restarts, exitCode }) => ({
+      id, name, ...(status === undefined ? {} : { status }), ready, restarts, exitCode,
+    })),
     agent: agent === null || agent === "unknown" ? agent : projectAgent(agent),
     ...(pod.agentAmbiguous ? { agentAmbiguous: true } : {}),
     ...(pod.agentStatusUnavailable ? { agentStatusUnavailable: true } : {}),

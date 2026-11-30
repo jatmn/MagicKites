@@ -49,6 +49,11 @@ export function containerRows(pools: readonly Pool[]): ContainerRow[] {
   })));
 }
 
+export function containerStatusLabel({ ready, status }: Container): string {
+  if (ready) return "Container ready";
+  return status === undefined ? "Container unready" : `Container ${status}`;
+}
+
 function sumReadings(readings: readonly (number | null)[]): number | null {
   if (readings.length === 0) return null;
   let total = 0;

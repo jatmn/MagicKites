@@ -1,5 +1,5 @@
 import {
-  bytes, containerRows, cores, count, poolOverview, safeJobUrl, selectRows,
+  bytes, containerRows, containerStatusLabel, cores, count, poolOverview, safeJobUrl, selectRows,
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
@@ -461,7 +461,7 @@ function renderRow(row: ContainerRow): HTMLTableRowElement {
   } else if (row.state === "Draining" && row.pod.agent === "unknown") {
     state.append(node("small", undefined, "Agent registration unknown"));
   }
-  state.append(node("small", undefined, row.container.ready ? "Container ready" : "Container unready"));
+  state.append(node("small", undefined, containerStatusLabel(row.container)));
 
   const cpu = node("td", undefined, cores(row.pod.cpuCores));
   cpu.append(node("small", undefined, `Limit ${cores(row.pod.cpuLimitCores)}`));
@@ -521,7 +521,7 @@ function renderDetail(row: ContainerRow) {
     detailSection("Container", [
       ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
       ["Runner ID", runner.id], ["Pod ID", pod.id], ["Container", container.name], ["Container ID", container.id],
-      ["Pod state", pod.status], ["Container ready", container.ready ? "Yes" : "No"],
+      ["Pod state", pod.status], ["Container status", container.status ?? (container.ready ? "Ready" : "Unready")],
       ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
       ["First seen", localTime(pod.firstSeenAt)], ["Pool last observed", localTime(pool.lastObservedAt)],
       ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],

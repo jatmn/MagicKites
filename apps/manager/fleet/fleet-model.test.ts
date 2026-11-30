@@ -1,10 +1,20 @@
 import { expect, test } from "bun:test";
 import {
-  bytes, containerRows, cores, count, poolOverview, safeJobUrl, selectRows,
+  bytes, containerRows, containerStatusLabel, cores, count, poolOverview, safeJobUrl, selectRows,
   type Filters, type Pool,
 } from "../../web/fleet-model.ts";
 
 const filters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
+
+test("labels projected container statuses and keeps readiness for older snapshots", () => {
+  const { container } = containerRows(samplePools())[0]!;
+  expect(containerStatusLabel({ ...container, status: "ACTIVE" })).toBe("Container ready");
+  for (const status of ["PullingImage", "Unknown", "Failed"]) {
+    expect(containerStatusLabel({ ...container, status, ready: false })).toBe(`Container ${status}`);
+  }
+  expect(containerStatusLabel(container)).toBe("Container ready");
+  expect(containerStatusLabel({ ...container, ready: false })).toBe("Container unready");
+});
 
 function samplePools(): Pool[] {
   const pod = {
