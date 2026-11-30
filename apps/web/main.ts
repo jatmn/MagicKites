@@ -71,7 +71,7 @@ const sortButtons = document.querySelectorAll<HTMLButtonElement>("button[data-so
 const detail = byId<HTMLDialogElement>("details");
 const detailHeading = byId("detail-heading");
 const detailContent = byId("detail-content");
-const runnerActions = createRunnerActions(byId("runner-actions"), () => { void poll(); activity.refresh(); });
+const runnerActions = createRunnerActions(byId("runner-actions"), () => { void poll(true); activity.refresh(); });
 
 let completeCoverage = false;
 let rows: ContainerRow[] = [];
