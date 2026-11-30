@@ -3,15 +3,19 @@
 The manager runs the dashboard and control loop in a separate Bunny Magic
 Containers app. It stores pool settings, sessions, and operations in Bunny
 Database and stays up when runner pools scale to zero. Start with a disposable
-Bunny deployment and an isolated Buildkite queue. The
-[manual runner guide](quickstart.md) covers queue setup, scoped agent tokens,
-and a test build.
+Bunny deployment, a self-hosted Buildkite queue, and a trusted pilot repository.
+Run the local preflight before deploying and use the dashboard's guided setup
+to create the first pool.
 
 ## Build and publish pilot images
 
 Use Bun 1.4.4 and Docker Buildx with Linux AMD64 support. From the repository
-root, replace the example registry, sign in to it, and choose a new version
-tag. Keep the tag bound to the same digest.
+root, replace the example registry, sign in to it, and choose a new
+SemVer tag. Keep the tag bound to the same digest. For GitHub Container Registry,
+sign in with a classic personal access token that has `write:packages` using
+`docker login ghcr.io --username YOUR_LOGIN --password-stdin`. Give Bunny
+separate `read:packages` credentials that can access both packages if they are
+private. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
 
 ```sh
 (
@@ -27,20 +31,68 @@ tag. Keep the tag bound to the same digest.
 )
 ```
 
-Record the Linux AMD64 digest of each image. Connect Bunny to the registry
-with pull credentials and save its registry ID for the pool setup. For a published release, use the image
-references in the verified release assets. [Bunny image registries](https://bunny.net/docs/magic-containers/image-registries) · [Release assets](../tools/README.md)
+Record the Linux AMD64 digest of each image. In **Magic Containers → Image
+Registries**, connect the registry using the pull credentials and record its
+registry ID. For a published release, use the image references in the verified
+release assets. [Bunny image registries](https://bunny.net/docs/magic-containers/image-registries) · [Release assets](../tools/README.md)
 
-## Prepare credentials
+## Prepare the Buildkite queue and pilot pipeline
+
+1. In **Agents**, select a cluster and create a self-hosted queue. Record
+   the cluster UUID and queue key. Keep dispatch enabled. The example used
+   below is `ci-linux`. [Buildkite queues](https://buildkite.com/docs/agent/queues)
+2. For private GitHub.com checkout with Buildkite-managed credentials, open
+   **Buildkite organization Settings → Repository Providers** and select
+   **GitHub** with full access. Install its GitHub App for the pilot repository.
+   **GitHub (Limited Access)** has no code permission. In **Agents → cluster →
+   queue → Settings**, enable **Use GitHub App token for checkout**.
+   For SSH checkout instead, configure a Buildkite checkout secret in the
+   cluster and allow the agent token to read it. For GitHub Enterprise Server,
+   use the App with code access enabled, the same queue setting, and an HTTPS
+   repository URL.
+   [Buildkite's GitHub provider setup](https://buildkite.com/docs/pipelines/source-control/github#github-repository-provider-options) ·
+   [Self-hosted code access](https://buildkite.com/docs/agent/self-hosted/code-access)
+3. To use a manually created token, open **Agent Tokens** and select
+   **Selected queues** with only the pilot queue. You can skip this step if
+   you plan to let the manager generate a token when you create the pool. Enable **Run jobs**, **Upload steps**, **Upload artifacts**,
+   and **Write build metadata** for the smoke pipeline. Enable **Code repository
+   access** for GitHub App checkout or **Read secrets** for the SSH secret.
+   Keep the token for **Create pool**. [Scoped agent tokens](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
+4. In your pilot repository, commit the [smoke pipeline](../examples/smoke/.buildkite/pipeline.yml)
+   at `.buildkite/pipeline.yml`. Set the queue to your selected key throughout
+   the file. In Buildkite create the pipeline in the pilot cluster and select
+   the pilot repository using the connection established in step 2. Set the
+   following as its initial YAML step, using the same queue key. Wait to start
+   the first build until the runner registers.
+
+```yaml
+steps:
+  - label: "Upload the pilot steps"
+    agents:
+      queue: ci-linux
+    command: buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml
+```
+
+If you chose SSH checkout with a Buildkite secret, put the following block
+alongside `command` in the initial step and in each smoke step and use the
+repository's SSH URL. Replace `PILOT_CHECKOUT_KEY` with your secret name.
+[Buildkite SSH checkout](https://buildkite.com/docs/agent/self-hosted/code-access#using-buildkite-secrets-recommended)
+
+```yaml
+checkout:
+  ssh_secret: PILOT_CHECKOUT_KEY
+```
+
+## Prepare manager credentials
 
 1. Create a dedicated Bunny Database with only a primary region, in or near the
    manager's region. Give the manager its URL and a full-access token.
    [Connect Bunny Database to Magic Containers](https://bunny.net/docs/database/connect/magic-containers)
 2. Choose the manager's public HTTPS hostname, such as
    `ci-admin.example.org`. Create a dedicated GitHub OAuth App with that
-   homepage and the callback `https://ci-admin.example.org/auth/github/callback`.
-   Record its client ID, client secret, and the numeric GitHub user ID of the
-   initial Admin. [Create an OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
+   homepage. Set **Redirect URI** (also labeled **Authorization callback URL**)
+   to `https://ci-admin.example.org/auth/github/callback`. Record its client ID,
+   client secret, and the numeric GitHub user ID of the initial Admin. [Create an OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 3. Create a Bunny scoped key with `MagicContainers.Create`,
    `MagicContainers.Read`, and `MagicContainers.Delete` and the resource
    selection `{"MagicContainers":["*"]}`. An omitted or empty app list grants
@@ -59,30 +111,31 @@ references in the verified release assets. [Bunny image registries](https://bunn
    cluster, and Buildkite queue restrictions enabled. Set `BUILDKITE_ORG` and
    `BUILDKITE_API_TOKEN` on the manager at deployment. The dashboard uses that
    organization and does not ask operators to enter its API access token. [Buildkite API access tokens](https://buildkite.com/docs/apis/managing-api-tokens)
-5. Generate two separate 32-byte keys encoded as unpadded base64url. Run
-   `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'` once for each key.
-   Keep the same `SECRETS_KEY` when redeploying against the same database so the
+5. Put the planned manager variables in a private local file. This command
+   creates the file and generates separate 32-byte base64url keys. Keep the
+   existing keys when using an existing deployment. In particular, keep the
+   same `SECRETS_KEY` when redeploying against the same database so the
    manager can still decrypt saved pool credentials.
 
-## Create the manager app
+```sh
+umask 077
+config_file=$(mktemp "$HOME/.magickites-manager.XXXXXXXX")
+bun --no-env-file -e '
+  const { randomBytes } = require("node:crypto");
+  for (const name of ["SESSION_KEY", "SECRETS_KEY"]) {
+    console.log(name + "=" + randomBytes(32).toString("base64url"));
+  }
+' > "$config_file"
+```
 
-Create one container in one base region with minimum and maximum replicas both
-set to **1**, a 30-second termination grace period, and no volumes. Select the
-manager image by its immutable version tag and confirm the digest shown by
-Bunny matches your recorded digest. For an existing endpoint, restrict access
-on the whole Pull Zone to the preflight operators' IP addresses before changing
-or redeploying the manager.
-[Manager template](../templates/manager.json)
-
-Set these variables in the manager container settings and replace all
-placeholders. Use the HTTPS origin alone for `PUBLIC_URL`.
+Add these variables to that file and replace the placeholders. Use the HTTPS
+origin alone for `PUBLIC_URL`. Keep this file out of source control, and run
+the following commands in a shell without older manager variables exported.
 
 ```dotenv
 PUBLIC_URL=https://ci-admin.example.org
 GITHUB_CLIENT_ID=<oauth-client-id>
 GITHUB_CLIENT_SECRET=<oauth-client-secret>
-SESSION_KEY=<base64url-session-key>
-SECRETS_KEY=<base64url-encryption-key>
 BK_BUNNY_GRANTS=<numeric-github-id>:admin:*
 BUNNY_API_KEY=<scoped-bunny-key>
 BUILDKITE_API_TOKEN=<buildkite-api-token>
@@ -95,6 +148,56 @@ BK_BUNNY_WRITES=off
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
 access. [Authentication reference](../apps/manager/auth/README.md)
+
+## Run the managed preflight
+
+From the checkout, install the locked Bunny Database client and run the
+preflight against the planned environment. Use the registry ID, cluster UUID,
+queue key, region code, and tagged image repositories you recorded. Enter image
+paths as `namespace/name:tag` without the registry hostname.
+
+```sh
+(cd packages/control/store && bun install --frozen-lockfile)
+bun --no-env-file --env-file="$config_file" tools/managed-preflight.ts \
+  --cluster 00000000-0000-4000-8000-000000000000 --queue ci-linux \
+  --region DE --registry 1234 \
+  --manager-image ci/bk-bunny-manager:0.1.0-pilot.1 \
+  --runner-image ci/bk-bunny:0.1.0-pilot.1 \
+  --private-github owner/pilot-repo
+```
+
+Use `--private-github owner/repo` for GitHub.com App token checkout. Omit it
+for SSH, public repositories, or GitHub Enterprise Server, and verify the
+checkout method as described in the Buildkite queue setup above. A short-lived Buildkite organization-admin
+token with `read_organization_repository_connections` lets the check verify
+access to that repository. Add it to the private file as
+`BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN` and keep it out of the manager
+deployment. If you omit it, the CLI tries the manager token. On insufficient
+permission it tells you how to check the full-access installation directly.
+[Buildkite connection and repository scopes](https://buildkite.com/docs/apis/rest-api/organizations/repository-connections) ·
+[Repository lookup](https://buildkite.com/docs/apis/rest-api/repository-connections)
+
+The command reads Bunny inventory, region and image metadata, queries the
+database with a read-only statement, and checks Buildkite's token scopes,
+queue dispatch and GitHub App checkout settings. Fix each **FAIL** and rerun.
+Complete the **MANUAL** checks before deployment. For example, compare the
+digests and choose the region in Bunny's dashboard if the scoped key cannot
+read those details. Confirm the database token is **Full Access**, the
+OAuth Redirect URI is exact, and the Buildkite pipeline uses the intended
+repository and queue. For GitHub App checkout, confirm the pipeline selects
+the repository through the full-access connection. Actual checkout is
+verified by the first smoke build.
+
+## Create the manager app
+
+Create one container in one base region with minimum and maximum replicas both
+set to **1**, a 30-second termination grace period, and no volumes. Select the
+manager image by its immutable version tag and confirm Bunny shows its
+recorded digest. Copy only the manager variables listed above and the generated
+`SESSION_KEY` and `SECRETS_KEY` into the container settings. The preflight-only
+Buildkite token stays local. For an existing endpoint, restrict the whole Pull
+Zone to the preflight operators' IP addresses before changing or redeploying
+the manager. [Manager template](../templates/manager.json)
 
 ### Provision and restrict the CDN endpoint
 
@@ -149,84 +252,6 @@ migrations. Run the
 Open the endpoint to users and sign in as the enrolled Admin only after the
 check passes and raw request logging is off.
 
-## Configure the first pool
-
-1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
-   Bunny application quota from the dashboard and a fleet ceiling. The quota
-   includes other apps in the same account, including the manager.
-2. Under **Setup**, choose **Create pool**. Choose a Buildkite cluster and
-   self-hosted queue. The manager fills the queue UUID and key together and
-   suggests a pool ID and runner name pattern from the queue. You can edit both.
-   Choose a Bunny region and registry. If `BK_BUNNY_RELEASE_REGISTRY_ID` was set
-   at deployment, it is suggested for the published runner image. Find a
-   repository and load its tags, or type the repository as `namespace/name` and
-   enter the tag. For public registries, enter a repository prefix before
-   searching. Choose **Resolve Linux AMD64 digest**, then review the full digest
-   before creating the pool. Creating the pool uses that pin even if the
-   registry's tag has since moved.
-
-   If a provider cannot supply choices or a digest, enter the queue details,
-   region code, registry ID or a Linux AMD64 manifest digest manually. Verify
-   the architecture yourself when you provide the digest. The deployer's Bunny
-   API key, database settings, GitHub credentials and manager keys stay in the
-   manager environment.
-   [Bunny image requirements](https://bunny.net/docs/magic-containers/image-registries)
-
-   Paste a Buildkite agent token restricted to the selected queue, or opt in
-   to generating one as part of **Create pool** when provider writes are on.
-   The manager confirms the queue binding in Buildkite's creation response and
-   encrypts the new token with the pool. For a pasted secret, Buildkite checks
-   queue access when an agent registers. The management API does not tie a
-   pasted secret to a token record before registration.
-   [Buildkite token scope](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
-
-   An unconfirmed result can leave a token labeled
-   `MagicKites pool <pool ID>` in Buildkite. Check Pools and the cluster's
-   **Agent Tokens** before retrying, and revoke any unused token. A refused
-   generation can be retried with a manually created queue-scoped token.
-
-   Set the pool ceiling. The manager checks the runner name pattern against
-   existing Bunny apps.
-3. In **Pools**, open the pool and choose **Settings** to save a scaling policy.
-   Start with a Fixed target of one runner for the pilot. Automatic scaling
-   requires a saved policy, a pool ceiling, and a fleet ceiling. Provider
-   writes must be enabled for the manager to launch runners.
-   [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
-
-## Validate before enabling writes
-
-- Restrict the endpoint to preflight operators before changing its caching or
-  header rules. Repeat the [CDN response check](#check-responses-through-the-cdn)
-  under that restriction before reopening access.
-- With writes off, test an enrolled user and an unapproved account. Warm a
-  private fleet response as the enrolled user. Request the same URL from
-  another client without that session and confirm it cannot read the private
-  response. Check the default Bunny hostname too. The server returns `421`
-  for a host that differs from `PUBLIC_URL`. Check that fleet and activity
-  events arrive promptly through the CDN.
-- Run the applicable [provider pilot checks](provider-capabilities.md) and
-  [retirement checks](../packages/control/drain/README.md#pilot-gates) on
-  disposable resources. Use a disposable manager with writes enabled for
-  scenarios that require mutations. Keep writes off on the target manager
-  during preflight. The
-  [roadmap](../buildkite-magic-containers-plan.md#validate-private-pilots)
-  lists the hosted lifecycle and recovery scenarios.
-- Give the managed test pool a name pattern distinct from your manually
-  deployed runners. Use a dedicated Buildkite queue and agent token for the
-  managed write tests when possible.
-- Set `BK_BUNNY_VERIFIED` to a comma-separated list of the supported checks
-  that passed. Retirement requires `registration-mapping`,
-  `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and
-  `scoped-delete`. The sixth supported value is `usage-estimate`. Record
-  other results, such as CDN stream latency, in the
-  [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
-  An unknown gate name prevents the manager from starting.
-- Once the checks relevant to the installation have passed, set
-  `BK_BUNNY_WRITES=on` and redeploy the manager. Confirm the first runner
-  registers on the intended queue and runs the smoke pipeline. Keep the
-  `usage-estimate` gate unset until you've compared modeled usage with Bunny's
-  charges. Enforcing budgets require validated, sufficiently fresh usage.
-
 ### Check responses through the CDN
 
 Replace the example URL with the manager's public HTTPS URL. Run this check
@@ -280,6 +305,93 @@ Verify both the response headers and the edge behavior before opening access.
 Turn off raw Pull Zone request logging when the check ends, including after a
 failed check. Confirm logging is off before lifting the restriction or
 resuming sign-in. Keep the restriction in place if the check failed.
+
+## Validate before enabling writes
+
+- Restrict the endpoint to preflight operators before changing its caching or
+  header rules. Repeat the [CDN response check](#check-responses-through-the-cdn)
+  under that restriction before reopening access.
+- With writes off, test an enrolled user and an unapproved account. Warm a
+  private fleet response as the enrolled user. Request the same URL from
+  another client without that session and confirm it cannot read the private
+  response. Check the default Bunny hostname too. The server returns `421`
+  for a host that differs from `PUBLIC_URL`. Check that fleet and activity
+  events arrive promptly through the CDN.
+- Run the applicable [provider pilot checks](provider-capabilities.md) and
+  [retirement checks](../packages/control/drain/README.md#pilot-gates) on
+  disposable resources. Use a disposable manager with writes enabled for
+  scenarios that require mutations. Keep writes off on the target manager
+  during preflight. The
+  [roadmap](../buildkite-magic-containers-plan.md#validate-private-pilots)
+  lists the hosted lifecycle and recovery scenarios.
+- Set `BK_BUNNY_VERIFIED` to a comma-separated list of the supported checks
+  that passed. Retirement requires `registration-mapping`,
+  `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and
+  `scoped-delete`. The sixth supported value is `usage-estimate`. Record
+  other results, such as CDN stream latency, in the
+  [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
+  An unknown gate name prevents the manager from starting.
+- Once the checks relevant to the installation have passed, set
+  `BK_BUNNY_WRITES=on` and redeploy the manager. Keep the `usage-estimate`
+  gate unset until you've compared modeled usage with Bunny's charges.
+  Enforcing budgets require validated, sufficiently fresh usage.
+
+## Configure the first pool
+
+1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
+   Bunny application quota from the dashboard and a fleet ceiling. The quota
+   includes other apps in the same account, including the manager.
+2. Under **Setup**, choose **Create pool**. Choose a Buildkite cluster and
+   self-hosted queue. The manager fills the queue UUID and key together and
+   suggests a pool ID and runner name pattern from the queue. You can edit both.
+   Choose a Bunny region and registry. If `BK_BUNNY_RELEASE_REGISTRY_ID` was set
+   at deployment, it is suggested for the published runner image. Find a
+   repository and load its tags, or type the repository as `namespace/name` and
+   enter the tag. For public registries, enter a repository prefix before
+   searching. Choose **Resolve Linux AMD64 digest**, then review the full digest
+   before creating the pool. Creating the pool uses that pin even if the
+   registry's tag has since moved.
+
+   If a provider cannot supply choices or a digest, enter the queue details,
+   region code, registry ID or a Linux AMD64 manifest digest manually. Verify
+   the architecture yourself when you provide the digest. The deployer's Bunny
+   API key, database settings, GitHub credentials and manager keys stay in the
+   manager environment.
+   [Bunny image requirements](https://bunny.net/docs/magic-containers/image-registries)
+
+   Paste the Buildkite agent token restricted to the pilot queue, or opt in
+   to generating one as part of **Create pool** when provider writes are on.
+   The manager confirms the queue binding in Buildkite's creation response and
+   encrypts the new token with the pool. For a pasted secret, Buildkite checks
+   queue access when an agent registers. The management API does not tie a
+   pasted secret to a token record before registration.
+   [Buildkite token scope](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
+
+   An unconfirmed result can leave a token labeled
+   `MagicKites pool <pool ID>` in Buildkite. Check Pools and the cluster's
+   **Agent Tokens** before retrying, and revoke any unused token. A refused
+   generation can be retried with a manually created queue-scoped token.
+
+   Set the pool ceiling and choose a runner name pattern distinct from your
+   manually deployed runners. The manager checks the pattern against existing
+   Bunny apps.
+3. In **Pools**, open the pool and choose **Settings** to save a scaling policy.
+   Start with a Fixed target of one runner for the pilot. Automatic scaling
+   requires a saved policy, a pool ceiling, and a fleet ceiling. Provider
+   writes must be enabled for the manager to launch runners.
+   [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
+4. In Fleet, confirm the first runner registers on the intended Buildkite
+   queue. Match its Bunny app, pod, and release tags to the deployed container.
+   If registration fails, check the runner logs, queue key, and the token's
+   queue binding and **Run jobs** permission.
+5. In Buildkite, create a build at the commit with the smoke pipeline. Confirm
+   it checks out the repository, reports `x86_64`, and uploads
+   `smoke-output/runner.txt`. Match its agent and pod to the runner you just
+   verified. If checkout reports that the **GitHub** repository provider is
+   required, open **Repository Providers**, install the full-access GitHub App
+   for this repo, and verify the queue checkout setting and the agent token's
+   **Code repository access** before retrying. Record the build URL or job
+   ID, image digest, and observed result in the pilot record.
 
 ## Pilot an upgrade and rollback
 
