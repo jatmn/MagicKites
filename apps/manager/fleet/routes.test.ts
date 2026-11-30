@@ -102,6 +102,38 @@ test("includes only server-scoped pools in the fleet totals and strips private f
   }
 });
 
+test("hidden occupancy does not affect a pool-scoped fleet target", async () => {
+  let outsideOccupancy = 1;
+  let sharedReads = 0;
+  let secondTarget = 2;
+  const fetch = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: ["pool-a", "pool-c"] }),
+    readPools: async () => [
+      allowedPool, { ...unavailable, desired: secondTarget }, { ...privatePool, inFlight: outsideOccupancy },
+    ],
+    readTargetLimit: async () => {
+      sharedReads++;
+      return 4 - outsideOccupancy;
+    },
+  });
+  const read = async () => {
+    const response = await fetch(new Request("https://ci.example.test/v1/fleet"));
+    isPrivate(response, 200);
+    return response.json();
+  };
+  const before = await read();
+  outsideOccupancy = 2;
+  const after = await read();
+  expect(after).toEqual(before);
+  expect(after.pools.map(({ desired }: { desired: number }) => desired)).toEqual([2, 2]);
+  expect(after.totals.desiredRunners).toBeNull();
+
+  // A single positive target is known without reconciling shared capacity.
+  secondTarget = 0;
+  expect((await read()).totals.desiredRunners).toBe(2);
+  expect(sharedReads).toBe(0);
+});
+
 test("keeps missing pool observations distinct from measured zero across the fleet", async () => {
   const { read, queries } = fixture({ allPools: true });
   const response = await read("/v1/fleet");
