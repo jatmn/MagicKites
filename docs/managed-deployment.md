@@ -66,16 +66,10 @@ references in the verified release assets. [Bunny image registries](https://bunn
 Create one container in one base region with minimum and maximum replicas both
 set to **1**, a 30-second termination grace period, and no volumes. Select the
 manager image by its immutable version tag and confirm the digest shown by
-Bunny matches your recorded digest. Add a CDN endpoint on container port
-**3000**. Leave origin SSL off so the CDN terminates HTTPS and forwards HTTP
-to the container. Configure it to preserve the public `Host` header. Keep the
-public HTTPS hostname detached until the cache policy is active and old
-application entries have been purged. Before attaching it, restrict access
-on the whole Pull Zone to the preflight operators' IP addresses. If the
-endpoint already serves a hostname or Bunny needs it provisioned first, set
-the restriction before changing or deploying the manager. Check from an IP
-outside the allowlist that both hostnames are blocked once provisioned.
-[Manager template](../templates/manager.json) · [Bunny CDN endpoints](https://bunny.net/docs/magic-containers/endpoints)
+Bunny matches your recorded digest. For an existing endpoint, restrict access
+on the whole Pull Zone to the preflight operators' IP addresses before changing
+or redeploying the manager.
+[Manager template](../templates/manager.json)
 
 Set these variables in the manager container settings and replace all
 placeholders. Use the HTTPS origin alone for `PUBLIC_URL`.
@@ -98,6 +92,19 @@ BK_BUNNY_WRITES=off
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
 access. [Authentication reference](../apps/manager/auth/README.md)
+
+### Provision and restrict the CDN endpoint
+
+For a fresh installation, deploy the app without a public endpoint. Omit the
+CDN endpoint from the manager template for this initial deployment. Once the
+container is deployed, add a CDN endpoint on container port **3000**. Leave
+origin SSL off so the CDN terminates HTTPS and forwards HTTP to the container.
+When its Pull Zone is available, restrict the whole zone to the preflight
+operators' IP addresses. Configure the zone to preserve the public `Host`
+header. Keep the custom hostname detached until the cache policy is active
+and old application entries have been purged.
+[Deploy a Bunny app](https://bunny.net/docs/magic-containers/deploy#deploy) ·
+[Add a CDN endpoint](https://bunny.net/docs/magic-containers/endpoints#cdn)
 
 ### Configure the manager's CDN cache policy
 
@@ -125,13 +132,14 @@ checks.
 [Bunny edge and browser cache times](https://bunny.net/docs/cdn/edge-rules/custom-cache-time#cache-time-vs-browser-cache-time) ·
 [Bunny browser header rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
 
-Enable Pull Zone request logging for the preflight. Once the edge rules are
-active and the purge has finished, attach the public HTTPS hostname under the
-operator-only restriction. Deploy and wait for the manager to acquire the
-database lease and apply its migrations. Run the
+Once the edge rules are active and the purge has finished, attach the public
+HTTPS hostname under the operator-only restriction. From an IP outside the
+allowlist, check that the restriction covers the public and default Bunny
+hostnames. Wait for the manager to acquire the database lease and apply its
+migrations. Run the
 [CDN response check](#check-responses-through-the-cdn) from an allowed IP.
-Open the endpoint to users and sign in as the enrolled Admin only after that
-check passes.
+Open the endpoint to users and sign in as the enrolled Admin only after the
+check passes and raw request logging is off.
 
 ## Configure the first pool
 
@@ -151,8 +159,9 @@ check passes.
 
 ## Validate before enabling writes
 
-- Repeat the [CDN response check](#check-responses-through-the-cdn) after any
-  change to the endpoint's caching or header rules.
+- Restrict the endpoint to preflight operators before changing its caching or
+  header rules. Repeat the [CDN response check](#check-responses-through-the-cdn)
+  under that restriction before reopening access.
 - With writes off, test an enrolled user and an unapproved account. Warm a
   private fleet response as the enrolled user. Request the same URL from
   another client without that session and confirm it cannot read the private
@@ -185,10 +194,16 @@ check passes.
 ### Check responses through the CDN
 
 Replace the example URL with the manager's public HTTPS URL. Run this check
-after the database schema is ready. The requests use no session and leave
-redirects unfollowed. Each request sends a unique user-agent value so you can
-find it in the Pull Zone request logs. Keep cache rules independent of these
-probe user-agents so the requests exercise the policy users will receive.
+after the database schema is ready and while access is restricted to the
+preflight operators. On an existing installation, run the check during a
+maintenance window after sign-in traffic has stopped. Enable raw Pull Zone
+request logging for the anonymous probes below. Bunny logs query strings,
+which can contain GitHub OAuth codes and state, so keep sign-in paused while
+logging is on. The probes leave redirects unfollowed and send unique
+user-agents so you can find the six requests in the logs. Keep cache rules
+independent of these probe user-agents so the requests exercise the policy
+users will receive.
+[Bunny log fields](https://bunny.net/docs/cdn/logging#log-entry-fields)
 
 ```sh
 (
@@ -225,6 +240,10 @@ Verify both the response headers and the edge behavior before opening access.
   headers or logs show `HIT`, `STALE`, `UPDATING`, or `REVALIDATED`, recheck
   the rule and purge old entries before repeating the check.
   [Bunny request logs and cache status](https://bunny.net/docs/cdn/logging#cache-status-values)
+
+Turn off raw Pull Zone request logging when the check ends, including after a
+failed check. Confirm logging is off before lifting the restriction or
+resuming sign-in. Keep the restriction in place if the check failed.
 
 ## Pilot an upgrade and rollback
 
