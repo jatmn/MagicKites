@@ -1383,6 +1383,73 @@ test("shared pool creation claims prevent concurrent token creation and conflict
   expect(f.store.listPools("*").map(({ poolId }) => poolId).sort()).toEqual(["pool-c", "rename-me"]);
 });
 
+test.each(["provider response lost", "pool save failed"] as const)("a competing save cannot mint after %s", async (failure) => {
+  const firstInventory = Promise.withResolvers<void>();
+  const proceedToMint = Promise.withResolvers<void>();
+  const mintStarted = Promise.withResolvers<void>();
+  const loseReply = Promise.withResolvers<void>();
+  const competingInventory = Promise.withResolvers<void>();
+  const finishInventory = Promise.withResolvers<void>();
+  let attempts = 0;
+  let inventories = 0;
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url) => {
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname.endsWith("/tokens")).toBe(true);
+    if (++attempts === 1) {
+      mintStarted.resolve();
+      await loseReply.promise;
+      if (failure === "provider response lost") throw new Error("fixture provider response lost");
+    }
+    return Response.json({ token: "fixture-extra-token", allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
+  } });
+  f.parts.bunny.listApps = async () => {
+    if (++inventories === 1) {
+      firstInventory.resolve();
+      await proceedToMint.promise;
+    } else {
+      competingInventory.resolve();
+      await finishInventory.promise;
+    }
+    return [];
+  };
+  await f.lease.step();
+  if (failure === "pool save failed") {
+    const runBatch = f.parts.store.runBatch;
+    f.parts.store.runBatch = async (statements) => {
+      if (attempts === 1 && statements.some(({ sql }) => sql.includes("INSERT INTO pools ("))) {
+        throw new Error("fixture failed pool save");
+      }
+      return await runBatch(statements);
+    };
+  }
+  const write = await sessionWithCsrf(f.send);
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  const first = f.send("/v1/pools", write(generate));
+  // Let both requests pass the initial checks before the first claim is taken.
+  await Promise.race([firstInventory.promise, first.then(() => { throw new Error("first request skipped inventory"); })]);
+  const second = f.send("/v1/pools", write(generate));
+  try {
+    await Promise.race([competingInventory.promise, second.then(() => { throw new Error("second request skipped inventory"); })]);
+    proceedToMint.resolve();
+    await Promise.race([mintStarted.promise, first.then(() => { throw new Error("first request did not mint"); })]);
+    loseReply.resolve();
+    const unconfirmed = await first;
+    expect(unconfirmed.status).toBe(503);
+    expect(await unconfirmed.json()).toEqual({ error: "agent-token-creation-unconfirmed" });
+    finishInventory.resolve();
+    const blocked = await second;
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(attempts).toBe(1);
+    expect(f.store.listPools("*")).toEqual([]);
+  } finally {
+    proceedToMint.resolve();
+    loseReply.resolve();
+    finishInventory.resolve();
+    await Promise.all([first, second]);
+  }
+});
+
 test("a rejected scope or uncertain provider response leaves the pool unsaved and does not retry token creation", async () => {
   let status = 422;
   let attempts = 0;
@@ -1404,6 +1471,8 @@ test("a rejected scope or uncertain provider response leaves the pool unsaved an
   expect(await unconfirmed.json()).toEqual({ error: "agent-token-creation-unconfirmed" });
   expect(attempts).toBe(2);
   expect(f.store.listPools("*")).toEqual([]);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+  f.advance(30_000);
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
   expect(attempts).toBe(2);
 });

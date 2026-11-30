@@ -21,6 +21,7 @@ import {
   readOperationView,
   setEmptyPoolConfiguration,
   setFleetCapacity,
+  UnconfirmedPoolTokenWrite,
 } from "../../../packages/control/store/operations.ts";
 
 type MaybePromise<T> = T | Promise<T>;
@@ -284,7 +285,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const queueId = textField(body, "queueId", uuid);
     // The drain decisions bind to the queue key, so it takes the same identifier form.
     const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
-    let tokenCreated = false;
     const encryptedAgentToken = generate ? async () => {
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0 || request.signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
@@ -293,19 +293,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (providerKey === null || signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
       if (providerKey !== queueKey) throw new RequestError(409, "queue-key-mismatch", "queueKey");
 
-      let token: string;
       try {
-        token = await generateToken!(clusterId, queueId, `MagicKites pool ${poolId}`, signal);
+        const token = await generateToken!(clusterId, queueId, `MagicKites pool ${poolId}`, signal);
+        const encrypted = await options.secrets.seal(poolId, token);
+        if (signal.aborted || performance.now() >= deadline) throw new UnconfirmedPoolTokenWrite();
+        return encrypted;
       } catch (error) {
         if (error instanceof ProviderWriteError && !error.details.uncertain) {
           throw new RequestError(422, "agent-token-creation-refused");
         }
-        throw new RequestError(503, "agent-token-creation-unconfirmed");
+        throw new UnconfirmedPoolTokenWrite();
       }
-      tokenCreated = true;
-      const encrypted = await options.secrets.seal(poolId, token);
-      if (signal.aborted || performance.now() >= deadline) throw new RequestError(503, "agent-token-creation-unconfirmed");
-      return encrypted;
     } : await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
 
     let created: Awaited<ReturnType<typeof createPool>>;
@@ -327,9 +325,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         now: now(),
         namePrefix: namePrefix(namePattern),
       }, () => verifyNamePattern(namePattern, deadline, request.signal));
-      if (tokenCreated && created !== "created") throw new RequestError(503, "agent-token-creation-unconfirmed");
     } catch (error) {
-      if (tokenCreated) throw new RequestError(503, "agent-token-creation-unconfirmed");
+      if (error instanceof UnconfirmedPoolTokenWrite) throw new RequestError(503, "agent-token-creation-unconfirmed");
       throw error;
     }
     switch (created) {

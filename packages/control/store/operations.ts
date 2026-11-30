@@ -597,6 +597,14 @@ export interface NewPool {
   now: number;
 }
 
+/** The provider may have issued a token that the caller could not save. */
+export class UnconfirmedPoolTokenWrite extends Error {
+  constructor() {
+    super("The pool's token write could not be confirmed");
+    this.name = "UnconfirmedPoolTokenWrite";
+  }
+}
+
 // A crashed manager's claim expires after the seven-second production save deadline.
 const poolCreationClaimMs = 30_000;
 const poolNamePrefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
@@ -628,6 +636,7 @@ export async function createPool(
   const claimArgs = { ...args, $owner: crypto.randomUUID() };
   const releaseClaim = { sql: "DELETE FROM pool_creation_claims WHERE pool_id = $poolId AND owner = $owner", args: claimArgs };
   let claimed = false;
+  let tokenPrepared = false;
   try {
     if (verifyName) {
       await store.runBatch([...poolAvailable, noClaim]);
@@ -645,6 +654,7 @@ export async function createPool(
       claimed = true;
     }
     const token = typeof prepareToken === "function" ? await prepareToken() : prepareToken;
+    tokenPrepared = claimed;
     await store.runBatch([
       ...poolAvailable,
       claimed ? guard("pool-creation-claim-lost", `EXISTS (SELECT 1 FROM pool_creation_claims
@@ -670,7 +680,10 @@ export async function createPool(
       ...(claimed ? [releaseClaim] : []),
     ]);
   } catch (error) {
-    // Keep the original failure when release also fails. The claim will expire.
+    // The provider may have issued a token. Keep the shared claim until expiry.
+    if (error instanceof UnconfirmedPoolTokenWrite) throw error;
+    if (tokenPrepared) throw new UnconfirmedPoolTokenWrite();
+    // A definite no-write result can release the claim now. A failed release expires.
     if (claimed) await store.runBatch([releaseClaim]).catch(() => {});
     if (error instanceof GuardFailedError) {
       if (error.guard === "pool-absent") return "exists";

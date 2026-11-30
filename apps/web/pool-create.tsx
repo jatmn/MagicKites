@@ -214,7 +214,9 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       }
       const invalidField = !manualImage && ["namespace", "name", "tag"].includes(problem?.field ?? "") ? "imageReference"
         : problem?.field === "name" ? "imageName" : problem?.field;
-      if (problem?.error === "pool-creation-in-progress") setStatus("Another pool save is in progress. Check Pools before trying again.");
+      if (problem?.error === "pool-creation-in-progress") {
+        setStatus("Another pool save still holds this ID or name pattern. Check Pools and, if the pool is absent, check the cluster's Agent Tokens before trying again.");
+      }
       else if (problem?.error === "pool-exists") showFieldError("id", "That pool ID is already in use.");
       else if (problem?.error === "name-pattern-overlaps") showFieldError("namePattern", "Choose a pattern that does not overlap another pool.");
       else if (problem?.error === "name-pattern-app-conflict") showFieldError("namePattern", "Choose a pattern that does not match an existing Bunny app.");
