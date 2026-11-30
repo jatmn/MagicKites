@@ -19,6 +19,19 @@ export function runnerName(pattern: string, slot: number): string {
   return `${match[1] ?? ""}${String(slot).padStart(width, "0")}${match[3]}`;
 }
 
+/** Whether a name can be generated for a slot by this pattern. */
+export function matchesRunnerName(pattern: string, name: string): boolean {
+  const match = patternShape.exec(pattern);
+  if (!match) return false;
+  const prefix = match[1] ?? "";
+  const suffix = match[3]!;
+  if (!name.startsWith(prefix) || !name.endsWith(suffix)) return false;
+  const digits = name.slice(prefix.length, name.length - suffix.length);
+  if (!/^[0-9]+$/.test(digits)) return false;
+  const slot = Number(digits);
+  return Number.isSafeInteger(slot) && slot > 0 && runnerName(pattern, slot) === name;
+}
+
 /** The lowest slot no live runner uses. */
 export function freeSlot(used: Iterable<number>): number {
   const taken = new Set(used);

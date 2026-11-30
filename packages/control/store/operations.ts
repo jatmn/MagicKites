@@ -592,6 +592,7 @@ export interface NewPool {
 export async function createPool(
   store: BatchRunner,
   pool: NewPool & { namePrefix: string },
+  verifyName?: () => Promise<void>,
 ): Promise<"created" | "exists" | "prefix-overlap"> {
   const args = { $poolId: pool.poolId };
   // A pool's prefix is the name pattern up to its % placeholder.
@@ -604,6 +605,7 @@ export async function createPool(
   ]);
   if (existing!.length) return "exists";
   if (overlapping!.length) return "prefix-overlap";
+  await verifyName?.();
   try {
     await store.runBatch([
       guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
@@ -652,21 +654,31 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   queue?: { clusterId: string; queueId: string; queueKey: string };
   token?: Uint8Array;
   region?: string;
-}): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
+}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
   const args = { $poolId: change.poolId };
   const prefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
   const auditId = crypto.randomUUID();
+  const eligible = [
+    guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
+    guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+      { ...args, $revision: change.revision }),
+    guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
+    guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+      AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
+    guard("prefix-overlap", `$namePrefix IS NULL OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL
+      AND (substr($namePrefix, 1, length(${prefix})) = ${prefix} OR substr(${prefix}, 1, length($namePrefix)) = $namePrefix))`,
+      { ...args, $namePrefix: change.name?.prefix ?? null }),
+  ];
   try {
+    if (verifyName && change.name) {
+      const [current] = await store.runBatch([
+        { sql: "SELECT name_pattern AS pattern FROM pools WHERE pool_id = $poolId", args },
+        ...eligible,
+      ]);
+      if (current![0]!.pattern !== change.name.pattern) await verifyName(change.name.pattern);
+    }
     await store.runBatch([
-      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
-      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
-        { ...args, $revision: change.revision }),
-      guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
-      guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
-        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
-      guard("prefix-overlap", `$namePrefix IS NULL OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL
-        AND (substr($namePrefix, 1, length(${prefix})) = ${prefix} OR substr(${prefix}, 1, length($namePrefix)) = $namePrefix))`,
-        { ...args, $namePrefix: change.name?.prefix ?? null }),
+      ...eligible,
       {
         sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
           cluster_id = coalesce($cluster, cluster_id), queue_id = coalesce($queue, queue_id),

@@ -45,6 +45,8 @@ export interface ManagerParts {
   fleetResponseBudgetMs?: number;
   /** The whole fleet request's budget. Seven seconds by default. */
   fleetBudgetMs?: number;
+  /** Time allowed for a pool save to reach the persistence step. */
+  poolSaveBudgetMs?: number;
   streamIntervalMs?: number;
   /** Test seam for the release check; the project's GitHub releases otherwise. */
   releases?: ReleaseSource;
@@ -126,10 +128,10 @@ export function createManager(parts: ManagerParts) {
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
   let inventoryStartupFailure: ProviderFailure | null = null;
-  let inventoryHasSucceeded = false;
-  async function listInventory() {
-    const apps = await parts.bunny.listApps();
-    inventoryHasSucceeded = true;
+  let inventorySuccesses = 0;
+  async function listInventory(signal?: AbortSignal) {
+    const apps = await parts.bunny.listApps(signal);
+    inventorySuccesses++;
     inventoryStartupFailure = null;
     return apps;
   }
@@ -184,6 +186,8 @@ export function createManager(parts: ManagerParts) {
     poolArchiveEnabled: config.poolArchiveEnabled,
     verified: config.verified,
     organization: config.buildkiteOrg,
+    listApps: listInventory,
+    poolSaveBudgetMs: parts.poolSaveBudgetMs,
     queueKey: (clusterId, queueId) => parts.buildkite.getQueueKey
       ? parts.buildkite.getQueueKey(clusterId, queueId) : Promise.reject(new Error("queue-verification-unavailable")),
     now,
@@ -216,11 +220,12 @@ export function createManager(parts: ManagerParts) {
     log: parts.log,
   });
   async function checkInventoryAtStartup(): Promise<void> {
+    const successesBeforeProbe = inventorySuccesses;
     try {
       await listInventory();
     } catch (error) {
       const failure = providerFailure(error);
-      if (!inventoryHasSucceeded) inventoryStartupFailure = failure;
+      if (inventorySuccesses === successesBeforeProbe) inventoryStartupFailure = failure;
       parts.log?.("inventory-startup-failed", {
         level: "error", ...failure,
         message: "Could not list Bunny apps. Check the Magic Containers read scope and wildcard app resource.",

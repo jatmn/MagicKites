@@ -100,6 +100,8 @@ export function openPoolConfiguration(dialog: HTMLDialogElement, poolId: string,
         status.textContent = problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
           : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for the pool to drain and for existing operations to finish."
           : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
+          : problem?.error === "name-pattern-app-conflict" ? "This runner name pattern matches a Bunny app. Choose a different pattern."
+          : problem?.error === "app-inventory-unavailable" ? "Bunny app names could not be checked. Try again."
           : problem?.field ? `Check the ${problem.field} field.` : "The configuration could not be saved.";
       } catch {
         status.textContent = "The manager did not answer. Reopen the configuration to check whether it saved.";

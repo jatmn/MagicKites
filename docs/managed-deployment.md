@@ -105,7 +105,8 @@ access. [Authentication reference](../apps/manager/auth/README.md)
 2. Under **Pools**, choose **Create pool**. Supply a pool ID, Buildkite cluster
    and queue UUIDs and queue key, and the queue's scoped agent token. Enter the
    Bunny region code and registry ID, the runner image namespace, name, version
-   tag and digest, a name pattern such as `ci-linux-%02d`, and the pool ceiling.
+   tag and digest, a name pattern such as `managed-linux-%02d`, and the pool
+   ceiling. The manager checks new patterns against existing Bunny apps.
 3. Open the pool settings and save a scaling policy. Start with a Fixed target of
    one runner for the pilot. Automatic scaling requires a saved policy, a pool
    ceiling, and a fleet ceiling. Provider writes must be enabled for the
@@ -127,6 +128,9 @@ access. [Authentication reference](../apps/manager/auth/README.md)
   during preflight. The
   [roadmap](../buildkite-magic-containers-plan.md#validate-private-pilots)
   lists the hosted lifecycle and recovery scenarios.
+- Give the managed test pool a name pattern distinct from your manually
+  deployed runners. Use a dedicated Buildkite queue and agent token for the
+  managed write tests when possible.
 - Set `BK_BUNNY_VERIFIED` to a comma-separated list of the supported checks
   that passed. Retirement requires `registration-mapping`,
   `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and

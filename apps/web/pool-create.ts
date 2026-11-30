@@ -14,7 +14,7 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
   const queueId = input("queueId", { maxlength: "36" });
   const queueKey = input("queueKey", { maxlength: "100" });
   const agentToken = input("agentToken", { type: "password", autocomplete: "new-password", maxlength: "512" });
-  const namePattern = input("namePattern", { maxlength: "64", placeholder: "ci-linux-%02d" });
+  const namePattern = input("namePattern", { maxlength: "64", placeholder: "managed-linux-%02d" });
   const region = input("region", { maxlength: "32" });
   const registryId = input("registryId", { maxlength: "128" });
   const namespace = input("namespace");
@@ -73,6 +73,8 @@ export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSessi
       const problem = await response.json().catch(() => null) as { error?: string; field?: string } | null;
       if (problem?.error === "pool-exists") status.textContent = "That pool ID is already in use.";
       else if (problem?.error === "name-pattern-overlaps") status.textContent = "This runner name pattern overlaps another pool.";
+      else if (problem?.error === "name-pattern-app-conflict") status.textContent = "This runner name pattern matches a Bunny app. Choose a different pattern.";
+      else if (problem?.error === "app-inventory-unavailable") status.textContent = "Bunny app names could not be checked. Try again.";
       else if (response.status === 403) status.textContent = "An installation Admin is required to create a pool.";
       else if (problem?.field) status.textContent = `Check the ${problem.field} field.`;
       else status.textContent = "The pool could not be created.";

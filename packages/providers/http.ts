@@ -1,3 +1,5 @@
+import { setTimeout as sleep } from "node:timers/promises";
+
 export type ProviderFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
 export type ProviderErrorKind =
@@ -52,6 +54,7 @@ interface ReadOptions {
   url: URL;
   fetch: ProviderFetch;
   headers: HeadersInit;
+  signal?: AbortSignal;
   getRateLimitDelayMs?: (headers: Headers) => number | undefined;
   /** Inspect only the selected response statuses for an allowlisted code. */
   errorCode?: { status: number; read(body: unknown): string | undefined };
@@ -99,8 +102,9 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
   let failure = new ProviderError("unavailable");
   for (let attempt = 0; attempt < attempts; attempt++) {
     const timeLeft = Math.floor(end - performance.now());
-    if (timeLeft <= 0) break;
-    const signal = AbortSignal.timeout(Math.min(attemptTimeoutMs, timeLeft));
+    if (timeLeft <= 0 || options.signal?.aborted) break;
+    const attemptSignal = AbortSignal.timeout(Math.min(attemptTimeoutMs, timeLeft));
+    const signal = options.signal ? AbortSignal.any([options.signal, attemptSignal]) : attemptSignal;
 
     let response: Response | undefined;
     try {
@@ -111,8 +115,13 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         body,
         signal,
       });
-      if (response.ok) return { data: await response.json(), headers: response.headers };
+      if (response.ok) {
+        const data: unknown = await response.json();
+        if (options.signal?.aborted) break;
+        return { data, headers: response.headers };
+      }
     } catch (error) {
+      if (options.signal?.aborted) break;
       if (response && error instanceof SyntaxError) {
         throw new ProviderError("invalid-response", response.status);
       }
@@ -137,12 +146,17 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
     }
 
-    if (failure.kind !== "unavailable" && failure.kind !== "rate-limited") break;
+    if (options.signal?.aborted || (failure.kind !== "unavailable" && failure.kind !== "rate-limited")) break;
     const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
-    await new Promise<void>((resolve) => setTimeout(resolve, delay));
+    try {
+      await sleep(delay, undefined, { signal: options.signal });
+    } catch (error) {
+      if (!options.signal?.aborted) throw error;
+      break;
+    }
   }
-  throw failure;
+  throw options.signal?.aborted ? new ProviderError("unavailable") : failure;
 }
 
 export async function readProviderJson(options: ReadOptions): Promise<unknown> {
