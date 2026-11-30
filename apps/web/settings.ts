@@ -288,11 +288,15 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     };
     const policyForm = el("form", { class: "settings-form" });
     const scalingControls = { mode, ...inputs };
+    const savedValues = Object.fromEntries(Object.entries(scalingControls).map(([name, input]) => [name, input.value]));
     for (const [name, input] of Object.entries(scalingControls)) {
       const drafted = scalingDraft?.[name];
       if (drafted !== undefined) input.value = drafted;
       input.addEventListener("input", () => {
-        scalingDraft = { ...scalingDraft, [name]: input.value };
+        const edits = { ...scalingDraft };
+        if (input.value === savedValues[name]) delete edits[name];
+        else edits[name] = input.value;
+        scalingDraft = Object.keys(edits).length ? edits : null;
       });
     }
     policyForm.append(
@@ -308,6 +312,31 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
       policyForm.append(el("p", { class: "muted" }, "Some saved values are above today's limits and apply clamped."));
     }
     if (can("edit-scaling-policy")) {
+      const modeConflict = el("div");
+      const discardIncompatible = el("button", { class: "button secondary", type: "button" }, "Discard edits for the other mode");
+      function incompatibleFields() {
+        const inactive = mode.value === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"] as const : ["fixedCount"] as const;
+        return inactive.filter((name) => scalingDraft?.[name] !== undefined);
+      }
+      function showModeConflict() {
+        modeConflict.hidden = incompatibleFields().length === 0;
+      }
+      discardIncompatible.addEventListener("click", () => {
+        const edits = { ...scalingDraft };
+        for (const name of incompatibleFields()) {
+          inputs[name].value = savedValues[name]!;
+          delete edits[name];
+        }
+        scalingDraft = Object.keys(edits).length ? edits : null;
+        showModeConflict();
+        status.textContent = "Review the remaining changes before saving.";
+      });
+      modeConflict.append(
+        el("p", { class: "notice" }, "The selected mode can’t save some of your edits. Switch modes to keep them, or discard the edits for the other mode."),
+        discardIncompatible,
+      );
+      policyForm.addEventListener("input", showModeConflict);
+      showModeConflict();
       if (conflictingScalingDraft) {
         const conflict = el("div");
         const reapply = el("button", { class: "button secondary", type: "button" }, "Reapply my scaling edits");
@@ -319,14 +348,19 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
             if (drafted !== undefined) input.value = drafted;
           }
           conflict.hidden = true;
+          showModeConflict();
           status.textContent = "Review your reapplied edits before saving.";
         });
         conflict.append(el("p", { class: "notice" }, "The saved scaling policy changed. Review the current values before reapplying your edits."), reapply);
         policyForm.append(conflict);
       }
-      policyForm.append(el("button", { class: "button primary", type: "submit" }, "Save policy"));
+      policyForm.append(modeConflict, el("button", { class: "button primary", type: "submit" }, "Save policy"));
       policyForm.addEventListener("submit", (event) => {
         event.preventDefault();
+        if (incompatibleFields().length) {
+          status.textContent = "Resolve your scaling mode edits before saving.";
+          return;
+        }
         const result = policyFromFields({
           mode: mode.value, fixedCount: inputs.fixedCount.value, idleMin: inputs.idleMin.value,
           busyTarget: inputs.busyTarget.value, poolIdleMinutes: inputs.poolIdleMinutes.value,
