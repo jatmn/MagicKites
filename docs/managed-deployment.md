@@ -66,12 +66,10 @@ references in the verified release assets. [Bunny image registries](https://bunn
 Create one container in one base region with minimum and maximum replicas both
 set to **1**, a 30-second termination grace period, and no volumes. Select the
 manager image by its immutable version tag and confirm the digest shown by
-Bunny matches your recorded digest. Add a CDN endpoint on container port
-**3000** and attach the public HTTPS hostname. Leave origin SSL off so the CDN
-terminates HTTPS and forwards HTTP to the container. Configure it to preserve
-the public `Host` header and bypass caching for application responses. Only
-content-hashed UI assets may be cached.
-[Manager template](../templates/manager.json) · [Bunny CDN endpoints](https://bunny.net/docs/magic-containers/endpoints)
+Bunny matches your recorded digest. For an existing endpoint, restrict access
+on the whole Pull Zone to the preflight operators' IP addresses before changing
+or redeploying the manager.
+[Manager template](../templates/manager.json)
 
 Set these variables in the manager container settings and replace all
 placeholders. Use the HTTPS origin alone for `PUBLIC_URL`.
@@ -91,11 +89,62 @@ BUNNY_DATABASE_AUTH_TOKEN=<full-access-database-token>
 BK_BUNNY_WRITES=off
 ```
 
-Deploy and open the configured HTTPS URL after the manager has acquired the
-database lease and applied its migrations. Sign in as the enrolled Admin.
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
 access. [Authentication reference](../apps/manager/auth/README.md)
+
+### Provision and restrict the CDN endpoint
+
+For a fresh installation, deploy the app without a public endpoint. If you
+use the manager template, omit its CDN endpoint for the initial deployment.
+In the Bunny dashboard, the manager image's port **3000** can prefill an
+endpoint. Remove that entry and confirm the endpoint list is empty before
+clicking **Deploy**.
+[Bunny dashboard endpoint settings](https://bunny.net/docs/magic-containers/deploy#configure-endpoints)
+
+Once the container is deployed, add a CDN endpoint on container port **3000**.
+Leave origin SSL off so the CDN terminates HTTPS and forwards HTTP to the container.
+When its Pull Zone is available, restrict the whole zone to the preflight
+operators' IP addresses. Configure the zone to preserve the public `Host`
+header. Keep the custom hostname detached until the cache policy is active
+and old application entries have been purged.
+[Deploy a Bunny app](https://bunny.net/docs/magic-containers/deploy#deploy) ·
+[Add a CDN endpoint](https://bunny.net/docs/magic-containers/endpoints#cdn)
+
+### Configure the manager's CDN cache policy
+
+Before deploying the manager for user traffic, configure the Pull Zone. The
+manager origin sends `Cache-Control: private, no-store` for application
+responses. Set **Cache Expiration Time** to
+**Respect Origin Cache-Control** and disable **Cache Error Responses**. Use
+**Override Cache Time** set to `0`. Use **Match Any** with the exact root
+URLs of the public and default hostnames and the request URL patterns
+`*/auth/*` and `*/v1/*`.
+Keep content-hashed UI assets outside those rules. Remove competing cache
+rules for the application paths and purge existing cached application
+responses, which can remain on the edge after a rule change.
+[Bunny cache settings](https://bunny.net/docs/api-reference/core/pull-zone/update-pull-zone) ·
+[Bunny trigger paths](https://bunny.net/docs/cdn/edge-rules/trigger-path) ·
+[Bunny edge rule ordering](https://bunny.net/docs/cdn/edge-rules/ordering#cache-layer-execution-always-runs) ·
+[Bunny cache purge](https://bunny.net/docs/cdn/purge-cache)
+
+Check **Browser Cache Expiration Time** separately. Remove fixed browser TTL
+overrides for the application. If clients still see `no-cache` or another
+value, set **Override Browser Cache Response Header** to
+`private, no-store` on the same application paths. Remove any rule that
+replaces this header. The browser header and edge cache bypass need separate
+checks.
+[Bunny edge and browser cache times](https://bunny.net/docs/cdn/edge-rules/custom-cache-time#cache-time-vs-browser-cache-time) ·
+[Bunny browser header rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
+
+Once the edge rules are active and the purge has finished, attach the public
+HTTPS hostname under the operator-only restriction. From an IP outside the
+allowlist, check that the restriction covers the public and default Bunny
+hostnames. Wait for the manager to acquire the database lease and apply its
+migrations. Run the
+[CDN response check](#check-responses-through-the-cdn) from an allowed IP.
+Open the endpoint to users and sign in as the enrolled Admin only after the
+check passes and raw request logging is off.
 
 ## Configure the first pool
 
@@ -115,6 +164,9 @@ access. [Authentication reference](../apps/manager/auth/README.md)
 
 ## Validate before enabling writes
 
+- Restrict the endpoint to preflight operators before changing its caching or
+  header rules. Repeat the [CDN response check](#check-responses-through-the-cdn)
+  under that restriction before reopening access.
 - With writes off, test an enrolled user and an unapproved account. Warm a
   private fleet response as the enrolled user. Request the same URL from
   another client without that session and confirm it cannot read the private
@@ -143,6 +195,60 @@ access. [Authentication reference](../apps/manager/auth/README.md)
   registers on the intended queue and runs the smoke pipeline. Keep the
   `usage-estimate` gate unset until you've compared modeled usage with Bunny's
   charges. Enforcing budgets require validated, sufficiently fresh usage.
+
+### Check responses through the CDN
+
+Replace the example URL with the manager's public HTTPS URL. Run this check
+after the database schema is ready and while access is restricted to the
+preflight operators. On an existing installation, run the check during a
+maintenance window after sign-in traffic has stopped. Enable raw Pull Zone
+request logging for the anonymous probes below. Bunny logs query strings,
+which can contain GitHub OAuth codes and state, so keep sign-in paused while
+logging is on. The probes leave redirects unfollowed and send unique
+user-agents so you can find the six requests in the logs. Keep cache rules
+independent of these probe user-agents so the requests exercise the policy
+users will receive.
+[Bunny log fields](https://bunny.net/docs/cdn/logging#log-entry-fields)
+
+```sh
+(
+  set -e
+  manager_url=https://ci-admin.example.org
+  run_id=$(openssl rand -hex 8)
+  request=0
+  for path in / /v1/fleet /auth/github/start; do
+    for attempt in 1 2; do
+      request=$((request + 1))
+      probe="magickites-cdn-preflight-$run_id-$request"
+      printf '\nGET %s (request %s, user-agent %s)\n' "$path" "$attempt" "$probe"
+      headers=$(curl --disable --silent --show-error --max-time 10 \
+        --user-agent "$probe" \
+        --dump-header - --output /dev/null "$manager_url$path")
+      printf '%s\n' "$headers" | tr -d '\r' |
+        awk 'tolower($0) ~ /^(http\/|cache-control:|cdn-cache:)/'
+    done
+  done
+)
+```
+
+Verify both the response headers and the edge behavior before opening access.
+
+- Both requests to each path must return `Cache-Control: private, no-store`.
+  Expect `200` at `/`, `401` at `/v1/fleet`, and a `302` sign-in redirect
+  at `/auth/github/start`. If the cache directive differs, recheck the browser
+  cache and response-header rules.
+- Confirm the enabled **Override Cache Time** rule is set to `0` and matches
+  all three paths. In the Pull Zone logs, match each printed user-agent to
+  its request using the public hostname and path. The Logging API v2 supports
+  the `userAgentContains` filter. Require `cacheStatus: BYPASS` for all six
+  requests. Treat `MISS` or missing log evidence as inconclusive. If the
+  headers or logs show `HIT`, `STALE`, `UPDATING`, or `REVALIDATED`, recheck
+  the rule and purge old entries before repeating the check.
+  [Bunny request logs and cache status](https://bunny.net/docs/cdn/logging#cache-status-values)
+
+Turn off raw Pull Zone request logging when the check ends, including after a
+failed check. Confirm logging is off before lifting the restriction or
+resuming sign-in. Keep the restriction in place if the check failed.
 
 ## Pilot an upgrade and rollback
 

@@ -239,7 +239,14 @@ test("serves the UI before the schema is ready and holds sign-in and fleet route
   }
   await lease.step();
   expect(lease.schemaReady).toBe(true);
-  expect((await send("/v1/session")).status).toBe(401);
+  for (const path of ["/v1/session", "/v1/fleet"]) {
+    const response = await send(path);
+    expect(response.status).toBe(401);
+    isPrivate(response);
+  }
+  const redirect = await send("/auth/github/start");
+  expect(redirect.status).toBe(302);
+  isPrivate(redirect);
 });
 
 test("rejects every other Host, including the provider's default hostname", async () => {
