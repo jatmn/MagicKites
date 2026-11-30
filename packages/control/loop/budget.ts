@@ -8,6 +8,14 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 import { measurePeriod } from "./usage.ts";
 
+/** The budget policy and latched hold are independent of the pool revision. */
+type TargetBudgetState = readonly [policyRevision: number, holdGeneration: number, held: 0 | 1];
+
+function targetBudgetState(stored: StoredBudget, decision?: BudgetDecision): TargetBudgetState {
+  const hold = decision ? decision.hold : stored.hold;
+  return [stored.policy.revision, decision?.holdGeneration ?? stored.holdGeneration, hold === null ? 0 : 1];
+}
+
 /** What a pass may do with a pool under its budgets. */
 export interface PoolBudget {
   /** False when a hold, missing usage or too little headroom stops new runners. */
@@ -20,6 +28,7 @@ export interface PoolBudget {
   unavailable?: boolean;
   /** True when a failed usage/evaluation attempt is holding back growth. */
   usageCheckFailed?: boolean;
+  targetBudgets?: { fleet: TargetBudgetState; pool: TargetBudgetState };
 }
 
 const zeroTotals: UsageTotals = {
@@ -55,6 +64,7 @@ export async function evaluateBudgets(
       result.set(poolId, {
         mayGrow, shutdown, reason: mayGrow ? null : held ? "budget-hold" : "budget-usage-unavailable",
         ...(!mayGrow && !held ? { usageCheckFailed: true } : {}),
+        targetBudgets: { fleet: targetBudgetState(fleet), pool: targetBudgetState(pool) },
       });
     }
     return result;
@@ -98,6 +108,7 @@ export async function evaluateBudgets(
       mayGrow: growth.admission !== null,
       shutdown: decision.requestShutdown,
       reason: denial ? `budget-${denial}` : null,
+      targetBudgets: { fleet: targetBudgetState(fleet, decision.fleet), pool: targetBudgetState(stored, decision.pool) },
     });
   }
   // With no pools the fleet is still evaluated, so its hold and usage stay current.

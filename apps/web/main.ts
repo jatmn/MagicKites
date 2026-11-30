@@ -273,6 +273,9 @@ function renderTotals(values: FleetResponse["totals"]) {
   totals.replaceChildren(
     totalCard("Ready managed pods", count(values.readyPods), {
       "Desired runners": count(values.desiredRunners),
+      "In-flight runners": count(values.inFlightRunners),
+      ...(values.desiredRunners !== null && values.desiredRunners !== values.inFlightRunners
+        ? { Capacity: values.inFlightRunners < values.desiredRunners ? "Below target" : "Above target" } : {}),
       "Observed runners": count(values.observedRunners),
       Draining: count(values.drainingRunners),
     }),
@@ -316,6 +319,7 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   const overview = poolOverview(pool);
   information.append(
     stat("Desired runners", count(pool.desired)),
+    stat("In-flight runners", count(pool.inFlight)),
     stat("Observed runners", count(pool.observed)),
     stat("Connected agents", count(pool.queueAgents?.length ?? null)),
     stat("Managed CPU used / limit", formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)),
@@ -323,6 +327,11 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
     stat("Last observed", localTime(pool.lastObservedAt)),
   );
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
+  if (pool.desired !== null && pool.inFlight !== pool.desired) {
+    panel.append(node("p", "notice", pool.inFlight < pool.desired
+      ? "In-flight runner count is below the scaling target."
+      : "In-flight runner count is above the scaling target."));
+  }
   if (pool.queueAgents === null) {
     panel.append(node("p", "muted", "Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed."));
   }

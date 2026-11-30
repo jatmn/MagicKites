@@ -24,7 +24,7 @@ import { providerErrorKind } from "../../providers/http.ts";
 const minute = 60_000;
 const hour = 60 * minute;
 /** A pool observation older than this no longer counts as fresh evidence. */
-const freshnessMs = 3 * minute;
+export const poolObservationFreshnessMs = 3 * minute;
 /** After a deferral the next attempt waits this long, doubling per deferral in a row up to an hour. */
 const retryBackoffMs = 5 * minute;
 const maxBackoffMs = 60 * minute;
@@ -58,6 +58,8 @@ export interface PoolPassResult {
   budget?: string;
   policyIssues?: readonly PoolPolicyIssue[];
 }
+
+type PassDecision = PoolPassResult & { submittedRevision?: number };
 
 interface Observed {
   activity: PoolActivity;
@@ -159,7 +161,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   }
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
-  }, freshnessMs);
+  }, poolObservationFreshnessMs);
   return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure };
 }
 
@@ -232,7 +234,7 @@ async function passPool(
 
   const occupied = pool.runners.length;
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
-  let result: PoolPassResult;
+  let result: PassDecision;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
   } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
@@ -276,7 +278,7 @@ async function passPool(
     // The target for a given number of managed runners, so a refresh can be judged at its steady size.
     const targetFor = (managedCount: number) => {
       const demand = poolDemand({
-        policy: policy!, availability, activity: observed.activity, now, freshnessMs, managedCount, opening,
+        policy: policy!, availability, activity: observed.activity, now, freshnessMs: poolObservationFreshnessMs, managedCount, opening,
         // A shutdown hold drains the pool to zero through the usual retirement path.
         shutdownHold: budget.shutdown,
       });
@@ -299,7 +301,7 @@ async function passPool(
     let stopPending = false;
     if (target < occupied && demand.reason === "closed" && availability.source === "schedule" && schedule &&
         policy.shutdownQuietMinutes > 0) {
-      const deadline = shutdownQuietDeadline(observed.activity, policy, schedule.currentTransition.at, now, freshnessMs);
+      const deadline = shutdownQuietDeadline(observed.activity, policy, schedule.currentTransition.at, now, poolObservationFreshnessMs);
       if (deadline === null || observed.activity.observedAt < deadline) {
         stopPending = true;
         target = occupied;
@@ -371,12 +373,19 @@ async function passPool(
     at: previous?.policyNotice?.issues.join() === policyIssues.join() ? previous.policyNotice.at : now,
     issues: policyIssues,
   } : undefined;
+  const { submittedRevision, ...pass } = result;
+  // A shutdown can work toward zero even when there is no policy or a recovery operation is active.
+  const target = pass.target ?? (!budget.unavailable && (budget.shutdown || pool.fleetStop) ? 0 : null);
+  const capacityTarget = target === null || !budget.targetBudgets ? undefined : {
+    count: target, revision: submittedRevision ?? pool.revision, budgets: budget.targetBudgets,
+  };
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,
     snapshotJson: JSON.stringify({
       ...observed.activity,
       policyNotice,
+      capacityTarget,
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable ? "budget-unavailable" : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
     }),
@@ -386,7 +395,7 @@ async function passPool(
       : runner),
   });
   return {
-    ...result,
+    ...pass,
     ...(budget.reason ? { budget: budget.reason } : {}),
     ...(policyNotice ? { policyIssues } : {}),
   };
@@ -429,7 +438,7 @@ async function shutdownRecoveryCandidate(
 }
 
 /** Drain a pool with no scaling policy after a fleet stop or under a budget shutdown hold. */
-async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number, shutdown: boolean): Promise<PoolPassResult> {
+async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number, shutdown: boolean): Promise<PassDecision> {
   const occupied = pool.runners.length;
   const active = pool.activeCapacityOperation;
   if (active) {
@@ -480,7 +489,7 @@ async function upgrade(
   fleetCeiling: number,
   fleetOccupied: number,
   now: number,
-): Promise<PoolPassResult> {
+): Promise<PassDecision> {
   const candidate = outdatedRunners(pool).find(({ runnerId }) => observed.idleRunners.has(runnerId));
   if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
   // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
@@ -508,9 +517,9 @@ async function refresh(
   observed: Observed,
   steady: number,
   now: number,
-): Promise<PoolPassResult> {
+): Promise<PassDecision> {
   const { observedAt } = observed.activity;
-  if (policy.runnerRefreshMinutes === null || observedAt > now || now - observedAt > freshnessMs) {
+  if (policy.runnerRefreshMinutes === null || observedAt > now || now - observedAt > poolObservationFreshnessMs) {
     return { poolId: pool.poolId, outcome: "steady" };
   }
   const due = observed.runners.filter((runner) =>
@@ -535,7 +544,7 @@ async function submit(
   runnerId: string | undefined,
   now: number,
   reason = kind === "replace-runner" ? "idle-refresh" : "policy",
-): Promise<PoolPassResult> {
+): Promise<PassDecision> {
   const last = await lastIntentAttempt(deps.store, pool.poolId, intentId);
   if (last && last.finishedAt === null) return { poolId: pool.poolId, outcome: "attempt-pending", operationId: last.id };
   // Back off after deferrals in a row, whatever their intent, so a deferral
@@ -571,7 +580,11 @@ async function submit(
   });
   if (result.status === "accepted") {
     deps.log?.("loop-submitted", { pool: pool.poolId, kind, intent: intentId });
-    return { poolId: pool.poolId, outcome: "submitted", operationId: result.operationId };
+    // Admission advances the pool revision once, except when replaying an existing operation.
+    return {
+      poolId: pool.poolId, outcome: "submitted", operationId: result.operationId,
+      submittedRevision: pool.revision + Number(!result.replayed),
+    };
   }
   return { poolId: pool.poolId, outcome: `submit-${result.status}` };
 }

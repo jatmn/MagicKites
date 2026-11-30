@@ -265,7 +265,7 @@ test("signs in through the forwarded origin and shows only granted pools with pr
   expect(fleet.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
   expect(fleet.pools).toHaveLength(1);
   expect(fleet.pools[0]).toMatchObject({
-    id: "pool-a", queue: "ci-linux", region: "DE", desired: 1, status: "observed", observed: 1,
+    id: "pool-a", queue: "ci-linux", region: "DE", desired: null, inFlight: 1, status: "observed", observed: 1,
     lastObservedAt: 1_800_000_000_000,
   });
   const [runner] = fleet.pools[0].runners;
@@ -965,24 +965,24 @@ test("a late refresh cannot publish a runner removed by the store", async () => 
 
   const oldOverview = Promise.withResolvers<ReturnType<typeof overview>>();
   providers.overview = () => oldOverview.promise;
-  expect(await pool()).toMatchObject({ desired: 1, status: "unknown" });
+  expect(await pool()).toMatchObject({ desired: null, inFlight: 1, status: "unknown" });
 
   advance(60_000);
   observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
   const replacement = Promise.withResolvers<Awaited<ReturnType<typeof providers.agents>>>();
   providers.agents = () => replacement.promise;
-  expect(await pool()).toMatchObject({ desired: 0, status: "unknown" });
+  expect(await pool()).toMatchObject({ desired: null, inFlight: 0, status: "unknown" });
   expect(calls.agents).toBe(2);
 
   oldOverview.resolve(overview());
   await Bun.sleep(0);
   expect(await pool()).toMatchObject({
-    desired: 0, status: "unknown", observed: null, runners: null, lastObservedAt: null,
+    desired: null, inFlight: 0, status: "unknown", observed: null, runners: null, lastObservedAt: null,
   });
 
   replacement.resolve([]);
   await Bun.sleep(0);
-  expect(await pool()).toMatchObject({ desired: 0, status: "observed", observed: 0, runners: [] });
+  expect(await pool()).toMatchObject({ desired: null, inFlight: 0, status: "observed", observed: 0, runners: [] });
   expect(calls.overview).toBe(1);
 });
 
@@ -998,7 +998,7 @@ test("a delayed store snapshot cannot replace a newer pool observation", async (
   await started;
 
   observe.run("UPDATE runners SET state = 'deleted', deleted_at = 2 WHERE runner_id = 'runner-a'");
-  const empty = { desired: 0, status: "observed", observed: 0, runners: [] };
+  const empty = { desired: null, inFlight: 0, status: "observed", observed: 0, runners: [] };
   expect(await pool()).toMatchObject(empty);
   release();
   expect(await older).toMatchObject(empty);
@@ -1584,6 +1584,144 @@ test("the control loop turns a stored scaling policy into a system operation the
   expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: 1_800_000_000_000 });
   await f.loop.stop();
   await f.pump.stop();
+});
+
+test("fleet desired follows saved policy while an admitted runner is still starting", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  // Drive the actual passes directly so each request sees a known point in the loop.
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const get = async (path: string) => {
+    const response = await f.send(path, { headers: { Cookie: write(null).headers.Cookie } });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const saveFixed = async (fixedCount: number, revision: number) => {
+    const response = await f.send("/v1/pools/pool-c/scaling-policy", write({
+      revision, policy: { mode: "fixed", fixedCount, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+    }, "PUT"));
+    expect(response.status).toBe(200);
+  };
+  try {
+    expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+    expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 2, revision: 0 }, "PUT"))).status).toBe(200);
+    await saveFixed(1, 1);
+    await f.loop.pass();
+    const submitted = await get("/v1/pools/pool-c");
+    await f.pump.pass();
+    expect(f.created).toHaveLength(1);
+
+    await saveFixed(3, 2);
+    const savedBeforePass = await get("/v1/pools/pool-c");
+    await f.loop.pass();
+    const fleet = await get("/v1/fleet");
+    expect(fleet.pools).toMatchObject([{ id: "pool-c", desired: 2, inFlight: 1 }]);
+    expect(fleet.totals).toMatchObject({ desiredRunners: 2, inFlightRunners: 1 });
+    expect(submitted.pool).toMatchObject({ desired: 1, inFlight: 0 });
+    expect(savedBeforePass.pool).toMatchObject({ desired: null, inFlight: 1 });
+    expect((await get("/v1/pools/pool-c")).pool).toMatchObject({ desired: 2, inFlight: 1 });
+
+    const { settings } = await get("/v1/pools/pool-c/settings");
+    expect((await f.send("/v1/pools/pool-c/override", write({
+      override: { kind: "stop" }, settingsVersion: settings.settingsVersion,
+    }, "PUT"))).status).toBe(200);
+    await f.loop.pass();
+    expect((await get("/v1/fleet")).totals).toMatchObject({ desiredRunners: 0, inFlightRunners: 1 });
+
+    f.advance(3 * 60_000 + 1);
+    expect((await get("/v1/pools/pool-c")).pool).toMatchObject({ desired: null, inFlight: 1 });
+    expect((await get("/v1/fleet")).totals).toMatchObject({ desiredRunners: null, inFlightRunners: 1 });
+  } finally {
+    await f.pump.stop();
+  }
+});
+
+test("fleet desired counts shared capacity only once", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  for (const [id, namePattern] of [["pool-c", "ci-linux-%02d"], ["pool-d", "ci-other-%02d"]] as const) {
+    expect((await f.send("/v1/pools", write({ ...newPool, id, namePattern }))).status).toBe(201);
+  }
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 2, revision: 0 }, "PUT"))).status).toBe(200);
+  for (const id of ["pool-c", "pool-d"]) {
+    expect((await f.send(`/v1/pools/${id}/scaling-policy`, write({
+      revision: 1, policy: { mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+    }, "PUT"))).status).toBe(200);
+  }
+  await f.loop.pass();
+  const response = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(response.status).toBe(200);
+  const fleet = await response.json();
+  expect(fleet.pools).toMatchObject([{ id: "pool-c", desired: 2, inFlight: 0 }, { id: "pool-d", desired: 2, inFlight: 0 }]);
+  expect(fleet.totals).toMatchObject({ desiredRunners: 2, inFlightRunners: 0 });
+});
+
+test.each(["fleet", "pool"] as const)("a budget edit and hold release invalidate the old scaling target (%s)", async (scopeKind) => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+  expect((await f.send("/v1/pools/pool-c/scaling-policy", write({
+    revision: 1, policy: { mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+  }, "PUT"))).status).toBe(200);
+  const target = async () => {
+    const response = await f.send("/v1/pools/pool-c", { headers: { Cookie: write(null).headers.Cookie } });
+    expect(response.status).toBe(200);
+    return (await response.json()).pool.desired;
+  };
+  await f.loop.pass();
+  expect(await target()).toBe(2);
+
+  const [scopeId, path] = scopeKind === "fleet" ? ["*", "/v1/budgets/fleet"] : ["pool-c", "/v1/budgets/pools/pool-c"];
+  const saved = await f.send(path, write({
+    revision: 0, mode: "shutdown", limitMicrodollars: 1_000_000, reserveMicrodollars: 0, warningMicrodollars: null,
+    runnerAllowanceMicrodollars: 0,
+  }, "PUT"));
+  expect(saved.status).toBe(200);
+  const targetAfterEdit = await target();
+  const now = 1_800_000_000_000;
+  const periodStartMs = Date.UTC(2027, 0, 1);
+  const hold = JSON.stringify({
+    mode: "shutdown", latchedAtMs: now, periodStartMs, policyRevision: 1,
+    reason: "exhausted", spendMicrodollars: 2_000_000, coveredThroughMs: now - 60_000,
+  });
+  f.observe.run(`UPDATE budget_state SET hold_json = ?, hold_generation = 1, version = version + 1
+    WHERE scope_kind = ? AND scope_id = ?`, [hold, scopeKind, scopeId]);
+  await f.loop.pass();
+  expect(await target()).toBe(0);
+
+  const readingAgents = Promise.withResolvers<void>();
+  const agentsReady = Promise.withResolvers<void>();
+  const listAgents = f.providers.agents;
+  f.providers.agents = async (queue) => {
+    readingAgents.resolve();
+    await agentsReady.promise;
+    return listAgents(queue);
+  };
+  const stalePass = f.loop.pass();
+  await readingAgents.promise;
+  f.providers.agents = listAgents;
+  const usage = JSON.stringify({
+    periodStartMs, coveredThroughMs: now - 30_000, spendMicrodollars: 1, complete: true, source: "validated-estimate",
+  });
+  try {
+    f.observe.run("UPDATE budget_state SET usage_json = ? WHERE scope_kind = ? AND scope_id = ?", [usage, scopeKind, scopeId]);
+    const released = await f.send(`${path}/release-hold`, write({ confirmed: true, policyRevision: 1, holdGeneration: 1 }));
+    expect(released.status).toBe(200);
+    expect(await target()).toBeNull();
+  } finally {
+    agentsReady.resolve();
+    await stalePass;
+  }
+  expect(await target()).toBeNull();
+  expect(targetAfterEdit).toBeNull();
+  await f.loop.pass();
+  expect(await target()).toEqual(expect.any(Number));
 });
 
 test("pool settings editors check role, revision and limits, and a lower ceiling clamps saved targets", async () => {

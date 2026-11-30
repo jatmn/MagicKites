@@ -29,9 +29,21 @@ export interface ActivityEntry {
 const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
 const inventoryFailure = "json_extract(o.progress_json, '$.inventoryFailure')";
 const policyNotice = "CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.policyNotice') END";
+const poolObservations = `
+  FROM pool_activity AS a JOIN pools USING (pool_id)
+  WHERE archived_at IS NULL AND ${scope("a.pool_id")}`;
 const poolPolicyNotices = `
-  SELECT a.pool_id AS poolId, ${policyNotice} AS notice FROM pool_activity AS a JOIN pools USING (pool_id)
-  WHERE archived_at IS NULL AND ${scope("a.pool_id")} AND (${policyNotice}) IS NOT NULL`;
+  SELECT a.pool_id AS poolId, ${policyNotice} AS notice ${poolObservations} AND (${policyNotice}) IS NOT NULL`;
+
+// Match the budget tuple captured when the loop made its decision. A release clears hold_json
+// without advancing hold_generation, so the presence of the hold matters as well as its generation.
+const targetBudgetState = (kind: "fleet" | "pool", id: string) => {
+  const filter = `scope_kind = '${kind}' AND scope_id = ${id}`;
+  return `json_array(
+    coalesce((SELECT max(revision) FROM budget_policy WHERE ${filter}), 0),
+    coalesce((SELECT hold_generation FROM budget_state WHERE ${filter}), 0),
+    coalesce((SELECT hold_json IS NOT NULL FROM budget_state WHERE ${filter}), 0))`;
+};
 
 function scopeArgs(poolIds: "*" | readonly string[]) {
   return { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
@@ -42,11 +54,27 @@ export interface PoolControlFacts {
   inventoryFailure?: InventoryFailure;
 }
 
-/** What an operator needs to understand why a pool is not scaling. */
-export async function readPoolControlFacts(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<Map<string, PoolControlFacts>> {
+interface ObservedPoolControlFacts extends PoolControlFacts {
+  capacityTarget?: { count: number; revision: number; observedAt: number };
+}
+
+/** The latest control-loop target and reasons a pool may have trouble reaching it. */
+export async function readPoolControlFacts(
+  store: BatchRunner, poolIds: "*" | readonly string[],
+): Promise<Map<string, ObservedPoolControlFacts>> {
   const args = scopeArgs(poolIds);
-  const [policies, failures] = await store.runBatch([
-    { sql: poolPolicyNotices, args },
+  const [observations, failures] = await store.runBatch([
+    {
+      sql: `SELECT a.pool_id AS poolId, ${policyNotice} AS notice, a.observed_at AS observedAt,
+          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.count') END AS targetCount,
+          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.revision') END AS targetRevision,
+          CASE WHEN json_valid(a.snapshot_json) THEN
+            json_extract(a.snapshot_json, '$.capacityTarget.budgets.fleet') = ${targetBudgetState("fleet", "'*'")}
+            AND json_extract(a.snapshot_json, '$.capacityTarget.budgets.pool') = ${targetBudgetState("pool", "a.pool_id")}
+          END AS targetBudgetsCurrent
+        ${poolObservations}`,
+      args,
+    },
     {
       sql: `SELECT o.pool_id AS poolId, ${inventoryFailure} AS failure FROM operations AS o
         WHERE o.affects_capacity = 1 AND (o.finished_at IS NULL OR o.provider_effect_uncertain = 1)
@@ -54,8 +82,17 @@ export async function readPoolControlFacts(store: BatchRunner, poolIds: "*" | re
       args,
     },
   ]);
-  const facts = new Map<string, PoolControlFacts>();
-  for (const row of policies!) facts.set(String(row.poolId), { policyNotice: JSON.parse(String(row.notice)) as PoolPolicyNotice });
+  const facts = new Map<string, ObservedPoolControlFacts>();
+  for (const row of observations!) {
+    const current: ObservedPoolControlFacts = {};
+    if (typeof row.notice === "string") current.policyNotice = JSON.parse(row.notice) as PoolPolicyNotice;
+    const { targetCount, targetRevision, observedAt } = row;
+    if (row.targetBudgetsCurrent === 1 && typeof targetCount === "number" && Number.isSafeInteger(targetCount) && targetCount >= 0 &&
+        typeof targetRevision === "number" && Number.isSafeInteger(targetRevision) && typeof observedAt === "number") {
+      current.capacityTarget = { count: targetCount, revision: targetRevision, observedAt };
+    }
+    if (current.policyNotice || current.capacityTarget) facts.set(String(row.poolId), current);
+  }
   for (const row of failures!) {
     const id = String(row.poolId);
     const existing = facts.get(id);

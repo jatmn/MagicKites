@@ -87,7 +87,9 @@ export interface PoolSnapshot {
   readonly name: string;
   readonly queue: string;
   readonly region: string;
-  readonly desired: number;
+  /** The current control-loop target, when there is a decision for this pool. */
+  readonly desired?: number;
+  readonly inFlight: number;
   readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
   /** Null means the queue list was unavailable, including when no managed runners exist. */
@@ -104,6 +106,8 @@ interface FleetRoutesOptions {
   authorize(request: Request): Promise<FleetAccess | null>;
   /** Restrict the lookup to this server-resolved scope before reading providers. */
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
+  /** The fleet-wide ceiling, read only for installation-wide grants. */
+  readTargetLimit(): Promise<number | null>;
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
   archived?(pools: FleetAccess["pools"]): Promise<readonly string[]>;
@@ -180,7 +184,8 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     name: pool.name,
     queue: pool.queue,
     region: pool.region,
-    desired: pool.desired,
+    desired: pool.desired ?? null,
+    inFlight: pool.inFlight,
     ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
@@ -205,7 +210,7 @@ function sumKnown(values: readonly (number | null)[]): number | null {
   return sum;
 }
 
-function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported?: FleetRoutesOptions["reported"]) {
+function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLimit: number | null, reported?: FleetRoutesOptions["reported"]) {
   const runners = pools.flatMap((pool) => (pool.current?.runners ?? []).map((runner) => ({ pool, runner })));
   const pods = runners.flatMap(({ runner }) => runner.pods);
   const complete = pools.every((pool) => pool.current !== null);
@@ -216,11 +221,18 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported
   const reliablyConnected = pools.every((pool) => pool.queueAgents !== null);
   const reliablyActive = reliablyConnected && connected.every((agent) => agent.activity !== "unknown");
   const reliablyPaused = reliablyConnected && connected.every((agent) => agent.paused !== null);
+  const targets = pools.map((pool) => pool.desired ?? null);
+  let target = sumKnown(targets);
+  if (target !== null && targetLimit !== null) target = Math.min(target, targetLimit);
+  // Several visible targets can share the same slots. Resolving that overlap
+  // for a pool-scoped viewer would depend on runner counts outside their grant.
+  if (access.pools !== "*" && targets.filter((count) => count !== null && count > 0).length > 1) target = null;
 
   return {
     access,
     totals: {
-      desiredRunners: pools.reduce((total, pool) => total + pool.desired, 0),
+      desiredRunners: target,
+      inFlightRunners: pools.reduce((total, pool) => total + pool.inFlight, 0),
       observedRunners: complete ? runners.length : null,
       observedPools: pools.filter((pool) => pool.current !== null).length,
       totalPools: pools.length,
@@ -246,7 +258,7 @@ export type FleetResponse = ReturnType<typeof makeFleet> & {
   runnerActions?: RunnerActionGates;
 };
 
-export function createFleetRoutes({ authorize, readPools, reported, archived, poolArchiveEnabled, runnerActions }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, readTargetLimit, reported, archived, poolArchiveEnabled, runnerActions }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -263,9 +275,11 @@ export function createFleetRoutes({ authorize, readPools, reported, archived, po
       const id = detail ? parsePoolId(detail[1]!) : null;
       if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
       const query = id ? { poolIds: [id] } : scope;
-      const pools = "poolIds" in query && query.poolIds.length === 0
-        ? []
-        : (await readPools(query)).filter((pool) => allowed(query, pool.id));
+      const [snapshots, targetLimit] = await Promise.all([
+        "poolIds" in query && query.poolIds.length === 0 ? [] : readPools(query),
+        pathname === "/v1/fleet" && access.pools === "*" ? readTargetLimit() : null,
+      ]);
+      const pools = snapshots.filter((pool) => allowed(query, pool.id));
 
       if (id) {
         const pool = pools.find((pool) => pool.id === id);
@@ -273,7 +287,7 @@ export function createFleetRoutes({ authorize, readPools, reported, archived, po
       }
       if (pathname === "/v1/fleet") {
         return reply({
-          ...makeFleet(access, pools, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled, runnerActions,
+          ...makeFleet(access, pools, targetLimit, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled, runnerActions,
         });
       }
       return reply({ pools: pools.map((pool) => projectPool(pool, reported)) });
