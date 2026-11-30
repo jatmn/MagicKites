@@ -632,6 +632,70 @@ test("refreshes managed pod status and job from the queue without rereading Bunn
   expect(alerts).not.toContainEqual(expect.objectContaining({ kind: "agent-disconnected", poolId: "pool-a" }));
 });
 
+test("reconciles a missing known registration while Bunny is still cached", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+
+  advance(9_000);
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+  advance(1_000);
+  providers.agents = async () => [];
+  const direct = Promise.withResolvers<ReturnType<typeof registration>>();
+  cleanup.push(() => direct.resolve(registration()));
+  providers.agent = () => direct.promise;
+  const pending = (await get("/v1/pools/pool-a")).pool;
+  expect(pending.runners[0].pods[0]).toMatchObject({ agent: "unknown", agentStatusUnavailable: true });
+  const whilePending = (await get("/v1/alerts")).alerts;
+  expect(whilePending).not.toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+
+  direct.resolve(registration());
+  const { pool } = await get("/v1/pools/pool-a");
+  expect(pool).toMatchObject({
+    queueAgents: [{ id: agentId, connection: "connected" }],
+    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+  });
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts).not.toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+  expect(calls).toMatchObject({ overview: 1, agents: 2, direct: 1 });
+});
+
+test("remembers a new cached match even while a different direct lookup stalls", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const first = registration();
+  const second = registration({ id: secondId, bunnyPodId: "pod-2" });
+  const hardware = overview();
+  hardware.regions[0]!.pods.push(overview("pod-2").regions[0]!.pods[0]!);
+  providers.overview = async () => hardware;
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+
+  advance(9_000);
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+  advance(1_000);
+  const slow = Promise.withResolvers<ReturnType<typeof registration>>();
+  cleanup.push(() => slow.resolve(first));
+  providers.agents = async () => [second];
+  providers.agent = () => slow.promise;
+  const cached = (await get("/v1/pools/pool-a")).pool;
+  expect(cached.runners[0].pods[1].agent.id).toBe(secondId);
+  expect(calls).toMatchObject({ overview: 1, direct: 1 });
+
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => id === secondId ? second : first;
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents.map(({ id }: { id: string }) => id).sort())
+    .toEqual([agentId, secondId].sort());
+  expect(calls).toMatchObject({ overview: 2, direct: 3 });
+});
+
 test("applies settled queue status while a later lookup is pending", async () => {
   const { send, lease, observe, providers } = await fixture();
   await lease.step();
