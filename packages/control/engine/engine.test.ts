@@ -1104,9 +1104,12 @@ test("lifting a shutdown hold lets a verified replacement finish in a full manua
   status = "passed";
   f.advanceTime(parked.nextAt! - f.now);
   expect(await listDueOperations(f.store, f.now, 20)).toContain(upgrade);
-  expect((await advance(f.deps, upgrade)).outcome).toBe("guard-resume-upgrade");
+  const blocked = await advance(f.deps, upgrade);
+  expect(blocked.outcome).toBe("guard-resume-upgrade");
   expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
   expect((await advance(f.deps, shutdown)).outcome).toBe("budget-shutdown-released");
+  f.advanceTime(blocked.nextAt! - f.now);
+  expect(await listDueOperations(f.store, f.now, 20)).toContain(upgrade);
   expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-passed");
   expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("ready");
   expect((await run(f, upgrade, true, 80)).at(-1)).toBe("done");
@@ -1144,7 +1147,10 @@ test.each(["pending", "passed"] as const)(
     expect((await advance(f.deps, upgrade)).outcome).toBe(smoke === "pending" ? "upgrade-smoke-pending" : "guard-resume-upgrade");
     const [stop] = await runPass({ ...f.deps, store: f.store });
     expect(stop?.outcome).toBe("submitted");
-    const outcomes = await run(f, stop!.operationId!, false, 80);
+    // The pump reads the persisted due time. In a one-slot batch, an older upgrade can hide the drain.
+    const [due] = await listDueOperations(f.store, f.now, 1);
+    expect(due).toBe(stop!.operationId!);
+    const outcomes = await run(f, due!, false, 80);
     expect(outcomes.at(-1)).toBe("done");
     expect(outcomes).not.toContain("registered");
     expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);

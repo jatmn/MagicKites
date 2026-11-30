@@ -181,8 +181,8 @@ export async function advance(deps: EngineDependencies, operationId: string): Pr
   if (!lease) return { nextAt: now + pollMs, outcome: "no-lease" };
   const state = await loadEngineState(deps.store, operationId);
   if (!state) return { nextAt: null, outcome: "finished" };
-  if (state.operation.finishedAt !== null && !state.operation.uncertain &&
-      (state.operation.progress as Partial<SmokeProgress>).pausedForShutdown !== true) {
+  const parkedSmoke = (state.operation.progress as Partial<SmokeProgress>).pausedForShutdown === true;
+  if (state.operation.finishedAt !== null && !state.operation.uncertain && !parkedSmoke) {
     return { nextAt: null, outcome: "finished" };
   }
 
@@ -203,6 +203,15 @@ export async function advance(deps: EngineDependencies, operationId: string): Pr
         return await step.finish("needs_attention", "unsupported-operation");
     }
   } catch (error) {
+    if (error instanceof GuardFailedError && error.guard === "resume-upgrade" && parkedSmoke) {
+      // Give due drains a turn while the parked upgrade cannot reclaim the capacity slot.
+      try {
+        return await step.later(deps.now() + reconcileMs, "guard-resume-upgrade");
+      } catch (retryError) {
+        if (!(retryError instanceof GuardFailedError)) throw retryError;
+        return { nextAt: deps.now() + second, outcome: `guard-${retryError.guard}` };
+      }
+    }
     // Another holder took the lease or advanced this operation first.
     if (error instanceof GuardFailedError) return { nextAt: now + second, outcome: `guard-${error.guard}` };
     // Push an unexpected failure back so the operation doesn't stay due on every pass.
