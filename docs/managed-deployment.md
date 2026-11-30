@@ -467,11 +467,12 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    extra runner while both versions are up.
 3. With writes enabled and the five retirement checks recorded, create a
    separate Buildkite pipeline in the pool's cluster for upgrade smoke. In
-   **Build Triggers**, turn off code pushes and pull requests for this
-   pipeline. For an existing pipeline, disable those triggers under
-   **Settings → GitHub**. The manager starts upgrade smoke through the
-   Buildkite API and supplies the target variables below.
-   [Buildkite trigger defaults](https://buildkite.com/docs/pipelines/configure/auto-create-build-triggers)
+   **Build Triggers**, turn off code pushes and pull requests. For an existing
+   GitHub-backed pipeline, choose **Disable Incoming GitHub Webhook Processing**
+   under **Settings → GitHub** to stop repository events, including tag pushes.
+   The manager starts upgrade smoke through the Buildkite API and supplies the
+   target variables below.
+   [Buildkite trigger defaults](https://buildkite.com/docs/pipelines/configure/auto-create-build-triggers) · [GitHub webhook settings](https://buildkite.com/docs/pipelines/source-control/github#disabling-incoming-github-webhook-processing)
    Set `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to that pipeline's slug. Commit the
    [upgrade-smoke example](../examples/upgrade-smoke/.buildkite/pipeline.yml)
    as `.buildkite/upgrade-smoke.yml` on the repository's `main` branch. Keep
