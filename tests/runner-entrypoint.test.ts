@@ -26,7 +26,8 @@ beforeAll(() => {
       .replaceAll("/proc/self/cgroup", '"$TEST_CGROUP_MEMBERSHIP"'),
   );
   writeFileSync(join(fixtureDir, "bootstrap"), readFileSync(bootstrapSource, "utf8")
-    .replace(/^job_tmp_root=.*$/m, 'job_tmp_root="$TEST_JOB_TMP/job"')
+    .replace(/^    job_tmp_root=.*$/m, '    job_tmp_root="$TEST_JOB_TMP/job"')
+    .replace("/usr/local/bin/bunny-telemetry-mark", 'sh "$TEST_TELEMETRY_MARK"')
     .replace('exec /usr/local/bin/buildkite-agent bootstrap', 'exec "$TEST_JOB_PAYLOAD" bootstrap'));
   writeFileSync(join(fixtureDir, "job-payload"), [
     "#!/bin/bash",
@@ -99,6 +100,8 @@ function run(args: string[], env: Record<string, string> = {}, mode: "unavailabl
       TEST_BOOTSTRAP: join(fixtureDir, "bootstrap"),
       TEST_JOB_PAYLOAD: join(fixtureDir, "job-payload"),
       TEST_JOB_TMP: mount,
+      TEST_TELEMETRY_MARK: new URL("../runner/telemetry-mark.sh", import.meta.url).pathname,
+      BK_BUNNY_TELEMETRY_STATE: mount,
       TEST_RUNNER_RELEASE_FILE: join(fixtureDir, "runner-release"),
       TEST_UPSTREAM_ENTRYPOINT: join(fixtureDir, "upstream"),
       TEST_REPORTER: join(fixtureDir, "reporter"),

@@ -6,7 +6,7 @@
 # take is dropped, except finished-job records, which are kept until the
 # manager accepts or refuses them.
 #
-# The agent's hooks (telemetry-mark.sh) keep one file per job under jobs/,
+# The hooks and bootstrap supervisor keep one file per job under jobs/,
 # named by job ID, and the current job's ID in `current`. A finished job's
 # file gains a `finished=` line and wakes the reporter, so back-to-back and
 # last jobs aren't missed.
@@ -175,6 +175,8 @@ while :; do
         started=$(whole "$(job_value "$file" started)")
         checkout=$(increase "$(whole "$(job_value "$file" checkout-end)")" "$(whole "$(job_value "$file" checkout-start)")")
         artifact=$(increase "$(whole "$(job_value "$file" artifact-end)")" "$(whole "$(job_value "$file" artifact-start)")")
+        # The job cgroup's own OOM counter is available even between samples.
+        job_oom=$(increase "$(whole "$(job_value "$file" job-oom-end)")" "$(whole "$(job_value "$file" job-oom-start)")")
         if [ "$id" = "$tracked" ]; then
             # The counters the finish hook read as the job ended; without them, this round's, unless a
             # newer job has run since. The builds directory is measured only while no newer job has.
@@ -191,16 +193,17 @@ while :; do
                 # The walk can take seconds; a job that started meanwhile may have written to the tree.
                 newer_job && growth=null
             fi
-            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"oomKills":%s,"throttledSeconds":%s' \
+            [ "$job_oom" = null ] && job_oom=$(increase "$end_oom" "$base_oom")
+            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"throttledSeconds":%s' \
                 "$peak" "$(seconds "$(increase "$end_cpu" "$base_cpu")")" "$growth" \
-                "$(increase "$end_oom" "$base_oom")" "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
+                "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
             tracked=
         else
-            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"oomKills":null,"throttledSeconds":null'
+            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"throttledSeconds":null'
         fi
         if [ "$started" != null ] && [ "$finished" -ge "$started" ]; then
-            printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
-                "$id" "$started" "$finished" "$measured" "$checkout" "$artifact" >> "$state/finished"
+            printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"oomKills":%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
+                "$id" "$started" "$finished" "$measured" "$job_oom" "$checkout" "$artifact" >> "$state/finished"
         fi
         rm -f "$file"
     done

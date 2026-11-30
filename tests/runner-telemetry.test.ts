@@ -238,7 +238,34 @@ test("each global hook marks its own job phase", () => {
   });
 });
 
-test.each([true, false])("samples the quota and uses matching job counters when attached is %s", (attached) => {
+test("reports the supervised job's own OOM delta even if it ended between samples", () => {
+  const f = fixture();
+  const leaf = join(f.cgroup, "job");
+  mkdirSync(leaf);
+  const oomEvents = join(leaf, "memory.events");
+  writeFileSync(oomEvents, "oom_kill 2\n");
+  writeFileSync(join(f.state, "curl.conf"), "");
+  mkdirSync(join(f.state, "jobs"));
+  const call = (...args: string[]) => Bun.spawnSync(["sh", mark, ...args], {
+    env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: f.state, BK_BUNNY_TELEMETRY_CGROUP: f.cgroup,
+      BK_BUNNY_JOB_MEMORY_CGROUP: leaf, BUILDKITE_JOB_ID: job },
+  }).exitCode;
+  expect(call("job-start")).toBe(0);
+  expect(call("finished")).toBe(0);
+  expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
+  expect(readFileSync(join(f.state, "jobs", job), "utf8")).not.toContain("finished=");
+
+  writeFileSync(oomEvents, "oom_kill 5\n");
+  expect(call("finished", leaf)).toBe(0);
+  expect(existsSync(join(f.state, "current"))).toBe(false);
+  expect(f.run().exitCode).toBe(0);
+  expect(f.payloads()[0]).toMatchObject({ job: null,
+    finished: [expect.objectContaining({ id: job, finishedAt: expect.any(Number), oomKills: 3, cpuSeconds: null })] });
+});
+
+test.each([
+  [true, false], [false, false], [true, true], [false, true],
+])("uses matching quota counters with CPU attachment %s and memory supervision %s", (attached, supervised) => {
   const f = fixture();
   const leaf = join(f.cgroup, "job");
   mkdirSync(leaf);
@@ -247,11 +274,13 @@ test.each([true, false])("samples the quota and uses matching job counters when 
   const step = join(f.root, "step");
   writeFileSync(step, `
 ${attached ? "" : "unset BK_BUNNY_JOB_CPU_CGROUP"}
+${supervised ? `export BK_BUNNY_JOB_MEMORY_CGROUP="${leaf}"` : ""}
 case "$1" in
   1) ${f.marks(job, "job-start")} ;;
   2) printf 'throttled_usec %s\\n' ${7_500_000} > "${stat}"
      printf 'usage_usec %s\\nthrottled_usec %s\\n' ${5_000_000} ${2_500_000} > "${join(f.cgroup, "cpu.stat")}"
-     ${f.marks(job, "finished")} ;;
+     ${supervised ? "unset BK_BUNNY_JOB_CPU_CGROUP;" : ""}
+     ${f.marks(job, "finished")}${supervised ? ` "${leaf}"` : ""} ;;
 esac
 `);
   const result = f.run({ ON_POST: step, BK_BUNNY_TELEMETRY_ROUNDS: "3", BK_BUNNY_JOB_CPU_CGROUP: leaf });
