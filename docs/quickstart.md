@@ -123,6 +123,34 @@ checkout:
   ssh_secret: PILOT_CHECKOUT_KEY
 ```
 
+### Protect the SSH pilot
+
+Use a dedicated queue in a cluster that runs only trusted pipelines. Run
+untrusted pull requests in a separate cluster and queue. For the manual SSH
+pilot, leave all repository triggers off, including pull requests and
+third-party forks. For an existing GitHub-connected pipeline, use
+**Disable Incoming GitHub Webhook Processing** under **Settings → GitHub**
+and leave GitHub Actions triggers off.
+[GitHub build triggers](https://buildkite.com/docs/pipelines/source-control/github#disabling-incoming-github-webhook-processing) ·
+[Workload isolation](https://buildkite.com/docs/platform/security/enforcing-security-controls#enforce-workload-and-credential-boundaries)
+
+Give **Build & Read** or **Full Access** on the pilot pipeline only to trusted
+operators and API identities. Start builds on a trusted branch and commit.
+Require the intended pipeline, branch and queue in the deploy key's secret
+access policy. Branch names alone can match builds from forks.
+[Pipeline permissions](https://buildkite.com/docs/pipelines/security/permissions) ·
+[Secret access policies](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets/access-policies)
+
+### Switch a pilot from GitHub App checkout to SSH
+
+After you turn off **Use GitHub App token for checkout**, finish any active
+jobs and replace the old pods using the [maintenance procedure](#maintain-or-remove-a-pilot-runner).
+Buildkite Agent stores the SSH-to-HTTPS rewrite in global Git configuration,
+which survives between jobs on a reused pod. Run the checkout smoke on a newly
+registered runner. In its job, run `git remote get-url origin` and confirm it
+returns the configured `git@github.com:OWNER/REPO.git` URL.
+[Buildkite Agent's Git rewrite](https://github.com/buildkite/agent/blob/v4.13.0/internal/job/checkout_ssh.go#L47-L52)
+
 ## Deploy one Bunny app
 
 1. In **Magic Containers → Image Registries**, connect the private registry with pull credentials. Create an app named `ci-linux-01` with one container using the versioned Linux AMD64 image. Check the digest shown by Bunny against the one you recorded. Leave the entrypoint and command at the image defaults. Leave endpoints and volumes empty, choose one base region, and set the termination grace period to 30 seconds. [Deploy an app](https://bunny.net/docs/magic-containers/deploy)

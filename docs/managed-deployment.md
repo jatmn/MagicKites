@@ -142,6 +142,13 @@ checkout:
   ssh_secret: PILOT_CHECKOUT_KEY
 ```
 
+Keep the SSH pilot queue in a cluster that runs only trusted pipelines. Use a
+separate cluster and queue for untrusted pull requests. Leave repository
+triggers off, including pull requests and third-party forks, and limit
+**Build & Read** and **Full Access** to trusted operators and API identities.
+Require the intended pipeline, trusted branch and queue in the secret policy.
+[SSH pilot build controls](quickstart.md#protect-the-ssh-pilot)
+
 ## Prepare manager credentials
 
 1. Create a dedicated Bunny Database with only a primary region, in or near the
@@ -442,11 +449,18 @@ resuming sign-in. Keep the restriction in place if the check failed.
    verified. If App-token checkout reports that the **GitHub** repository
    provider is required, check the full-access installation in **Repository
    Providers**, the queue checkout setting, and **Code repository access**.
-   If SSH checkout fails, verify the SSH repository URL, turn off the queue's
-   GitHub App checkout setting, and check **Read secrets**, the secret access
-   policy, and the secret name in both the upload and smoke steps. Record the
-   build URL or job ID, runner image digest, `agentVersion` captured above,
-   and observed result in the pilot record.
+   If SSH checkout fails, verify the SSH repository URL, the queue's GitHub
+   App checkout setting, **Read secrets**, the secret access policy, and the
+   secret name in both the upload and smoke steps. When switching off App
+   checkout, drain and replace any pods that used it before retrying. For a
+   managed pool with verified retirement checks, use **Turn pool off** and
+   wait for the old runners to be removed. Then use **Turn pool on** to
+   restore its saved policy. For an initial pilot without verified checks,
+   use a fresh SSH pilot runner and queue. Verify the new job's SSH remote
+   on the newly registered runner.
+   [Verify the SSH remote](quickstart.md#switch-a-pilot-from-github-app-checkout-to-ssh)
+   Record the build URL or job ID, runner image digest, `agentVersion`
+   captured above, and observed result in the pilot record.
 
 ## Validate retirement after the first smoke build
 
