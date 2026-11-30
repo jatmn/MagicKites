@@ -41,8 +41,9 @@ or Testcontainers need a different queue or a remote service.
   blocking growth, and draining to a stop.
 - The **release tooling** prepares and validates installation assets for
   digest-pinned images. The manager can discover published releases and replace
-  runners for upgrades or rollback. A targeted Buildkite smoke job verifies the
-  successor before an old runner retires in a create-first replacement.
+  runners for upgrades or rollback. A create-first release upgrade or rollback
+  requires a passing Buildkite smoke job on the successor before the old runner
+  retires.
 
 See the [roadmap](buildkite-magic-containers-plan.md) for remaining pilot,
 release, and feature work.

@@ -120,15 +120,49 @@ access. [Authentication reference](../apps/manager/auth/README.md)
   scenarios that require mutations. Keep writes off on the target manager
   during preflight. The
   [roadmap](../buildkite-magic-containers-plan.md#validate-private-pilots)
-  lists the hosted lifecycle and recovery scenarios. Add a check to
-  `BK_BUNNY_VERIFIED` only after it passes.
+  lists the hosted lifecycle and recovery scenarios.
+- Set `BK_BUNNY_VERIFIED` to a comma-separated list of the supported checks
+  that passed. Retirement requires `registration-mapping`,
+  `per-agent-pause-barrier`, `pause-note-and-expiry`, `resume`, and
+  `scoped-delete`. The sixth supported value is `usage-estimate`. Record
+  other results, such as CDN stream latency, in the
+  [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
+  An unknown gate name prevents the manager from starting.
 - Once the checks relevant to the installation have passed, set
   `BK_BUNNY_WRITES=on` and redeploy the manager. Confirm the first runner
   registers on the intended queue and runs the smoke pipeline. Keep the
   `usage-estimate` gate unset until you've compared modeled usage with Bunny's
   charges. Enforcing budgets require validated, sufficiently fresh usage.
 
-For release discovery and managed upgrades, configure the release registry
-and a trusted Buildkite upgrade smoke pipeline as described in the
-[manager server reference](../apps/manager/server/README.md). See the same
-reference for safely enabling [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
+## Pilot an upgrade and rollback
+
+1. Build and push two runner versions to the same image repository in the
+   registry configured for the pool. Use SemVer tags without a leading `v`
+   or build metadata, such as `0.1.0-pilot.1` and `0.1.0-pilot.2`. Record
+   their Linux AMD64 digests and start the pilot pool on the first version.
+2. For a Fixed target of one, set the pool ceiling and operating maximum to at
+   least two. Leave a spare runner slot under the fleet ceiling and a spare app
+   slot under Bunny's account quota. Any enforcing budget must allow the
+   extra runner while both versions are up.
+3. Enable provider writes on the disposable manager and record the five passed
+   retirement checks. Set `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to a trusted
+   pipeline in the pool's Buildkite cluster. Configure the smoke job and its
+   upload queue using the [manager server reference](../apps/manager/server/README.md).
+4. Sign in as a pool Admin. The dashboard offers discovered releases for
+   upgrades. For an unpublished image, read the pool's current `revision`
+   from `GET /v1/releases`, then send `PUT /v1/pools/{id}/release` with the
+   second image's `version`, `digest`, and that `revision` as JSON. Set
+   `Content-Type: application/json` and send the signed-in session cookie,
+   the exact manager origin in `Origin`, and the `csrfToken` from
+   `GET /v1/session` in `X-CSRF-Token`. Omit
+   `reducedCapacity` to keep the create-first path.
+5. Follow the operation in Activity. Confirm that the new runner registers
+   and passes the smoke job before the old one retires. To test rollback from
+   the new runner, read `GET /v1/releases` again and send the same request
+   with the exact version and digest from `previous` and the current pool
+   revision. Verify the restored version with a smoke job and a representative
+   workload.
+
+For published release discovery, configure the release registry as described
+in the [manager server reference](../apps/manager/server/README.md). That
+reference also covers [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
