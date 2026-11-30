@@ -95,10 +95,15 @@ access. [Authentication reference](../apps/manager/auth/README.md)
 
 ### Provision and restrict the CDN endpoint
 
-For a fresh installation, deploy the app without a public endpoint. Omit the
-CDN endpoint from the manager template for this initial deployment. Once the
-container is deployed, add a CDN endpoint on container port **3000**. Leave
-origin SSL off so the CDN terminates HTTPS and forwards HTTP to the container.
+For a fresh installation, deploy the app without a public endpoint. If you
+use the manager template, omit its CDN endpoint for the initial deployment.
+In the Bunny dashboard, the manager image's port **3000** can prefill an
+endpoint. Remove that entry and confirm the endpoint list is empty before
+clicking **Deploy**.
+[Bunny dashboard endpoint settings](https://bunny.net/docs/magic-containers/deploy#configure-endpoints)
+
+Once the container is deployed, add a CDN endpoint on container port **3000**.
+Leave origin SSL off so the CDN terminates HTTPS and forwards HTTP to the container.
 When its Pull Zone is available, restrict the whole zone to the preflight
 operators' IP addresses. Configure the zone to preserve the public `Host`
 header. Keep the custom hostname detached until the cache policy is active
