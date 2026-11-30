@@ -43,6 +43,7 @@ test("the lifetime ending during a snapshot closes the stream without an error",
   await settle();
   source.release();
   await settle();
+  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("event: rollover\n");
   expect((await reader.read()).done).toBe(true);
   expect(unhandled).toEqual([]);
 });

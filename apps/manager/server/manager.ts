@@ -31,6 +31,7 @@ export interface ManagerParts {
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
+  upgradeSmoke?: EngineDependencies["upgradeSmoke"];
   assets: ReadonlyMap<string, StaticAsset>;
   holderId: string;
   log?: (event: string, detail?: Record<string, string | number>) => void;
@@ -109,6 +110,7 @@ export function createManager(parts: ManagerParts) {
       bunnyWrite: parts.bunnyWrite,
       buildkite: parts.buildkite,
       buildkiteWrite: parts.buildkiteWrite,
+      upgradeSmoke: parts.upgradeSmoke,
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
@@ -172,6 +174,10 @@ export function createManager(parts: ManagerParts) {
     now,
     log: parts.log,
   });
+  const activity = createActivityRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
+    readPools, bunny: parts.bunny, now,
+  });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -189,14 +195,12 @@ export function createManager(parts: ManagerParts) {
       store: parts.store, telemetry, now,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
-    activity: createActivityRoutes({
-      readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-      readPools, bunny: parts.bunny, now,
-    }),
-    stream: createStreamRoute({ fleet, intervalMs: parts.streamIntervalMs }),
+    activity,
+    stream: createStreamRoute({ fleet, activity, intervalMs: parts.streamIntervalMs }),
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
       watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
+      upgradeSmoke: parts.upgradeSmoke,
       onChanged: () => loop.kick(),
     }),
     assets: parts.assets,

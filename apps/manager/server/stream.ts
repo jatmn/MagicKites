@@ -1,14 +1,11 @@
 /**
  * `GET /v1/stream`: server-sent events carrying the caller's fleet snapshot
- * every ten seconds. Each event is the body `GET /v1/fleet` would return for
- * the same request, so authorization and pool scoping are the fleet route's
- * own. A stream ends after five minutes and the browser reconnects, which
- * re-checks the session. Whether the CDN endpoint passes events through
- * without buffering is a deployment-pilot check; the dashboard keeps polling
- * until it is confirmed.
+ * and recent activity every ten seconds. Each event uses the same scoped
+ * response as the corresponding GET route. A stream ends after five minutes.
  */
 export function createStreamRoute(options: {
   fleet: (request: Request) => Promise<Response>;
+  activity?: (request: Request) => Promise<Response>;
   intervalMs?: number;
   lifetimeMs?: number;
 }) {
@@ -18,9 +15,8 @@ export function createStreamRoute(options: {
     if (request.method !== "GET") {
       return Response.json({ error: "method-not-allowed" }, { status: 405, headers: { "Cache-Control": "private, no-store" } });
     }
-    const snapshotUrl = new URL(request.url);
-    snapshotUrl.pathname = "/v1/fleet";
-    const snapshot = () => options.fleet(new Request(snapshotUrl, { headers: request.headers }));
+    const routed = (path: string) => new Request(new URL(path, request.url), { headers: request.headers, signal: request.signal });
+    const snapshot = () => options.fleet(routed("/v1/fleet"));
     // Answer the first snapshot's failure directly, so a signed-out client gets a plain 401.
     const first = await snapshot();
     if (!first.ok) return first;
@@ -30,6 +26,7 @@ export function createStreamRoute(options: {
     let ended: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
     let fetching = false;
+    let fetchingActivity = false;
     const stop = () => {
       closed = true;
       clearInterval(timer);
@@ -56,6 +53,22 @@ export function createStreamRoute(options: {
             // Already closed.
           }
         };
+        const publishActivity = async () => {
+          if (!options.activity || closed || fetchingActivity) return;
+          fetchingActivity = true;
+          try {
+            const response = await options.activity(routed("/v1/activity"));
+            if (response.ok) send("activity", await response.text());
+            else if (response.status === 401 || response.status === 403) {
+              send("end", JSON.stringify({ status: response.status }));
+              close();
+            }
+          } catch {
+            // Fleet updates continue while the activity store is unavailable.
+          } finally {
+            fetchingActivity = false;
+          }
+        };
         const next = async () => {
           if (closed || fetching) return;
           fetching = true;
@@ -69,6 +82,7 @@ export function createStreamRoute(options: {
               return;
             }
             send("fleet", body);
+            void publishActivity();
           } finally {
             fetching = false;
           }
@@ -77,8 +91,12 @@ export function createStreamRoute(options: {
           // The client may have left while the first body was read.
           if (closed) return;
           send("fleet", body);
+          void publishActivity();
           timer = setInterval(() => void next(), intervalMs);
-          ended = setTimeout(close, lifetimeMs);
+          ended = setTimeout(() => {
+            send("rollover", "{}");
+            close();
+          }, lifetimeMs);
           request.signal.addEventListener("abort", close);
         }, close);
       },
