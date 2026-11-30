@@ -1,6 +1,6 @@
 # Provider capability record
 
-Managed mode relies on preview provider behavior. Recheck the affected capabilities before each managed release. The November 2026 observations below come from the [project plan](../buildkite-magic-containers-plan.md#scoped-keys) and used disposable apps and keys with one Magic Containers permission each and no other products. The exact day and response fixtures were not recorded in the plan. Pending rows require an operator-run pilot. A published schema establishes request and response shapes only.
+Managed mode relies on preview provider behavior. Recheck the affected capabilities before each managed release. The November 2026 observations below come from the [original implementation plan](https://github.com/jatmn/MagicKites/blob/ffcd21f0a363e6ee37d7de4368c5d440554a5df7/buildkite-magic-containers-plan.md#one-management-app) and used disposable apps and keys with one Magic Containers permission each and no other products. The exact day and response fixtures were not recorded in the plan. Pending rows require an operator-run pilot. A published schema establishes request and response shapes only.
 
 ## Bunny Magic Containers
 
@@ -31,7 +31,7 @@ The intended manager key grants only Create, Read and Delete for all apps. Its R
 | `GET /apps/{appId}/logs` | The schema accepts time bounds, pod and container filters, search, offset and up to 1,000 entries per request. | Exercise the manager's intended key and confirm pod and container filtering. Proxy on demand for authorized roles and keep log lines out of durable records. |
 | `GET /apps/{appId}/summary` | The schema supplies numeric `monthlyCost`. | Confirm currency, meaning, inclusions, period and lag during build, idle and shutdown. Display it separately from estimated usage and exclude it from budget enforcement until validated. |
 
-The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/swagger.json) describes these contracts. The [project plan's metric observations](../buildkite-magic-containers-plan.md#fleet-dashboard-and-command-center) supply the recorded chart behavior.
+The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/swagger.json) describes these contracts. The [original plan's metric observations](https://github.com/jatmn/MagicKites/blob/ffcd21f0a363e6ee37d7de4368c5d440554a5df7/buildkite-magic-containers-plan.md#fleet-dashboard-and-command-center) supply the recorded chart behavior.
 
 ## Buildkite agent state
 
