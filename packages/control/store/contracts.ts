@@ -10,6 +10,7 @@ import migration006 from "../migrations/006.sql" with { type: "text" };
 import migration007 from "../migrations/007.sql" with { type: "text" };
 import migration008 from "../migrations/008.sql" with { type: "text" };
 import migration009 from "../migrations/009.sql" with { type: "text" };
+import migration010 from "../migrations/010.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -21,6 +22,7 @@ export const migrations = [
   { version: 7, sql: migration007 },
   { version: 8, sql: migration008 },
   { version: 9, sql: migration009 },
+  { version: 10, sql: migration010 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -220,7 +222,7 @@ export const submissionStateSql = `
     ) AS activeId
   FROM pools LEFT JOIN operations AS prior
     ON prior.pool_id = pools.pool_id AND prior.request_key = $requestKey
-  WHERE pools.pool_id = $poolId
+  WHERE pools.pool_id = $poolId AND pools.archived_at IS NULL
 `;
 
 export function submissionStateArgs(command: OperationSubmission) {
@@ -339,7 +341,7 @@ const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($pool
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
     name_pattern AS namePattern, desired_version AS desiredVersion
-  FROM pools WHERE ${selectedPool}
+  FROM pools WHERE archived_at IS NULL AND ${selectedPool}
   ORDER BY pool_id
 `;
 

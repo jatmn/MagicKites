@@ -23,7 +23,7 @@ export async function readPoolPolicy(store: BatchRunner, poolId: string): Promis
     {
       sql: `SELECT pool_id AS poolId, revision, schedule_json AS scheduleJson, override_kind AS overrideKind,
           override_count AS overrideCount, override_until AS overrideUntil
-        FROM pools WHERE pool_id = $poolId`,
+        FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
       args: { $poolId: poolId },
     },
     {
@@ -75,7 +75,7 @@ export async function setPoolAvailability(
       {
         sql: `UPDATE pools SET schedule_json = $schedule, override_kind = $kind, override_count = $count,
             override_until = $until, revision = revision + 1
-          WHERE pool_id = $poolId AND schedule_json IS $oldSchedule AND override_kind IS $oldKind
+          WHERE pool_id = $poolId AND archived_at IS NULL AND schedule_json IS $oldSchedule AND override_kind IS $oldKind
             AND override_count IS $oldCount AND override_until IS $oldUntil`,
         args: {
           $poolId: change.poolId, $schedule: change.scheduleJson,
@@ -136,7 +136,8 @@ export async function setPoolCapacity(
   const pick = (column: string) => current.replace("%s", column);
   try {
     await store.runBatch([
-      guard("revision", `coalesce(${pick("revision")}, 0) = $expected`, { $poolId: change.poolId, $expected: change.expectedRevision }),
+      guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
+        AND coalesce(${pick("revision")}, 0) = $expected`, { $poolId: change.poolId, $expected: change.expectedRevision }),
       {
         sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
             actor_type, actor_id, changed_at)

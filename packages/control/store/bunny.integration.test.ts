@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
-import { commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, setFleetCapacity } from "./operations";
+import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
 import { readActivity } from "./activity";
@@ -117,7 +117,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }]);
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -393,6 +393,21 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     .toEqual([expect.objectContaining({ poolId: "pool-engine", actor: "github:1234", detail: expect.objectContaining({ version: "0.3.0" }) })]);
   expect((await loadLoopState(second)).pools.find(({ poolId }) => poolId === "pool-engine"))
     .toMatchObject({ imageDigest: nextDigest, reducedCapacityUpgrade: true });
+
+  await observer.prepare(`
+    INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+      name_pattern, encrypted_agent_token, desired_version)
+    SELECT 'pool-archive', org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+      name_pattern, encrypted_agent_token, desired_version FROM pools WHERE pool_id = 'pool-a'
+  `).run();
+  const insertWithoutArchiveCheck = (id: string, poolId: string) => observer.prepare(`
+    INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity,
+      target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+    VALUES (?, ?, ?, 'fixture', 0, 'scale', 1, '{}', 'user', '1', 'manual', 0, 'done', 5, 5, 5)
+  `).bind(id, poolId, id).run();
+  await insertWithoutArchiveCheck("before-archive", "pool-archive");
+  expect(await archivePool(second, "pool-archive", 0, "1234", 6)).toBe("archived");
+  await expect(insertWithoutArchiveCheck("after-archive", "pool-archive")).rejects.toThrow("pool is archived");
 
   expect(await second.releaseLease(takeover)).toBe(true);
 }, 20_000);

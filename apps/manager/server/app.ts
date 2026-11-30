@@ -134,6 +134,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const path = url.pathname;
     const isOperations = (path === "/v1/pools" && request.method === "POST") ||
       /^\/v1\/pools\/[^/]+\/configuration$/.test(path) ||
+      (request.method === "DELETE" && /^\/v1\/pools\/[^/]+$/.test(path)) ||
       /^\/v1\/pools\/[^/]+\/operations$/.test(path) || path.startsWith("/v1/operations/") ||
       path === "/v1/policies/fleet";
     const isMetrics = path === "/v1/metrics";

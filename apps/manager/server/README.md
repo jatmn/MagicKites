@@ -36,6 +36,12 @@ Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for 
 
 `GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token and explicit confirmation of its scope. The manager verifies the cluster, queue ID and key through Buildkite using `read_clusters`. The pool must be empty with no active or unresolved operations. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
 
+A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
+
+Pool archival defaults to off. Deploy an archive-aware manager with the setting off while the previous release is still a rollback target. Enable it only after every manager eligible for takeover or rollback understands archived pools. For a template deployment, open the deployed manager in Magic Containers, go to **Container Settings → Edit → Environment Variables**, and add `BK_BUNNY_POOL_ARCHIVE` with the value `on`. Click **Update Container** to apply the change. [Bunny environment variable documentation](https://bunny.net/docs/magic-containers/environment-variables#manual-configuration)
+
+After the first archive, keep using archive-aware rollback targets even if you turn the setting off again. Turning it off disables new archives and retains all existing ones.
+
 | Route | Who | Request and result |
 | --- | --- | --- |
 | `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `ci-linux-%02d`), `agentToken`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`. The agent token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. Allowed while writes are off, because it changes no provider state. `201`, `409` if the ID exists, or `409` `name-pattern-overlaps` if the text before the slot overlaps another pool's. |

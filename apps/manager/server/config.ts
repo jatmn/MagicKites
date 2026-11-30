@@ -17,6 +17,8 @@ export interface ManagerConfig {
   databaseAuthToken: string;
   /** BK_BUNNY_WRITES=on. Provider mutations are rejected while it is off. */
   writesEnabled: boolean;
+  /** Enable new pool archives once the supported rollback images understand archival. */
+  poolArchiveEnabled: boolean;
   /** BK_BUNNY_VERIFIED: the pilot checks the operator has recorded. Runner retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   assetsDirectory: string;
@@ -111,6 +113,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("BUNNY_DATABASE_URL", isDatabaseUrl);
   check("BUNNY_DATABASE_AUTH_TOKEN", (token) => printable.test(token));
   check("BK_BUNNY_WRITES", (writes) => writes === "off" || writes === "on");
+  check("BK_BUNNY_POOL_ARCHIVE", (archive) => archive === "off" || archive === "on");
   check("BK_BUNNY_UPGRADE_SMOKE_PIPELINE", (slug) => /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(slug));
   if (value("SESSION_KEY") !== "" && value("SESSION_KEY") === value("SECRETS_KEY")) {
     invalid.push("SECRETS_KEY");
@@ -155,6 +158,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     databaseUrl: value("BUNNY_DATABASE_URL"),
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
     writesEnabled: value("BK_BUNNY_WRITES") === "on",
+    poolArchiveEnabled: value("BK_BUNNY_POOL_ARCHIVE") === "on",
     verified: new Set(verified as PilotGate[]),
     assetsDirectory: environment.MANAGER_ASSETS_DIR?.trim() || "/app/web",
     releaseRepository,
