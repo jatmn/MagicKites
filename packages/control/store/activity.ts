@@ -1,9 +1,11 @@
+import { parseStoredScalingPolicy, type PoolPolicyNotice } from "../activity/policy.ts";
 import type { BatchRunner } from "./batch";
+import type { InventoryFailure } from "./operations.ts";
 
 export interface ActivityEntry {
   /** When it happened: the operation's latest step, or the event's time. */
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget" | "release";
+  kind: "operation" | "settings" | "capacity" | "budget" | "release" | "control-loop";
   poolId: string | null;
   /** Who started it: `github:<id>` or `system:<name>`. */
   actor: string;
@@ -19,11 +21,57 @@ export interface ActivityEntry {
     uncertain: boolean;
     startedAt: number | null;
     lastOutcome: string | null;
+    inventoryFailure?: InventoryFailure;
   };
   detail?: unknown;
 }
 
 const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
+const inventoryFailure = "json_extract(o.progress_json, '$.inventoryFailure')";
+const policyNotice = "CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.policyNotice') END";
+const poolPolicyNotices = `
+  SELECT a.pool_id AS poolId, ${policyNotice} AS notice FROM pool_activity AS a JOIN pools USING (pool_id)
+  WHERE archived_at IS NULL AND ${scope("a.pool_id")} AND (${policyNotice}) IS NOT NULL`;
+
+function scopeArgs(poolIds: "*" | readonly string[]) {
+  return { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
+}
+
+export interface PoolControlFacts {
+  policyNotice?: PoolPolicyNotice;
+  inventoryFailure?: InventoryFailure;
+}
+
+/** What an operator needs to understand why a pool is not scaling. */
+export async function readPoolControlFacts(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<Map<string, PoolControlFacts>> {
+  const args = scopeArgs(poolIds);
+  const [policies, failures] = await store.runBatch([
+    { sql: poolPolicyNotices, args },
+    {
+      sql: `SELECT o.pool_id AS poolId, ${inventoryFailure} AS failure FROM operations AS o
+        WHERE o.affects_capacity = 1 AND (o.finished_at IS NULL OR o.provider_effect_uncertain = 1)
+          AND ${scope("o.pool_id")} AND ${inventoryFailure} IS NOT NULL ORDER BY o.activity_at DESC`,
+      args,
+    },
+  ]);
+  const facts = new Map<string, PoolControlFacts>();
+  for (const row of policies!) facts.set(String(row.poolId), { policyNotice: JSON.parse(String(row.notice)) as PoolPolicyNotice });
+  for (const row of failures!) {
+    const id = String(row.poolId);
+    const existing = facts.get(id);
+    if (!existing?.inventoryFailure) facts.set(id, { ...existing, inventoryFailure: JSON.parse(String(row.failure)) as InventoryFailure });
+  }
+  return facts;
+}
+
+function savedScalingPolicy(json: unknown) {
+  // An invalid historic revision must not hide current operations or the loop's policy error.
+  try {
+    return typeof json === "string" ? parseStoredScalingPolicy(json) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The newest operations, pool settings changes and budget events, newest
@@ -31,7 +79,7 @@ const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json
  * a caller with every pool, since they cover every pool's spend.
  */
 export async function readActivity(store: BatchRunner, poolIds: "*" | readonly string[], limit = 50): Promise<ActivityEntry[]> {
-  const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $limit: limit };
+  const args = { ...scopeArgs(poolIds), $limit: limit };
   // The most recently active operations, by their latest step: the fleet's for a caller with every pool,
   // otherwise each granted pool's, all in the same statement as the rows so they describe one moment. For
   // each pool, the time of its Nth-newest step comes from the (pool_id, activity_at) index, and the pool's
@@ -47,7 +95,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
     };
-  const [operations, settings, budgets, capacity, releases] = await store.runBatch([
+  const [operations, settings, budgets, capacity, releases, policies] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -66,6 +114,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           o.provider_effect_uncertain AS uncertain,
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
           coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
+          ${inventoryFailure} AS inventoryFailure,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM candidates AS c CROSS JOIN operations AS o ON o.rowid = c.id
         WHERE ${scope("o.pool_id")}
@@ -100,6 +149,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         ORDER BY changed_at DESC, revision DESC LIMIT $limit`,
       args,
     },
+    { sql: `${poolPolicyNotices} ORDER BY json_extract(notice, '$.at') DESC LIMIT $limit`, args },
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
@@ -110,6 +160,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         errorCode: row.errorCode === null ? null : String(row.errorCode), finished: row.finishedAt !== null,
         uncertain: Number(row.uncertain) === 1, startedAt: row.startedAt === null ? null : Number(row.startedAt),
         lastOutcome: row.lastOutcome === null || row.lastOutcome === undefined ? null : String(row.lastOutcome),
+        ...(typeof row.inventoryFailure === "string" ? { inventoryFailure: JSON.parse(row.inventoryFailure) as InventoryFailure } : {}),
       },
     })),
     ...settings!.map((row): ActivityEntry => ({
@@ -121,7 +172,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
       actor: `${String(row.actorType)}:${String(row.actorId)}`, action: row.scopeKind === "pool" ? "pool-capacity" : "fleet-capacity",
       detail: {
         revision: Number(row.revision), adminCeiling: row.adminCeiling, operatingMaximum: row.operatingMaximum,
-        applicationQuota: row.applicationQuota, scaling: typeof row.scaling === "string" ? JSON.parse(row.scaling) : null,
+        applicationQuota: row.applicationQuota, scaling: savedScalingPolicy(row.scaling),
       },
     })),
     ...releases!.map((row): ActivityEntry => ({
@@ -138,6 +189,13 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
       at: Number(row.at), kind: "budget", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
       actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
     })),
+    ...policies!.map((row): ActivityEntry => {
+      const notice = JSON.parse(String(row.notice)) as PoolPolicyNotice;
+      return {
+        at: notice.at, kind: "control-loop", poolId: String(row.poolId), actor: "system:control-loop",
+        action: "scaling-paused", detail: notice.issues,
+      };
+    }),
   ];
   return entries.sort((a, b) => b.at - a.at).slice(0, limit);
 }

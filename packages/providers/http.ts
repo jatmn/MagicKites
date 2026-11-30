@@ -19,10 +19,28 @@ export class ProviderError extends Error {
     readonly status?: number,
     /** Provider-directed delay in milliseconds, when available for a rate-limited read. */
     readonly retryAfterMs?: number,
+    /** An explicitly allowed provider code. Never an arbitrary error message. */
+    readonly providerCode?: string,
   ) {
     super(`Provider read failed (${kind})`);
     this.name = "ProviderError";
   }
+}
+
+export interface ProviderFailure {
+  kind: ProviderErrorKind | "unexpected";
+  status?: number;
+  providerCode?: string;
+}
+
+/** Select the diagnostic fields safe to retain and show. */
+export function providerFailure(error: unknown): ProviderFailure {
+  if (!(error instanceof ProviderError)) return { kind: "unexpected" };
+  return {
+    kind: error.kind,
+    ...(error.status === undefined ? {} : { status: error.status }),
+    ...(error.providerCode === undefined ? {} : { providerCode: error.providerCode }),
+  };
 }
 
 interface ReadOptions {
@@ -30,6 +48,8 @@ interface ReadOptions {
   fetch: ProviderFetch;
   headers: HeadersInit;
   getRateLimitDelayMs?: (headers: Headers) => number | undefined;
+  /** Inspect only the selected response statuses for an allowlisted code. */
+  errorCode?: { status: number; read(body: unknown): string | undefined };
   // A body is used only for Buildkite GraphQL queries. Do not send mutations here.
   body?: unknown;
 }
@@ -101,9 +121,15 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       if (kind === "rate-limited") {
         retryAfterMs ??= options.getRateLimitDelayMs?.(response.headers);
       }
-      failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined);
-      // Some provider responses contain credentials. Do not consume error bodies.
-      void response.body?.cancel().catch(() => {});
+      let providerCode: string | undefined;
+      if (options.errorCode?.status === response.status) {
+        const checked = await readErrorBody(response);
+        if (checked !== "unreadable") providerCode = options.errorCode.read(checked.body);
+      } else {
+        // Some provider responses contain credentials. Only parse explicitly selected bodies.
+        void response.body?.cancel().catch(() => {});
+      }
+      failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
     }
 
     if (failure.kind !== "unavailable" && failure.kind !== "rate-limited") break;

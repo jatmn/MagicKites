@@ -58,7 +58,11 @@ export class ControlLoop {
     if (!this.#options.holdsLease()) return;
     const results = await runPass(this.#options.loop);
     for (const result of results) {
-      this.#options.log?.("loop-pool", { pool: result.poolId, outcome: result.outcome });
+      this.#options.log?.("loop-pool", {
+        pool: result.poolId, outcome: result.outcome,
+        ...(result.policyIssues ? { policyIssues: result.policyIssues.join(",") } : {}),
+        ...(result.policyIssues?.includes("invalid-scaling-policy") ? { level: "error" } : {}),
+      });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
     // Metrics and cost sampling each run as one job at a time, outside the pass and apart from each

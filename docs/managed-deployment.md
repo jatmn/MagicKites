@@ -42,10 +42,15 @@ references in the verified release assets. [Bunny image registries](https://bunn
    Record its client ID, client secret, and the numeric GitHub user ID of the
    initial Admin. [Create an OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
 3. Create a Bunny scoped key with `MagicContainers.Create`,
-   `MagicContainers.Read`, and `MagicContainers.Delete` for all apps. Leave
-   Update and other products out. Read can expose the environment values for
-   every app in the account, and Delete can remove any app. Use a CI-only Bunny
-   account where possible. [Scoped-key observations](provider-capabilities.md#bunny-magic-containers)
+   `MagicContainers.Read`, and `MagicContainers.Delete` and the resource
+   selection `{"MagicContainers":["*"]}`. An omitted or empty app list grants
+   no inventory access. Leave Global Allow, Update, and other products off.
+   Bunny grants the selected permissions for every Magic Containers app in the
+   account. Read can expose their environment values and Delete can remove
+   them. Use a CI-only Bunny account where possible. If the key cannot list
+   apps at startup, the manager logs `inventory-startup-failed` and shows a
+   startup check warning in the installation's Alerts.
+   [Scoped-key observations](provider-capabilities.md#bunny-magic-containers)
 4. Create a Buildkite API access token for the chosen organization. Use
    `read_agents` for registration reads and GraphQL access for busy and paused
    state. Agent pause and resume use `write_agents`. Queue changes also use
@@ -102,8 +107,9 @@ access. [Authentication reference](../apps/manager/auth/README.md)
    Bunny region code and registry ID, the runner image namespace, name, version
    tag and digest, a name pattern such as `ci-linux-%02d`, and the pool ceiling.
 3. Open the pool settings and save a scaling policy. Start with a Fixed target of
-   one runner for the pilot. Pool creation saves configuration only. Provider
-   writes must be enabled for the manager to launch runners.
+   one runner for the pilot. Automatic scaling requires a saved policy, a pool
+   ceiling, and a fleet ceiling. Provider writes must be enabled for the
+   manager to launch runners.
    [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
 
 ## Validate before enabling writes

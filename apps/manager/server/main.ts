@@ -9,7 +9,10 @@ import { createManager } from "./manager.ts";
 
 // Events carry names and counts only, never request data or provider bodies.
 function log(event: string, detail: Record<string, string | number> = {}): void {
-  console.log(JSON.stringify({ time: new Date().toISOString(), event, ...detail }));
+  const line = JSON.stringify({ time: new Date().toISOString(), event, ...detail });
+  if (detail.level === "error") console.error(line);
+  else if (detail.level === "warn") console.warn(line);
+  else console.log(line);
 }
 
 let config: ManagerConfig;
@@ -30,7 +33,7 @@ try {
   process.exit(1);
 }
 const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
-const { app, lease, pump, loop, releaseWatcher } = createManager({
+const { app, lease, pump, loop, releaseWatcher, checkInventoryAtStartup } = createManager({
   config,
   store,
   bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
@@ -43,6 +46,8 @@ const { app, lease, pump, loop, releaseWatcher } = createManager({
   holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
   log,
 });
+// The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
+void checkInventoryAtStartup();
 
 const server = Bun.serve({
   port: config.port,

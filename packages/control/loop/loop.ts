@@ -1,6 +1,6 @@
 import {
-  clampCapacity, observePool, parseScalingPolicy, poolDemand, shutdownQuietDeadline,
-  type PoolActivity, type PoolDemand, type ScalingPolicy,
+  clampCapacity, observePool, parseStoredScalingPolicy, poolDemand, shutdownQuietDeadline,
+  type PoolActivity, type PoolDemand, type PoolPolicyIssue, type PoolPolicyNotice, type ScalingPolicy,
 } from "../activity/policy.ts";
 import { matchesRunnerRegistration, missingPilotGates, type PilotGate } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
@@ -55,6 +55,7 @@ export interface PoolPassResult {
   refreshRunnerId?: string;
   /** Why the pool's budgets stop it growing, when they do. */
   budget?: string;
+  policyIssues?: readonly PoolPolicyIssue[];
 }
 
 interface Observed {
@@ -198,19 +199,23 @@ async function passPool(
   pool: LoopPool,
   budget: PoolBudget,
 ): Promise<PoolPassResult> {
-  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null;
+  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice } : null;
   const observed = await observe(deps, pool, previous);
   const now = deps.now();
 
   let policy: ScalingPolicy | null = null;
-  if (pool.scalingJson && pool.poolCeiling !== null) {
+  const policyIssues: PoolPolicyIssue[] = [];
+  if (pool.scalingJson === null) {
+    policyIssues.push("missing-scaling-policy");
+  } else {
     try {
-      // A ceiling lowered after the policy was saved clamps the target below; it doesn't void the policy.
-      policy = parseScalingPolicy(JSON.parse(pool.scalingJson), Number.MAX_SAFE_INTEGER);
+      policy = parseStoredScalingPolicy(pool.scalingJson);
     } catch {
-      policy = null;
+      policyIssues.push("invalid-scaling-policy");
     }
   }
+  if (pool.poolCeiling === null) policyIssues.push("missing-pool-ceiling");
+  if (fleetCeiling === null) policyIssues.push("missing-fleet-ceiling");
 
   const occupied = pool.runners.length;
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
@@ -249,7 +254,7 @@ async function passPool(
       pool.poolCeiling !== null && fleetCeiling !== null;
     result = shutdownDrain ? { poolId: pool.poolId, outcome: "superseded" }
       : upgradable ? await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling!, fleetOccupied, now)
-      : { poolId: pool.poolId, outcome: "no-policy" };
+      : { poolId: pool.poolId, outcome: policyIssues.includes("invalid-scaling-policy") ? "invalid-scaling-policy" : "no-policy" };
   } else {
     const schedule = scheduleState(pool, now);
     const availability = resolveAvailability(schedule, pool.override, now);
@@ -348,16 +353,25 @@ async function passPool(
 
   // The chosen refresh target records that this idle spell has been refreshed.
   const refreshed = result.outcome === "submitted" && result.operationId && result.refreshRunnerId;
+  // Repeated passes keep the original Activity timestamp until the reason changes.
+  const policyNotice: PoolPolicyNotice | undefined = policyIssues.length ? {
+    at: previous?.policyNotice?.issues.join() === policyIssues.join() ? previous.policyNotice.at : now,
+    issues: policyIssues,
+  } : undefined;
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,
-    snapshotJson: JSON.stringify(observed.activity),
+    snapshotJson: JSON.stringify({ ...observed.activity, policyNotice }),
     recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
       : runner),
   });
-  return budget.reason ? { ...result, budget: budget.reason } : result;
+  return {
+    ...result,
+    ...(budget.reason ? { budget: budget.reason } : {}),
+    ...(policyNotice ? { policyIssues } : {}),
+  };
 }
 
 async function shutdownRecoveryCandidate(

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
 import { supersedeOperation } from "../store/loop.ts";
-import { readActivity, readAlertFacts } from "../store/activity.ts";
+import { readActivity, readAlertFacts, readPoolControlFacts } from "../store/activity.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
@@ -329,6 +329,54 @@ test("pools share the fleet ceiling", async () => {
   const second = await f.submit("pool-b", "scale", { runners: 1 });
   expect(await run(f, second)).toEqual(["fleet-ceiling"]);
   expect(f.calls.create).toHaveLength(1);
+});
+
+test("a Bunny inventory failure remains visible across retries and clears when capacity can be admitted again", async () => {
+  const f = await fixture();
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  const list = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => { throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"); };
+  for (let retries = 1; retries <= 3; retries++) {
+    const failed = await advance(f.deps, id);
+    const failure = { kind: "forbidden" as const, status: 403, providerCode: "scopedApiKey.forbidden", retries };
+    expect(failed).toMatchObject({ outcome: "inventory-forbidden", inventoryFailure: failure });
+    expect((await readActivity(f.store, ["pool-a"])).find((entry) => entry.operation?.id === id)?.operation)
+      .toMatchObject({ lastOutcome: "inventory-forbidden", inventoryFailure: failure, finished: false });
+    expect((await readPoolControlFacts(f.store, ["pool-a"])).get("pool-a")).toEqual({ inventoryFailure: failure });
+    expect(f.calls.create).toEqual([]);
+    f.advanceTime(failed.nextAt! - f.now);
+  }
+  f.deps.bunny.listApps = list;
+  expect((await run(f, id)).at(-1)).toBe("done");
+  expect(f.calls.create).toHaveLength(1);
+  expect((await readPoolControlFacts(f.store, ["pool-a"])).get("pool-a")).toBeUndefined();
+});
+
+test("a successful replacement inventory read clears failures while retirement identity is pending", async () => {
+  const f = await fixture({ poolCeiling: 1 });
+  const [runner] = await poolOf(f, 1);
+  const replacement = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  const list = f.deps.bunny.listApps;
+  const failedList = async () => { throw new ProviderError("unavailable"); };
+  f.deps.bunny.listApps = failedList;
+  for (const retries of [1, 2]) {
+    const failed = await advance(f.deps, replacement);
+    expect(failed.inventoryFailure).toMatchObject({ retries });
+    f.advanceTime(failed.nextAt! - f.now);
+  }
+
+  f.deps.bunny.listApps = list;
+  f.deps.bunny.getApp = async () => { throw new ProviderError("unavailable"); };
+  const identityWait = await advance(f.deps, replacement);
+  expect(identityWait.outcome).toBe("retirement-identity-unknown");
+  expect((await readPoolControlFacts(f.store, ["pool-a"])).get("pool-a")).toBeUndefined();
+  expect((await readActivity(f.store, ["pool-a"])).find((entry) => entry.operation?.id === replacement)?.operation)
+    .toMatchObject({ lastOutcome: "retirement-identity-unknown" });
+  f.advanceTime(identityWait.nextAt! - f.now);
+
+  f.deps.bunny.listApps = failedList;
+  expect((await advance(f.deps, replacement)).inventoryFailure).toMatchObject({ retries: 1 });
+  expect(f.calls.remove).toEqual([]);
 });
 
 test("a manager that lost its lease sends nothing", async () => {
@@ -1908,6 +1956,18 @@ test("after a resend the app gets a fresh settle window before a reconnected age
   // Not kept until the window from the resend has passed.
   expect(kept === -1 || f.now >= resentAt + 2 * 3_600_000).toBe(true);
   expect(f.runners()[0]!.state).not.toBe("ready");
+});
+
+test("a stranded delete is not resent after the stored runner no longer owns the planned name", async () => {
+  const f = await fixture();
+  const { runner, id } = await strandedDelete(f);
+  const outcomes = await runUntil(f, id, f.now + 6 * 3_600_000, (outcome) => {
+    if (outcome === "delete-app-sent") {
+      expect(f.observe.query("UPDATE runners SET planned_name = 'different-name' WHERE runner_id = ?").run(runner.id).changes).toBe(1);
+    }
+  });
+  expect(outcomes).toContain("delete-ownership-unconfirmed");
+  expect(f.calls.remove).toEqual([runner.appId!]);
 });
 
 /** Store a fleet budget and the usage the control loop last evaluated it with. */

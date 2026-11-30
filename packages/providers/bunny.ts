@@ -255,6 +255,13 @@ export class BunnyClient {
       url,
       fetch: this.#fetch,
       headers: { AccessKey: this.#accessKey },
+      ...(path === "apps" ? {
+        errorCode: {
+          status: 403,
+          read: (body: unknown) => body && typeof body === "object" && "errorKey" in body &&
+            body.errorKey === "scopedApiKey.forbidden" ? body.errorKey : undefined,
+        },
+      } : {}),
     });
   }
 

@@ -48,7 +48,13 @@ export class OperationPump {
       if (this.#stopped || !this.#options.holdsLease()) return;
       try {
         const result = await advance(engine, id);
-        this.#options.log?.("operation-step", { operation: id, outcome: result.outcome });
+        const failure = result.inventoryFailure;
+        this.#options.log?.("operation-step", {
+          operation: id, outcome: result.outcome,
+          ...(failure ? {
+            ...failure, level: failure.retries >= 3 ? "error" : "warn",
+          } : {}),
+        });
       } catch (error) {
         this.#options.log?.("operation-error", { operation: id, error: error instanceof Error ? error.name : "unknown" });
       }

@@ -1,5 +1,8 @@
 /** Activity and alert entries as the manager sends them, and their wording. */
 
+import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
+import type { InventoryFailure } from "../../packages/control/store/operations.ts";
+
 export interface AlertView {
   kind: string;
   severity: "critical" | "warning";
@@ -9,7 +12,7 @@ export interface AlertView {
 
 export interface ActivityView {
   at: number;
-  kind: "operation" | "settings" | "capacity" | "budget" | "release";
+  kind: "operation" | "settings" | "capacity" | "budget" | "release" | "control-loop";
   poolId: string | null;
   actor: string;
   action: string;
@@ -17,7 +20,13 @@ export interface ActivityView {
   operation?: {
     id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
     finished: boolean; uncertain: boolean; lastOutcome: string | null;
+    inventoryFailure?: InventoryFailure;
   };
+}
+
+export function describeInventoryFailure({ kind, retries, status, providerCode }: InventoryFailure): string {
+  const details = [kind, status === undefined ? undefined : `HTTP ${status}`, providerCode].filter(Boolean);
+  return `Could not read Bunny app inventory (${details.join(", ")}), ${retries} failed ${retries === 1 ? "attempt" : "attempts"}.`;
 }
 
 function who(actor: string): string {
@@ -31,7 +40,7 @@ function who(actor: string): string {
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
-    const { phase, finished, errorCode, lastOutcome, uncertain, target } = entry.operation;
+    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure } = entry.operation;
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
     const code = finished ? errorCode : lastOutcome;
     const registrationError = code?.startsWith("registration-unknown-")
@@ -40,8 +49,14 @@ export function describeActivity(entry: ActivityView): string {
     const state = !finished ? `in progress (${phase})${registrationError ? `: ${registrationError}` : ""}`
       : phase === "done" ? "done"
       : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? errorCode}` : ""}`;
-    return `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
+    const activity = `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
+    if (inventoryFailure) return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
+    if (lastOutcome === "delete-ownership-unconfirmed") {
+      return `${activity} Could not confirm the pool still owns the Bunny app. The manager withheld the delete.`;
+    }
+    return activity;
   }
+  if (entry.kind === "control-loop" && Array.isArray(entry.detail)) return describePolicyIssues(entry.detail, where);
   if (entry.kind === "release") {
     const { version, previousVersion } = (entry.detail ?? {}) as { version?: string; previousVersion?: string | null };
     return `Release for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another release"} by ${who(entry.actor)}.`;

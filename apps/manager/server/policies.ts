@@ -1,6 +1,6 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
-import { parseScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
+import { parseScalingPolicy, parseStoredScalingPolicy, PolicyFieldError, type ScalingPolicy } from "../../../packages/control/activity/policy.ts";
 import {
   evaluateSchedule,
   parseSchedule,
@@ -75,7 +75,14 @@ function present(policy: PoolPolicy, now: number, events: Awaited<ReturnType<typ
   const state = schedule ? evaluateSchedule(schedule, now) : null;
   const ceiling = policy.adminCeiling ?? 0;
   const operatingMaximum = Math.min(policy.operatingMaximum ?? ceiling, ceiling);
-  const scaling = policy.scalingJson ? JSON.parse(policy.scalingJson) as Record<string, unknown> : null;
+  let scaling: ScalingPolicy | null = null;
+  if (policy.scalingJson !== null) {
+    try {
+      scaling = parseStoredScalingPolicy(policy.scalingJson);
+    } catch {
+      // Keep the settings editable so an operator can replace the invalid value.
+    }
+  }
   // Saved targets above today's limits are kept and shown with the values they take now.
   const clamp = (value: unknown) => typeof value === "number" ? Math.min(value, operatingMaximum) : value;
   const override = activeOverride(policy, now);
@@ -95,6 +102,7 @@ function present(policy: PoolPolicy, now: number, events: Awaited<ReturnType<typ
     operatingMaximum: policy.operatingMaximum,
     effectiveOperatingMaximum: operatingMaximum,
     scaling,
+    ...(scaling === null && policy.scalingJson !== null ? { scalingInvalid: true } : {}),
     effectiveScaling: scaling && {
       ...scaling,
       ...("fixedCount" in scaling ? { fixedCount: clamp(scaling.fixedCount) } : {}),

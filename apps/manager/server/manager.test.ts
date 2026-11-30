@@ -54,6 +54,7 @@ async function fixture(options: {
   verified?: PilotGate[];
   poolArchiveEnabled?: boolean;
   streamIntervalMs?: number;
+  log?: ManagerParts["log"];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -94,6 +95,7 @@ async function fixture(options: {
   };
   const parts: ManagerParts = {
     streamIntervalMs: options.streamIntervalMs,
+    log: options.log,
     config: {
       publicUrl,
       githubClientId: "fixture-client",
@@ -1623,6 +1625,128 @@ test("pool settings editors check role, revision and limits, and a lower ceiling
   expect((await manager.send("/v1/pools/pool-a/ceiling", write({ adminCeiling: 5, revision: 0 }, "PUT"))).status).toBe(403);
   expect((await manager.send("/v1/pools/pool-b/schedule", write({ schedule: null, settingsVersion: "x" }, "PUT"))).status).toBe(404);
   await manager.pump.stop();
+});
+
+test("the manager surfaces an invalid scaling policy in the fleet, alerts and Activity while allowing it to be replaced", async () => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => events.push({ event, detail }) });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const read = async (path: string) => {
+    const response = await f.send(path, { headers });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  await f.loop.pass();
+  expect((await read("/v1/fleet")).pools).toMatchObject([{ control: {
+    policyNotice: { issues: ["missing-scaling-policy", "missing-fleet-ceiling"] },
+  } }]);
+
+  const invalid = '{"mode":"unrecognized"}';
+  expect(f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_kind = 'pool' AND scope_id = 'pool-c'")
+    .run(invalid).changes).toBe(1);
+  f.advance(1_000);
+  await f.loop.pass();
+  expect((await read("/v1/fleet")).pools).toMatchObject([{ control: {
+    policyNotice: { issues: ["invalid-scaling-policy", "missing-fleet-ceiling"] },
+  } }]);
+  expect((await read("/v1/activity")).activity).toContainEqual(expect.objectContaining({
+    poolId: "pool-c", kind: "control-loop", action: "scaling-paused", detail: ["invalid-scaling-policy", "missing-fleet-ceiling"],
+  }));
+  expect((await read("/v1/alerts")).alerts).toContainEqual(expect.objectContaining({ poolId: "pool-c", kind: "scaling-paused" }));
+  expect(events).toContainEqual(expect.objectContaining({
+    event: "loop-pool", detail: expect.objectContaining({ pool: "pool-c", outcome: "invalid-scaling-policy", level: "error" }),
+  }));
+
+  const editable = (await read("/v1/pools/pool-c/settings")).settings;
+  expect(editable).toMatchObject({ scalingInvalid: true, scaling: null });
+  const saved = await f.send("/v1/pools/pool-c/scaling-policy", write({
+    policy: { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    revision: editable.policyRevision,
+  }, "PUT"));
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings).toMatchObject({ policyRevision: editable.policyRevision + 1, scaling: { fixedCount: 1 } });
+  await f.loop.pass();
+  expect((await read("/v1/fleet")).pools).toMatchObject([{ control: {
+    policyNotice: { issues: ["missing-fleet-ceiling"] },
+  } }]);
+  await f.loop.stop();
+});
+
+test("a failed Bunny startup inventory check is logged and visible to installation-wide viewers before any operation", async () => {
+  for (const grants of ["1234:admin:*", "1234:read-only:pool-a"]) {
+    const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+    const f = await fixture({ grants, log: (event, detail) => events.push({ event, detail }) });
+    f.parts.bunny.listApps = async () => { throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"); };
+    await f.checkInventoryAtStartup();
+    expect(events).toContainEqual({
+      event: "inventory-startup-failed",
+      detail: {
+        level: "error", kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden",
+        message: expect.stringContaining("wildcard app resource"),
+      },
+    });
+    await f.lease.step();
+    const cookie = await signIn(f.send);
+    const response = await f.send("/v1/alerts", { headers: { Cookie: cookie } });
+    expect(response.status).toBe(200);
+    const { alerts } = await response.json();
+    const startup = alerts.find(({ kind }: { kind: string }) => kind === "inventory-startup-failed");
+    if (grants.endsWith("*")) {
+      expect(startup).toMatchObject({ message: expect.stringContaining("startup check could not list Bunny apps (forbidden, HTTP 403, scopedApiKey.forbidden)") });
+    } else expect(startup).toBeUndefined();
+    expect(f.observe.query("SELECT id FROM operations").all()).toEqual([]);
+  }
+});
+
+test.each([false, true])("a successful operation inventory read clears the startup warning (late failure: %s)", async (lateFailure) => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", writes: true, log: (event, detail) => events.push({ event, detail }) });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+
+  const inventory = f.parts.bunny.listApps;
+  const started = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<Awaited<ReturnType<typeof inventory>>>();
+  f.parts.bunny.listApps = () => {
+    started.resolve();
+    return failed.promise;
+  };
+  const probe = f.checkInventoryAtStartup();
+  await started.promise;
+  const alertKinds = async (): Promise<string[]> => {
+    const response = await f.send("/v1/alerts", { headers: { Cookie: write(null).headers.Cookie } });
+    expect(response.status).toBe(200);
+    return (await response.json()).alerts.map(({ kind }: { kind: string }) => kind);
+  };
+  const failProbe = () => failed.reject(new ProviderError("unavailable"));
+  try {
+    if (!lateFailure) {
+      failProbe();
+      await probe;
+      expect(await alertKinds()).toContain("inventory-startup-failed");
+    }
+    f.parts.bunny.listApps = inventory;
+    const accepted = await f.send("/v1/pools/pool-c/operations",
+      write({ action: "scale", runners: 1, revision: 1 }, "POST", { "Idempotency-Key": "recovered-inventory" }));
+    expect(accepted.status).toBe(202);
+    await f.pump.pass();
+    expect(f.created).toHaveLength(1);
+    if (lateFailure) {
+      failProbe();
+      await probe;
+    }
+    expect(await alertKinds()).not.toContain("inventory-startup-failed");
+    expect(events).toContainEqual(expect.objectContaining({ event: "inventory-startup-failed" }));
+  } finally {
+    failProbe();
+    await probe;
+    await f.pump.stop();
+  }
 });
 
 test("an expired manual stop isn't revived when the schedule is saved", async () => {

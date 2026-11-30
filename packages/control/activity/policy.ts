@@ -56,6 +56,28 @@ export function parseScalingPolicy(value: unknown, maximum: number): ScalingPoli
   };
 }
 
+/** Saved targets can exceed today's limits. The loop applies those limits after reading the policy. */
+export function parseStoredScalingPolicy(json: string): ScalingPolicy {
+  return parseScalingPolicy(JSON.parse(json), Number.MAX_SAFE_INTEGER);
+}
+
+export type PoolPolicyIssue = "missing-scaling-policy" | "invalid-scaling-policy" | "missing-pool-ceiling" | "missing-fleet-ceiling";
+
+export interface PoolPolicyNotice {
+  at: number;
+  issues: readonly PoolPolicyIssue[];
+}
+
+export function describePolicyIssues(issues: readonly PoolPolicyIssue[], where?: string): string {
+  const words: Record<PoolPolicyIssue, string> = {
+    "missing-scaling-policy": "no scaling policy is saved",
+    "invalid-scaling-policy": "the saved scaling policy is invalid",
+    "missing-pool-ceiling": "no pool ceiling is set",
+    "missing-fleet-ceiling": "no fleet ceiling is set",
+  };
+  return `Automatic scaling${where ? ` for ${where}` : ""} is paused because ${issues.map((issue) => words[issue]).join(" and ")}.`;
+}
+
 /** IDs identify the running job on a matched pool registration. */
 export interface PoolObservation {
   readonly observedAt: number;

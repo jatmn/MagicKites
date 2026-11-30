@@ -9,16 +9,18 @@ import {
   leaseAndFleetStop, leaseAndShutdownHold, leaseStillHeld,
   loadEngineState,
   occupyingStates,
+  ownsRunnerApp,
   rescheduleOperation,
   type EngineOperation,
   type EngineRunner,
   type EngineState,
+  type InventoryFailure,
   type OperationPhase,
   type OperationStep,
 } from "../store/operations.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
 import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
-import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
+import { providerFailure, ProviderError, ProviderWriteError } from "../../providers/http.ts";
 import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
 import {
   advanceRetirement,
@@ -159,7 +161,7 @@ type AgentProgress =
   | { step: "sent"; agentId: string; sentAt: number };
 
 /** The next time `advance` should run for the operation, or null once it is finished. */
-export type AdvanceResult = { nextAt: number | null; outcome: string };
+export type AdvanceResult = { nextAt: number | null; outcome: string; inventoryFailure?: InventoryFailure };
 
 function errorKind(error: unknown): string {
   return error instanceof ProviderError ? error.kind : "unexpected";
@@ -239,6 +241,11 @@ class Stepper {
   }
 
   async commit(change: Omit<OperationStep, "operationId" | "expectedGeneration" | "fromPhase" | "now">): Promise<void> {
+    // A successful step ends the consecutive failure streak even when carrying older progress forward.
+    const progress = change.progress as { inventoryFailure?: InventoryFailure } | undefined;
+    if (progress?.inventoryFailure && !change.outcome?.startsWith("inventory-")) {
+      change = { ...change, progress: { ...progress, inventoryFailure: undefined } };
+    }
     await commitOperationStep(this.deps.store, this.lease, {
       ...change,
       operationId: this.operation.id,
@@ -262,6 +269,36 @@ class Stepper {
   /** Wait without changing anything, and persist when the next step is due. */
   async later(nextAt: number, outcome: string): Promise<AdvanceResult> {
     await rescheduleOperation(this.deps.store, this.lease, this.operation.id, this.generation, nextAt);
+    return { nextAt, outcome };
+  }
+
+  async inventoryRetry(nextAt: number, error: unknown, createUnconfirmed = false): Promise<AdvanceResult> {
+    const { operation } = this;
+    const progress = operation.progress as { inventoryFailure?: InventoryFailure };
+    const inventoryFailure: InventoryFailure = {
+      ...providerFailure(error),
+      retries: (progress.inventoryFailure?.retries ?? 0) + 1,
+    };
+    const outcome = `inventory-${inventoryFailure.kind}`;
+    const finished = createUnconfirmed || operation.finishedAt !== null;
+    await this.commit({
+      phase: createUnconfirmed ? "needs_attention" : this.phase,
+      progress: { ...progress, inventoryFailure }, outcome, nextAt, finished,
+      finishedAt: operation.finishedAt ?? undefined,
+      uncertain: createUnconfirmed || operation.uncertain,
+      errorCode: createUnconfirmed ? "create-unconfirmed" : operation.errorCode,
+    });
+    return { nextAt, outcome, inventoryFailure };
+  }
+
+  async afterInventoryRead(nextAt: number, outcome: string): Promise<AdvanceResult> {
+    const { operation } = this;
+    const progress = operation.progress as { inventoryFailure?: InventoryFailure };
+    if (!progress.inventoryFailure) return this.later(nextAt, outcome);
+    await this.commit({
+      phase: this.phase, progress, nextAt, outcome, finished: operation.finishedAt !== null,
+      finishedAt: operation.finishedAt ?? undefined, uncertain: operation.uncertain, errorCode: operation.errorCode,
+    });
     return { nextAt, outcome };
   }
 
@@ -372,8 +409,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     try {
       apps = (await deps.bunny.listApps()).filter(({ name }) => name === runner.plannedName);
     } catch (error) {
-      if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
-      return step.later(now + pollMs, `inventory-${errorKind(error)}`);
+      return step.inventoryRetry(now + (readbackExpired ? reconcileMs : pollMs), error, readbackExpired);
     }
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
     if (apps.length === 1) {
@@ -387,7 +423,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // An empty list cannot prove the create failed. Keep its reservation and keep reading back.
     if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
-    return step.later(now + pollMs, "readback-pending");
+    return step.afterInventoryRead(now + pollMs, "readback-pending");
   }
 
   if (live.length > target && requested.fleetStop === true) {
@@ -481,7 +517,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     // A superseded replacement keeps both runners rather than starting a drain it couldn't finish.
     if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
-    return startRetirement(step, old, undefined, progress.successor);
+    return startRetirement(step, old, { successor: progress.successor });
   }
   if (live.length === target) {
     return live.every(({ state: runnerState }) => runnerState === "ready")
@@ -510,7 +546,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     apps = await deps.bunny.listApps();
   } catch (error) {
     // An incomplete inventory can't authorize an increase.
-    return step.later(now + pollMs, `inventory-${errorKind(error)}`);
+    return step.inventoryRetry(now + pollMs, error);
   }
   if (apps.length + limits.pendingCreates >= limits.applicationQuota) {
     return step.finish("deferred", "application-quota");
@@ -899,8 +935,8 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
       apps = (await deps.bunny.listApps()).filter(({ name }) => name === pending.plannedName);
-    } catch {
-      return step.later(now + reconcileMs, "readback-unavailable");
+    } catch (error) {
+      return step.inventoryRetry(now + reconcileMs, error);
     }
     // Several apps with one name need an operator to delete the extras.
     if (apps.length > 1) return step.reconciled(true, "duplicate-runner-apps");
@@ -912,7 +948,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
       });
       return adopted ? { nextAt: now + reconcileMs, outcome: "app-found" } : step.reconciled(true, "app-claimed-elsewhere");
     }
-    return step.later(now + reconcileMs, "readback-pending");
+    return step.afterInventoryRead(now + reconcileMs, "readback-pending");
   }
 
   if (operation.kind === "pause-agent" || operation.kind === "resume-agent") {
@@ -1193,15 +1229,19 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
       registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
-      apps = await deps.bunny.listApps();
     } catch {
       return step.later(now + pollMs, "replacement-preflight-unknown");
     }
+    try {
+      apps = await deps.bunny.listApps();
+    } catch (error) {
+      return step.inventoryRetry(now + pollMs, error);
+    }
     // The original must be identifiable and its pause state known before a successor is created;
     // otherwise both apps could be left running when the drain later declines.
-    if (registrations.length !== 1) return step.later(now + pollMs, "replacement-preflight-unknown");
+    if (registrations.length !== 1) return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
     const status = await deps.buildkite.getAgentStatus(registrations[0]!).catch(() => null);
-    if (!status) return step.later(now + pollMs, "replacement-preflight-unknown");
+    if (!status) return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
     if (status.paused) return step.finish("deferred", "retirement-pre-existing-pause");
     const occupied = state.runners.filter(occupying).length;
     const { limits } = state;
@@ -1236,9 +1276,9 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     if (limits.fleetCeiling === null || limits.fleetOccupied - 1 >= limits.fleetCeiling) return step.finish("deferred", "fleet-ceiling");
     if (occupied - 1 >= poolLimit) return step.finish("deferred", "pool-ceiling");
     // Without headroom, a person's replacement retires first and creates after: capacity dips by one meanwhile.
-    return startRetirement(step, runner, occupied);
+    return startRetirement(step, runner, { restoreTo: occupied, inventoryRead: true });
   }
-  return startRetirement(step, runner, undefined);
+  return startRetirement(step, runner);
 }
 
 /**
@@ -1324,8 +1364,7 @@ async function commitRetirement(
 async function startRetirement(
   step: Stepper,
   runner: EngineRunner,
-  restoreTo: number | undefined,
-  successor?: string,
+  { restoreTo, successor, inventoryRead }: { restoreTo?: number; successor?: string; inventoryRead?: true } = {},
 ): Promise<AdvanceResult> {
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
@@ -1334,8 +1373,11 @@ async function startRetirement(
     // Cleanup of an already timed-out upgrade must give the capacity operation
     // slot back immediately when the app cannot be bound to a safe drain.
     const timedOutUpgrade = runner.state === "starting" && runner.registrationTimeout === "upgrade";
-    return timedOutUpgrade || now >= state.operation.deadline
-      ? step.finish("deferred", "retirement-identity-unknown")
+    if (timedOutUpgrade || now >= state.operation.deadline) {
+      return step.finish("deferred", "retirement-identity-unknown");
+    }
+    return inventoryRead
+      ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
   return commitRetirement(step, runner, bound, { restoreTo, successor });
@@ -1371,6 +1413,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
   const target = state.operation.target as { shutdown?: boolean; recoveryLane?: string; fleetStop?: boolean };
+  const stillOwned = async () => progress.retirement.plan.poolId === state.pool.poolId &&
+    await ownsRunnerApp(deps.store, progress.retirement.plan).catch(() => false);
   const shutdown = progress.retirement.plan.shutdown === true || (target.shutdown === true && target.recoveryLane === "idle");
   const manualCleanup = progress.manualCleanup === true ||
     progress.wasStarting === true && !shutdown && state.operation.initiatorType !== "system";
@@ -1460,11 +1504,18 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       now >= settleFrom + deleteSettleMs;
     if (stranded && (progress.rollbackDigest === undefined || progress.successor !== undefined &&
         await successorWorking(deps, state, progress.successor))) {
+      // Recheck the app after any successor reads, and confirm the stored owner before dispatch.
+      const latest = await deps.bunny.getApp(plan.appId).catch(() => null);
+      const sameApp = latest?.id === plan.appId && latest.name === plan.appName &&
+        latest.containers.length === 1 && repositoryOf(latest.containers[0]!.image) === plan.imageRepository &&
+        latest.containers[0]!.imageDigest === plan.imageDigest;
+      if (!sameApp) return step.reconciled(true, "delete-ownership-unconfirmed");
       await step.commit({
         phase: state.operation.phase, progress: { ...progress, deleteResentAt: now }, nextAt: now + reconcileMs,
         uncertain: true, outcome: "delete-resend-proposed",
         finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode,
       });
+      const owned = await stillOwned();
       // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
       // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
       // settle window isn't restarted for a delete that never went out.
@@ -1475,13 +1526,14 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
         : fleetStop ? await checkFleetStop() : { lease: await leaseStillHeld(deps.store, step.lease), hold: true };
       if (check !== null && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
-      if (check === null || !check.hold) {
+      if (!owned || check === null || !check.hold) {
+        const outcome = owned ? "delete-resend-withheld" : "delete-ownership-unconfirmed";
         await step.commit({
           phase: state.operation.phase, progress, nextAt: now + reconcileMs,
-          uncertain: true, outcome: "delete-resend-withheld",
+          uncertain: true, outcome,
           finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode,
         });
-        return { nextAt: now + reconcileMs, outcome: "delete-resend-withheld" };
+        return { nextAt: now + reconcileMs, outcome };
       }
       try {
         await deps.bunnyWrite.deleteApp(progress.retirement.plan.appId);
@@ -1571,6 +1623,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
           !await successorWorking(deps, state, progress.successor)) {
         return skip("successor-unhealthy");
       }
+      if (command.kind === "delete-app" && !await stillOwned()) return skip("delete-ownership-unconfirmed");
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
