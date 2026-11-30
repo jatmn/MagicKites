@@ -494,8 +494,11 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    `GET /v1/session` in `X-CSRF-Token`. Omit
    `reducedCapacity` to keep the create-first path.
 5. Follow the operation in Activity. Confirm that the new runner registers
-   and passes the smoke job before the old one retires. To test rollback from
-   the new runner, read `GET /v1/releases` again and send the same request
+   and passes the smoke job before the old one retires. Match that job to the
+   new Buildkite agent ID and its `bunny-pod-id` tag. After retirement, the old
+   registration may remain visible as `stopped`. It should be absent from the
+   connected agents on the queue and receive no new jobs. To test rollback
+   from the new runner, read `GET /v1/releases` again and send the same request
    with the exact version and digest from `previous` and the current pool
    revision. Verify the restored version with a smoke job and a representative
    workload.
