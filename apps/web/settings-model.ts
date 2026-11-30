@@ -17,6 +17,7 @@ export interface SettingsView {
   operatingMaximum: number | null;
   effectiveOperatingMaximum: number;
   scaling: Record<string, unknown> | null;
+  scalingInvalid?: boolean;
   effectiveScaling: Record<string, unknown> | null;
   changedBy: string | null;
   changedAt: number | null;

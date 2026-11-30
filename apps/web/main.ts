@@ -10,7 +10,8 @@ import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
 import { openPoolConfiguration } from "./pool-configuration.ts";
 import { createFleetMaintenance } from "./fleet-maintenance.ts";
-import type { ActivityView } from "./activity-model.ts";
+import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
+import { describeInventoryFailure, type ActivityView } from "./activity-model.ts";
 import { createRunnerActions } from "./runner-actions.ts";
 import { openPoolCreation } from "./pool-create.ts";
 
@@ -321,6 +322,12 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
   if (pool.queueAgents === null) {
     panel.append(node("p", "muted", "Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed."));
+  }
+  if (pool.control?.policyNotice) {
+    panel.append(node("p", "notice", describePolicyIssues(pool.control.policyNotice.issues)));
+  }
+  if (pool.control?.inventoryFailure) {
+    panel.append(node("p", "notice", describeInventoryFailure(pool.control.inventoryFailure)));
   }
   const session = currentSession;
   if (session?.capabilities.pool.includes("view-policy")) {

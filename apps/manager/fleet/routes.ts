@@ -1,3 +1,5 @@
+import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
+
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
 
 interface FleetAccess {
@@ -86,6 +88,7 @@ export interface PoolSnapshot {
   readonly queue: string;
   readonly region: string;
   readonly desired: number;
+  readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
   /** Null means the queue list was unavailable, including when no managed runners exist. */
   readonly queueAgents: readonly QueueAgentSnapshot[] | null;
@@ -178,6 +181,7 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     queue: pool.queue,
     region: pool.region,
     desired: pool.desired,
+    ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
     queueAgents: pool.queueAgents?.map((agent) => ({

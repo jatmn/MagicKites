@@ -1,6 +1,7 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { fleetStopPredicate } from "./policy.ts";
+import type { ProviderFailure } from "../../providers/http.ts";
 
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
@@ -58,6 +59,11 @@ export interface EngineOperation {
   errorCode: string | null;
   uncertain: boolean;
   progress: unknown;
+}
+
+/** Consecutive Bunny inventory read failures for an operation. */
+export interface InventoryFailure extends ProviderFailure {
+  retries: number;
 }
 
 export interface CapacityLimits {
@@ -491,6 +497,18 @@ export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): 
     sql: `SELECT 1 AS held FROM manager_lease
       WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}`,
     args: { $holder: lease.holderId, $fence: lease.fence },
+  }]);
+  return rows!.length === 1;
+}
+
+/** Check the current stored ownership before sending a runner deletion or resend. */
+export async function ownsRunnerApp(
+  store: BatchRunner, plan: { poolId: string; runnerId: string; appId: string; appName: string },
+): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT 1 FROM runners WHERE pool_id = $pool AND runner_id = $runner
+      AND app_id = $app AND planned_name = $name AND deleted_at IS NULL`,
+    args: { $pool: plan.poolId, $runner: plan.runnerId, $app: plan.appId, $name: plan.appName },
   }]);
   return rows!.length === 1;
 }

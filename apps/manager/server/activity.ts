@@ -2,10 +2,12 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { describeBudget } from "../../../packages/control/budget/admission.ts";
+import { describePolicyIssues } from "../../../packages/control/activity/policy.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import { readActivity, readAlertFacts, readRunnerApp, type AlertFacts } from "../../../packages/control/store/activity.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
+import type { ProviderFailure } from "../../../packages/providers/http.ts";
 import { withFleetDeadline } from "./observe.ts";
 
 /** The alerts request answers within this, like the fleet request. */
@@ -18,6 +20,7 @@ export interface ActivityRoutesOptions {
   /** The fleet reader: the same shared provider observations the dashboard uses. */
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
   bunny: Pick<BunnyClient, "getLogs">;
+  inventoryStartupFailure?: () => ProviderFailure | null;
   now?: () => number;
   /** The whole alerts request's budget. Seven seconds by default. */
   alertsBudgetMs?: number;
@@ -59,10 +62,20 @@ export function computeAlerts(input: {
   pools: readonly PoolSnapshot[];
   facts: AlertFacts;
   budgets: readonly StoredBudget[];
+  inventoryStartupFailure?: ProviderFailure | null;
   now: number;
 }): Alert[] {
   const alerts: Alert[] = [];
   const { facts, now } = input;
+  const startupFailure = input.inventoryStartupFailure;
+  if (startupFailure) {
+    const { kind, status, providerCode } = startupFailure;
+    const details = [kind, status === undefined ? undefined : `HTTP ${status}`, providerCode].filter(Boolean);
+    alerts.push({
+      kind: "inventory-startup-failed", severity: "warning",
+      message: `The startup check could not list Bunny apps (${details.join(", ")}). Check the Magic Containers read scope and wildcard app resource.`,
+    });
+  }
   if (facts.heartbeatAt === null || now - facts.heartbeatAt > heartbeatLateMs) {
     alerts.push({
       kind: "heartbeat-late", severity: "critical",
@@ -119,6 +132,20 @@ export function computeAlerts(input: {
     }
   }
   for (const pool of input.pools) {
+    const policyIssues = pool.control?.policyNotice?.issues;
+    if (policyIssues?.length) {
+      alerts.push({
+        kind: "scaling-paused", severity: "warning", poolId: pool.id,
+        message: describePolicyIssues(policyIssues, pool.name),
+      });
+    }
+    const inventoryFailure = pool.control?.inventoryFailure;
+    if (inventoryFailure) {
+      alerts.push({
+        kind: "inventory-unavailable", severity: inventoryFailure.retries >= 3 ? "critical" : "warning", poolId: pool.id,
+        message: `Could not read Bunny app inventory for ${pool.name} (${inventoryFailure.kind}, ${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "attempt" : "attempts"}).`,
+      });
+    }
     if (!pool.current) {
       alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name} can't be observed at Bunny right now.` });
       continue;
@@ -250,7 +277,10 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         ]);
         // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
         const visible = [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
-        return reply({ alerts: computeAlerts({ pools, facts, budgets: visible, now: time }) });
+        return reply({ alerts: computeAlerts({
+          pools, facts, budgets: visible, now: time,
+          inventoryStartupFailure: poolIds === "*" ? options.inventoryStartupFailure?.() : null,
+        }) });
       }
       return reply({ error: "not-found" }, 404);
     } catch {

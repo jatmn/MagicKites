@@ -70,45 +70,92 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
   const can = (capability: string) => session.capabilities.pool.includes(capability);
   const body = el("div");
   const status = el("p", { class: "notice", role: "status" });
+  const retry = el("button", { class: "button secondary", type: "button" }, "Reload settings");
+  retry.hidden = true;
   const heading = el("h2", { id: "settings-heading" }, `Pool settings · ${poolId}`);
   const close = el("button", { class: "button secondary", type: "button" }, "Close");
   close.addEventListener("click", () => dialog.close());
   const head = el("div", { class: "dialog-head" });
   head.append(heading, close);
-  dialog.replaceChildren(head, status, body);
+  dialog.replaceChildren(head, status, retry, body);
   dialog.setAttribute("aria-labelledby", "settings-heading");
 
   let view: SettingsView | null = null;
+  let saving = false;
+  let needsReload = false;
+  let scalingDraft: Record<string, string> | null = null;
   const path = (setting: string) => `/v1/pools/${encodeURIComponent(poolId)}/${setting}`;
 
-  async function load(message = "") {
-    const response = await send(path("settings"), session, "GET");
-    if (!response.ok) {
-      status.textContent = "These settings are unavailable right now.";
-      return;
-    }
-    view = (await response.json() as { settings: SettingsView }).settings;
+  function syncControls() {
+    body.inert = saving || needsReload;
+    retry.hidden = saving || !needsReload;
+  }
+
+  async function applySettings(response: Response | null, message: string): Promise<boolean> {
+    if (!response?.ok) return false;
+    const data = await response.json().catch(() => null) as { settings?: SettingsView } | null;
+    if (!data?.settings || !Number.isSafeInteger(data.settings.policyRevision) ||
+        !Array.isArray(data.settings.history)) return false;
+    view = data.settings;
+    needsReload = false;
     status.textContent = message;
     render();
+    return true;
+  }
+
+  async function load(message = "", failureMessage = "Could not load these settings. Try reloading.") {
+    const response = await send(path("settings"), session, "GET").catch(() => null);
+    if (await applySettings(response, message)) return;
+    status.textContent = failureMessage;
+    needsReload = true;
   }
 
   async function save(setting: string, payload: Record<string, unknown>, version: Record<string, unknown>) {
+    if (saving || needsReload) return;
+    saving = true;
+    syncControls();
     status.textContent = "Saving…";
-    const response = await send(path(setting), session, "PUT", { ...payload, ...version }).catch(() => null);
-    if (!response) {
-      status.textContent = "The manager didn't answer. Try again.";
-      return;
+    try {
+      const response = await send(path(setting), session, "PUT", { ...payload, ...version }).catch(() => null);
+      if (!response) {
+        status.textContent = "The manager didn't confirm the save. Reload settings before trying again.";
+        needsReload = true;
+        return;
+      }
+      if (response.status === 409) {
+        status.textContent = "The save failed because these settings changed. Reloading…";
+        await load("Your changes were not saved. The latest settings are shown. Review them before saving again.",
+          "Your changes were not saved, and the latest settings could not be loaded. Try reloading.");
+        return;
+      }
+      if (!response.ok) {
+        status.textContent = await failure(response);
+        return;
+      }
+      if (setting === "scaling-policy") scalingDraft = null;
+      // The successful PUT already returns the authoritative settings and revision.
+      if (!await applySettings(response, "Saved.")) {
+        await load("Saved.", "The change was saved, but fresh settings could not be loaded. Try reloading.");
+      }
+      onSaved();
+    } finally {
+      saving = false;
+      syncControls();
     }
-    if (!response.ok) {
-      const message = await failure(response);
-      // Reload only on a conflict; otherwise keep what was typed so it can be corrected.
-      if (response.status === 409) await load(message);
-      else status.textContent = message;
-      return;
-    }
-    onSaved();
-    await load("Saved.");
   }
+
+  retry.addEventListener("click", async () => {
+    if (saving) return;
+    saving = true;
+    syncControls();
+    status.textContent = "Reloading settings…";
+    try {
+      await load();
+    } finally {
+      saving = false;
+      syncControls();
+    }
+  });
 
   function section(title: string, ...children: HTMLElement[]): HTMLElement {
     const block = el("section", { class: "dialog-section" });
@@ -127,7 +174,10 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     // Schedules and manual starts and stops act through the scaling policy, so they wait for one.
     const needsPolicy = current.scaling === null;
     if (needsPolicy) {
-      sections.push(el("p", { class: "muted" }, "Save a scaling policy below before setting a schedule or starting and stopping the pool."));
+      const message = current.scalingInvalid
+        ? "The saved scaling policy is invalid. Save a valid policy to enable automatic scaling."
+        : "No scaling policy is saved. Save one before the control loop can start runners.";
+      sections.push(el("p", { class: "notice" }, message));
     }
 
     // Schedule.
@@ -228,6 +278,14 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
       runnerRefreshMinutes: numberInput("runnerRefreshMinutes", scaling.runnerRefreshMinutes ?? "", 1, false),
     };
     const policyForm = el("form", { class: "settings-form" });
+    const scalingControls = { mode, ...inputs };
+    for (const [name, input] of Object.entries(scalingControls)) {
+      const drafted = scalingDraft?.[name];
+      if (drafted !== undefined) input.value = drafted;
+    }
+    policyForm.addEventListener("input", () => {
+      scalingDraft = Object.fromEntries(Object.entries(scalingControls).map(([name, input]) => [name, input.value]));
+    });
     policyForm.append(
       field("Mode", mode),
       field("Runners (Fixed)", inputs.fixedCount),
@@ -286,7 +344,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
 
   dialog.showModal();
   status.textContent = "Loading settings…";
-  void load();
+  void load().then(syncControls);
 }
 
 /** The Admin's fleet capacity form: the Bunny application quota and the fleet ceiling. */

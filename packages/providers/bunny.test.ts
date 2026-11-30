@@ -268,6 +268,12 @@ test("reports scoped permission errors without returning response text", async (
     await expect(client.getApp("runner-a")).rejects.toMatchObject({
       kind: "forbidden", status: 403, message: "Provider read failed (forbidden)",
     });
-    expect(requested).toHaveLength(1);
+    await expect(client.listApps()).rejects.toMatchObject({
+      kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden", message: "Provider read failed (forbidden)",
+    });
+    expect(requested).toHaveLength(2);
+  });
+  await withBunny(() => Response.json({ errorKey: "fixture-secret" }, { status: 403 }), async (client) => {
+    await expect(client.listApps()).rejects.toMatchObject({ kind: "forbidden", status: 403, providerCode: undefined });
   });
 });

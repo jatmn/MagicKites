@@ -97,10 +97,17 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
 test("without a scaling policy a pass observes and records its heartbeat but submits nothing", async () => {
   const f = await fixture(null);
   f.addRunner();
-  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
+  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "no-policy", policyIssues: ["missing-scaling-policy"] }]);
   expect(f.operations()).toEqual([]);
   expect(f.observe.query("SELECT state, generation FROM pool_activity").get()).toEqual({ state: "idle", generation: 0 });
   expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: f.now });
+});
+
+test("an existing scaling policy still needs a pool ceiling", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  f.observe.run("UPDATE capacity_policy SET admin_ceiling = NULL WHERE scope_kind = 'pool' AND scope_id = 'pool-a'");
+  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "no-policy", policyIssues: ["missing-pool-ceiling"] }]);
+  expect(f.operations()).toEqual([]);
 });
 
 test("a Fixed pool below its count gets one system scale operation, not one per pass", async () => {
@@ -885,11 +892,12 @@ test("a pool without a scaling policy upgrades too, but only idle runners and on
   const only = f.addRunner();
   await release(f);
   f.status.set(only.agentId, { busy: job(2), paused: false });
-  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "upgrade-waiting-for-idle" }]);
+  const policyIssues = ["missing-scaling-policy"] as const;
+  expect(await runPass(f.deps)).toEqual([{ poolId: "pool-a", outcome: "upgrade-waiting-for-idle", policyIssues }]);
   f.status.set(only.agentId, { busy: null, paused: false });
   f.advance(minute);
-  expect(await runPass({ ...f.deps, writesEnabled: false })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
-  expect(await runPass({ ...f.deps, verified: new Set() })).toEqual([{ poolId: "pool-a", outcome: "no-policy" }]);
+  expect(await runPass({ ...f.deps, writesEnabled: false })).toEqual([{ poolId: "pool-a", outcome: "no-policy", policyIssues }]);
+  expect(await runPass({ ...f.deps, verified: new Set() })).toEqual([{ poolId: "pool-a", outcome: "no-policy", policyIssues }]);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
   expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 1, upgrade: true, digest: nextDigest });
 });

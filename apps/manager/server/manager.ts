@@ -3,6 +3,7 @@ import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { readArchivedPools } from "../../../packages/control/store/operations.ts";
+import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
@@ -20,6 +21,7 @@ import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 import { createActivityRoutes } from "./activity.ts";
 import { createReleaseRoutes, ReleaseWatcher, type ReleaseSource } from "./releases.ts";
 import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
+import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
 
 export interface ManagerParts {
   config: Pick<ManagerConfig,
@@ -64,10 +66,17 @@ export function createManager(parts: ManagerParts) {
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
   // One fleet reader, so the dashboard and the alerts share provider observations.
-  const readPools = createFleetReader({
+  const observePools = createFleetReader({
     store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
+  const readPools: typeof observePools = async (scope) => {
+    const [pools, facts] = await Promise.all([
+      observePools(scope),
+      readPoolControlFacts(parts.store, "allPools" in scope ? "*" : scope.poolIds),
+    ]);
+    return pools.map((pool) => ({ ...pool, control: facts.get(pool.id) }));
+  };
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),
     archived: (scope) => readArchivedPools(parts.store, scope),
@@ -180,9 +189,22 @@ export function createManager(parts: ManagerParts) {
     now,
     log: parts.log,
   });
+  let inventoryStartupFailure: ProviderFailure | null = null;
+  async function checkInventoryAtStartup(): Promise<void> {
+    try {
+      await parts.bunny.listApps();
+      inventoryStartupFailure = null;
+    } catch (error) {
+      inventoryStartupFailure = providerFailure(error);
+      parts.log?.("inventory-startup-failed", {
+        level: "error", ...inventoryStartupFailure,
+        message: "Could not list Bunny apps. Check the Magic Containers read scope and wildcard app resource.",
+      });
+    }
+  }
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-    readPools, bunny: parts.bunny, now,
+    readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
   });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
@@ -216,5 +238,5 @@ export function createManager(parts: ManagerParts) {
       denied: new RateLimiter(120, 60_000, parts.now),
     },
   });
-  return { app, lease, pump, loop, releaseWatcher };
+  return { app, lease, pump, loop, releaseWatcher, checkInventoryAtStartup };
 }
