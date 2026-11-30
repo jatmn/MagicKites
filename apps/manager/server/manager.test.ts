@@ -47,7 +47,13 @@ function registration(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function fixture(options: { grants?: string; writes?: boolean; verified?: PilotGate[]; streamIntervalMs?: number } = {}) {
+async function fixture(options: {
+  grants?: string;
+  writes?: boolean;
+  verified?: PilotGate[];
+  poolArchiveEnabled?: boolean;
+  streamIntervalMs?: number;
+} = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   writeFileSync(join(directory, "index.html"), "<!doctype html><title>Fleet</title>");
@@ -95,6 +101,7 @@ async function fixture(options: { grants?: string; writes?: boolean; verified?: 
       secretsKey: Buffer.alloc(32, 8).toString("base64url"),
       grants: new GitHubGrants(options.grants ?? "1234:read-only:pool-a"),
       writesEnabled: options.writes ?? false,
+      poolArchiveEnabled: options.poolArchiveEnabled ?? false,
       buildkiteOrg: "example-org",
       verified: new Set(options.verified ?? []),
       // The seeded pools pull through this registry.
@@ -932,17 +939,20 @@ test("fleet pauses require an installation grant and a current full preview", as
   await f.pump.stop();
 });
 
-test("fleet stop saves persistent overrides and drains a pool with no scaling policy", async () => {
-  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates] });
+test("fleet stop skips archived pools and drains an active pool with no scaling policy", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true, verified: [...pilotGates], poolArchiveEnabled: true });
   await f.lease.step();
   seed(f.observe);
   const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, namePattern: "aux-%02d" }))).status).toBe(201);
+  expect((await f.send("/v1/pools/pool-c", write({ revision: 0 }, "DELETE"))).status).toBe(204);
   expect((await f.send("/v1/fleet/operations", write({ action: "stop", pools: [
     { id: "pool-a", revision: 0, runnerDigest: await runnerSetDigest(["runner-a"]) },
     { id: "pool-b", revision: 0, runnerDigest: await runnerSetDigest([]) },
   ] }))).status).toBe(202);
   expect(f.observe.query("SELECT override_kind, override_until FROM pools ORDER BY pool_id").all()).toEqual([
     { override_kind: "stop", override_until: null }, { override_kind: "stop", override_until: null },
+    { override_kind: null, override_until: null },
   ]);
   await f.loop.stop();
   await f.loop.pass();
@@ -980,6 +990,64 @@ test("fleet stop confirms a large fleet within the manager body limit", async ()
   expect(f.observe.query("SELECT count(*) AS n FROM pools WHERE override_kind = 'stop' AND override_until IS NULL").get())
     .toEqual({ n: 17 });
   await f.pump.stop();
+});
+
+test("staging an archive-aware manager leaves existing pools untouched", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const attempt = await f.send("/v1/pools/pool-b", write({ revision: 0 }, "DELETE"));
+  expect(attempt.status).toBe(403);
+  expect(await attempt.json()).toEqual({ error: "pool-archive-disabled" });
+  const fleet = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await fleet.json()).toMatchObject({ poolArchiveEnabled: false, archivedPools: [], pools: [{ id: "pool-a" }, { id: "pool-b" }] });
+});
+
+test("an Admin can remove an empty settled pool and an archive-aware rollback keeps it archived", async () => {
+  const f = await fixture({ grants: "1234:admin:*", poolArchiveEnabled: true });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, namePattern: "aux-%02d" }))).status).toBe(201);
+  const remove = (pool: string, revision: number) => f.send(`/v1/pools/${pool}`, write({ revision }, "DELETE"));
+  expect(await (await remove("pool-a", 0)).json()).toEqual({ error: "pool-not-empty" });
+  expect(await (await remove("pool-c", 1)).json()).toEqual({ error: "revision-conflict" });
+  const operation = f.store.submitOperation({
+    poolId: "pool-c", requestKey: "delete-test", requestHash: "delete-test", expectedRevision: 0,
+    kind: "scale", affectsCapacity: true, targetJson: '{"runners":0}', initiatorType: "github", initiatorId: "1234",
+    reason: "test", policyRevision: 0, deadline: 1_800_000_060_000,
+  });
+  expect(operation.status).toBe("accepted");
+  expect(await (await remove("pool-c", 1)).json()).toEqual({ error: "operation-active" });
+  f.observe.query("UPDATE operations SET phase = 'done', finished_at = ? WHERE pool_id = 'pool-c'").run(1_800_000_000_000);
+  expect((await remove("pool-c", 1)).status).toBe(204);
+  expect((await remove("pool-c", 2)).status).toBe(404);
+  expect(f.store.listPools("*").map(({ poolId }) => poolId)).toEqual(["pool-a", "pool-b"]);
+  expect(f.observe.query("SELECT archived_by AS actor, hex(encrypted_agent_token) AS token FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual({ actor: "1234", token: "00" });
+  expect(f.observe.query("SELECT phase FROM operations WHERE pool_id = 'pool-c'").get()).toEqual({ phase: "done" });
+  const fleet = await f.send("/v1/fleet", { headers: { Cookie: write(null).headers.Cookie } });
+  expect(await fleet.json()).toMatchObject({ poolArchiveEnabled: true, archivedPools: ["pool-c"] });
+  const replayOldManager = () => f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash,
+    expected_revision, kind, affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision,
+    phase, next_at, deadline)
+    VALUES ('old-manager', 'pool-c', 'old-manager', 'old-manager', 2, 'scale', 1, '{}', 'system',
+      'control-loop', 'test', 0, 'inspect', 0, 0)`);
+  expect(replayOldManager).toThrow("pool is archived");
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+
+  await f.lease.stop();
+  const rollback = createManager({ ...f.parts, holderId: "rollback", config: { ...f.parts.config, poolArchiveEnabled: false } });
+  cleanup.push(() => rollback.lease.stop());
+  await rollback.lease.step();
+  expect(rollback.lease.schemaReady).toBe(true);
+  const request = new Request(`${publicUrl}/v1/fleet`, { headers: { Host: "ci-admin.example.test", Cookie: write(null).headers.Cookie } });
+  const response = await rollback.app(request, "203.0.113.1");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    poolArchiveEnabled: false, archivedPools: ["pool-c"], pools: [{ id: "pool-a" }, { id: "pool-b" }],
+  });
 });
 
 test("an authorized replay returns its operation even after the pool has grown", async () => {

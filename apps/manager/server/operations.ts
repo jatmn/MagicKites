@@ -8,6 +8,7 @@ import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import {
+  archivePool,
   createPool,
   findOperationByKey,
   readFleetCapacity,
@@ -28,6 +29,7 @@ export interface OperationRoutesOptions {
   };
   secrets: SecretBox;
   writesEnabled: boolean;
+  poolArchiveEnabled?: boolean;
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
@@ -128,6 +130,19 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const found = await options.readPrincipal(request);
     if (!found) throw new RequestError(401, "authentication-required");
     return found;
+  }
+
+  async function deletePoolRoute(request: Request, poolId: string): Promise<Response> {
+    const user = await principal(request);
+    const scope = { kind: "pool", poolId } as const;
+    if (!options.grants.allows(user.githubUserId, "view-status", scope)) throw new RequestError(404, "not-found");
+    require(user, "delete-pool", poolId);
+    if (!options.poolArchiveEnabled) throw new RequestError(403, "pool-archive-disabled");
+    const body = await readJson(request);
+    const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
+    const result = await archivePool(options.store, poolId, revision, String(user.githubUserId), now());
+    if (result === "archived") return new Response(null, { status: 204, headers: { "Cache-Control": "private, no-store" } });
+    return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 
   function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
@@ -314,11 +329,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
 
   return async function handle(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url);
+    const pool = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(pathname);
     const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
     const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
       if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
+      if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
       if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {
         return await fleetPolicyRoute(request);
       }

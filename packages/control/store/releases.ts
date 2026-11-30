@@ -28,7 +28,8 @@ export async function setPoolRelease(
   const args = { $poolId: change.poolId };
   try {
     await store.runBatch([
-      guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $expected)", { ...args, $expected: change.expectedRevision }),
+      guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL AND revision = $expected)",
+        { ...args, $expected: change.expectedRevision }),
       ...(change.requireNoReplacement ? [guard("runner-inventory-changed", `NOT ${replacementNeeded}`,
         { ...args, $digest: change.digest })] : []),
       {
@@ -82,7 +83,7 @@ export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readon
       FROM pools AS p
         LEFT JOIN pool_releases AS r ON r.pool_id = p.pool_id
           AND r.revision = (SELECT max(revision) FROM pool_releases WHERE pool_id = p.pool_id)
-      WHERE $all OR p.pool_id IN (SELECT value FROM json_each($pools))
+      WHERE p.archived_at IS NULL AND ($all OR p.pool_id IN (SELECT value FROM json_each($pools)))
       ORDER BY p.pool_id`,
     args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
   }]);

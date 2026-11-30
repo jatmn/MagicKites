@@ -3,7 +3,7 @@ import {
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
-import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity } from "./settings.ts";
+import { cancelFleetCapacity, openPoolSettings, renderFleetCapacity, send } from "./settings.ts";
 import { createHistory } from "./history.ts";
 import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
@@ -57,6 +57,8 @@ const totals = byId("totals");
 const poolCoverage = byId("pool-coverage");
 const poolsList = byId("pools");
 const poolEmpty = byId("pool-empty");
+const poolActionStatus = byId("pool-action-status");
+const deletingPools = new Set<string>();
 const createPoolButton = byId<HTMLButtonElement>("create-pool");
 const poolCreation = byId<HTMLDialogElement>("pool-create");
 const rowCount = byId("row-count");
@@ -183,6 +185,8 @@ function renderNotice(message = "", tone?: "warning") {
 function resetAccountViews() {
   currentSession = null;
   maintenance.clear();
+  deletingPools.clear();
+  poolActionStatus.textContent = "";
   closeFleetStream();
   runnerActions.reset();
   capacityShownFor = null;
@@ -276,7 +280,7 @@ function renderTotals(values: FleetResponse["totals"]) {
   );
 }
 
-function renderPool(pool: Pool) {
+function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   const panel = node("li", "pool-card");
   const head = node("div", "pool-heading");
   const observed = pool.status === "observed";
@@ -294,6 +298,39 @@ function renderPool(pool: Pool) {
     settings.type = "button";
     settings.addEventListener("click", () => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); }));
     panel.append(settings);
+  }
+  if (poolArchiveEnabled && session?.capabilities.pool.includes("delete-pool") && pool.observed === 0 && pool.revision !== null) {
+    const remove = node("button", "button secondary", "Delete empty pool");
+    remove.type = "button";
+    remove.disabled = deletingPools.has(pool.id);
+    remove.addEventListener("click", async () => {
+      if (!sameAccess(currentSession, session) || deletingPools.has(pool.id) ||
+          !window.confirm(`Remove empty pool ${pool.name} from management? Its history is kept.`)) return;
+      deletingPools.add(pool.id);
+      remove.disabled = true;
+      poolActionStatus.textContent = "Deleting pool…";
+      try {
+        const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}`, session, "DELETE", { revision: pool.revision });
+        if (!sameAccess(currentSession, session)) return;
+        if (response.status === 204) {
+          poolActionStatus.textContent = `Pool ${pool.name} was deleted.`;
+          await poll(true);
+          return;
+        }
+        poolActionStatus.textContent = response.status === 409
+          ? "The pool changed or still has work in progress. Review it before trying again."
+          : "The pool could not be deleted.";
+      } catch {
+        if (sameAccess(currentSession, session)) poolActionStatus.textContent = "The manager did not answer. Refresh before trying again.";
+      } finally {
+        if (sameAccess(currentSession, session)) {
+          deletingPools.delete(pool.id);
+          if (remove.isConnected) remove.disabled = false;
+          else void poll();
+        }
+      }
+    });
+    panel.append(remove);
   }
   return panel;
 }
@@ -483,7 +520,7 @@ function renderFleet(data: FleetResponse) {
   fleet.hidden = false;
   renderTotals(data.totals);
 
-  poolsList.replaceChildren(...data.pools.map(renderPool));
+  poolsList.replaceChildren(...data.pools.map((pool) => renderPool(pool, data.poolArchiveEnabled === true)));
   createPoolButton.hidden = !currentSession?.capabilities.installation.includes("create-pool");
   if (createPoolButton.hidden && poolCreation.open) poolCreation.close();
   poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
@@ -580,11 +617,14 @@ async function poll(force = false) {
     renderFleet(data);
     displayedAccess = data.access;
     // Refresh the history chart only when the set of visible pools changes.
-    const poolKey = JSON.stringify(data.pools.map(({ id, name }) => [id, name]));
+    const historyChoices = [...data.pools.map(({ id, name }) => ({ id, name })),
+      ...(data.archivedPools ?? []).filter((id) => !data.pools.some((pool) => pool.id === id))
+        .map((id) => ({ id, name: `${id} (archived)` }))];
+    const poolKey = JSON.stringify(historyChoices);
     if (poolKey !== historyPools) {
       historyPools = poolKey;
-      history.setPools(data.pools.map(({ id, name }) => ({ id, name })));
-      usage.show(session, data.pools.map(({ id, name }) => ({ id, name })));
+      history.setPools(historyChoices);
+      usage.show(session, historyChoices);
       alerts.show();
       activity.show();
       releases.show(session);

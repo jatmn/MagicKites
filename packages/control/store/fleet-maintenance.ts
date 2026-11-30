@@ -8,10 +8,11 @@ export async function applyFleetMaintenance(
   store: BatchRunner, action: FleetMaintenanceAction, pools: readonly PoolRecord[], actor: string, now: number,
 ): Promise<"saved" | "fleet-changed" | "operation-active"> {
   const statements: BatchStatement[] = [
-    guard("fleet-changed", `(SELECT count(*) FROM pools) = $count AND NOT EXISTS (
+    guard("fleet-changed", `(SELECT count(*) FROM pools WHERE archived_at IS NULL) = $count AND NOT EXISTS (
       SELECT 1 FROM json_each($pools) AS selected
       WHERE NOT EXISTS (SELECT 1 FROM pools
-        WHERE pool_id = json_extract(selected.value, '$.poolId') AND revision = json_extract(selected.value, '$.revision'))
+        WHERE archived_at IS NULL AND pool_id = json_extract(selected.value, '$.poolId')
+          AND revision = json_extract(selected.value, '$.revision'))
     )`, { $count: pools.length, $pools: JSON.stringify(pools.map(({ poolId, revision }) => ({ poolId, revision }))) }),
   ];
 

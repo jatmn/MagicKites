@@ -556,8 +556,8 @@ export async function createPool(
   const args = { $poolId: pool.poolId };
   // A pool's prefix is the name pattern up to its % placeholder.
   const prefixOf = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
-  const overlap = `EXISTS (SELECT 1 FROM pools WHERE substr($prefix, 1, length(${prefixOf})) = ${prefixOf}
-    OR substr(${prefixOf}, 1, length($prefix)) = $prefix)`;
+  const overlap = `EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL
+    AND (substr($prefix, 1, length(${prefixOf})) = ${prefixOf} OR substr(${prefixOf}, 1, length($prefix)) = $prefix))`;
   const [existing, overlapping] = await store.runBatch([
     { sql: "SELECT 1 AS found FROM pools WHERE pool_id = $poolId", args },
     { sql: `SELECT 1 AS found WHERE ${overlap}`, args: { $prefix: pool.namePrefix } },
@@ -592,6 +592,41 @@ export async function createPool(
     throw error;
   }
   return "created";
+}
+
+export async function archivePool(
+  store: BatchRunner, poolId: string, expectedRevision: number, actorId: string, now: number,
+): Promise<"archived" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active"> {
+  const args = { $poolId: poolId };
+  try {
+    await store.runBatch([
+      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
+      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+        { ...args, $revision: expectedRevision }),
+      guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
+      guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
+      {
+        sql: `UPDATE pools SET archived_at = $now, archived_by = $actor, revision = revision + 1,
+          encrypted_agent_token = X'00' WHERE pool_id = $poolId`,
+        args: { ...args, $now: now, $actor: actorId },
+      },
+    ]);
+    return "archived";
+  } catch (error) {
+    if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
+        error.guard === "pool-not-empty" || error.guard === "operation-active")) return error.guard;
+    throw error;
+  }
+}
+
+export async function readArchivedPools(store: BatchRunner, poolIds: "*" | readonly string[]) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT pool_id FROM pools WHERE archived_at IS NOT NULL
+      AND ($all OR pool_id IN (SELECT value FROM json_each($ids))) ORDER BY pool_id`,
+    args: { $all: poolIds === "*" ? 1 : 0, $ids: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+  }]);
+  return rows!.map(({ pool_id }) => String(pool_id));
 }
 
 export interface FleetCapacity {
@@ -655,7 +690,7 @@ export async function setFleetCapacity(store: BatchRunner, change: FleetCapacity
       },
       // Every pool's target is clamped by the fleet ceiling, so advance every pool revision: an
       // operation a control-loop pass computed from the old ceiling then fails admission.
-      { sql: "UPDATE pools SET revision = revision + 1" },
+      { sql: "UPDATE pools SET revision = revision + 1 WHERE archived_at IS NULL" },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError) return null;
