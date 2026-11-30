@@ -67,9 +67,14 @@ Create one container in one base region with minimum and maximum replicas both
 set to **1**, a 30-second termination grace period, and no volumes. Select the
 manager image by its immutable version tag and confirm the digest shown by
 Bunny matches your recorded digest. Add a CDN endpoint on container port
-**3000** and attach the public HTTPS hostname. Leave origin SSL off so the CDN
-terminates HTTPS and forwards HTTP to the container. Configure it to preserve
-the public `Host` header.
+**3000**. Leave origin SSL off so the CDN terminates HTTPS and forwards HTTP
+to the container. Configure it to preserve the public `Host` header. Keep the
+public HTTPS hostname detached until the cache policy is active and old
+application entries have been purged. Before attaching it, restrict access
+on the whole Pull Zone to the preflight operators' IP addresses. If the
+endpoint already serves a hostname or Bunny needs it provisioned first, set
+the restriction before changing or deploying the manager. Check from an IP
+outside the allowlist that both hostnames are blocked once provisioned.
 [Manager template](../templates/manager.json) · [Bunny CDN endpoints](https://bunny.net/docs/magic-containers/endpoints)
 
 Set these variables in the manager container settings and replace all
@@ -90,16 +95,15 @@ BUNNY_DATABASE_AUTH_TOKEN=<full-access-database-token>
 BK_BUNNY_WRITES=off
 ```
 
-Deploy and wait for the manager to acquire the database lease and apply its
-migrations.
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
 access. [Authentication reference](../apps/manager/auth/README.md)
 
 ### Configure the manager's CDN cache policy
 
-The manager origin sends `Cache-Control: private, no-store` for application
-responses. In the endpoint's Pull Zone, set **Cache Expiration Time** to
+Before deploying the manager for user traffic, configure the Pull Zone. The
+manager origin sends `Cache-Control: private, no-store` for application
+responses. Set **Cache Expiration Time** to
 **Respect Origin Cache-Control** and disable **Cache Error Responses**. Use
 **Override Cache Time** set to `0`. Use **Match Any** with the exact root
 URLs of the public and default hostnames and the request URL patterns
@@ -121,8 +125,13 @@ checks.
 [Bunny edge and browser cache times](https://bunny.net/docs/cdn/edge-rules/custom-cache-time#cache-time-vs-browser-cache-time) ·
 [Bunny browser header rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
 
-Run the [CDN response check](#check-responses-through-the-cdn) before signing in
-as the enrolled Admin.
+Enable Pull Zone request logging for the preflight. Once the edge rules are
+active and the purge has finished, attach the public HTTPS hostname under the
+operator-only restriction. Deploy and wait for the manager to acquire the
+database lease and apply its migrations. Run the
+[CDN response check](#check-responses-through-the-cdn) from an allowed IP.
+Open the endpoint to users and sign in as the enrolled Admin only after that
+check passes.
 
 ## Configure the first pool
 
@@ -177,16 +186,23 @@ as the enrolled Admin.
 
 Replace the example URL with the manager's public HTTPS URL. Run this check
 after the database schema is ready. The requests use no session and leave
-redirects unfollowed.
+redirects unfollowed. Each request sends a unique user-agent value so you can
+find it in the Pull Zone request logs. Keep cache rules independent of these
+probe user-agents so the requests exercise the policy users will receive.
 
 ```sh
 (
   set -e
   manager_url=https://ci-admin.example.org
+  run_id=$(openssl rand -hex 8)
+  request=0
   for path in / /v1/fleet /auth/github/start; do
     for attempt in 1 2; do
-      printf '\nGET %s (request %s)\n' "$path" "$attempt"
+      request=$((request + 1))
+      probe="magickites-cdn-preflight-$run_id-$request"
+      printf '\nGET %s (request %s, user-agent %s)\n' "$path" "$attempt" "$probe"
       headers=$(curl --disable --silent --show-error --max-time 10 \
+        --user-agent "$probe" \
         --dump-header - --output /dev/null "$manager_url$path")
       printf '%s\n' "$headers" | tr -d '\r' |
         awk 'tolower($0) ~ /^(http\/|cache-control:|cdn-cache:)/'
@@ -195,12 +211,20 @@ redirects unfollowed.
 )
 ```
 
-Both requests to each path should return `Cache-Control: private, no-store`
-with no `CDN-Cache: HIT`. Expect `200` at `/`, `401` at `/v1/fleet`,
-and a `302` sign-in redirect at `/auth/github/start`. If only the header
-differs, recheck the browser cache and response-header rules. If the response
-is a cache hit, recheck edge caching rules and purge old entries before
-retrying.
+Verify both the response headers and the edge behavior before opening access.
+
+- Both requests to each path must return `Cache-Control: private, no-store`.
+  Expect `200` at `/`, `401` at `/v1/fleet`, and a `302` sign-in redirect
+  at `/auth/github/start`. If the cache directive differs, recheck the browser
+  cache and response-header rules.
+- Confirm the enabled **Override Cache Time** rule is set to `0` and matches
+  all three paths. In the Pull Zone logs, match each printed user-agent to
+  its request using the public hostname and path. The Logging API v2 supports
+  the `userAgentContains` filter. Require `cacheStatus: BYPASS` for all six
+  requests. Treat `MISS` or missing log evidence as inconclusive. If the
+  headers or logs show `HIT`, `STALE`, `UPDATING`, or `REVALIDATED`, recheck
+  the rule and purge old entries before repeating the check.
+  [Bunny request logs and cache status](https://bunny.net/docs/cdn/logging#cache-status-values)
 
 ## Pilot an upgrade and rollback
 
