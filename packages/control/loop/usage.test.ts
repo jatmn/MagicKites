@@ -54,7 +54,7 @@ async function fixture() {
 
 test("samples every runner app's monthlyCost every five minutes and reports each app's newest sample", async () => {
   const f = await fixture();
-  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 2, failed: 0 });
+  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 2, failed: 0, failedPools: [] });
   // Within five minutes nothing is read.
   f.advance(4 * minute);
   expect(await collectCostSnapshots(f.deps)).toBeNull();
@@ -64,7 +64,10 @@ test("samples every runner app's monthlyCost every five minutes and reports each
   f.costs.set("app-1", 3);
   f.costs.delete("app-2");
   f.advance(minute);
-  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 1, failed: 1 });
+  const logs: unknown[] = [];
+  f.deps.log = (event, detail) => logs.push([event, detail]);
+  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 1, failed: 1, failedPools: ["pool-a"] });
+  expect(logs).toEqual([["cost-snapshot-app-error", { pool: "pool-a", app: "app-2", error: "unexpected" }]]);
   const latest = await latestCostSnapshots(f.store, { poolIds: "*", from: 0, to: f.now + 1 });
   expect(latest.map(({ appId, monthlyCost }) => [appId, monthlyCost])).toEqual([["app-1", 3], ["app-2", 2]]);
   expect(await latestCostSnapshots(f.store, { poolIds: ["pool-b"], from: 0, to: f.now + 1 })).toEqual([]);
@@ -79,7 +82,7 @@ test("records nothing without the lease", async () => {
 test("a round where every read failed still waits five minutes before the next", async () => {
   const f = await fixture();
   f.costs.clear();
-  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 0, failed: 2 });
+  expect(await collectCostSnapshots(f.deps)).toEqual({ apps: 0, failed: 2, failedPools: ["pool-a"] });
   f.advance(minute);
   expect(await collectCostSnapshots(f.deps)).toBeNull();
   expect(f.calls).toHaveLength(2);

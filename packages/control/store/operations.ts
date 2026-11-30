@@ -460,13 +460,25 @@ export async function rescheduleOperation(
   operationId: string,
   generation: number,
   nextAt: number,
+  now: number,
+  outcome: string,
 ): Promise<void> {
+  const args = { $id: operationId, $generation: generation, $outcome: outcome };
   await store.runBatch([
     leaseGuard(lease),
     {
-      sql: `UPDATE operations SET next_at = $nextAt
+      sql: `UPDATE operations SET next_at = $nextAt, generation = generation + CASE WHEN
+          (SELECT outcome_code FROM operation_events WHERE operation_id = $id ORDER BY sequence DESC LIMIT 1)
+          IS NOT $outcome THEN 1 ELSE 0 END
         WHERE id = $id AND generation = $generation AND ${pendingStep}`,
-      args: { $id: operationId, $generation: generation, $nextAt: nextAt },
+      args: { ...args, $nextAt: nextAt },
+    },
+    {
+      sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
+          from_phase, to_phase, outcome_code)
+        SELECT id, generation, $now, 'system', 'operation-engine', phase, phase, $outcome
+        FROM operations WHERE changes() = 1 AND id = $id AND generation = $generation + 1`,
+      args: { ...args, $now: now },
     },
   ]);
 }

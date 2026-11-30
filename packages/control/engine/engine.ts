@@ -20,7 +20,7 @@ import {
 } from "../store/operations.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
 import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
-import { providerFailure, ProviderError, ProviderWriteError } from "../../providers/http.ts";
+import { providerFailure, ProviderError, providerErrorKind as errorKind, ProviderWriteError } from "../../providers/http.ts";
 import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
 import {
   advanceRetirement,
@@ -163,10 +163,6 @@ type AgentProgress =
 /** The next time `advance` should run for the operation, or null once it is finished. */
 export type AdvanceResult = { nextAt: number | null; outcome: string; inventoryFailure?: InventoryFailure };
 
-function errorKind(error: unknown): string {
-  return error instanceof ProviderError ? error.kind : "unexpected";
-}
-
 function uncertainWrite(error: unknown): boolean {
   return error instanceof ProviderWriteError && error.details.uncertain;
 }
@@ -268,7 +264,7 @@ class Stepper {
 
   /** Wait without changing anything, and persist when the next step is due. */
   async later(nextAt: number, outcome: string): Promise<AdvanceResult> {
-    await rescheduleOperation(this.deps.store, this.lease, this.operation.id, this.generation, nextAt);
+    await rescheduleOperation(this.deps.store, this.lease, this.operation.id, this.generation, nextAt, this.now, outcome);
     return { nextAt, outcome };
   }
 
@@ -781,9 +777,16 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
     if (progress.triggerPending) return step.later(now + reconcileMs, "upgrade-smoke-pin-changed");
   }
   if (progress.triggerPending) return startUpgradeSmoke(step, progress, runner.releaseDigest);
-  const result = await deps.upgradeSmoke?.read(progress.target).catch(() => null);
+  let unavailable = deps.upgradeSmoke ? null : "upgrade-smoke-not-configured";
+  const result = await deps.upgradeSmoke?.read(progress.target).catch((error: unknown) => {
+    unavailable = `upgrade-smoke-read-${errorKind(error)}`;
+    return null;
+  });
   if (result === "passed") {
-    const agent = await deps.buildkite.getAgent(progress.target.agentId).catch(() => null);
+    const agent = await deps.buildkite.getAgent(progress.target.agentId).catch((error: unknown) => {
+      unavailable = `upgrade-smoke-agent-read-${errorKind(error)}`;
+      return null;
+    });
     if (agent?.connectionState === "connected" && agent.bunnyAppId === progress.target.appId &&
         agent.bunnyPodId === progress.target.podId && agent.queue === progress.target.queue &&
         agent.runnerRelease === (runner.releaseVersion ?? state.pool.desiredVersion)) {
@@ -806,13 +809,14 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       return { nextAt: now, outcome: "upgrade-smoke-passed" };
     }
   }
-  if (finished) return step.later(now + reconcileMs, "upgrade-smoke-pending");
+  const waiting = unavailable ?? "upgrade-smoke-pending";
+  if (finished) return step.later(now + reconcileMs, waiting);
   if (result === "failed" || now >= operation.deadline) {
     // Keep both apps protected from normal scale-down until proof arrives or an Admin changes the release.
-    return step.finish("needs_attention", result === "failed" ? "upgrade-smoke-failed" : "upgrade-smoke-unconfirmed",
+    return step.finish("needs_attention", result === "failed" ? "upgrade-smoke-failed" : unavailable ?? "upgrade-smoke-unconfirmed",
       { uncertain: true });
   }
-  return step.later(now + pollMs, "upgrade-smoke-pending");
+  return step.later(now + pollMs, waiting);
 }
 
 function reverseUpgrade(step: Stepper, runner: EngineRunner, original?: EngineRunner, smoke?: SmokeProgress): Promise<AdvanceResult> | null {
@@ -1384,29 +1388,44 @@ async function startRetirement(
 }
 
 /** Advance a runner's retirement by one drain decision. */
-/** Whether another live runner in the pool has a connected registration that isn't paused, so it takes jobs. */
-async function anotherRunnerWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<boolean> {
-  const others = new Set(state.runners.filter((runner) => runner.runnerId !== runnerId && runner.state === "ready" && runner.appId)
-    .map((runner) => runner.appId!));
-  if (!others.size) return false;
-  const registrations = await deps.buildkite.listAgents(state.pool.queueId).catch(() => null);
-  for (const registration of registrations ?? []) {
-    if (!registration.bunnyAppId || !others.has(registration.bunnyAppId) || registration.queue !== state.pool.queueKey ||
-        registration.connectionState !== "connected") continue;
-    const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
-    if (status && status.connectionState === "connected" && !status.paused) return true;
+type RunnerHealth = "working" | "not-working" | { error: string };
+
+/** Check a ready runner's capacity without mistaking a failed read for negative evidence. */
+async function readRunnerHealth(
+  deps: EngineDependencies, state: EngineState, apps: ReadonlySet<string>, firstMatchOnly: boolean,
+): Promise<RunnerHealth> {
+  if (!apps.size) return "not-working";
+  try {
+    const registrations = await deps.buildkite.listAgents(state.pool.queueId);
+    let unavailable: { error: string } | null = null;
+    for (const registration of registrations) {
+      if (!registration.bunnyAppId || !apps.has(registration.bunnyAppId) || registration.queue !== state.pool.queueKey ||
+          registration.connectionState !== "connected") continue;
+      try {
+        const status = await deps.buildkite.getAgentStatus(registration);
+        if (status.connectionState === "connected" && !status.paused) return "working";
+      } catch (error) {
+        unavailable ??= { error: errorKind(error) };
+      }
+      if (firstMatchOnly) break;
+    }
+    return unavailable ?? "not-working";
+  } catch (error) {
+    return { error: errorKind(error) };
   }
-  return false;
 }
 
-async function successorWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<boolean> {
+function anotherRunnerWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<RunnerHealth> {
+  const others = new Set(state.runners.flatMap((runner) =>
+    runner.runnerId !== runnerId && runner.state === "ready" && runner.appId ? [runner.appId] : []));
+  return readRunnerHealth(deps, state, others, false);
+}
+
+function successorWorking(deps: EngineDependencies, state: EngineState, runnerId: string): Promise<RunnerHealth> {
   const successor = state.runners.find((runner) => runner.runnerId === runnerId);
-  if (!successor?.appId || successor.state !== "ready") return false;
-  const registrations = await deps.buildkite.listAgents(state.pool.queueId).catch(() => null);
-  const registration = registrations?.find((candidate) => candidate.bunnyAppId === successor.appId &&
-    candidate.queue === state.pool.queueKey && candidate.connectionState === "connected");
-  const status = registration ? await deps.buildkite.getAgentStatus(registration).catch(() => null) : null;
-  return status?.connectionState === "connected" && !status.paused;
+  return successor?.appId && successor.state === "ready"
+    ? readRunnerHealth(deps, state, new Set([successor.appId]), true)
+    : Promise.resolve("not-working");
 }
 
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
@@ -1502,8 +1521,11 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // A new delete needs the initiator's current grant; without it the operation only reads back.
       deps.authorized(state.operation) &&
       now >= settleFrom + deleteSettleMs;
-    if (stranded && (progress.rollbackDigest === undefined || progress.successor !== undefined &&
-        await successorWorking(deps, state, progress.successor))) {
+    const successor = stranded && progress.rollbackDigest !== undefined
+      ? progress.successor ? await successorWorking(deps, state, progress.successor) : "not-working"
+      : "working";
+    if (typeof successor === "object") return step.later(now + reconcileMs, `successor-health-read-${successor.error}`);
+    if (stranded && successor === "working") {
       // Recheck the app after any successor reads, and confirm the stored owner before dispatch.
       const latest = await deps.bunny.getApp(plan.appId).catch(() => null);
       const sameApp = latest?.id === plan.appId && latest.name === plan.appName &&
@@ -1611,7 +1633,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const retireFirst = state.operation.initiatorType === "system" &&
         (state.operation.target as { retireFirst?: unknown }).retireFirst === true;
       if (command.kind === "delete-app" && retireFirst && !progress.successor) {
-        if (!await anotherRunnerWorking(deps, state, progress.runnerId)) return skip("no-other-runner");
+        const health = await anotherRunnerWorking(deps, state, progress.runnerId);
+        if (health !== "working") return skip(typeof health === "object"
+          ? `other-runner-health-read-${health.error}` : "no-other-runner");
         // The budget is read after the provider reads, which take longest, and an unreadable one keeps the original.
         const budgets = await readBudgets(deps.store, [state.pool.poolId]).catch(() => null);
         if (!budgets) return skip("budget-unknown");
@@ -1619,9 +1643,10 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         if (!admission) return skip(`budget-${verdict.fleet.denial ?? verdict.pool.denial}`);
       }
       if (progress.successor && (command.kind === "delete-app" ||
-          command.kind === "pause-agent" && progress.rollbackDigest !== undefined) &&
-          !await successorWorking(deps, state, progress.successor)) {
-        return skip("successor-unhealthy");
+          command.kind === "pause-agent" && progress.rollbackDigest !== undefined)) {
+        const health = await successorWorking(deps, state, progress.successor);
+        if (health !== "working") return skip(typeof health === "object"
+          ? `successor-health-read-${health.error}` : "successor-unhealthy");
       }
       if (command.kind === "delete-app" && !await stillOwned()) return skip("delete-ownership-unconfirmed");
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A

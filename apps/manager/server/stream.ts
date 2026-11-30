@@ -1,3 +1,5 @@
+import { providerErrorKind } from "../../../packages/providers/http.ts";
+
 /**
  * `GET /v1/stream`: server-sent events carrying the caller's fleet snapshot
  * and recent activity every ten seconds. Each event uses the same scoped
@@ -6,6 +8,7 @@
 export function createStreamRoute(options: {
   fleet: (request: Request) => Promise<Response>;
   activity?: (request: Request) => Promise<Response>;
+  log?: (event: string, detail: Record<string, string | number>) => void;
   intervalMs?: number;
   lifetimeMs?: number;
 }) {
@@ -53,6 +56,11 @@ export function createStreamRoute(options: {
             // Already closed.
           }
         };
+        const activityUnavailable = (detail: Record<string, string | number>) => {
+          if (closed) return;
+          options.log?.("activity-stream-unavailable", detail);
+          send("activity-unavailable", "{}");
+        };
         const publishActivity = async () => {
           if (!options.activity || closed || fetchingActivity) return;
           fetchingActivity = true;
@@ -62,9 +70,9 @@ export function createStreamRoute(options: {
             else if (response.status === 401 || response.status === 403) {
               send("end", JSON.stringify({ status: response.status }));
               close();
-            }
-          } catch {
-            // Fleet updates continue while the activity store is unavailable.
+            } else activityUnavailable({ status: response.status });
+          } catch (error) {
+            activityUnavailable({ error: providerErrorKind(error) });
           } finally {
             fetchingActivity = false;
           }

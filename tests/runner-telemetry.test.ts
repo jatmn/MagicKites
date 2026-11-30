@@ -96,7 +96,10 @@ esac
 exit 0
 `);
   // The third report isn't taken, the fourth is.
-  expect(f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "5", ON_POST: step, FAIL_CALLS: "3" }).exitCode).toBe(0);
+  const result = f.run({ BK_BUNNY_TELEMETRY_ROUNDS: "5", ON_POST: step, FAIL_CALLS: "3" });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toContain("Runner telemetry report failed (HTTP 503).");
+  expect(result.stderr.toString()).not.toContain(token);
   const [first, second, third, fourth, fifth] = f.payloads();
   expect(first).toMatchObject({ job: null, finished: [] });
   expect(second).toMatchObject({ job: { id: job, peakMemoryBytes: 1000, cpuSeconds: 0 }, sample: { leftovers: [] } });
@@ -207,6 +210,8 @@ test("the hooks' mark script keeps one file per job, and does nothing with telem
   const call = (event: string, env: Record<string, string> = {}) => Bun.spawnSync(["sh", mark, event], {
     env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: f.state, BUILDKITE_JOB_ID: job, ...env },
   }).exitCode;
+  // The hook can report a skipped write once telemetry is enabled.
+  expect(call("checkout-start")).toBe(1);
   expect(call("job-start")).toBe(0);
   expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
   expect(call("checkout-start")).toBe(0);

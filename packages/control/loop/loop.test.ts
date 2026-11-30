@@ -9,6 +9,8 @@ import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
+import { ProviderError } from "../../providers/http.ts";
+import { readAlertFacts } from "../store/activity.ts";
 import { runPass, type LoopDependencies } from "./loop.ts";
 import { pilotGates } from "../engine/engine.ts";
 
@@ -120,6 +122,31 @@ test("a Fixed pool below its count gets one system scale operation, not one per 
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
   expect(f.operations()).toHaveLength(1);
+});
+
+test("failed Buildkite reads are logged and marked separately from incomplete activity", async () => {
+  const f = await fixture(null);
+  f.addRunner();
+  const logs: unknown[] = [];
+  f.deps.log = (event, detail) => logs.push([event, detail]);
+  const listAgents = f.deps.buildkite.listAgents;
+  const getAgentStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.listAgents = async () => { throw new ProviderError("forbidden"); };
+  await runPass(f.deps);
+  const warnings = async () => (await readAlertFacts(f.store, ["pool-a"], f.now)).controlFailures;
+  expect(await warnings()).toEqual([{ poolId: "pool-a", observation: "agent-list", budget: null }]);
+  expect((await readAlertFacts(f.store, ["pool-b"], f.now)).controlFailures).toEqual([]);
+  f.deps.buildkite.listAgents = listAgents;
+  f.deps.buildkite.getAgentStatus = async () => { throw new ProviderError("rate-limited"); };
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(await warnings()).toEqual([{ poolId: "pool-a", observation: "agent-status", budget: null }]);
+  expect(logs).toContainEqual(["loop-buildkite-agent-list-error", { pool: "pool-a", error: "forbidden" }]);
+  expect(logs).toContainEqual(["loop-buildkite-agent-status-error", { pool: "pool-a", error: "rate-limited" }]);
+  f.deps.buildkite.getAgentStatus = getAgentStatus;
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(await warnings()).toEqual([]);
 });
 
 test("an observed job raises an Activity pool to its busy target, clamped by the ceiling", async () => {
@@ -617,6 +644,27 @@ async function budget(f: Awaited<ReturnType<typeof fixture>>, scope: { kind: "fl
 }
 
 const fleetScope = { kind: "fleet", id: "*" } as const;
+
+test("a budget measurement error blocks growth with a visible scoped reason and logs a failed heartbeat", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  await budget(f, fleetScope, "block", 10_000_000);
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.store.runBatch = async (statements) => {
+    if (statements.some(({ sql }) => sql.includes("metric_watermarks") || sql.includes("SET last_heartbeat_at"))) {
+      throw new Error("private diagnostic");
+    }
+    return runBatch(statements);
+  };
+  const logs: unknown[] = [];
+  f.deps.log = (event, detail) => logs.push([event, detail]);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1, budget: "budget-usage-unavailable" });
+  expect(f.operations()).toEqual([]);
+  expect((await readAlertFacts(f.store, ["pool-a"], f.now)).controlFailures)
+    .toEqual([{ poolId: "pool-a", observation: null, budget: "budget-usage-unavailable" }]);
+  expect(logs).toContainEqual(["budget-usage-measurement-error", { error: "unexpected" }]);
+  expect(logs).toContainEqual(["loop-heartbeat-error", { error: "unexpected" }]);
+});
 
 test("a warn budget past its limit warns but never stops growth", async () => {
   const f = await fixture(fixed(2));

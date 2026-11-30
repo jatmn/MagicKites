@@ -7,6 +7,7 @@ import {
 } from "../store/usage.ts";
 import { estimateUsage, type UsageEstimate } from "../budget/usage.ts";
 import type { BudgetPeriod } from "../budget/budget.ts";
+import { providerErrorKind } from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const snapshotIntervalMs = 5 * 60_000;
@@ -46,6 +47,7 @@ export interface UsageDependencies {
   lease(): LeaseIdentity | null;
   bunny: Pick<BunnyClient, "getSummary">;
   now(): number;
+  log?: (event: string, detail: Record<string, string>) => void;
 }
 
 /**
@@ -54,7 +56,7 @@ export interface UsageDependencies {
  * at most five minutes older than the deletion. An app whose read fails is
  * skipped until the next round.
  */
-export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ apps: number; failed: number } | null> {
+export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ apps: number; failed: number; failedPools: string[] } | null> {
   const lease = deps.lease();
   if (!lease) return null;
   const now = deps.now();
@@ -64,17 +66,20 @@ export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ a
   const state = await loadLoopState(deps.store);
   const snapshots: CostSnapshot[] = [];
   let failed = 0;
+  const failedPools = new Set<string>();
   for (const pool of state.pools) {
     for (const runner of pool.runners) {
       if (!runner.appId) continue;
       try {
         const { monthlyCost } = await deps.bunny.getSummary(runner.appId);
         snapshots.push({ appId: runner.appId, poolId: pool.poolId, observedAt: now, monthlyCost });
-      } catch {
+      } catch (error) {
         failed++;
+        failedPools.add(pool.poolId);
+        deps.log?.("cost-snapshot-app-error", { pool: pool.poolId, app: runner.appId, error: providerErrorKind(error) });
       }
     }
   }
   await recordCostSnapshots(deps.store, lease, snapshots, now);
-  return { apps: snapshots.length, failed };
+  return { apps: snapshots.length, failed, failedPools: [...failedPools] };
 }

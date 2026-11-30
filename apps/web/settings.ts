@@ -425,16 +425,27 @@ export async function renderFleetCapacity(container: HTMLElement, session: Edito
   const response = await send("/v1/policies/fleet", session, "GET").catch(() => null);
   // A newer load, a save or a sign-out superseded this one: leave the form as it is.
   if (capacityLoads.get(container) !== load) return true;
-  if (!response?.ok) {
-    // A refresh that fails keeps the form shown; a first load that fails stays hidden and is retried.
-    if (!keepOnFailure || !container.childElementCount) container.hidden = true;
-    return false;
-  }
-  const policy = await response.json().catch(() => null) as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null } | null;
+  const policy = response?.ok
+    ? await response.json().catch(() => null) as { revision: number; applicationQuota: number | null; fleetCeiling: number | null; actorId: string | null } | null
+    : null;
   // Reading the body takes time too: a save or sign-out meanwhile still wins.
   if (capacityLoads.get(container) !== load) return true;
-  if (!policy) {
-    if (!keepOnFailure || !container.childElementCount) container.hidden = true;
+  if (!policy || !Number.isSafeInteger(policy.revision) ||
+      (policy.applicationQuota !== null && !Number.isSafeInteger(policy.applicationQuota)) ||
+      (policy.fleetCeiling !== null && !Number.isSafeInteger(policy.fleetCeiling))) {
+    const status = container.querySelector('[role="status"]') ?? el("p", { class: "notice", role: "status" });
+    status.textContent = message ? `${message} Fleet capacity could not be loaded.` : "Fleet capacity could not be loaded.";
+    if (!container.contains(status)) container.replaceChildren(el("h2", {}, "Fleet capacity"), status);
+    if (!container.querySelector("[data-capacity-retry]")) {
+      const retry = el("button", { class: "button secondary", type: "button", "data-capacity-retry": "" }, "Retry");
+      retry.addEventListener("click", async () => {
+        retry.disabled = true;
+        await renderFleetCapacity(container, session, message);
+        retry.disabled = false;
+      });
+      container.append(retry);
+    }
+    container.hidden = false;
     return false;
   }
   // Someone focused or typed in the form while the policy was read: leave their input alone.

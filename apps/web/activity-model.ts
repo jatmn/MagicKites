@@ -46,10 +46,14 @@ export function describeActivity(entry: ActivityView): string {
     const registrationError = code?.startsWith("registration-unknown-")
       ? `Buildkite could not be read (${code.slice("registration-unknown-".length)})`
       : code === "registration-timeout" ? "Buildkite registration did not verify within 15 minutes" : null;
-    const state = !finished ? `in progress (${phase})${registrationError ? `: ${registrationError}` : ""}`
+    const latest = registrationError ?? lastOutcome;
+    const state = !finished ? `in progress (${phase})${latest ? `: ${latest}` : ""}`
       : phase === "done" ? "done"
       : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? errorCode}` : ""}`;
-    const activity = `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
+    const confirmation = uncertain
+      ? `, still being confirmed${finished && lastOutcome && lastOutcome !== errorCode ? ` (${lastOutcome})` : ""}`
+      : "";
+    const activity = `${entry.action}${runners} on ${where}, ${state}${confirmation}, started by ${who(entry.actor)}.`;
     if (inventoryFailure) return `${activity} ${describeInventoryFailure(inventoryFailure)}`;
     if (lastOutcome === "delete-ownership-unconfirmed") {
       return `${activity} Could not confirm the pool still owns the Bunny app. The manager withheld the delete.`;

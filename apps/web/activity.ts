@@ -51,6 +51,11 @@ function panel<T>(container: HTMLElement, title: string, fetchData: () => Promis
       heading.textContent = title;
     },
     refresh: () => { if (!container.hidden) void load(); },
+    unavailable(message: string) {
+      if (container.hidden) return;
+      request++;
+      status.textContent = message;
+    },
     receive(data: T) {
       if (container.hidden) return;
       request++;

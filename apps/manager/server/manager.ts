@@ -216,6 +216,7 @@ export function createManager(parts: ManagerParts) {
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
     readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
+    collectionFailures: () => loop.collectionFailures(),
   });
   const app = createManagerApp({
     publicUrl: config.publicUrl,
@@ -231,11 +232,11 @@ export function createManager(parts: ManagerParts) {
     usage,
     budgets,
     telemetry: createTelemetryRoute({
-      store: parts.store, telemetry, now,
+      store: parts.store, telemetry, now, log: parts.log,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
     activity,
-    stream: createStreamRoute({ fleet, activity, intervalMs: parts.streamIntervalMs }),
+    stream: createStreamRoute({ fleet, activity, intervalMs: parts.streamIntervalMs, log: parts.log }),
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
       watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,

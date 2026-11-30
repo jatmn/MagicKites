@@ -21,6 +21,7 @@ export interface ActivityRoutesOptions {
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
   bunny: Pick<BunnyClient, "getLogs">;
   inventoryStartupFailure?: () => ProviderFailure | null;
+  collectionFailures?(): { metrics: readonly string[]; costs: readonly string[] };
   now?: () => number;
   /** The whole alerts request's budget. Seven seconds by default. */
   alertsBudgetMs?: number;
@@ -63,6 +64,7 @@ export function computeAlerts(input: {
   facts: AlertFacts;
   budgets: readonly StoredBudget[];
   inventoryStartupFailure?: ProviderFailure | null;
+  collectionFailures?: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>>;
   now: number;
 }): Alert[] {
   const alerts: Alert[] = [];
@@ -107,6 +109,20 @@ export function computeAlerts(input: {
       });
     }
   }
+  for (const { poolId, observation, budget } of facts.controlFailures ?? []) {
+    if (observation === "agent-list" || observation === "agent-status") alerts.push({
+      kind: "loop-buildkite-unavailable", severity: "warning", poolId,
+      message: observation === "agent-list"
+        ? "The control loop could not list the pool’s Buildkite agents."
+        : "The control loop could not confirm the pool’s Buildkite job activity.",
+    });
+    if (budget === "budget-unavailable" || budget === "budget-usage-unavailable") alerts.push({
+      kind: budget, severity: "warning", poolId,
+      message: budget === "budget-unavailable"
+        ? "The control loop could not read budgets, so it paused scaling decisions for the pool."
+        : "The control loop could not check budget usage, so the pool cannot start more runners.",
+    });
+  }
   if (facts.databaseBytes !== null && facts.databaseBytes > databaseLimitBytes * 0.7) {
     alerts.push({
       kind: "database-size", severity: "warning",
@@ -131,6 +147,8 @@ export function computeAlerts(input: {
       }
     }
   }
+  const failedMetrics = new Set(input.collectionFailures?.metrics);
+  const failedCosts = new Set(input.collectionFailures?.costs);
   for (const pool of input.pools) {
     const policyIssues = pool.control?.policyNotice?.issues;
     if (policyIssues?.length) {
@@ -146,6 +164,14 @@ export function computeAlerts(input: {
         message: `Could not read Bunny app inventory for ${pool.name} (${inventoryFailure.kind}, ${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "attempt" : "attempts"}).`,
       });
     }
+    if (failedMetrics.has(pool.id)) alerts.push({
+      kind: "metrics-collection-unavailable", severity: "warning", poolId: pool.id,
+      message: "Some resource measurements for this pool could not be collected in the last attempt.",
+    });
+    if (failedCosts.has(pool.id)) alerts.push({
+      kind: "cost-collection-unavailable", severity: "warning", poolId: pool.id,
+      message: "Some Bunny cost readings for this pool could not be collected in the last attempt.",
+    });
     if (!pool.current) {
       alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name} can't be observed at Bunny right now.` });
       continue;
@@ -278,7 +304,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
         const visible = [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
         return reply({ alerts: computeAlerts({
-          pools, facts, budgets: visible, now: time,
+          pools, facts, budgets: visible, now: time, collectionFailures: options.collectionFailures?.(),
           inventoryStartupFailure: poolIds === "*" ? options.inventoryStartupFailure?.() : null,
         }) });
       }

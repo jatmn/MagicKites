@@ -5,6 +5,7 @@ import type { PilotGate } from "../engine/engine.ts";
 import type { BatchRunner } from "../store/batch.ts";
 import { readBudgets, recordBudgetEvaluations, type BudgetEvaluation, type StoredBudget } from "../store/budget.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
+import { providerErrorKind } from "../../providers/http.ts";
 import { measurePeriod } from "./usage.ts";
 
 /** What a pass may do with a pool under its budgets. */
@@ -17,6 +18,8 @@ export interface PoolBudget {
   reason: string | null;
   /** True when budgets couldn't be read: the pass neither submits nor supersedes anything. */
   unavailable?: boolean;
+  /** True when a failed usage/evaluation attempt is holding back growth. */
+  usageCheckFailed?: boolean;
 }
 
 const zeroTotals: UsageTotals = {
@@ -32,7 +35,12 @@ const zeroTotals: UsageTotals = {
  * budgets stop growth.
  */
 export async function evaluateBudgets(
-  deps: { store: BatchRunner; verified: ReadonlySet<PilotGate>; now(): number },
+  deps: {
+    store: BatchRunner;
+    verified: ReadonlySet<PilotGate>;
+    now(): number;
+    log?: (event: string, detail: Record<string, string>) => void;
+  },
   lease: LeaseIdentity,
 ): Promise<Map<string, PoolBudget>> {
   const now = deps.now();
@@ -44,7 +52,10 @@ export async function evaluateBudgets(
       const shutdown = fleet.hold?.mode === "shutdown" || pool.hold?.mode === "shutdown";
       const held = fleet.hold !== null || pool.hold !== null;
       const mayGrow = !held && !enforces(fleet) && !enforces(pool);
-      result.set(poolId, { mayGrow, shutdown, reason: mayGrow ? null : held ? "budget-hold" : "budget-usage-unavailable" });
+      result.set(poolId, {
+        mayGrow, shutdown, reason: mayGrow ? null : held ? "budget-hold" : "budget-usage-unavailable",
+        ...(!mayGrow && !held ? { usageCheckFailed: true } : {}),
+      });
     }
     return result;
   };
@@ -53,7 +64,8 @@ export async function evaluateBudgets(
   let measured;
   try {
     measured = await measurePeriod(deps.store, { poolIds: "*", period, now });
-  } catch {
+  } catch (error) {
+    deps.log?.("budget-usage-measurement-error", { error: providerErrorKind(error) });
     return fallback();
   }
   const verified = deps.verified.has("usage-estimate");
@@ -93,7 +105,8 @@ export async function evaluateBudgets(
   record(fleet, fleetDecision, fleetUsage);
   try {
     await recordBudgetEvaluations(deps.store, lease, evaluations, now);
-  } catch {
+  } catch (error) {
+    deps.log?.("budget-evaluation-write-error", { error: providerErrorKind(error) });
     // A release or policy edit raced this pass, so these decisions may be stale: act only on the holds as
     // stored, and evaluate again next pass. A shutdown never starts from a hold that wasn't saved.
     result.clear();

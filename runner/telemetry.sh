@@ -220,6 +220,11 @@ while :; do
     status=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --connect-timeout 2 \
         --config "$config" --data-binary "@$state/report.json" "$url" 2>/dev/null) || status=000
     case $status in
+        2[0-9][0-9]) ;;
+        [1-5][0-9][0-9]) printf 'Runner telemetry report failed (HTTP %s).\n' "$status" >&2 ;;
+        *) printf '%s\n' 'Runner telemetry could not reach the manager.' >&2 ;;
+    esac
+    case $status in
         2??|400|413) tail -n +$((sent + 1)) "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished" ;;
     esac
 

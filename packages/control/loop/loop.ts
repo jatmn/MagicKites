@@ -19,6 +19,7 @@ import {
   type RunnerActivityUpdate,
 } from "../store/loop.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration } from "../../providers/buildkite.ts";
+import { providerErrorKind } from "../../providers/http.ts";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -62,6 +63,7 @@ interface Observed {
   activity: PoolActivity;
   runners: RunnerActivityUpdate[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
+  readFailure?: "agent-list" | "agent-status";
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
@@ -75,10 +77,12 @@ interface Observed {
  */
 async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolActivity | null): Promise<Observed> {
   let registrations: BuildkiteRegistration[] | null = null;
+  let readFailure: Observed["readFailure"];
   try {
     registrations = (await deps.buildkite.listAgents(pool.queueId)).filter(({ queue }) => queue === pool.queueKey);
-  } catch {
-    registrations = null;
+  } catch (error) {
+    readFailure = "agent-list";
+    deps.log?.("loop-buildkite-agent-list-error", { pool: pool.poolId, error: providerErrorKind(error) });
   }
   // The list can include a job that finished while the request was in flight.
   const observedAt = deps.now();
@@ -111,7 +115,11 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
       complete = false;
       continue;
     }
-    const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
+    const status = await deps.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+      readFailure = "agent-status";
+      deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
+      return null;
+    });
     if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
       complete = false;
       continue;
@@ -152,7 +160,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, freshnessMs);
-  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations };
+  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure };
 }
 
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
@@ -174,7 +182,10 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   const now = deps.now();
   const state = await loadLoopState(deps.store);
   // Budgets first: a hold or missing usage under an enforcing budget applies to this pass's targets.
-  const budgets = await evaluateBudgets(deps, lease).catch(() => null);
+  const budgets = await evaluateBudgets(deps, lease).catch((error: unknown) => {
+    deps.log?.("loop-budget-read-error", { error: providerErrorKind(error) });
+    return null;
+  });
   const results: PoolPassResult[] = [];
   for (const pool of state.pools) {
     // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
@@ -187,7 +198,9 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
       results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
     }
   }
-  await recordHeartbeat(deps.store, lease, now).catch(() => {});
+  await recordHeartbeat(deps.store, lease, now).catch((error: unknown) => {
+    deps.log?.("loop-heartbeat-error", { error: providerErrorKind(error) });
+  });
   return results;
 }
 
@@ -361,7 +374,12 @@ async function passPool(
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,
-    snapshotJson: JSON.stringify({ ...observed.activity, policyNotice }),
+    snapshotJson: JSON.stringify({
+      ...observed.activity,
+      policyNotice,
+      observationFailure: observed.readFailure,
+      budgetFailure: budget.unavailable ? "budget-unavailable" : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
+    }),
     recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
