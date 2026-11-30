@@ -9,13 +9,21 @@ to create the first pool.
 
 ## Build and publish pilot images
 
-Use Bun 1.4.4 and Docker Buildx with Linux AMD64 support. From the repository
-root, replace the example registry, sign in to it, and choose a new
-SemVer tag. Keep the tag bound to the same digest. For GitHub Container Registry,
-sign in with a classic personal access token that has `write:packages` using
-`docker login ghcr.io --username YOUR_LOGIN --password-stdin`. Give Bunny
-separate `read:packages` credentials that can access both packages if they are
-private. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+Use Bun 1.4.4, Bash 4 or newer, and Docker Buildx with Linux AMD64 support.
+From the repository root, replace the example registry, sign in to it, and
+choose a new SemVer tag. For GitHub Container Registry (GHCR), use a classic
+personal access token with `write:packages` to push. Use separate credentials
+with `read:packages` for package inspection and Bunny's private pulls. Give
+Bunny's credentials access to both private packages. Pass the publisher token
+on standard input to
+`docker login ghcr.io --username YOUR_LOGIN --password-stdin`.
+If a push reports a scope error after a successful login, check
+`write:packages` on the publisher token.
+[GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+
+Before pushing to an existing GHCR package for a private pilot, confirm it is
+**Private** in its package settings, even if the source repository is public.
+[GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 ```sh
 (
@@ -24,23 +32,57 @@ private. [GitHub Container Registry authentication](https://docs.github.com/en/p
   pilot_runner="registry.example.com/ci/bk-bunny:$pilot_version"
   pilot_manager="registry.example.com/ci/bk-bunny-manager:$pilot_version"
 
+  bun install --frozen-lockfile
+  bun run check
+  bun test
   RUNNER_RELEASE="$pilot_version" RUNNER_IMAGE="$pilot_runner" bun run image:build
+  docker run --rm "$pilot_runner" --version
+  status=0
+  docker run --rm "$pilot_runner" start || status=$?
+  test "$status" -eq 64
+
   MANAGER_RELEASE="$pilot_version" MANAGER_IMAGE="$pilot_manager" bun run manager:build
   docker image push "$pilot_runner"
   docker image push "$pilot_manager"
 )
 ```
 
-Record the Linux AMD64 digest of each image. In **Magic Containers → Image
-Registries**, connect the registry using the pull credentials and record its
-registry ID. For a published release, use the image references in the verified
-release assets. [Bunny image registries](https://bunny.net/docs/magic-containers/image-registries) · [Release assets](../tools/README.md)
+The local version command succeeds without credentials. The `start` check
+deliberately supplies no agent configuration. It should name
+`BUILDKITE_AGENT_TOKEN` and `BUILDKITE_AGENT_QUEUE` as missing and exit with
+status 64.
+
+For GHCR, run `docker logout ghcr.io` after pushing to remove the publisher
+login. Confirm a newly published private pilot package is **Private**. Sign
+back in with the same `read:packages` credentials that Bunny will use. Pass
+the reader token on standard input to
+`docker login ghcr.io --username BUNNY_PULL_USER --password-stdin`.
+
+Resolve the published Linux AMD64 manifest digest for each image and keep its
+tag bound to that digest. Replace the repository and digest placeholders
+below. Explicit pulls verify access with the reader credentials even if the
+images are already cached. [Docker image pull](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier)
+
+```sh
+docker pull --platform linux/amd64 MANAGER_REPOSITORY@MANAGER_DIGEST
+docker pull --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST
+docker run --rm --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST --version
+```
+
+Save the version output as the single-line `agentVersion` for the pilot record
+and any release manifest. For a published release, use the image references in
+the verified release assets. [Release image checks](../tools/README.md#gather-the-image-information)
+
+Run `docker logout ghcr.io` after verification if you signed in to GHCR.
+In **Magic Containers → Image Registries**, connect the registry with the same
+pull credentials and record its registry ID. [Bunny image registries](https://bunny.net/docs/magic-containers/image-registries)
 
 ## Prepare the Buildkite queue and pilot pipeline
 
-1. In **Agents**, select a cluster and create a self-hosted queue. Record
-   the cluster UUID and queue key. Keep dispatch enabled. The example used
-   below is `ci-linux`. [Buildkite queues](https://buildkite.com/docs/agent/queues)
+1. In **Agents**, select a cluster and create a self-hosted queue. If you
+   have reached your plan's cluster limit, add the queue to an existing
+   cluster. Record the cluster UUID and queue key. Keep dispatch enabled. The
+   example used below is `ci-linux`. [Buildkite limits](https://buildkite.com/docs/platform/limits) · [Buildkite queues](https://buildkite.com/docs/agent/queues)
 2. For private GitHub.com checkout with Buildkite-managed credentials, open
    **Buildkite organization Settings → Repository Providers** and select
    **GitHub** with full access. Install its GitHub App for the pilot repository.
@@ -74,6 +116,12 @@ steps:
       queue: ci-linux
     command: buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml
 ```
+
+If you chose a different queue key, update the dashboard upload step above,
+the top-level queue and both parallel steps in `.buildkite/pipeline.yml`, and
+select the same queue in the manager's **Create pool** form. Keep
+`--no-interpolation` so each smoke job expands its own shell variables,
+including the runner's app and pod IDs. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
 
 If you chose SSH checkout with a Buildkite secret, put the following block
 alongside `command` in the initial step and in each smoke step and use the
@@ -386,7 +434,8 @@ resuming sign-in. Keep the restriction in place if the check failed.
    required, open **Repository Providers**, install the full-access GitHub App
    for this repo, and verify the queue checkout setting and the agent token's
    **Code repository access** before retrying. Record the build URL or job
-   ID, image digest, and observed result in the pilot record.
+   ID, runner image digest, `agentVersion` captured above, and observed result
+   in the pilot record.
 
 ## Validate retirement after the first smoke build
 
@@ -416,10 +465,26 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    least two. Leave a spare runner slot under the fleet ceiling and a spare app
    slot under Bunny's account quota. Any enforcing budget must allow the
    extra runner while both versions are up.
-3. With writes enabled and the five retirement checks recorded, set
-   `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to a trusted
-   pipeline in the pool's Buildkite cluster. Configure the smoke job and its
-   upload queue using the [manager server reference](../apps/manager/server/README.md).
+3. With writes enabled and the five retirement checks recorded, create a
+   separate Buildkite pipeline in the pool's cluster for upgrade smoke. In
+   **Build Triggers**, turn off code pushes and pull requests. For an existing
+   GitHub-backed pipeline, choose **Disable Incoming GitHub Webhook Processing**
+   under **Settings → GitHub** to stop repository events, including tag pushes.
+   The manager starts upgrade smoke through the Buildkite API and supplies the
+   target variables below.
+   [Buildkite trigger defaults](https://buildkite.com/docs/pipelines/configure/auto-create-build-triggers) · [GitHub webhook settings](https://buildkite.com/docs/pipelines/source-control/github#disabling-incoming-github-webhook-processing)
+   Set `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to that pipeline's slug. Commit the
+   [upgrade-smoke example](../examples/upgrade-smoke/.buildkite/pipeline.yml)
+   as `.buildkite/upgrade-smoke.yml` on the repository's `main` branch. Keep
+   the ordinary smoke file at `.buildkite/pipeline.yml` if both pipelines use
+   this repository. On a queue available during upgrades, configure the
+   upgrade pipeline's initial dashboard step to run
+   `buildkite-agent pipeline upload .buildkite/upgrade-smoke.yml`. Leave
+   interpolation enabled by omitting `--no-interpolation` and leaving
+   `BUILDKITE_PIPELINE_NO_INTERPOLATION` unset. The upload resolves the
+   manager-provided `MAGICKITES_SMOKE_QUEUE`, `MAGICKITES_SMOKE_APP`, and
+   `MAGICKITES_SMOKE_POD` so the smoke job targets the successor.
+   [Manager setup reference](../apps/manager/server/README.md)
 4. Sign in as a pool Admin. The dashboard offers discovered releases for
    upgrades. For an unpublished image, read the pool's current `revision`
    from `GET /v1/releases`, then send `PUT /v1/pools/{id}/release` with the

@@ -1,3 +1,7 @@
+# Use this command in the dashboard upload step.
+# buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml
+# Each smoke job expands its own shell variables. Match the queue here and in
+# both parallel steps to the dashboard upload step and runner configuration.
 agents:
   queue: ci-linux
 
