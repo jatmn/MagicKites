@@ -69,8 +69,7 @@ manager image by its immutable version tag and confirm the digest shown by
 Bunny matches your recorded digest. Add a CDN endpoint on container port
 **3000** and attach the public HTTPS hostname. Leave origin SSL off so the CDN
 terminates HTTPS and forwards HTTP to the container. Configure it to preserve
-the public `Host` header and bypass caching for application responses. Only
-content-hashed UI assets may be cached.
+the public `Host` header.
 [Manager template](../templates/manager.json) · [Bunny CDN endpoints](https://bunny.net/docs/magic-containers/endpoints)
 
 Set these variables in the manager container settings and replace all
@@ -91,11 +90,39 @@ BUNNY_DATABASE_AUTH_TOKEN=<full-access-database-token>
 BK_BUNNY_WRITES=off
 ```
 
-Deploy and open the configured HTTPS URL after the manager has acquired the
-database lease and applied its migrations. Sign in as the enrolled Admin.
+Deploy and wait for the manager to acquire the database lease and apply its
+migrations.
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
 `read-only`, `manager`, or `admin` for the role and `*` for installation-wide
 access. [Authentication reference](../apps/manager/auth/README.md)
+
+### Configure the manager's CDN cache policy
+
+The manager origin sends `Cache-Control: private, no-store` for application
+responses. In the endpoint's Pull Zone, set **Cache Expiration Time** to
+**Respect Origin Cache-Control** and disable **Cache Error Responses**. Use
+**Override Cache Time** set to `0`. Use **Match Any** with the exact root
+URLs of the public and default hostnames and the request URL patterns
+`*/auth/*` and `*/v1/*`.
+Keep content-hashed UI assets outside those rules. Remove competing cache
+rules for the application paths and purge existing cached application
+responses, which can remain on the edge after a rule change.
+[Bunny cache settings](https://bunny.net/docs/api-reference/core/pull-zone/update-pull-zone) ·
+[Bunny trigger paths](https://bunny.net/docs/cdn/edge-rules/trigger-path) ·
+[Bunny edge rule ordering](https://bunny.net/docs/cdn/edge-rules/ordering#cache-layer-execution-always-runs) ·
+[Bunny cache purge](https://bunny.net/docs/cdn/purge-cache)
+
+Check **Browser Cache Expiration Time** separately. Remove fixed browser TTL
+overrides for the application. If clients still see `no-cache` or another
+value, set **Override Browser Cache Response Header** to
+`private, no-store` on the same application paths. Remove any rule that
+replaces this header. The browser header and edge cache bypass need separate
+checks.
+[Bunny edge and browser cache times](https://bunny.net/docs/cdn/edge-rules/custom-cache-time#cache-time-vs-browser-cache-time) ·
+[Bunny browser header rule](https://bunny.net/docs/api-reference/core/pull-zone/addupdate-edge-rule)
+
+Run the [CDN response check](#check-responses-through-the-cdn) before signing in
+as the enrolled Admin.
 
 ## Configure the first pool
 
@@ -115,6 +142,8 @@ access. [Authentication reference](../apps/manager/auth/README.md)
 
 ## Validate before enabling writes
 
+- Repeat the [CDN response check](#check-responses-through-the-cdn) after any
+  change to the endpoint's caching or header rules.
 - With writes off, test an enrolled user and an unapproved account. Warm a
   private fleet response as the enrolled user. Request the same URL from
   another client without that session and confirm it cannot read the private
@@ -143,6 +172,35 @@ access. [Authentication reference](../apps/manager/auth/README.md)
   registers on the intended queue and runs the smoke pipeline. Keep the
   `usage-estimate` gate unset until you've compared modeled usage with Bunny's
   charges. Enforcing budgets require validated, sufficiently fresh usage.
+
+### Check responses through the CDN
+
+Replace the example URL with the manager's public HTTPS URL. Run this check
+after the database schema is ready. The requests use no session and leave
+redirects unfollowed.
+
+```sh
+(
+  set -e
+  manager_url=https://ci-admin.example.org
+  for path in / /v1/fleet /auth/github/start; do
+    for attempt in 1 2; do
+      printf '\nGET %s (request %s)\n' "$path" "$attempt"
+      headers=$(curl --disable --silent --show-error --max-time 10 \
+        --dump-header - --output /dev/null "$manager_url$path")
+      printf '%s\n' "$headers" | tr -d '\r' |
+        awk 'tolower($0) ~ /^(http\/|cache-control:|cdn-cache:)/'
+    done
+  done
+)
+```
+
+Both requests to each path should return `Cache-Control: private, no-store`
+with no `CDN-Cache: HIT`. Expect `200` at `/`, `401` at `/v1/fleet`,
+and a `302` sign-in redirect at `/auth/github/start`. If only the header
+differs, recheck the browser cache and response-header rules. If the response
+is a cache hit, recheck edge caching rules and purge old entries before
+retrying.
 
 ## Pilot an upgrade and rollback
 
