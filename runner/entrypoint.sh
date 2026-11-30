@@ -122,7 +122,7 @@ uses_native_bootstrap() {
 limit_native_jobs() {
     local cpu=${BK_BUNNY_JOB_CPU_MILLIS-} memory=${BK_BUNNY_JOB_MEMORY_MIB-}
     [[ -n $cpu || -n $memory ]] || return 0
-    local mount=/sys/fs/cgroup membership current job_group agent_group line private=false
+    local mount=/sys/fs/cgroup membership current job_group agent_group line quoted_job_group private=false
     local cpu_applied=false memory_applied=false
     local quote="'" escaped_quote="'\\''"
     if uses_native_bootstrap "$@" && [[ -r /proc/self/cgroup && $(stat -f -c %T "$mount" 2>/dev/null) == cgroup2fs ]]; then
@@ -154,8 +154,11 @@ limit_native_jobs() {
                     fi
                     if $cpu_applied || $memory_applied; then
                         # Buildkite parses this command into argv before merging job env.
-                        export BUILDKITE_BOOTSTRAP_SCRIPT_PATH="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup '${job_group//"$quote"/"$escaped_quote"}'"
-                        if $memory_applied; then BUILDKITE_BOOTSTRAP_SCRIPT_PATH+=" --require-memory-cgroup"; fi
+                        quoted_job_group="'${job_group//"$quote"/"$escaped_quote"}'"
+                        export BUILDKITE_BOOTSTRAP_SCRIPT_PATH="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup $quoted_job_group"
+                        if $memory_applied; then
+                            BUILDKITE_BOOTSTRAP_SCRIPT_PATH="/usr/local/bin/bunny-supervise-bootstrap $quoted_job_group $BUILDKITE_BOOTSTRAP_SCRIPT_PATH --require-memory-cgroup"
+                        fi
                         if $cpu_applied; then export BK_BUNNY_JOB_CPU_CGROUP="$job_group"; fi
                     else
                         rmdir -- "$job_group" 2>/dev/null || true

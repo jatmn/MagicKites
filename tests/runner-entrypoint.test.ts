@@ -26,8 +26,7 @@ beforeAll(() => {
       .replaceAll("/proc/self/cgroup", '"$TEST_CGROUP_MEMBERSHIP"'),
   );
   writeFileSync(join(fixtureDir, "bootstrap"), readFileSync(bootstrapSource, "utf8")
-    .replace(/^    job_tmp_root=.*$/m, '    job_tmp_root="$TEST_JOB_TMP/job"')
-    .replace("/usr/local/bin/bunny-telemetry-mark", 'sh "$TEST_TELEMETRY_MARK"')
+    .replace(/^job_tmp_root=.*$/m, 'job_tmp_root="$TEST_JOB_TMP/job"')
     .replace('exec /usr/local/bin/buildkite-agent bootstrap', 'exec "$TEST_JOB_PAYLOAD" bootstrap'));
   writeFileSync(join(fixtureDir, "job-payload"), [
     "#!/bin/bash",
@@ -63,11 +62,15 @@ beforeAll(() => {
       '    printf "agent=%s\\n" "$$"',
       '    printf "agent-job-cpu-cgroup=%s\\n" "${BK_BUNNY_JOB_CPU_CGROUP-}"',
       '    prefix="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup "',
-      '    [[ ${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-} == "$prefix"* ]] || exit 65',
-      '    quoted_group=${BUILDKITE_BOOTSTRAP_SCRIPT_PATH#"$prefix"}',
+      '    supervisor="/usr/local/bin/bunny-supervise-bootstrap "',
+      '    launch=${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-}',
+      '    if [[ $launch == "$supervisor"* ]]; then launch=$prefix${launch#*" $prefix"}; fi',
+      '    [[ $launch == "$prefix"* ]] || exit 65',
+      '    quoted_group=${launch#"$prefix"}',
       '    flags=()',
       '    if [[ $quoted_group == *" --require-memory-cgroup" ]]; then',
       '      quoted_group=${quoted_group% --require-memory-cgroup}',
+      '      [[ $BUILDKITE_BOOTSTRAP_SCRIPT_PATH == "$supervisor$quoted_group $launch" ]] || exit 65',
       '      flags+=(--require-memory-cgroup)',
       '    fi',
       '    group=${quoted_group:1:-1}',
@@ -100,8 +103,6 @@ function run(args: string[], env: Record<string, string> = {}, mode: "unavailabl
       TEST_BOOTSTRAP: join(fixtureDir, "bootstrap"),
       TEST_JOB_PAYLOAD: join(fixtureDir, "job-payload"),
       TEST_JOB_TMP: mount,
-      TEST_TELEMETRY_MARK: new URL("../runner/telemetry-mark.sh", import.meta.url).pathname,
-      BK_BUNNY_TELEMETRY_STATE: mount,
       TEST_RUNNER_RELEASE_FILE: join(fixtureDir, "runner-release"),
       TEST_UPSTREAM_ENTRYPOINT: join(fixtureDir, "upstream"),
       TEST_REPORTER: join(fixtureDir, "reporter"),
