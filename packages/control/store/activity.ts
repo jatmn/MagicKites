@@ -22,6 +22,7 @@ export interface ActivityEntry {
     uncertain: boolean;
     startedAt: number | null;
     lastOutcome: string | null;
+    refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
   };
   detail?: unknown;
@@ -153,6 +154,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
           (SELECT min(occurred_at) FROM operation_events WHERE operation_id = o.id) AS startedAt,
           coalesce(o.activity_at, o.finished_at, o.next_at) AS at,
           ${inventoryFailure} AS inventoryFailure,
+          json_extract(o.progress_json, '$.refusedRunner') AS refusedRunner,
           (SELECT outcome_code FROM operation_events WHERE operation_id = o.id ORDER BY sequence DESC LIMIT 1) AS lastOutcome
         FROM candidates AS c CROSS JOIN operations AS o ON o.rowid = c.id
         WHERE ${scope("o.pool_id")}
@@ -198,6 +200,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         errorCode: row.errorCode === null ? null : String(row.errorCode), finished: row.finishedAt !== null,
         uncertain: Number(row.uncertain) === 1, startedAt: row.startedAt === null ? null : Number(row.startedAt),
         lastOutcome: row.lastOutcome === null || row.lastOutcome === undefined ? null : String(row.lastOutcome),
+        ...(typeof row.refusedRunner === "string" ? { refusedRunner: row.refusedRunner } : {}),
         ...(typeof row.inventoryFailure === "string" ? { inventoryFailure: JSON.parse(row.inventoryFailure) as InventoryFailure } : {}),
       },
     })),

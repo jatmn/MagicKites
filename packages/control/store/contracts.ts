@@ -198,6 +198,16 @@ export function isShutdownRecovery(reason: string): boolean {
   return reason === "budget-shutdown-recovery" || reason === "fleet-stop-recovery";
 }
 
+/** A drain can use the recovery lane while another operation only reads startup evidence. */
+export function startupReadback(operation: string): string {
+  return `(
+    (${operation}.finished_at IS NOT NULL AND ${operation}.provider_effect_uncertain = 1
+      AND json_extract(${operation}.progress_json, '$.step') IS 'create')
+    OR (pools.power_off = 1 AND ${operation}.finished_at IS NULL
+      AND json_extract(${operation}.progress_json, '$.step') IS 'verify')
+  )`;
+}
+
 export const submissionStateSql = `
   SELECT pools.revision, prior.id AS priorId, prior.request_hash AS priorHash,
     (pools.power_off = 1 AND $requiresPower = 1) AS blockedByPower,
@@ -208,8 +218,9 @@ export const submissionStateSql = `
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND affects_capacity = 1
          AND (finished_at IS NULL OR provider_effect_uncertain = 1)
-         AND ($affectsCapacity = 1 OR ($recoveryLane IS NOT NULL AND NOT (
-           finished_at IS NOT NULL AND provider_effect_uncertain = 1 AND json_extract(progress_json, '$.step') IS 'create'
+         AND ($affectsCapacity = 1 OR ($recoveryLane IS NOT NULL AND (
+           NOT ${startupReadback("operations")}
+           OR json_extract(progress_json, '$.runnerId') IS $runnerId
          )))),
       (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
        WHERE candidate.pool_id = $poolId AND candidate.deleted_at IS NULL

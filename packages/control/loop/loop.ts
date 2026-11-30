@@ -239,8 +239,8 @@ async function passPool(
   let result: PassDecision;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
-    // Keep the ambiguous create fenced. A fleet stop drains idle runners; a budget shutdown can also pause busy ones.
+  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.startupReadback) {
+    // Keep startup readback fenced while draining other runners. A shutdown can also pause busy ones.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
     const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
     const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
@@ -410,7 +410,8 @@ async function shutdownRecoveryCandidate(
 ) {
   const shutdown = reason === "budget-shutdown-recovery";
   const intentPrefix = shutdown ? "shutdown-recovery" : reason;
-  const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
+  const working = ready.filter(({ runnerId, powerDrainRetryAt }) => observed.workingRunners.has(runnerId) &&
+    (!pool.powerOff || powerDrainRetryAt === null || powerDrainRetryAt <= now));
   const select = async (lane: "idle" | "busy") => {
     if (pool.shutdownRecovery[lane]) return;
     const idle = lane === "idle";

@@ -20,6 +20,7 @@ export interface ActivityView {
   operation?: {
     id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
     finished: boolean; uncertain: boolean; lastOutcome: string | null;
+    refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
   };
 }
@@ -40,7 +41,7 @@ function who(actor: string): string {
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
-    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure } = entry.operation;
+    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure, refusedRunner } = entry.operation;
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
     const code = finished ? errorCode : lastOutcome;
     const registrationError = code?.startsWith("registration-unknown-")
@@ -49,7 +50,7 @@ export function describeActivity(entry: ActivityView): string {
     const writeRefusal = code && /^(pause-agent|resume-agent|delete-app)-refused-([a-z-]+?)(?:-http-(\d+))?$/.exec(code);
     const refusal = writeRefusal
       ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the app" : writeRefusal[1] === "pause-agent"
-        ? "Buildkite refused to pause the agent" : "Buildkite refused to resume the agent"} (${writeRefusal[2]}${writeRefusal[3] ? `, HTTP ${writeRefusal[3]}` : ""})`
+        ? "Buildkite refused to pause the agent" : "Buildkite refused to resume the agent"}${refusedRunner ? ` for ${refusedRunner}` : ""} (${writeRefusal[2]}${writeRefusal[3] ? `, HTTP ${writeRefusal[3]}` : ""})`
       : null;
     const latest = registrationError ?? refusal ?? lastOutcome;
     const state = !finished ? `in progress (${phase})${latest ? `: ${latest}` : ""}`

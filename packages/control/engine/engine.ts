@@ -129,6 +129,7 @@ type RetireProgress = {
   deleteResentAt?: number;
   /** Keep a definite provider refusal visible after the drain releases its pause. */
   refusal?: string;
+  refusedRunner?: string;
 };
 
 /**
@@ -363,8 +364,10 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
   if (progress.step === "smoke") return verifyUpgradeSmoke(step, progress);
-  // Keep a dispatched create fenced and read it back. Its app can then be drained.
-  if (pool.powerOff && requested.shutdown !== true && progress.step !== "create") return step.finish("deferred", "pool-off");
+  // An app already sent to Bunny still needs create and registration readback.
+  if (pool.powerOff && requested.shutdown !== true && progress.step !== "create" && progress.step !== "verify") {
+    return step.finish("deferred", "pool-off");
+  }
   const carry: Carried = {
     restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
   };
@@ -475,10 +478,16 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           queue: pool.queueKey, agentId: registered.id,
         };
         const smoke: SmokeProgress = { ...carry, step: "smoke", runnerId: runner.runnerId, target };
+        if (pool.powerOff) return deferSmokeReadback(step, { ...smoke, triggerPending: true }, "upgrade-smoke-pool-off");
         if (runner.releaseDigest !== pool.image?.digest) {
           return step.wait("verify", { ...smoke, triggerPending: true }, now, "upgrade-smoke-pin-changed");
         }
         return startUpgradeSmoke(step, smoke, runner.releaseDigest);
+      }
+      if (pool.powerOff) {
+        return step.finish("deferred", "pool-off", {
+          updateRunner: { runnerId: runner.runnerId, state: "ready", expectedState: "starting" },
+        });
       }
       await step.commit({
         // A create-first replacement remembers its successor, whose health gates deleting the original.
@@ -981,6 +990,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
 }
 
 const retirementWindowMs = 6 * 60 * minute;
+const powerDrainRetryMs = 5 * minute;
 /**
  * The drain's pause expires on its own shortly after the retirement's
  * deadline. Once it surely has, an effect the readback could never confirm no
@@ -1127,6 +1137,7 @@ async function chooseRetirement(
 ): Promise<AdvanceResult> {
   const { deps, state, now } = step;
   const shutdown = mode === "shutdown";
+  const powerDrain = shutdown && state.pool.powerOff;
   const progress = { restoreTo: (state.operation.progress as ScaleProgress).restoreTo, manualCleanup: mode === "manual-cleanup" || undefined } as const;
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
@@ -1141,8 +1152,13 @@ async function chooseRetirement(
   }
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   const busy: typeof candidates = [];
+  let coolingDown = false;
   for (const runner of live) {
     if ((runner.state !== "ready" && !(mode !== "ordinary" && runner.state === "starting")) || !runner.appId) continue;
+    if (powerDrain && runner.powerDrainRetryAt !== null && runner.powerDrainRetryAt > now) {
+      coolingDown = true;
+      continue;
+    }
     const matches = registrations.filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     if (runner.state === "starting" && matches.every(({ connectionState }) =>
       connectionState === "disconnected" || connectionState === "lost" || connectionState === "stopped")) {
@@ -1167,7 +1183,9 @@ async function chooseRetirement(
     if (status.activity.kind === "idle") candidates.push({ runner, registration: matches[0]! });
     else if (status.activity.kind === "busy") busy.push({ runner, registration: matches[0]! });
   }
-  if (!candidates.length && !(shutdown && busy.length)) return step.later(now + pollMs, "no-idle-runner");
+  if (!candidates.length && !(shutdown && busy.length)) {
+    return step.later(now + pollMs, coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
+  }
   // Runners on an older release go first: by image digest, as the control loop's upgrades judge it.
   const current = (candidate: { runner: EngineRunner; registration: BuildkiteRegistration }) =>
     (state.pool.image ? candidate.runner.releaseDigest === state.pool.image.digest
@@ -1450,14 +1468,16 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
   };
   // Keep the operation's own phase while it runs, or its finished record while it reads back.
   // A finished retirement stays fenced until it settles.
-  const record = (retirement: RetirementState, extra: { nextAt: number; outcome: string; usage?: FinalUsageReceipt; at: number }) =>
+  const record = (retirement: RetirementState, extra: {
+    nextAt: number; outcome: string; usage?: FinalUsageReceipt; at: number; powerDrainRetryAt?: number;
+  }) =>
     step.commit({
       phase: finished ? state.operation.phase : retirement.phase.kind === "delete-readback" ? "verify" : "drain",
       progress: { ...progress, retirement, usage: extra.usage ?? progress.usage },
       nextAt: extra.nextAt,
       uncertain: finished || holdsEffect(retirement),
       outcome: extra.outcome,
-      updateRunner: runnerChange(retirement, extra.at),
+      updateRunner: { ...runnerChange(retirement, extra.at), powerDrainRetryAt: extra.powerDrainRetryAt },
       ...(finished ? { finished: true, finishedAt: state.operation.finishedAt!, errorCode: state.operation.errorCode } : {}),
     });
 
@@ -1615,10 +1635,13 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       await record(decision.state, { nextAt: now + readbackDelayMs, outcome: `${decision.command.kind}-proposed`, at: now });
       const skip = async (outcome: string, refusal?: string) => {
         // Proven unsent, or refused outright: record it so the proposal can never be sent later.
-        const skipped = recordUnsentDispatch(decision.state, deps.now());
-        progress = { ...progress, retirement: decision.state, refusal: refusal ?? progress.refusal };
-        await record(skipped, { nextAt: deps.now(), outcome, at: deps.now() });
-        return { nextAt: deps.now(), outcome };
+        const at = deps.now();
+        const skipped = recordUnsentDispatch(decision.state, at);
+        progress = { ...progress, retirement: decision.state,
+          ...(refusal ? { refusal, refusedRunner: decision.state.plan.appName } : {}),
+        };
+        await record(skipped, { nextAt: at, outcome, at, powerDrainRetryAt: refusal && shutdown ? at + powerDrainRetryMs : undefined });
+        return { nextAt: at, outcome };
       };
       const { command } = decision;
       // A superseded operation sends no new pause or delete; it still releases its own pause.
@@ -1730,7 +1753,10 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         return { nextAt: now, outcome: "retired" };
       }
       const reason = phase.kind === "deferred" ? phase.reason : "unknown";
-      return step.finish("deferred", progress.refusal ?? `retirement-${reason}`, { updateRunner: runnerChange(decision.state, now) });
+      return step.finish("deferred", progress.refusal ?? `retirement-${reason}`, {
+        updateRunner: runnerChange(decision.state, now),
+        ...(progress.refusedRunner ? { progress: { refusedRunner: progress.refusedRunner } } : {}),
+      });
     }
   }
 }
