@@ -390,8 +390,6 @@ dialog::backdrop { background: #172c39ab; }
 .weekdays label { display: inline-flex; gap: .3rem; align-items: center; }
 
 .history-chart {
-  --history-average: light-dark(#1d6f8f, #73c5e1);
-  --history-peak: light-dark(#a06010, #ffd28b);
   color: var(--muted); width: 100%; height: 16rem; margin-top: .6rem; background: var(--surface); border-radius: .5rem;
 }
 .history-chart svg text { fill: currentColor; }
@@ -410,3 +408,31 @@ dialog::backdrop { background: #172c39ab; }
 .alert-warning strong { color: var(--warn); }
 .activity-table time { color: var(--muted); margin-right: .3rem; }
 pre.logs { max-height: 24rem; overflow: auto; font-size: .78rem; white-space: pre-wrap; word-break: break-word; }
+
+.analytics-dashboard {
+  display: grid;
+  gap: .65rem;
+  padding-block: .85rem;
+}
+.analytics-dashboard .analytics-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-items: end;
+  padding: 0;
+}
+.analytics-filters select, .analytics-filters input { min-width: 0; width: 100%; }
+.analytics-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; }
+.analytics-actions label { display: inline-flex; align-items: center; gap: .4rem; font-size: .88rem; }
+.analytics-chart {
+  --analytics-series-1: light-dark(#138067, #72d4b8);
+  --analytics-series-2: light-dark(#4c76d9, #9bb9ff);
+  --analytics-series-3: light-dark(#bd5a10, #ffbb78);
+  --analytics-series-4: light-dark(#bb4f81, #ffa6d3);
+  --analytics-series-5: light-dark(#827011, #e7d273);
+  --analytics-series-6: light-dark(#6b5ac5, #c9b0ff);
+  --analytics-series-7: light-dark(#237d9a, #73c5e1);
+  --analytics-series-8: light-dark(#ba5060, #ff9da9);
+  height: clamp(17rem, 38vw, 25rem);
+  margin-top: 0;
+}
+.analytics-detail { border-top: 1px solid var(--border); padding-block: .55rem; }
+.analytics-detail ul { display: grid; gap: .35rem; margin-block: .55rem; padding-left: 1.3rem; }

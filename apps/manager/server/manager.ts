@@ -32,7 +32,7 @@ export interface ManagerParts {
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey">>;
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
   upgradeSmoke?: EngineDependencies["upgradeSmoke"];
@@ -173,6 +173,10 @@ export function createManager(parts: ManagerParts) {
     },
     metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
     usage: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
+    analytics: parts.buildkite.getAgentJobs ? {
+      store: parts.store, lease: () => lease.lease, now, log: parts.log,
+      buildkite: { getAgentJobs: (agent, signal) => parts.buildkite.getAgentJobs!(agent, signal) },
+    } : undefined,
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
     log: parts.log,

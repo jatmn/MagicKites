@@ -4,7 +4,7 @@ import { FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, type Poo
 import { createRouteDialogs } from "./dialog-view.tsx";
 import { dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage } from "./dashboard-pages.tsx";
-import { read, resetQueries } from "./queries.ts";
+import { queries, read, resetQueries } from "./queries.ts";
 
 import {
   containerRows, type ContainerRow, type FleetResponse, type Pool,
@@ -279,6 +279,9 @@ function renderPage(focus = false) {
     heading.textContent = title;
     document.title = `${title} · Buildkite Magic Containers`;
   }
+  history.setActive(section === "history");
+  usage.setActive(section === "usage");
+  activity.setEvent(route.section === "activity" ? route.event : undefined);
   navigation.hidden = !section;
   navigationRoot.render(section ? <DashboardNav route={route} canCreate={canCreate} /> : null);
   for (const slot of sectionSlots) {
@@ -516,7 +519,7 @@ async function poll(force = false) {
     const poolKey = JSON.stringify(historyChoices);
     if (poolKey !== historyPools) {
       historyPools = poolKey;
-      history.setPools(historyChoices);
+      history.setPools(historyChoices, session.capabilities.installation.includes("view-usage") || session.capabilities.pool.includes("view-usage"));
       usage.show(session, historyChoices);
       alerts.show();
       activity.show();
@@ -562,6 +565,7 @@ window.addEventListener("hashchange", () => {
 refresh.addEventListener("click", () => {
   void poll(true);
   usage.refresh();
+  if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
   alerts.refresh();
   activity.refresh();
   releases.refresh();

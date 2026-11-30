@@ -69,3 +69,13 @@ describe("dashboard destination after sign-in", () => {
     expect(takeDashboardDestination(browser)).toBeNull();
   });
 });
+
+test("preserves an older analytics marker through sign-in and the Activity route", () => {
+  const event = { id: "release:legacy#pool:12", at: 120_000 };
+  const link = dashboardHref({ section: "activity", event });
+  expect(parseDashboardRoute(link)).toEqual({ section: "activity", event });
+  const browser = browserWithSessionStorage(link);
+  rememberDashboardDestination(browser);
+  browser.location.hash = "";
+  expect(takeDashboardDestination(browser)).toBe(link);
+});

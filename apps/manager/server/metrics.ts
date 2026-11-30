@@ -1,3 +1,4 @@
+import { readAnalytics } from "./analytics.ts";
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import { metricDefinitions, rollupMinuteSeries, type MetricScope } from "../../../packages/metrics/rollup.ts";
@@ -131,7 +132,9 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
       if (!user) return reply({ error: "authentication-required" }, 401);
       const grant = options.grants.summarize(user.githubUserId);
       if (!grant) return reply({ error: "authentication-required" }, 401);
-      const params = new URL(request.url).searchParams;
+      const url = new URL(request.url);
+      const params = url.searchParams;
+      if (url.pathname === "/v1/analytics") return await readAnalytics(options.store, grant, params, now());
       const metric = params.get("metric") as StoredMetric;
       if (!stored.includes(metric)) return reply({ error: "invalid-field", field: "metric" }, 400);
       const scopeKind = params.get("scope") ?? "fleet";

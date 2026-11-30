@@ -19,6 +19,7 @@ import {
   type RunnerActivityUpdate,
 } from "../store/loop.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration } from "../../providers/buildkite.ts";
+import type { AnalyticsRunnerSample } from "../store/analytics-collection.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 
 const minute = 60_000;
@@ -65,6 +66,7 @@ interface Observed {
   activity: PoolActivity;
   runners: RunnerActivityUpdate[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
+  analytics: AnalyticsRunnerSample[];
   readFailure?: "agent-list" | "agent-status";
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
@@ -94,9 +96,12 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const idleRunners = new Set<string>();
   const workingRunners = new Set<string>();
   const runners: RunnerActivityUpdate[] = [];
+  const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
   for (const runner of pool.runners) {
+    const sample: AnalyticsRunnerSample = { runnerId: runner.runnerId, activity: null };
+    analytics.push(sample);
     // A runner still being created has no app to match a registration to.
     if (!runner.appId) {
       complete = false;
@@ -125,6 +130,11 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
       complete = false;
       continue;
+    }
+    sample.activity = status.activity.kind === "busy" ? "busy" : status.paused ? "paused" : "idle";
+    if (matchesRunnerRegistration(registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion)) {
+      sample.agent = { id: registration.id, graphqlId: registration.graphqlId };
+      if (registration.bunnyRegion) sample.region = registration.bunnyRegion;
     }
     const reportedFinish = registration.lastJobFinishedAt ? Date.parse(registration.lastJobFinishedAt) : NaN;
     const finishedAt = Number.isFinite(reportedFinish) && reportedFinish >= 0 && reportedFinish <= observedAt
@@ -162,7 +172,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, poolObservationFreshnessMs);
-  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure };
+  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics };
 }
 
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
@@ -395,6 +405,7 @@ async function passPool(
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
         : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
     }),
+    analytics: { region: pool.region, runners: observed.analytics },
     recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }

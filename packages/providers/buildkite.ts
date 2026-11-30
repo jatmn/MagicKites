@@ -24,6 +24,39 @@ const agentStatusQuery = `query AgentStatus($slug: ID!) {
   }
 }`;
 
+const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
+  agent(slug: $slug) {
+    id
+    uuid
+    connectedAt
+    jobs(first: 25, type: [COMMAND]) {
+      pageInfo { hasNextPage }
+      edges {
+        node {
+          ... on JobTypeCommand {
+            uuid agent { uuid } runnableAt startedAt finishedAt canceledAt state passed softFailed
+          }
+        }
+      }
+    }
+  }
+}`;
+
+export interface BuildkiteJobFact {
+  id: string;
+  runnableAt: number | null;
+  startedAt: number;
+  finishedAt: number;
+  outcome: "passed" | "failed" | "soft-failed" | "timed-out" | "canceled";
+}
+
+export interface BuildkiteAgentJobs {
+  connectedAt: number | null;
+  jobs: BuildkiteJobFact[];
+  /** This page represents the whole connection, so absence is usable evidence. */
+  complete: boolean;
+}
+
 export type ConnectionState =
   | "never_connected"
   | "connected"
@@ -300,6 +333,46 @@ export class BuildkiteReadClient {
       }
     }
     return { listed, directlyChecked };
+  }
+
+  /** Read a bounded page of command jobs assigned to this verified Buildkite registration. */
+  async getAgentJobs(registration: Pick<BuildkiteRegistration, "id" | "graphqlId">, signal?: AbortSignal): Promise<BuildkiteAgentJobs> {
+    if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
+    const envelope = object(await readProviderJson({
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, signal,
+      body: { query: agentJobsQuery, variables: { slug: `${this.#organization}/${registration.id}` } },
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+    }));
+    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+    const agent = object(object(envelope.data).agent);
+    if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) throw new ProviderError("invalid-response");
+    const connection = object(agent.jobs);
+    const { edges } = connection;
+    const { hasNextPage } = object(connection.pageInfo);
+    if (!Array.isArray(edges) || edges.length > 25 || typeof hasNextPage !== "boolean") throw new ProviderError("invalid-response");
+    const ms = (value: unknown) => {
+      const date = timestamp(value);
+      return date === null ? null : Date.parse(date);
+    };
+    const jobs: BuildkiteJobFact[] = [];
+    for (const edge of edges) {
+      const node = object(object(edge).node);
+      if (node.state !== "FINISHED" && node.state !== "TIMED_OUT" && node.state !== "CANCELED") continue;
+      if (node.agent == null || object(node.agent).uuid !== registration.id) continue;
+      const startedAt = ms(node.startedAt);
+      const finishedAt = ms(node.finishedAt) ?? (node.state === "CANCELED" ? ms(node.canceledAt) : null);
+      if (startedAt === null || finishedAt === null || finishedAt < startedAt) continue;
+      const runnableAt = ms(node.runnableAt);
+      if (node.state === "FINISHED" && (typeof node.passed !== "boolean" || typeof node.softFailed !== "boolean")) {
+        throw new ProviderError("invalid-response");
+      }
+      jobs.push({
+        id: uuid(node.uuid), startedAt, finishedAt, runnableAt: runnableAt !== null && runnableAt <= startedAt ? runnableAt : null,
+        outcome: node.state === "TIMED_OUT" ? "timed-out" : node.state === "CANCELED" ? "canceled"
+          : node.softFailed ? "soft-failed" : node.passed ? "passed" : "failed",
+      });
+    }
+    return { connectedAt: ms(agent.connectedAt), jobs, complete: !hasNextPage };
   }
 
   async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {

@@ -105,7 +105,7 @@ export function DashboardPageSlots() {
       <div id="runner-table"></div>
     </div>
     <div data-dashboard-section="history" hidden>
-      <section id="history" className="panel" aria-label="History" hidden></section>
+      <section id="history" className="panel" aria-label="Analytics" hidden></section>
     </div>
     <div data-dashboard-section="usage" hidden>
       <section id="usage" className="panel" aria-label="Usage" hidden></section>

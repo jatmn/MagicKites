@@ -326,3 +326,26 @@ test("rejects mismatched and partial GraphQL results without returning error pay
     await expect(client.getAgentStatus(registration)).rejects.toThrow("Provider read failed (invalid-response)");
   });
 });
+
+test("reads completed command facts only from the requested Buildkite registration", async () => {
+  const startedAt = "2026-11-28T08:01:00Z";
+  const runnableAt = "2026-11-28T08:00:00Z";
+  const finishedAt = "2026-11-28T08:03:00Z";
+  const node = { uuid: jobId, agent: { uuid: firstId }, runnableAt, startedAt, finishedAt, state: "FINISHED", passed: false, softFailed: true };
+  await withFixture(async (request) => {
+    const body = await request.json() as { query: string; variables: { slug: string } };
+    expect(body.variables.slug).toBe(`${organization}/${firstId}`);
+    expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
+    return Response.json({ data: { agent: { id: graphqlId, uuid: firstId, connectedAt: runnableAt, jobs: {
+      pageInfo: { hasNextPage: true },
+      edges: [{ node }, { node: { ...node, agent: { uuid: secondId } } }, { node: { ...node, state: "RUNNING" } }],
+    } } } });
+  }, async (client) => {
+    expect(await client.getAgentJobs({ id: firstId, graphqlId })).toEqual({
+      connectedAt: Date.parse(runnableAt), complete: false, jobs: [{
+        id: jobId, outcome: "soft-failed", runnableAt: Date.parse(runnableAt), startedAt: Date.parse(startedAt), finishedAt: Date.parse(finishedAt),
+      }],
+    });
+    await expect(client.getAgentJobs({ id: firstId, graphqlId: "another-agent" })).rejects.toThrow("invalid-response");
+  });
+});

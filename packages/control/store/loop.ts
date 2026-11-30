@@ -1,6 +1,7 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import { startupReadback, type LeaseIdentity } from "./contracts";
 import { occupyingStates, type RegistrationTimeout } from "./operations";
+import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -33,6 +34,7 @@ export interface LoopPool {
   revision: number;
   queueId: string;
   queueKey: string;
+  region: string;
   desiredVersion: string;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
@@ -78,7 +80,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         (SELECT count(*) FROM runners WHERE state IN (${occupying})) AS fleetOccupied`,
     },
     {
-      sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
+      sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey, region,
           desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
@@ -153,6 +155,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       revision: int(row.revision),
       queueId: String(row.queueId),
       queueKey: String(row.queueKey),
+      region: String(row.region),
       desiredVersion: String(row.desiredVersion),
       scheduleJson: optionalText(row.scheduleJson),
       override: row.overrideKind === "open" || row.overrideKind === "stop"
@@ -200,10 +203,11 @@ export async function recordObservation(
     activity: { generation: number; state: string; observedAt: number; idleSince: number | null };
     snapshotJson: string;
     runners: readonly RunnerActivityUpdate[];
+    analytics?: { region: string; runners: readonly AnalyticsRunnerSample[] };
     recoveredRegistrations?: readonly { runnerId: string; appId: string }[];
   },
 ): Promise<void> {
-  const { activity } = observation;
+  const { activity, analytics } = observation;
   await store.runBatch([
     leaseGuard(lease),
     {
@@ -213,9 +217,20 @@ export async function recordObservation(
           observed_at = excluded.observed_at, idle_since = excluded.idle_since, snapshot_json = excluded.snapshot_json`,
       args: {
         $poolId: observation.poolId, $generation: activity.generation, $state: activity.state,
-        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: observation.snapshotJson,
+        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: analytics ? JSON.stringify({
+          ...JSON.parse(observation.snapshotJson), analyticsAgents: analytics.runners.flatMap(({ runnerId, region, agent }) =>
+            agent ? [{ runnerId, region: region ?? analytics.region, agent }] : []),
+        }) : observation.snapshotJson,
       },
     },
+    ...(analytics ? [{
+      sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
+        VALUES ($poolId, $at / 300000 * 300000, $at, $region, $runners)
+        ON CONFLICT (pool_id, slot) DO UPDATE SET observed_at = excluded.observed_at,
+          region = excluded.region, runners_json = excluded.runners_json
+        WHERE excluded.observed_at >= analytics_samples.observed_at`,
+      args: { $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region, $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region }) => ({ runnerId, activity, region }))) },
+    }] : []),
     ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
       sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
         WHERE pool_id = $poolId AND runner_id = $runnerId AND app_id = $appId

@@ -1,20 +1,39 @@
+import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
+
 export const dashboardSections = [
   { id: "fleet", label: "Fleet" },
   { id: "pools", label: "Pools" },
   { id: "setup", label: "Setup" },
   { id: "usage", label: "Usage / Billing" },
   { id: "activity", label: "Activity" },
-  { id: "history", label: "History" },
+  { id: "history", label: "Analytics" },
   { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
 ] as const;
 
 export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "pools"> }
+  | { section: Exclude<DashboardSection, "pools" | "activity"> }
+  | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string };
 
+type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
+
+export function analyticsEventHref(event: ActivityLink): string {
+  return `#/activity?${new URLSearchParams({ event: event.id, at: String(event.at) })}`;
+}
+
 export function parseDashboardRoute(fragment: string): DashboardRoute {
+  if (fragment.startsWith("#/activity?")) {
+    const params = new URLSearchParams(fragment.slice("#/activity?".length));
+    const id = params.get("event");
+    const rawAt = params.get("at");
+    const at = Number(rawAt);
+    if (id && id.length <= 256 && rawAt && /^\d+$/.test(rawAt) && Number.isSafeInteger(at)) {
+      return { section: "activity", event: { id, at } };
+    }
+    return { section: "activity" };
+  }
   const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
   if (section) return { section: section.id };
   const pool = /^#\/pools\/([^/]+)$/.exec(fragment);
@@ -33,6 +52,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 }
 
 export function dashboardHref(route: DashboardRoute): string {
+  if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   const suffix = route.section === "pools" && route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
   return `#/${route.section}${suffix}`;
 }

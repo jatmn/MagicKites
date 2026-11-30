@@ -68,3 +68,6 @@ database each time.
 The reference test covers the pinned SDK and the libSQL wire protocol. A
 disposable Bunny Database pilot still needs to confirm the hosted database
 settings and behavior during failover before managed writes are enabled.
+
+
+Migration 13 stores five-minute runner observations, the first confirmed registration timing, and completed command-job facts from the matched Buildkite agent. These tables feed analytics. The control loop still uses its current provider observations to make scaling and retirement decisions.
