@@ -104,6 +104,21 @@ verify_runner() {
         env -u BK_BUNNY_TELEMETRY_URL /usr/local/bin/bunny-telemetry-reporter
     '
     "${run[@]}" --entrypoint cat "$image" /usr/share/doc/magickites/LICENSE.md | cmp - LICENSE.md
+
+    local cgroup_memory
+    cgroup_memory=$(docker info --format '{{.CgroupVersion}} {{.MemoryLimit}}')
+    if [[ $cgroup_memory == '2 true' ]]; then
+        status=0
+        "${run[@]}" --user 0 --memory=256m --memory-swap=256m --cgroupns=private \
+            --cap-add=SYS_ADMIN --security-opt apparmor=unconfined \
+            --env BUILDKITE_AGENT_TOKEN=fixture-token --env BUILDKITE_AGENT_QUEUE=fixture-queue \
+            --env BK_BUNNY_JOB_MEMORY_MIB=64 \
+            --mount "type=bind,source=$PWD/scripts/verify-runner-oom.sh,target=/usr/local/bin/buildkite-agent,readonly" \
+            --entrypoint /usr/local/bin/buildkite-agent "$image" setup || status=$?
+        [[ $status == 0 || $status == 77 ]]
+    else
+        printf '%s\n' 'Skipping delegated memory OOM smoke test (Docker cgroup v2 memory controller unavailable).'
+    fi
 }
 
 verify_manager() {

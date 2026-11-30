@@ -41,7 +41,7 @@ beforeAll(() => {
     "#!/bin/sh",
     'directory=$(command -p mktemp "$@") || exit 1',
     'touch "$directory/cgroup.procs" "$directory/cpu.max"',
-    '[ "$TEST_CGROUP_MODE" = full ] && touch "$directory/memory.max"',
+    '[ "$TEST_CGROUP_MODE" = full ] && touch "$directory/memory.max" "$directory/memory.oom.group"',
     'printf "%s\\n" "$directory"',
   ].join("\n"), { mode: 0o755 });
   writeFileSync(join(fixtureDir, "membership"), "0::/\n");
@@ -64,9 +64,14 @@ beforeAll(() => {
       '    prefix="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup "',
       '    [[ ${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-} == "$prefix"* ]] || exit 65',
       '    quoted_group=${BUILDKITE_BOOTSTRAP_SCRIPT_PATH#"$prefix"}',
+      '    flags=()',
+      '    if [[ $quoted_group == *" --require-memory-cgroup" ]]; then',
+      '      quoted_group=${quoted_group% --require-memory-cgroup}',
+      '      flags+=(--require-memory-cgroup)',
+      '    fi',
       '    group=${quoted_group:1:-1}',
       '    if [[ ${TEST_JOB_JOIN_FAIL-} ]]; then rm "$group/cgroup.procs"; fi',
-      '    BK_BUNNY_JOB_CPU_CGROUP=fixture-override bash "$TEST_BOOTSTRAP" --job-cgroup "$group" fixture-arg',
+      '    BK_BUNNY_JOB_CPU_CGROUP=fixture-override bash "$TEST_BOOTSTRAP" --job-cgroup "$group" "${flags[@]}" fixture-arg',
       'fi',
     ].join("\n"),
     { mode: 0o755 },
@@ -112,6 +117,7 @@ function run(args: string[], env: Record<string, string> = {}, mode: "unavailabl
     group && existsSync(join(group, file)) ? readFileSync(join(group, file), "utf8").trim() : undefined;
   return {
     jobGroup: group,
+    oomGroup: limit(group, "memory.oom.group"),
     limits: { cpu: limit(group, "cpu.max"), memory: limit(group, "memory.max"), pid: limit(group, "cgroup.procs") },
     agent: { cpu: limit(agentGroup, "cpu.max"), memory: limit(agentGroup, "memory.max"), pid: limit(agentGroup, "cgroup.procs") },
     code: result.exitCode,
@@ -218,6 +224,7 @@ test("places the job bootstrap in a limited sibling and keeps the agent outside 
   const running = run(["start"], { ...env, TEST_RUN_JOB: "1" }, "full");
   expect(running.code).toBe(0);
   expect(running.error).toBe("");
+  expect(running.oomGroup).toBe("1");
   expect(running.limits).toEqual({ cpu: `${1_500 * 1_000} ${1_000 ** 2}`, memory: String(2 ** 20), pid: expect.stringMatching(/^\d+$/) });
   expect(running.agent.cpu).toBe("");
   expect(running.agent.memory).toBe("");
@@ -237,6 +244,16 @@ test("warns and keeps the job's telemetry on the pod cgroup if attachment fails"
   expect(result.error).toContain("job could not join its resource cgroup");
   expect(result.limits.pid).toBeUndefined();
   expect(result.out).toContain("job-cpu-cgroup=\njob-arg=bootstrap\n");
+});
+
+test("requires attachment to the configured memory cgroup before launching the job", () => {
+  const result = run(["start"], {
+    ...credentials, BK_BUNNY_JOB_MEMORY_MIB: "64", TEST_RUN_JOB: "1", TEST_JOB_JOIN_FAIL: "1",
+  }, "full");
+  expect(result.oomGroup).toBe("1");
+  expect(result.code).toBe(1);
+  expect(result.error).toContain("job failed before launch because it could not join its required memory cgroup");
+  expect(result.out).not.toContain("job-arg=bootstrap");
 });
 
 test("warns when a custom bootstrap would bypass native job enforcement", () => {

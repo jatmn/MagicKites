@@ -92,7 +92,12 @@ set_cgroup_limit() {
     if [[ ! -e $group/$controller.max ]] && "$private"; then
         printf '+%s\n' "$controller" > "$current/cgroup.subtree_control" || return 1
     fi
-    [[ -w $group/$controller.max ]] && printf '%s\n' "$limit" > "$group/$controller.max"
+    [[ -w $group/$controller.max ]] || return 1
+    if [[ $controller == memory ]]; then
+        # Kill the bootstrap with its descendants so the agent sees a failed job.
+        [[ -w $group/memory.oom.group ]] && printf '1\n' > "$group/memory.oom.group" || return 1
+    fi
+    printf '%s\n' "$limit" > "$group/$controller.max"
 }
 
 # Custom launch modes may bypass the bundled native bootstrap.
@@ -150,6 +155,7 @@ limit_native_jobs() {
                     if $cpu_applied || $memory_applied; then
                         # Buildkite parses this command into argv before merging job env.
                         export BUILDKITE_BOOTSTRAP_SCRIPT_PATH="/usr/local/bin/bunny-buildkite-bootstrap --job-cgroup '${job_group//"$quote"/"$escaped_quote"}'"
+                        if $memory_applied; then BUILDKITE_BOOTSTRAP_SCRIPT_PATH+=" --require-memory-cgroup"; fi
                         if $cpu_applied; then export BK_BUNNY_JOB_CPU_CGROUP="$job_group"; fi
                     else
                         rmdir -- "$job_group" 2>/dev/null || true
