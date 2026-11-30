@@ -18,6 +18,9 @@ RUN groupadd --gid 10001 buildkite-agent \
     && chmod 0444 /etc/buildkite-agent/runner-release
 
 COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
+# Trust GitHub's published host keys for native SSH checkout on a fresh pod.
+COPY --chmod=0444 github_known_hosts /etc/ssh/magickites_github_known_hosts
+COPY --chmod=0444 github_ssh_config /etc/ssh/ssh_config.d/50-magickites-github.conf
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint
 COPY --chmod=0555 bootstrap.sh /usr/local/bin/bunny-buildkite-bootstrap
 # Runner telemetry: the reporter the entrypoint starts when the manager set it

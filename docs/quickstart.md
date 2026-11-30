@@ -76,7 +76,24 @@ jq -r '"\(.repository)@\(.digest)"' release.json
    queue to an existing cluster and use it for the pipeline and agent token.
    [Buildkite limits](https://buildkite.com/docs/platform/limits) · [Queue configuration](https://buildkite.com/docs/agent/queues)
 2. In **Agent Tokens**, create a token with **Selected queues** limited to this queue. For this pilot enable **Run jobs**, **Upload steps**, **Upload artifacts** and **Write build metadata**. Keep the token for the Bunny container environment. [Scoped agent tokens](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
-3. For a private GitHub repository, install the full-access Buildkite GitHub App integration for that repository, enable **Use GitHub App token for checkout** in the queue settings, and add **Code repository access** to the agent token. For other providers, configure Buildkite's SSH checkout credentials separately. [Self-hosted checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access)
+3. Choose a checkout method for a private GitHub.com repository.
+   - **GitHub App token.** In Buildkite organization **Settings → Repository
+     Providers**, enable the full-access **GitHub** provider and install the
+     app for this repository. Enable **Use GitHub App token for checkout** on
+     the queue and add **Code repository access** to its agent token.
+     **GitHub (Limited Access)** has no code access.
+   - **Read-only SSH deploy key.** Leave **Use GitHub App token for checkout**
+     off on the queue. In the repository's **Settings → Deploy keys**, add the
+     public key of a dedicated SSH key pair with **Allow write access** clear.
+     Generate the pair privately and leave its passphrase empty for unattended
+     checkout.
+     Store its private key as `PILOT_CHECKOUT_KEY` in the Buildkite cluster's
+     **Secrets**, restrict access to the pilot pipeline and trusted branches,
+     and enable **Read secrets** on the queue's agent token. Choose
+     **Use remote URL** when creating the pipeline and enter
+     `git@github.com:OWNER/REPO.git`.
+   [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
+   [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
 4. In your pilot repository, commit [the smoke example](../examples/smoke/.buildkite/pipeline.yml) at `.buildkite/pipeline.yml` in the repository root. Create a Buildkite pipeline for the repository in the same cluster as the queue. Use the YAML steps editor to configure its initial step. [Define pipeline steps](https://buildkite.com/docs/pipelines/configure/defining-steps)
 
 ```yaml
@@ -93,7 +110,13 @@ the top-level queue and both parallel steps in `.buildkite/pipeline.yml`, and
 pilot repository. Keep `--no-interpolation` so each smoke job expands its own
 shell variables, including the runner's app and pod IDs. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
 
-For SSH checkout with a Buildkite secret, use the repository's SSH URL, store the checkout key as a secret in the pilot cluster, and enable **Read secrets** on the pilot agent token. Add this block alongside `command` in the dashboard upload step and in each smoke command step in `.buildkite/pipeline.yml`. Replace `PILOT_CHECKOUT_KEY` with your secret name. Buildkite applies this setting per step. [SSH checkout with Buildkite secrets](https://buildkite.com/docs/agent/self-hosted/code-access#using-buildkite-secrets-recommended)
+For SSH deploy-key checkout, add this block alongside `command` in the
+initial dashboard upload step and in each smoke command step in
+`.buildkite/pipeline.yml`. Buildkite fetches the key for each step by secret
+name. Keep the key value in Buildkite Secrets and run only trusted jobs on
+the pilot queue. The runner checks `github.com` against GitHub's published SSH
+host keys. [Buildkite SSH checkout](https://buildkite.com/docs/pipelines/configure/git-checkout#ssh-key-from-buildkite-secrets) ·
+[Secret access policies](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets/access-policies)
 
 ```yaml
 checkout:

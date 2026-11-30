@@ -1,0 +1,5 @@
+Host github.com
+    GlobalKnownHostsFile /etc/ssh/magickites_github_known_hosts
+    UserKnownHostsFile none
+    HostKeyAlgorithms ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256
+    StrictHostKeyChecking yes
