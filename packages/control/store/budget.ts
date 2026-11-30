@@ -46,7 +46,7 @@ export async function readBudgets(
   const [rows] = await store.runBatch([{
     sql: `WITH s(kind, id) AS (
         SELECT 'fleet', '*'
-        UNION ALL SELECT 'pool', pool_id FROM pools WHERE $all OR pool_id IN (SELECT value FROM json_each($pools))
+        UNION ALL SELECT 'pool', pool_id FROM pools WHERE archived_at IS NULL AND ($all OR pool_id IN (SELECT value FROM json_each($pools)))
       )
       SELECT s.kind, s.id,
         (SELECT json_object('revision', revision, 'mode', mode, 'limit', limit_microdollars, 'reserve', reserve_microdollars,
@@ -113,7 +113,7 @@ export async function setBudgetPolicy(
   try {
     await store.runBatch([
       guard("revision", `coalesce((SELECT max(revision) FROM budget_policy WHERE scope_kind = $kind AND scope_id = $id), 0) = $expected
-        AND ($kind = 'fleet' OR EXISTS (SELECT 1 FROM pools WHERE pool_id = $id))`, args),
+        AND ($kind = 'fleet' OR EXISTS (SELECT 1 FROM pools WHERE pool_id = $id AND archived_at IS NULL))`, args),
       {
         sql: `INSERT INTO budget_policy (scope_kind, scope_id, revision, mode, limit_microdollars, reserve_microdollars,
             warning_microdollars, runner_allowance_microdollars, actor_id, changed_at)

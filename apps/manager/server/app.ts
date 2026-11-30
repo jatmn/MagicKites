@@ -133,6 +133,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const canonical = new Request(url, request);
     const path = url.pathname;
     const isOperations = (path === "/v1/pools" && request.method === "POST") ||
+      (request.method === "DELETE" && /^\/v1\/pools\/[^/]+$/.test(path)) ||
       /^\/v1\/pools\/[^/]+\/operations$/.test(path) || path.startsWith("/v1/operations/") ||
       path === "/v1/policies/fleet";
     const isMetrics = path === "/v1/metrics";

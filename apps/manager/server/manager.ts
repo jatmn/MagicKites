@@ -2,6 +2,7 @@ import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
+import { readArchivedPools } from "../../../packages/control/store/operations.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
@@ -24,7 +25,7 @@ export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId">>;
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
@@ -68,6 +69,8 @@ export function createManager(parts: ManagerParts) {
   });
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),
+    archived: (scope) => readArchivedPools(parts.store, scope),
+    poolArchiveEnabled: config.poolArchiveEnabled,
     runnerActions: { writesEnabled: config.writesEnabled, missingRetirementChecks: missingPilotGates(config.verified) },
     async authorize(request) {
       // A store failure rejects here, and the fleet route answers 503.
@@ -141,6 +144,7 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     secrets,
     writesEnabled: config.writesEnabled,
+    poolArchiveEnabled: config.poolArchiveEnabled,
     verified: config.verified,
     organization: config.buildkiteOrg,
     now,
