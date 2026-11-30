@@ -36,6 +36,22 @@ steps:
       echo "The job was never canceled"
       exit 1
 
+  - label: "Finish a long job while draining"
+    if: build.env("SMOKE_SCENARIO") == "long"
+    command: |
+      set -eu
+      printf 'Starting drain smoke on agent=%s pod=%s\n' \
+        "${BUILDKITE_AGENT_NAME:?}" "${BUNNYNET_MC_PODID:?}"
+      for elapsed in 0 30 60 90 120 150; do
+        printf 'Drain smoke heartbeat: %s seconds elapsed\n' "$elapsed"
+        sleep 30
+      done
+      mkdir -p smoke-output
+      printf 'commit=%s\nagent=%s\npod=%s\n' \
+        "$(git rev-parse HEAD)" "${BUILDKITE_AGENT_NAME:?}" "${BUNNYNET_MC_PODID:?}" \
+        > smoke-output/long-runner.txt
+    artifact_paths: smoke-output/long-runner.txt
+
   - label: "Verify pilot runner one"
     if: build.env("SMOKE_SCENARIO") == "parallel"
     agents:
