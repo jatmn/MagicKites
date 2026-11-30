@@ -77,6 +77,14 @@ export function poolOverview(pool: Pool) {
   };
 }
 
+/** A meter needs both a reading and a positive reference. */
+export function metricFraction(value: number | null, limit: number | null): number | null {
+  if (value === null || limit === null || !Number.isFinite(value) || !Number.isFinite(limit) || value < 0 || limit <= 0) {
+    return null;
+  }
+  return Math.min(1, value / limit);
+}
+
 export interface Filters {
   worker: string;
   pool: string;

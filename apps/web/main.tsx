@@ -167,7 +167,7 @@ function openFleetStream(session: Session) {
   watch();
 }
 
-function renderNotice(message = "", tone?: "warning") {
+function renderNotice(message = "", tone?: "warning" | "loading" | "error") {
   if (notice.textContent !== message) notice.textContent = message;
   if (tone) notice.dataset.tone = tone;
   else delete notice.dataset.tone;
@@ -469,7 +469,7 @@ async function poll(force = false) {
     if (scopeChanged || grantsChanged) {
       resetAccountViews();
       clearFleet();
-      renderNotice("Loading fleet observations…");
+      renderNotice("Loading fleet observations…", "loading");
     }
     // Set after any reset, so the first render's pool cards offer Settings.
     currentSession = session;
@@ -533,7 +533,8 @@ async function poll(force = false) {
     if (controller.signal.aborted) return;
     if (fleetStream) closeFleetStream(60_000);
     clearFleet();
-    renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable." : "The session is temporarily unavailable.", "warning");
+    renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable. Use Refresh to retry."
+      : "The session is temporarily unavailable. Use Refresh to retry.", "error");
   } finally {
     inFlight = null;
     refresh.hidden = signedOut;
