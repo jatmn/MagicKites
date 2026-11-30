@@ -1,4 +1,5 @@
 # Copy this file to .buildkite/upgrade-smoke.yml on the pilot repository's main branch.
+# Disable repository build triggers for this pipeline. The manager starts it.
 # Use this command in the upgrade pipeline's dashboard upload step.
 # buildkite-agent pipeline upload .buildkite/upgrade-smoke.yml
 # Leave interpolation enabled. Omit --no-interpolation and leave
