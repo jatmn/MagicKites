@@ -236,11 +236,14 @@ async function passPool(
 
   const occupied = pool.runners.length;
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
+  const idleRecoveryAvailable = pool.powerOff && !pool.activeCapacityOperation &&
+    pool.shutdownRecovery.busy !== null && pool.shutdownRecovery.idle === null;
   let result: PassDecision;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.startupReadback) {
-    // Keep startup readback fenced while draining other runners. A shutdown can also pause busy ones.
+  } else if ((budget.shutdown || pool.fleetStop) && (pool.activeCapacityOperation?.startupReadback || idleRecoveryAvailable)) {
+    // Keep startup readback fenced while draining other runners. When it finishes under Off,
+    // a newly ready idle runner can still drain beside a busy recovery.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
     const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
     const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
@@ -249,7 +252,7 @@ async function passPool(
       ? await submit(deps, lease, pool, candidate.intentId, "retire-runner",
         { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
         candidate.runner.runnerId, now, reason)
-      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
+      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation?.id };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {

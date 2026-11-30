@@ -2426,6 +2426,42 @@ test("a powered-off pool drains other runners while an app is registering", asyn
   expect(await f.view(operation)).toMatchObject({ phase: "verify" });
 });
 
+test("an off pool drains a newly ready idle runner while the busy recovery waits", async () => {
+  const f = await fixture();
+  const [busyRunner] = await poolOf(f, 1);
+  const busyAgent = f.agentState(f.registrations[0]!.id);
+  busyAgent.busy = true;
+  const operation = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, operation)).outcome).toBe("created");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  const [busyDrain] = await runPass({ ...f.deps, store: f.store });
+  expect(busyDrain).toMatchObject({ outcome: "submitted" });
+  const busyId = busyDrain!.operationId!;
+  const lane = f.observe.query("SELECT json_extract(target_json, '$.recoveryLane') AS lane FROM operations WHERE id = ?");
+  expect(lane.get(busyId)).toEqual({ lane: "busy" });
+  let result = await advance(f.deps, busyId);
+  for (let step = 0; step < 20 && result.nextAt !== null && result.outcome !== "drain-job-running"; step++) {
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    result = await advance(f.deps, busyId);
+  }
+  expect(result.outcome).toBe("drain-job-running");
+  expect(busyAgent.paused).toBe(true);
+
+  f.register("app-2");
+  expect((await advance(f.deps, operation)).outcome).toBe("pool-off");
+  expect(f.runners().find(({ appId }) => appId === "app-2")?.state).toBe("ready");
+  const [idleDrain] = await runPass({ ...f.deps, store: f.store });
+  expect(idleDrain).toMatchObject({ outcome: "submitted" });
+  const idleId = idleDrain!.operationId!;
+  expect(idleId).not.toBe(busyId);
+  expect(lane.get(idleId)).toEqual({ lane: "idle" });
+  expect((await runPass({ ...f.deps, store: f.store }))[0]).toMatchObject({ outcome: "operation-active", operationId: idleId });
+  expect((await run(f, idleId, false, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual(["app-2"]);
+  expect(f.runners().find(({ appId }) => appId === busyRunner!.appId)?.state).toBe("draining");
+  expect(busyAgent).toMatchObject({ busy: true, paused: true });
+});
+
 test("turning a pool on during a busy drain releases the pause without deleting the runner", async () => {
   const f = await fixture();
   await poolOf(f, 1);
