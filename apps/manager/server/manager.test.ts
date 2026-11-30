@@ -735,7 +735,38 @@ test.each([true, false])("isolates a direct lookup after its queue snapshot is r
   expect(calls.direct).toBe(2);
 });
 
-test("a late cached direct lookup cannot overwrite a newer disconnect for the same pod", async () => {
+test("remembers a new pod registration when its Bunny read finishes after queue replacement", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  const hardware = Promise.withResolvers<ReturnType<typeof overview>>();
+  const started = Promise.withResolvers<void>();
+  cleanup.push(() => hardware.resolve(overview()));
+  providers.overview = () => {
+    started.resolve();
+    return hardware.promise;
+  };
+  const oldPool = get("/v1/pools/pool-a");
+  await started.promise;
+  await Bun.sleep(0);
+  advance(10_000);
+  providers.agents = async () => [];
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  hardware.resolve(overview());
+  expect((await oldPool).pool.queueAgents).toMatchObject([{ id: agentId }]);
+
+  providers.agent = async (id) => registration({ id });
+  const updated = (await get("/v1/pools/pool-a")).pool;
+  expect(updated).toMatchObject({
+    queueAgents: [{ id: agentId, connection: "connected" }],
+    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+  });
+  expect(calls).toMatchObject({ overview: 1, agents: 2, direct: 1 });
+});
+
+test.each(["disconnected", "not-found", "unavailable"])("orders overlapping direct evidence when the newer lookup is %s", async (newerOutcome) => {
   const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
   await lease.step();
   seed(observe);
@@ -766,7 +797,8 @@ test("a late cached direct lookup cannot overwrite a newer disconnect for the sa
       return connected.promise;
     }
     newerStarted.resolve();
-    return registration({ id, connectionState: "disconnected" });
+    if (newerOutcome === "disconnected") return registration({ id, connectionState: "disconnected" });
+    throw new ProviderError(newerOutcome as "not-found" | "unavailable");
   };
   const older = get("/v1/pools/pool-a");
   await olderStarted.promise;
@@ -781,11 +813,14 @@ test("a late cached direct lookup cannot overwrite a newer disconnect for the sa
 
   for (const read of [older, newer, get("/v1/pools/pool-a")]) {
     const { pool } = await read;
-    expect(pool.queueAgents.map(({ id }: { id: string }) => id)).toEqual([secondId]);
-    expect(pool.runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "offline" });
+    const ids = pool.queueAgents.map(({ id }: { id: string }) => id).sort();
+    expect(ids).toEqual(newerOutcome === "unavailable" ? [agentId, secondId].sort() : [secondId]);
+    expect(pool.runners[0].pods[0].agent).toEqual(newerOutcome === "not-found" ? "unknown"
+      : expect.objectContaining({ id: agentId, connection: newerOutcome === "disconnected" ? "offline" : "connected" }));
   }
   const { alerts } = await get("/v1/alerts");
-  expect(alerts).toContainEqual(expect.objectContaining({ kind: "agent-disconnected", poolId: "pool-a" }));
+  expect(alerts.some(({ kind, poolId }: { kind: string; poolId?: string }) => kind === "agent-disconnected" && poolId === "pool-a"))
+    .toBe(newerOutcome === "disconnected");
   expect(calls.direct).toBe(2);
 });
 

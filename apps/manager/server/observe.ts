@@ -21,14 +21,21 @@ interface ObservedAgent {
   direct?: true;
 }
 
+interface DirectEvidence {
+  issued: number;
+  confirmed: number;
+  failed: number;
+  pending: Set<number>;
+  agentId?: string;
+}
+
 interface QueueRead {
   startedAt: number;
   completedAt: number | null;
   listed: Promise<BuildkiteRegistration[] | null>;
   pending: Promise<void>;
   agents: Map<string, ObservedAgent> | null;
-  unconfirmedPods: Set<string>;
-  directReads: Map<string, { agentId?: string }>;
+  directReads: Map<string, DirectEvidence>;
   readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
 }
 
@@ -48,7 +55,8 @@ interface PoolObservation {
   registrationRead?: { queue: QueueRead; result: NonNullable<PoolObservation["result"]>; pending: Promise<void> };
 }
 
-type StartDirect = (pod: string, id: string) => ((registration: BuildkiteRegistration | null) => boolean) | undefined;
+type StartDirect = (pod: string, id: string) =>
+  ((registration: BuildkiteRegistration | null | undefined) => boolean) | undefined;
 
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
@@ -177,7 +185,7 @@ export function createFleetReader(sources: FleetSources) {
     podId: string,
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
-    remember: (pod: string, id?: string) => void,
+    remember: (pod: string, id?: string, listed?: true) => void,
     queue: QueueRead,
     startDirect: StartDirect,
     waitForStatus = true,
@@ -194,7 +202,7 @@ export function createFleetReader(sources: FleetSources) {
     }
     const [match] = matches;
     if (match) {
-      remember(key, match.id);
+      remember(key, match.id, true);
       const status = queue.readStatus(match);
       if (waitForStatus) await status;
       return;
@@ -216,11 +224,12 @@ export function createFleetReader(sources: FleetSources) {
         if (finish(null)) remember(key);
         return;
       }
-      finish(registration);
+      finish(connection(registration.connectionState) === "unknown" ? undefined : registration);
     } catch (error) {
       if (error instanceof ProviderError && error.kind === "not-found") {
         if (finish(null)) remember(key);
       } else {
+        finish(undefined);
         logReadFailure("fleet-buildkite-registration-error", error);
       }
     }
@@ -246,9 +255,13 @@ export function createFleetReader(sources: FleetSources) {
     ]);
     const known = observation.registrations;
     const keep = new Map<string, string>();
-    const remember = (key: string, id?: string) => {
+    const listedMatches = new Map<string, string>();
+    const remember = (key: string, id?: string, listed?: true) => {
       if (id === undefined) keep.delete(key);
-      else keep.set(key, id);
+      else {
+        keep.set(key, id);
+        if (listed) listedMatches.set(key, id);
+      }
     };
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
@@ -267,7 +280,7 @@ export function createFleetReader(sources: FleetSources) {
         pods,
       };
     }));
-    return { runners, registrations: keep };
+    return { runners, registrations: keep, listedMatches };
   }
 
   function readQueue(pool: PoolRecord, startedAt: number): QueueRead {
@@ -313,7 +326,7 @@ export function createFleetReader(sources: FleetSources) {
     }).finally(() => { queue.completedAt = now(); });
     const queue: QueueRead = {
       startedAt, completedAt: null, listed, pending, agents: null,
-      unconfirmedPods: new Set(), directReads: new Map(), readStatus,
+      directReads: new Map(), readStatus,
     };
     queueReads.set(key, queue);
     return queue;
@@ -321,14 +334,24 @@ export function createFleetReader(sources: FleetSources) {
 
   function beginDirect(queue: QueueRead, pod: string, id: string, ownsPool: () => boolean) {
     if (!ownsPool()) return;
-    const read = { agentId: queue.directReads.get(pod)?.agentId };
-    queue.directReads.set(pod, read);
-    queue.unconfirmedPods.add(pod);
-    return (registration: BuildkiteRegistration | null): boolean => {
-      // The request can still render this queue after the cache replaces it.
-      // Only a newer lookup of this pod within this snapshot supersedes it.
-      if (!ownsPool() || queue.directReads.get(pod) !== read) return false;
-      queue.unconfirmedPods.delete(pod);
+    let evidence = queue.directReads.get(pod);
+    if (!evidence) {
+      evidence = { issued: 0, confirmed: 0, failed: 0, pending: new Set() };
+      queue.directReads.set(pod, evidence);
+    }
+    const read = evidence;
+    const version = ++read.issued;
+    read.pending.add(version);
+    return (registration: BuildkiteRegistration | null | undefined): boolean => {
+      read.pending.delete(version);
+      // A transient error supplies no connection state. Definitive results
+      // from this snapshot are ordered by dispatch, even when it is detached.
+      if (!ownsPool() || version <= read.confirmed) return false;
+      if (registration === undefined) {
+        read.failed = Math.max(read.failed, version);
+        return false;
+      }
+      read.confirmed = version;
       if (read.agentId) queue.agents?.delete(read.agentId);
       read.agentId = undefined;
       // Listed observations take precedence over a conflicting direct result.
@@ -342,10 +365,11 @@ export function createFleetReader(sources: FleetSources) {
 
   function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number, queue: QueueRead): PoolRefresh {
     const attempt = ++observation.attempt;
+    const knownAtStart = observation.registrations;
     const ownsPool = () => observations.get(pool.poolId) === observation;
     const pending = observe(pool, observation, queue, (pod, id) => {
       if (observation.attempt === attempt) return beginDirect(queue, pod, id, ownsPool);
-    }).then(({ runners, registrations }) => {
+    }).then(({ runners, registrations, listedMatches }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
@@ -353,9 +377,14 @@ export function createFleetReader(sources: FleetSources) {
       const result = { attempt, completedAt, current: { runners } };
       observation.result = result;
       observation.lastObservedAt = completedAt;
-      if (observation.attempt === attempt && queueReads.get(queueIdentity(pool)) === queue) {
+      if (observation.attempt !== attempt) return;
+      if (queueReads.get(queueIdentity(pool)) === queue) {
         observation.registrations = registrations;
         observation.registrationRead = { queue, result, pending: Promise.resolve() };
+      } else if (observation.registrations === knownAtStart && listedMatches.size) {
+        // Retain newly discovered IDs as lookup candidates, leaving the newer
+        // queue's connectivity and any existing remembered identities alone.
+        observation.registrations = new Map([...listedMatches, ...knownAtStart]);
       }
     }, () => {
       if (observation.attempt === attempt) {
@@ -450,7 +479,7 @@ export function createFleetReader(sources: FleetSources) {
   }
 
   function projectContainers(pool: PoolRecord, observed: PoolSnapshot["current"], queue: QueueRead): PoolSnapshot["current"] {
-    const { agents, unconfirmedPods } = queue;
+    const { agents, directReads } = queue;
     if (!observed) return null;
     const matches = new Map<string, ObservedAgent | null>();
     for (const entry of agents?.values() ?? []) {
@@ -466,7 +495,9 @@ export function createFleetReader(sources: FleetSources) {
       const pods = runner.pods.map((pod) => {
         const key = appId ? podKey(appId, pod.id) : null;
         const entry = key ? matches.get(key) : undefined;
-        const unavailable = entry ? !entry.direct && !entry.detailed : key !== null && unconfirmedPods.has(key);
+        const direct = key ? directReads.get(key) : undefined;
+        const unconfirmed = direct && (direct.failed > direct.confirmed || [...direct.pending].some((version) => version > direct.confirmed));
+        const unavailable = entry ? !entry.direct && !entry.detailed : unconfirmed;
         const agent: AgentSnapshot = entry?.snapshot ?? "unknown";
         releases.add(entry?.registration.runnerRelease ?? null);
         return {
