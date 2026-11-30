@@ -383,7 +383,10 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
       <strong>{rows.length ? "No containers match these filters."
         : completeCoverage ? "No managed runner containers have been observed."
         : "Container observations are unavailable for some pools."}</strong>
-      {rows.length > 0 ? <Button onClick={() => setFilter(emptyFilters)}>Clear filters</Button>
+      {rows.length > 0 ? <Button onClick={() => {
+        search.current?.focus();
+        setFilter(emptyFilters);
+      }}>Clear filters</Button>
         : <p>{completeCoverage ? "Containers appear once a managed runner starts." : "Use Refresh to retry observations."}</p>}
     </div>}
   </Card>;

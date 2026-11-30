@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useRef, useState, type ComponentProps, type FormEvent } from "react";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { send, type EditorSession } from "./settings.ts";
@@ -37,9 +38,12 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
 
   function showFieldError(form: HTMLFormElement, name: string, error: string) {
     if (!Object.hasOwn(fieldLabels, name)) return;
-    setErrors({ [name]: error });
-    setStatus("Review the highlighted field.");
     const input = form.elements.namedItem(name);
+    // Commit the description before the native focus event is announced.
+    flushSync(() => {
+      setErrors({ [name]: error });
+      setStatus(document.activeElement === input ? error : "Review the highlighted field.");
+    });
     if (input instanceof HTMLInputElement) input.focus();
   }
 

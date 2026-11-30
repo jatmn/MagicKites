@@ -389,7 +389,11 @@ dialog::backdrop { background: #172c39ab; }
 .weekdays legend { color: var(--muted); margin-bottom: .3rem; }
 .weekdays label { display: inline-flex; gap: .3rem; align-items: center; }
 
-.history-chart { color: var(--muted); width: 100%; height: 16rem; margin-top: .6rem; background: var(--surface); border-radius: .5rem; }
+.history-chart {
+  --history-average: light-dark(#1d6f8f, #73c5e1);
+  --history-peak: light-dark(#a06010, #ffd28b);
+  color: var(--muted); width: 100%; height: 16rem; margin-top: .6rem; background: var(--surface); border-radius: .5rem;
+}
 .history-chart svg text { fill: currentColor; }
 .usage-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem 1rem; margin: .6rem 0 1rem; }
 .usage-summary dt { color: var(--muted); font-size: .78rem; font-weight: 650; }

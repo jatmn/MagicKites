@@ -50,11 +50,11 @@ function HistoryChart({ data, label, lines }: {
       series: [
         {
           name: "Average", type: "line", data: lines.average, connectNulls: false,
-          symbolSize: 4, color: "#1d6f8f",
+          symbolSize: 4, color: "var(--history-average)",
         },
         {
           name: "Highest 1-minute average", type: "line", data: lines.peak, connectNulls: false,
-          symbolSize: 4, color: "#c27a1a", lineStyle: { type: "dashed" },
+          symbolSize: 4, color: "var(--history-peak)", lineStyle: { type: "dashed" },
         },
       ],
     };
