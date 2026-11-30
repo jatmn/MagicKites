@@ -40,6 +40,8 @@ export interface OperationRoutesOptions {
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
+  /** Called after a fleet capacity revision is committed. */
+  onFleetCapacityChanged?: () => void;
   onFleetStopped?: () => void;
 }
 
@@ -213,6 +215,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       now: now(),
     });
     if (revision === null) return reply({ error: "revision-conflict", ...await readFleetCapacity(options.store) }, 409);
+    options.onFleetCapacityChanged?.();
     return reply({ revision });
   }
 
