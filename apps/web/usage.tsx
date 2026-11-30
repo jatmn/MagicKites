@@ -1,31 +1,21 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
   coveragePercent, describeBudgetStanding, describeForecast, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
+import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
-
-interface Totals {
-  coreHours: number;
-  ramGbHours: number;
-  ramBlockHours: number;
-  egressGb: number;
-  runnerHours: number;
-  expectedPodMinutes: number;
-  completePodMinutes: number;
-  unpricedPodMinutes: number;
-  cost: { cpu: number; ram: number; egress: number; total: number };
-}
 
 interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
     through: number;
-    totals: Totals;
-    pools: Array<{ poolId: string } & Totals>;
+    totals: UsageTotals;
+    pools: Array<{ poolId: string } & UsageTotals>;
     complete: boolean;
     forecast: { monthEndMicrodollars: number; lookbackDays: number } | null;
     forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
@@ -159,6 +149,10 @@ function BudgetEditor({ budget, editor }: { budget: BudgetView; editor: Editor }
   return <div className="budget">
     <h4>{fleet ? "Fleet (every pool)" : `Pool ${poolId}`} · {state}</h4>
     <p>{describeBudgetStanding(budget)}</p>
+    {budget.usageStatus === "fresh" && budget.usage && budget.policy.limitMicrodollars !== null && budget.policy.limitMicrodollars > 0 && <label>
+      Budget used · {number.format(budget.usage.spendMicrodollars / budget.policy.limitMicrodollars * 100)}%
+      <meter min={0} max={budget.policy.limitMicrodollars} value={Math.min(budget.usage.spendMicrodollars, budget.policy.limitMicrodollars)} />
+    </label>}
     {budget.hold && capabilities.includes("release-hold") && <>
       <label>I checked the spend and the runners that will start
         <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
@@ -195,12 +189,15 @@ function Budgets({ budgets, pool, editor }: { budgets: BudgetView[] | null; pool
   </div>;
 }
 
-function UsageRow({ name, totals }: { name: string; totals: Totals }) {
+function UsageRow({ name, totals }: { name: string; totals: UsageTotals }) {
+  const cost = (metric: keyof UsageTotals["cost"]) => {
+    const minutes = totals.pricedMinutes[metric === "total" ? "any" : metric];
+    return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
+  };
   return <tr>
     <th scope="row">{name}</th>
     {[number.format(totals.runnerHours), number.format(totals.coreHours), number.format(totals.ramGbHours),
-      number.format(totals.egressGb), formatMicrodollars(totals.cost.cpu), formatMicrodollars(totals.cost.ram),
-      formatMicrodollars(totals.cost.egress), formatMicrodollars(totals.cost.total)].map((text, index) =>
+      number.format(totals.egressGb), cost("cpu"), cost("ram"), cost("egress"), cost("total")].map((text, index) =>
       <td key={index}>{text}</td>)}
   </tr>;
 }
@@ -211,13 +208,14 @@ function UsageDetails({ data, budgets, pool, editor, dirty }: {
   const { estimate, provider } = data;
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
-  const monthCost = totals.unpricedPodMinutes === totals.completePodMinutes && totals.completePodMinutes > 0
-    ? "Not priced"
-    : `${formatMicrodollars(totals.cost.total)}${totals.unpricedPodMinutes
-      ? ` · ${number.format(totals.unpricedPodMinutes / 60)} runner-hours not priced (no rate card)` : ""}`;
+  const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner-hour${minutes === 60 ? "" : "s"}`;
+  const monthCost = totals.pricedMinutes.any
+    ? `${formatMicrodollars(totals.cost.total)} · ${runnerHours(totals.pricedMinutes.any)} with priced readings${totals.unpricedPodMinutes
+      ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced (no rate card)` : ""}`
+    : totals.unpricedPodMinutes ? "Set a rate card to price measured usage" : "No cost measurements yet";
   const summary = [
-    [data.period.current ? "Month to date" : "Month total", monthCost],
-    ...(data.period.current ? [["Forecast", describeForecast(estimate)]] : []),
+    [data.period.current ? "Estimated month to date" : "Estimated month total", monthCost],
+    ...(data.period.current ? [["Forecast", totals.pricedMinutes.any ? describeForecast(estimate) : "No forecast without priced measurements"]] : []),
     ["Usage through", estimate.measured ? dateTime.format(estimate.through) : "Nothing measured yet"],
     ["Measured", coverage === null ? "No runners this month" : `${coverage}% of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
     ["Bunny monthly cost", provider.monthlyCost === null ? "No samples"
@@ -227,7 +225,7 @@ function UsageDetails({ data, budgets, pool, editor, dirty }: {
   return <div onInput={dirty}>
     <dl className="usage-summary">{summary.map(([term, value]) =>
       <Fragment key={term}><dt>{term}</dt><dd>{value}</dd></Fragment>)}</dl>
-    <div className="table-wrap" tabIndex={0} role="region" aria-label="Usage by pool">
+    {totals.expectedPodMinutes > 0 && <div className="table-wrap" tabIndex={0} role="region" aria-label="Usage by pool">
       <table>
         <thead><tr>
           {["Scope", "Runner-hours", "Core-hours", "Memory GB-hours", "Egress GB", "CPU", "Memory", "Egress", "Total"].map((label) =>
@@ -238,7 +236,7 @@ function UsageDetails({ data, budgets, pool, editor, dirty }: {
           {estimate.pools.length !== 1 && <UsageRow name="All shown pools" totals={totals} />}
         </tbody>
       </table>
-    </div>
+    </div>}
     <Budgets budgets={budgets} pool={pool} editor={editor} />
     <details><summary>How this is estimated</summary><p className="muted">{provider.note}</p>
       <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
@@ -262,6 +260,7 @@ export function createUsage(container: HTMLElement) {
   let renderKey = 0;
   let foreground = 0;
   let dirty = false;
+  let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   const editing = () => dirty || container.querySelector(".settings-form:focus-within") !== null;
@@ -285,6 +284,8 @@ export function createUsage(container: HTMLElement) {
         </select></label>
       </div>
       <p className="muted" role="status">{status}</p>
+      {active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month && <AnalyticsDashboard pools={pools} active canSeeCost
+        billing={{ from: report.data.period.start, to: Math.min(Math.floor(Date.now() / 60_000) * 60_000, report.data.period.end), pool: report.pool }} />}
       {report && <UsageDetails key={renderKey} {...report} editor={editor} dirty={() => { dirty = true; }} />}
     </>);
   }
@@ -331,6 +332,11 @@ export function createUsage(container: HTMLElement) {
 
   return {
     refresh,
+    setActive(next: boolean) {
+      if (active === next) return;
+      active = next;
+      render();
+    },
     show(next: EditorSession, choices: typeof pools) {
       const allowed = next.capabilities.installation.includes("view-usage") || next.capabilities.pool.includes("view-usage");
       if (!allowed) {

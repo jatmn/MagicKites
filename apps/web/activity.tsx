@@ -1,4 +1,5 @@
-import { QueryObserver } from "@tanstack/react-query";
+import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
+import { QueryObserver, useQuery } from "@tanstack/react-query";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -11,7 +12,7 @@ const refreshMs = 60_000;
 
 function panel<T>(container: HTMLElement, title: string, path: string, render: (data: T) => {
   body: ReactNode; heading?: string;
-}) {
+}, renderAbove?: () => ReactNode) {
   const root = createRoot(container);
   const queryKey = ["manager-panel", path] as const;
   const observer = new QueryObserver<T>(queries, {
@@ -20,13 +21,16 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
   });
   let unsubscribe: (() => void) | undefined;
   let last: T | undefined;
+  let lastStatus = "";
 
   function update(data: T | undefined, status = "") {
     if (data !== undefined) last = data;
+    lastStatus = status;
     const view = last === undefined ? undefined : render(last);
     root.render(<>
       <CardTitle>{view?.heading ?? title}</CardTitle>
       <p className="muted" role="status">{status}</p>
+      {renderAbove?.()}
       {view?.body}
     </>);
   }
@@ -52,9 +56,11 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
       queries.removeQueries({ queryKey, exact: true });
       container.hidden = true;
       last = undefined;
+      lastStatus = "";
       root.render(null);
     },
     refresh,
+    renderCurrent() { if (unsubscribe) update(undefined, lastStatus); },
     unavailable(message: string) {
       if (!unsubscribe) return;
       void queries.cancelQueries({ queryKey, exact: true }, { silent: true });
@@ -107,8 +113,41 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
   </div>;
 }
 
+type ActivityTarget = Pick<AnalyticsEvent, "id" | "at">;
+
+function SelectedActivity({ target }: { target: ActivityTarget }) {
+  const path = `/v1/analytics?${new URLSearchParams({ event: target.id, at: String(target.at) })}`;
+  const { data, isPending, isError } = useQuery({
+    queryKey: ["manager-activity-event", path],
+    queryFn: ({ signal }) => fetchJson<{ event: AnalyticsEvent }>(path, signal),
+  }, queries);
+  return <section className="analytics-detail" aria-label="Selected Activity event">
+    <h3>Selected event</h3>
+    {isPending ? <p role="status">Loading event…</p> : isError || !data ? <p role="status">This event is unavailable.</p> :
+      <p><time dateTime={new Date(data.event.at).toISOString()}>{dateTime.format(data.event.at)}</time>
+        {" · "}{data.event.poolId}{" · "}{data.event.kind}{" · "}{data.event.action}
+        {data.event.outcome && ` · ${data.event.outcome}`}
+      </p>}
+    <a href="#/activity">Clear selected event</a>
+  </section>;
+}
+
 export function createActivity(container: HTMLElement) {
-  return panel<{ activity: ActivityView[] }>(container, "Activity", "/v1/activity", ({ activity }) => ({
+  let selected: ActivityTarget | undefined;
+  const activity = panel<{ activity: ActivityView[] }>(container, "Activity", "/v1/activity", ({ activity }) => ({
     body: <ActivityTable entries={activity} />,
-  }));
+  }), () => selected && <SelectedActivity key={`${selected.id}:${selected.at}`} target={selected} />);
+  return {
+    ...activity,
+    setEvent(next: ActivityTarget | undefined) {
+      if (selected?.id === next?.id && selected?.at === next?.at) return;
+      selected = next;
+      activity.renderCurrent();
+    },
+    hide() {
+      selected = undefined;
+      queries.removeQueries({ queryKey: ["manager-activity-event"] });
+      activity.hide();
+    },
+  };
 }

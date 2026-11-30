@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
+import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
@@ -57,6 +58,7 @@ async function fixture(options: {
   streamIntervalMs?: number;
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
+  analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -155,6 +157,7 @@ async function fixture(options: {
     },
     buildkite: {
       getQueueKey: async () => "changed",
+      getAgentJobs: options.analyticsJobs,
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
       getAgentStatus: async (registration) => (calls.status++, providers.status(registration)),
@@ -3026,4 +3029,246 @@ test("the release check keeps the last release it found when a later check fails
   expect(["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0", "1.0.1", "1.10.0"]
     .every((version, index, all) => index === 0 || compareVersions(all[index - 1]!, version) < 0)).toBe(true);
   expect(compareVersions("1.0.0+build.1", "1.0.0")).toBe(0);
+});
+
+test("analytics scopes every dimension, estimate, comparison and historic Activity link", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, release_version)
+    VALUES ('runner-b', 'pool-b', 1, 'other-company-ci', 'app-b', 'sha256:fixture-b', 'ready', 'request-b', 1, 'secret-release')`);
+  f.observe.run("UPDATE runners SET release_version = '1.2.3' WHERE runner_id = 'runner-a'");
+  const now = 1_800_000_000_000;
+  const start = now - 3_600_000;
+  const priorStart = start - 3_600_000;
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?)`, [now, now]);
+  f.observe.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, '1234', ?)", [priorStart, priorStart]);
+  for (const [suffix, region, cpu] of [["a", "DE", 2], ["b", "SECRET", 7]] as const) {
+    f.observe.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [`pod-${suffix}`, `runner-${suffix}`, `app-${suffix}`, region, priorStart, now - 60_000]);
+    for (const at of [start, priorStart]) {
+      for (const [metric, average, total] of [["cpuCores", cpu, null], ["ramBytes", 64, 60], ["outboundBytes", 1000, 60_000]] as const) {
+        f.observe.run(`INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, ?, ?, ?, 60, 60, ?)`,
+          [`pod-${suffix}`, metric, at, average, average, total, now]);
+      }
+      f.observe.run("INSERT INTO analytics_samples VALUES (?, ?, ?, ?, ?)", [`pool-${suffix}`, at, at + 1, region,
+        JSON.stringify([{ runnerId: `runner-${suffix}`, activity: suffix === "a" ? "idle" : "busy" }])]);
+    }
+    f.observe.run("INSERT INTO pod_minutes VALUES (?, ?, 'cpuCores', ?, ?, 0, 'bunny-minute', ?)",
+      [`pod-${suffix}`, `pool-${suffix}`, start, cpu, start + 60_000]);
+    f.observe.run("INSERT INTO analytics_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [`job-${suffix}`, `runner-${suffix}`,
+      `pool-${suffix}`, region, start + 60_000, start + 120_000, start + 240_000, suffix === "a" ? "passed" : "timed-out"]);
+    f.observe.run("INSERT INTO analytics_registrations VALUES (?, ?, ?, ?, 15000)",
+      [`runner-${suffix}`, `pool-${suffix}`, region, start + 60_000]);
+    f.observe.run("INSERT INTO pool_power_events VALUES (?, ?, '1234', 1)", [`pool-${suffix}`, start + 120_000]);
+    f.observe.run(`INSERT INTO operations (id, pool_id, runner_id, request_key, request_hash, expected_revision, kind,
+       affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase,
+       next_at, deadline, finished_at, error_code)
+       VALUES (?, ?, ?, ?, 'hash', 0, 'scale', 1, '{}', 'system', 'test', 'test', 0, 'needs_attention', ?, ?, ?, 'registration-timeout')`,
+    [`operation-${suffix}`, `pool-${suffix}`, `runner-${suffix}`, `test-${suffix}`, start, start + 90_000, start + 90_000]);
+    f.observe.run("INSERT INTO operation_events VALUES (?, 1, ?, 'system', 'test', 'verify', 'needs_attention', 'registration-timeout')",
+      [`operation-${suffix}`, start + 90_000]);
+  }
+  const session = await signIn(f.send);
+  const get = (query: string) => f.send(`/v1/analytics?${query}`, { headers: { Cookie: session } });
+  const report = async (query: string) => {
+    const response = await get(query);
+    isPrivate(response);
+    const data = await response.json();
+    if (response.status !== 200) throw new Error(JSON.stringify({ query, status: response.status, data }));
+    return data;
+  };
+  expect((await f.send("/v1/analytics")).status).toBe(401);
+  expect((await get("pool=pool-b")).status).toBe(404);
+  const choices = await report(`options=1&from=${start}&to=${now}`);
+  expect(choices).toEqual({
+    pool: [{ id: "pool-a", label: "pool-a" }], region: [{ id: "DE", label: "DE" }],
+    release: [{ id: "1.2.3", label: "1.2.3" }], runner: [{ id: "runner-a", label: "ci-01 · pool-a" }],
+  });
+  const values = async (metric: string, options = "") => {
+    const data = await report(`metric=${metric}&from=${start}&to=${now}&${options}`);
+    return data.current.flatMap(({ points }: { points: Array<{ value: number | null }> }) =>
+      points.flatMap(({ value }) => value === null ? [] : [value]));
+  };
+  expect(await values("runners")).toEqual([1]);
+  expect(await values("busy")).toEqual([0]);
+  expect(await values("idle", "group=region&release=1.2.3")).toEqual([1]);
+  expect(await values("cpuCores", "group=runner&region=DE&release=1.2.3")).toEqual([2]);
+  expect(await values("cpuCores", "runner=runner-b")).toEqual([]);
+  expect(await values("queueWait")).toEqual([60]);
+  expect(await values("duration")).toEqual([120]);
+  expect(await values("passed", "group=release")).toEqual([1]);
+  expect(await values("timedOutJobs")).toEqual([]);
+  expect(await values("registration", "group=runner")).toEqual([15]);
+  for (const metric of ["scale", "errors", "timeouts"]) expect(await values(metric, "group=pool")).toEqual([1]);
+  f.observe.run("INSERT INTO cost_snapshots VALUES ('app-a', 'pool-a', ?, 6), ('app-a', 'pool-a', ?, 8), ('app-b', 'pool-b', ?, 99)",
+    [start + 1, start + 2, start + 2]);
+  expect(await values("providerCost", "group=region")).toEqual([8]);
+  expect(await values("cost", "group=pool&region=DE")).toEqual([2]);
+  expect(await values("idleCost", "region=DE")).toEqual([2]);
+  expect(await values("perJob")).toEqual([2]);
+  expect(await values("perBuildMinute")).toEqual([1]);
+  const comparison = await report(`metric=cost&from=${start}&to=${now}&compare=1`);
+  expect(comparison.previous).toMatchObject({ from: priorStart, to: start, series: [{ points: [{ at: priorStart, value: 2 }] }] });
+  expect(comparison.events).toEqual([
+    { id: "power:1", at: start + 120_000, poolId: "pool-a", kind: "drain", action: "Pool turned off", outcome: null },
+    { id: "op:operation-a:1", at: start + 90_000, poolId: "pool-a", kind: "error", action: "scale", outcome: "registration-timeout" },
+  ]);
+  expect(await report(`event=op:operation-a:1&at=${start + 90_000}`)).toMatchObject({ event: comparison.events[1] });
+  expect((await get(`event=op:operation-b:1&at=${start + 90_000}`)).status).toBe(404);
+  // A second visible pod was alive but had no measurements at all. Its gap
+  // must affect both the fleet and grouped totals, even if the first pod is priced.
+  f.observe.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('missing', 'runner-a', 'app-a', 'DE', ?, ?)",
+    [start, start + 60_000]);
+  expect(await values("cpuCores", "group=runner")).toEqual([]);
+  expect(await values("cost", "group=pool")).toEqual([]);
+});
+
+test("the loop samples only managed registrations and collects their job facts outside the scaling pass", async () => {
+  const now = 1_800_000_000_000;
+  const foreignAgent = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const lookedUp: string[] = [];
+  const f = await fixture({
+    analyticsJobs: async ({ id, graphqlId }) => {
+      lookedUp.push(id);
+      expect(graphqlId).toBe("QWdlbnQ=");
+      return {
+        connectedAt: now - 5_000, complete: true,
+        jobs: [{ id: jobId, runnableAt: now - 4_000, startedAt: now - 3_000, finishedAt: now - 1_000, outcome: "passed" }],
+      };
+    },
+  });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'", [now - 30_000]);
+  f.providers.agents = async () => [registration(), registration({
+    id: foreignAgent, bunnyAppId: "unknown-app", bunnyRegion: "hidden-region", runnerRelease: "another-release",
+  })];
+  await f.loop.pass();
+  await f.loop.stop();
+  expect(lookedUp).toEqual([agentId]);
+  expect(f.observe.query("SELECT pool_id, region, runners_json FROM analytics_samples ORDER BY pool_id").all()).toEqual([
+    { pool_id: "pool-a", region: "DE", runners_json: JSON.stringify([{ runnerId: "runner-a", activity: "busy", region: "DE", agentId, state: "ready" }]) },
+    { pool_id: "pool-b", region: "DE", runners_json: "[]" },
+  ]);
+  expect(f.observe.query("SELECT runner_id, pool_id, outcome FROM analytics_jobs").all()).toEqual([
+    { runner_id: "runner-a", pool_id: "pool-a", outcome: "passed" },
+  ]);
+  expect(f.observe.query("SELECT runner_id, duration_ms FROM analytics_registrations").all()).toEqual([
+    { runner_id: "runner-a", duration_ms: 25_000 },
+  ]);
+  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads").all()).toEqual([]);
+});
+
+test("a job read only establishes coverage for a completed sample with the same registration", async () => {
+  const now = 1_800_000_000_000;
+  const interval = 300_000;
+  const f = await fixture({
+    analyticsJobs: async () => ({ connectedAt: now - 30_000, jobs: [], complete: true }),
+  });
+  await f.lease.step();
+  seed(f.observe);
+  await f.loop.pass();
+  await f.loop.stop();
+  const covered = () => f.observe.query("SELECT runner_id, slot FROM analytics_job_reads ORDER BY slot").all();
+  expect(covered()).toEqual([]);
+
+  const collect = async (getAgentJobs: NonNullable<ManagerParts["buildkite"]["getAgentJobs"]>) => {
+    await f.lease.step();
+    await f.loop.pass();
+    await collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease,
+      now: f.parts.now!, buildkite: { getAgentJobs } });
+  };
+  f.advance(interval);
+  await collect(async () => { throw new ProviderError("unavailable"); });
+  expect(covered()).toEqual([]);
+
+  f.advance(interval);
+  await collect(async () => ({ connectedAt: now - 30_000, jobs: [], complete: true }));
+  expect(covered()).toEqual([{ runner_id: "runner-a", slot: now }, { runner_id: "runner-a", slot: now + interval }]);
+});
+
+test("job coverage leaves slots with potentially expired Buildkite history unknown", async () => {
+  const now = 1_800_000_000_000;
+  const day = 86_400_000;
+  const interval = 300_000;
+  const expired = now - 31 * day;
+  const older = now - day - interval;
+  const boundary = now - day;
+  const recent = now - interval;
+  const connectedAt = expired - interval;
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'", [connectedAt - 1]);
+  const agent = { id: "fixture-agent", graphqlId: "fixture-graphql" };
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`,
+  [now, JSON.stringify({ analyticsAgents: [{ runnerId: "runner-a", region: "DE", agent }] })]);
+  for (const slot of [expired, older, boundary, recent]) {
+    f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+      [slot, slot, JSON.stringify([{ runnerId: "runner-a", agentId: agent.id }])]);
+  }
+  await collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
+    buildkite: { getAgentJobs: async () => ({ connectedAt, jobs: [], complete: true }) } });
+  const session = await signIn(f.send);
+  const counts = async (slot: number) => {
+    const response = await f.send(`/v1/analytics?metric=jobs&pool=pool-a&from=${slot}&to=${slot + interval}`,
+      { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    return (await response.json()).current.flatMap(({ points }: { points: Array<{ value: number | null }> }) =>
+      points.map(({ value }) => value));
+  };
+  expect(await counts(recent)).toEqual([0]);
+  expect(await counts(boundary)).toEqual([0]);
+  expect(await counts(older)).toEqual([]);
+  expect(await counts(expired)).toEqual([]);
+});
+
+test("the analytics collector caps each slot and rotates through matched registrations", async () => {
+  const now = 1_800_000_000_000;
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  const agents = Array.from({ length: 9 }, (_, index) => ({
+    runnerId: `runner-${String(index).padStart(2, "0")}`, region: "DE",
+    agent: { id: `fixture-agent-${index}`, graphqlId: `fixture-graphql-${index}` },
+  }));
+  for (const [index, { runnerId }] of agents.entries()) {
+    f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+      create_request_key, created_at) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:fixture', 'ready', ?, ?)`,
+    [runnerId, index + 2, `ci-${index + 2}`, `app-${index + 2}`, `request-${index + 2}`, now - 300_000]);
+  }
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`, [now, JSON.stringify({ analyticsAgents: agents })]);
+  f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+    [now, now, JSON.stringify(agents.map(({ runnerId, agent }) => ({ runnerId, agentId: agent.id })))]);
+  const session = await signIn(f.send);
+  const counts = async (metric = "jobs") => {
+    const response = await f.send(`/v1/analytics?metric=${metric}&pool=pool-a&from=${now}&to=${now + 300_000}`, { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    return (await response.json()).current.flatMap(({ points }: { points: Array<{ value: number | null }> }) => points.map(({ value }) => value));
+  };
+  const requested: string[] = [];
+  const collect = () => collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
+    buildkite: { getAgentJobs: async ({ id }) => {
+      requested.push(id);
+      return { connectedAt: now - 300_000, jobs: [], complete: true };
+    } } });
+  f.advance(300_000);
+  await f.lease.step();
+  await collect();
+  expect(requested).toHaveLength(8);
+  expect(await counts()).toEqual([]);
+  await collect();
+  expect(requested).toHaveLength(8);
+  f.advance(300_000);
+  await f.lease.step();
+  await collect();
+  expect(requested).toHaveLength(16);
+  expect(new Set(requested)).toEqual(new Set(agents.map(({ agent }) => agent.id)));
+  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads ORDER BY runner_id").all())
+    .toEqual(agents.map(({ runnerId }) => ({ runner_id: runnerId, slot: now })));
+  expect(await counts()).toEqual([0]);
+  expect(await counts("runners")).toEqual([9]);
 });

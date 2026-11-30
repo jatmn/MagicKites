@@ -20,7 +20,7 @@ export interface ManagerAppOptions {
   operations: Handler;
   /** Pool settings: schedule, override, operating limit, scaling policy and ceiling. */
   policies: Handler;
-  /** `GET /v1/metrics`. */
+  /** `GET /v1/metrics` and `GET /v1/analytics`. */
   metrics: Handler;
   /** `GET /v1/usage` and `PUT /v1/rate-card`. */
   usage: Handler;
@@ -138,7 +138,7 @@ export function createManagerApp(options: ManagerAppOptions) {
       (request.method === "DELETE" && /^\/v1\/pools\/[^/]+$/.test(path)) ||
       /^\/v1\/pools\/[^/]+\/operations$/.test(path) || path.startsWith("/v1/operations/") ||
       path === "/v1/policies/fleet";
-    const isMetrics = path === "/v1/metrics";
+    const isMetrics = path === "/v1/metrics" || path === "/v1/analytics";
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isTelemetry = path === "/v1/telemetry";

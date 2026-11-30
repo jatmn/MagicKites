@@ -326,3 +326,65 @@ test("rejects mismatched and partial GraphQL results without returning error pay
     await expect(client.getAgentStatus(registration)).rejects.toThrow("Provider read failed (invalid-response)");
   });
 });
+
+test("reads completed command facts only from the requested Buildkite registration", async () => {
+  const startedAt = "2026-11-28T08:01:00Z";
+  const runnableAt = "2026-11-28T08:00:00Z";
+  const finishedAt = "2026-11-28T08:03:00Z";
+  const node = { uuid: jobId, agent: { uuid: firstId }, runnableAt, startedAt, finishedAt, state: "FINISHED", passed: false, softFailed: true };
+  await withFixture(async (request) => {
+    const body = await request.json() as { query: string; variables: { slug: string } };
+    expect(body.variables.slug).toBe(`${organization}/${firstId}`);
+    expect(body.query).toContain("jobs(first: 25, type: [COMMAND])");
+    return Response.json({ data: { agent: { id: graphqlId, uuid: firstId, connectedAt: runnableAt, jobs: {
+      pageInfo: { hasNextPage: true },
+      edges: [{ node }, { node: { ...node, agent: { uuid: secondId } } }, { node: { ...node, state: "RUNNING" } }],
+    } } } });
+  }, async (client) => {
+    expect(await client.getAgentJobs({ id: firstId, graphqlId })).toEqual({
+      connectedAt: Date.parse(runnableAt), complete: false, jobs: [{
+        id: jobId, outcome: "soft-failed", runnableAt: Date.parse(runnableAt), startedAt: Date.parse(startedAt), finishedAt: Date.parse(finishedAt),
+      }],
+    });
+    await expect(client.getAgentJobs({ id: firstId, graphqlId: "another-agent" })).rejects.toThrow("invalid-response");
+  });
+});
+
+test("reserves low GraphQL quota for status reads and stops retrying analytics", async () => {
+  let statusReads = 0;
+  let jobReads = 0;
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const { query } = await request.json() as { query: string };
+    if (query.includes("AgentStatus")) {
+      statusReads++;
+      return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
+        "RateLimit-User-Remaining": "900", "RateLimit-User-Reset": "30",
+      } });
+    }
+    jobReads++;
+    return Response.json({}, { status: 429, headers: { "Retry-After": "0" } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+    expect(jobReads).toBe(1);
+    await client.getAgentStatus(registration);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+    await client.getAgentStatus(registration);
+    expect(statusReads).toBe(2);
+    expect(jobReads).toBe(1);
+  });
+
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const { query } = await request.json() as { query: string };
+    expect(query).toContain("AgentStatus");
+    return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
+      "RateLimit-Remaining": "3950", "RateLimit-Reset": "30",
+    } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await client.getAgentStatus(registration);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+  });
+});
