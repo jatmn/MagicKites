@@ -1138,6 +1138,7 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   const f = await fixture();
   const [original] = await poolOf(f, 1);
   let status: "pending" | "passed" = "pending";
+  let readUnavailable = false;
   const attempts: import("../../providers/upgrade-smoke.ts").UpgradeSmokeTarget[] = [];
   f.deps.upgradeSmoke = {
     matchesCluster: async () => true,
@@ -1147,6 +1148,7 @@ test("a create-first upgrade waits for the successor smoke job before starting r
     },
     read: async (target) => {
       expect(target).toEqual(attempts[0]!);
+      if (readUnavailable) throw new ProviderError("forbidden");
       return status;
     },
   };
@@ -1163,7 +1165,28 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect(f.calls.pause).toHaveLength(0);
   expect(f.calls.remove).toHaveLength(0);
 
+  readUnavailable = true;
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-read-forbidden");
+  const activity = async () => (await readActivity(f.store, ["pool-a"])).find(({ operation }) => operation?.id === id)?.operation;
+  expect(await activity()).toMatchObject({ phase: "verify", finished: false, uncertain: true,
+    lastOutcome: "upgrade-smoke-read-forbidden" });
+  const events = () => f.observe.query("SELECT count(*) AS count FROM operation_events WHERE operation_id = ?").get(id);
+  const count = events();
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-read-forbidden");
+  expect(events()).toEqual(count);
+
+  readUnavailable = false;
   status = "passed";
+  const getAgent = f.deps.buildkite.getAgent;
+  f.deps.buildkite.getAgent = async () => { throw new ProviderError("unavailable"); };
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-agent-read-unavailable");
+  expect(await activity()).toMatchObject({ lastOutcome: "upgrade-smoke-agent-read-unavailable" });
+  expect(f.calls.remove).toEqual([]);
+
+  f.deps.buildkite.getAgent = getAgent;
   f.advanceTime(10_000);
   expect((await advance(f.deps, id)).outcome).toBe("upgrade-smoke-passed");
   expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
@@ -1685,6 +1708,20 @@ test("a create-first replacement keeps the original if its successor disconnects
   expect(outcomes).toContain("successor-unhealthy");
   expect(f.calls.remove).toEqual([]);
   expect(f.apps.some(({ id: appId }) => appId === runner!.appId)).toBe(true);
+});
+
+test("a successor status read failure withholds deletion and records the provider kind", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const readStatus = f.deps.buildkite.getAgentStatus;
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    if (registration.bunnyAppId !== runner!.appId) throw new ProviderError("forbidden");
+    return readStatus(registration);
+  };
+  const id = await f.submit("pool-a", "replace-runner", { runnerId: runner!.id }, runner!.id);
+  expect(await run(f, id, true, 80)).toContain("successor-health-read-forbidden");
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners().find(({ id }) => id === runner!.id)?.state).toBe("ready");
 });
 
 test("a scale-down tries the next idle runner when the best one can't be bound", async () => {

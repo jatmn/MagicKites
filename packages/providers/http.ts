@@ -43,6 +43,11 @@ export function providerFailure(error: unknown): ProviderFailure {
   };
 }
 
+/** Classify provider failures without exposing messages, request details, or bodies. */
+export function providerErrorKind(error: unknown): ProviderErrorKind | "unexpected" {
+  return error instanceof ProviderError ? error.kind : "unexpected";
+}
+
 interface ReadOptions {
   url: URL;
   fetch: ProviderFetch;

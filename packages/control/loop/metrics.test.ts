@@ -66,13 +66,31 @@ async function fixture() {
   };
 }
 
+test("invalid CPU points are logged once and per-app reads report a sanitized failure", async () => {
+  const f = await fixture();
+  const at = Math.floor(f.now / minute) * minute;
+  f.chartValues.set(at - minute, 50);
+  f.chartValues.set(at, 25);
+  f.setAllocation(-1);
+  const logs: unknown[] = [];
+  f.deps.log = (event, detail) => logs.push([event, detail]);
+  expect(await collectMetrics(f.deps)).toMatchObject({ failed: 0, failedPools: ["pool-a"] });
+  const { rows } = await readPodMinutes(f.store, { poolIds: "*", metric: "cpuCores", from: at - minute, to: f.now });
+  expect(rows.map(({ value }) => value)).toEqual([null, null]);
+  expect(logs).toEqual([["metrics-cpu-conversion-error", { pool: "pool-a", app: "app-1" }]]);
+
+  f.deps.bunny.getCharts = async () => { throw new Error("private diagnostic"); };
+  expect(await collectMetrics(f.deps)).toMatchObject({ failed: 1, failedPools: ["pool-a"] });
+  expect(logs.at(-1)).toEqual(["metrics-app-error", { pool: "pool-a", app: "app-1", error: "unexpected" }]);
+});
+
 test("stores provider minutes per pod, with CPU in cores and the open minute partial", async () => {
   const f = await fixture();
   const base = Math.floor(f.now / minute) * minute;
   const minuteStart = (offset: number) => base - offset * minute;
   f.chartValues.set(minuteStart(1), 50);
   f.chartValues.set(minuteStart(0), 25);
-  expect(await collectMetrics(f.deps)).toEqual({ apps: 1, minutes: 8, failed: 0 });
+  expect(await collectMetrics(f.deps)).toEqual({ apps: 1, minutes: 8, failed: 0, failedPools: [] });
   const { pods, rows } = await readPodMinutes(f.store, { poolIds: "*", metric: "cpuCores", from: minuteStart(5), to: f.now });
   expect(rows.map(({ minuteStart: at, value, partial }) => [at, value, partial])).toEqual([
     [minuteStart(1), 4, false],

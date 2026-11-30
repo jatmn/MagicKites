@@ -167,6 +167,9 @@ function openFleetStream(session: Session) {
       activity.refresh();
     }
   });
+  source.addEventListener("activity-unavailable", () => {
+    if (fleetStream === source) activity.unavailable("Live Activity updates are unavailable right now.");
+  });
   source.addEventListener("end", fallback);
   source.addEventListener("error", fallback);
   source.addEventListener("rollover", () => {

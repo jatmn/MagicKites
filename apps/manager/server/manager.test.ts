@@ -1894,6 +1894,33 @@ test("the stream sends scoped fleet snapshots and operation progress as server-s
   await reader.cancel();
 });
 
+test("failed Activity reads send a scoped stream warning while fleet updates continue", async () => {
+  const logs: unknown[] = [];
+  const f = await fixture({ streamIntervalMs: 25, log: (event, detail) => logs.push([event, detail]) });
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+  const runBatch = f.store.runBatch.bind(f.store);
+  let failActivity = true;
+  f.store.runBatch = async (statements) => {
+    if (failActivity && statements.some(({ sql }) => sql.includes("WITH candidates (id)"))) throw new Error("private diagnostic");
+    return runBatch(statements);
+  };
+  const response = await f.send("/v1/stream", { headers: { Cookie: session } });
+  const reader = response.body!.getReader();
+  const next = async () => new TextDecoder().decode((await reader.read()).value);
+  try {
+    expect(await next()).toStartWith("event: fleet\n");
+    expect(await next()).toBe("event: activity-unavailable\ndata: {}\n\n");
+    expect(logs).toContainEqual(["activity-stream-unavailable", { status: 503 }]);
+    failActivity = false;
+    expect(await next()).toStartWith("event: fleet\n");
+    expect(await next()).toStartWith("event: activity\n");
+  } finally {
+    await reader.cancel();
+  }
+});
+
 test("stored history for a restricted caller sums only their pools, and calendar ranges have one point per bucket", async () => {
   const f = await fixture({ grants: "1234:read-only:pool-a" });
   await f.lease.step();
@@ -2236,6 +2263,32 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   expect((await report(sample)).status).toBe(401);
 });
 
+test("a runner can retry a failed pod ownership lookup without waiting for a cached absence", async () => {
+  const logs: unknown[] = [];
+  const f = await fixture({ log: (event, detail) => logs.push([event, detail]) });
+  await f.lease.step();
+  seed(f.observe);
+  const token = "a".repeat(43);
+  f.observe.query("UPDATE runners SET telemetry_token_hash = ? WHERE runner_id = 'runner-a'")
+    .run(new Uint8Array(new Bun.CryptoHasher("sha256").update(token).digest()));
+  let fail = true;
+  f.providers.overview = async () => {
+    if (fail) throw new ProviderError("unavailable");
+    return overview("new-pod");
+  };
+  const report = () => f.send("/v1/telemetry", {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ pod: "new-pod" }),
+  });
+  const unavailable = await report();
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({ error: "live-pods-unavailable" });
+  expect(logs).toContainEqual(["telemetry-live-pods-error", { app: "app-a", error: "unavailable" }]);
+  fail = false;
+  expect((await report()).status).toBe(204);
+  expect(f.calls.overview).toBe(2);
+});
+
 test("a flood of made-up telemetry tokens is limited before it loads the database", async () => {
   const f = await fixture({ grants: "1234:read-only:*" });
   await f.lease.step();
@@ -2336,6 +2389,39 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
     SELECT 'op-pool-b', i, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending' FROM n`);
   const crowded = (await (await f.send("/v1/activity", { headers: { Cookie: session } })).json()).activity;
   expect(crowded[0]).toMatchObject({ kind: "operation", operation: { id: "op-pool-a" } });
+});
+
+test("alerts retain scoped budget read failures and unrelated alerts during a budget outage", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  const now = 1_800_000_000_000;
+  for (const poolId of ["pool-a", "pool-b"]) {
+    f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+      VALUES (?, 1, 'unknown', ?, '{"budgetFailure":"budget-unavailable"}')`, [poolId, now]);
+  }
+  f.providers.overview = async () => overview("unknown-pod");
+  const cookie = await signIn(f.send);
+  const runBatch = f.store.runBatch.bind(f.store);
+  let budgetUnavailable = true;
+  f.store.runBatch = async (statements) => {
+    if (budgetUnavailable && statements.some(({ sql }) => sql.includes("FROM s LEFT JOIN budget_state"))) {
+      throw new Error("private budget diagnostic");
+    }
+    return runBatch(statements);
+  };
+  const readAlerts = () => f.send("/v1/alerts", { headers: { Cookie: cookie } });
+  const response = await readAlerts();
+  expect(response.status).toBe(200);
+  isPrivate(response);
+  const { alerts } = await response.json();
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "budget-unavailable", poolId: "pool-a" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "budget-details-unavailable" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+  expect(JSON.stringify(alerts)).not.toMatch(/pool-b|private budget diagnostic/);
+
+  budgetUnavailable = false;
+  expect((await (await readAlerts()).json()).alerts).not.toContainEqual(expect.objectContaining({ kind: "budget-details-unavailable" }));
 });
 
 test("a pod two registrations claim raises an ambiguous-agent alert rather than an unregistered one", async () => {

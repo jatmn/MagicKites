@@ -207,6 +207,8 @@ export interface AlertFacts {
   overdue: Array<{ id: string; poolId: string; kind: string; deadline: number }>;
   /** Live registration verification errors and timeouts, scoped to the caller. */
   registration: Array<{ poolId: string; runnerId: string; runnerName: string; outcome: string }>;
+  /** Recent control-loop read failures for pools visible to the caller. */
+  controlFailures?: Array<{ poolId: string; observation: string | null; budget: string | null }>;
   /** True while a Bunny quota refusal holds admission until an Admin enters the quota again. */
   quotaHold: boolean;
   /** The database's size in bytes, or null where it can't be read. */
@@ -219,7 +221,7 @@ const readbackGraceMs = 15 * 60_000;
 /** What the alerts need from the store, for the given pools. */
 export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<AlertFacts> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
-  const [lease, overdue, quota, registration] = await store.runBatch([
+  const [lease, overdue, quota, registration, controlFailures] = await store.runBatch([
     { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
     {
       sql: `SELECT id, pool_id AS poolId, kind, deadline FROM operations
@@ -246,6 +248,16 @@ export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly
         ORDER BY poolId, runnerName`,
       args,
     },
+    {
+      sql: `SELECT poolId, observation, budget FROM (
+          SELECT a.pool_id AS poolId,
+            CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.observationFailure') END AS observation,
+            CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.budgetFailure') END AS budget
+          FROM pool_activity AS a JOIN pools USING (pool_id)
+          WHERE archived_at IS NULL AND ${scope("a.pool_id")}
+        ) WHERE observation IS NOT NULL OR budget IS NOT NULL`,
+      args,
+    },
   ]);
   const heartbeat = lease![0]?.at;
   const latest = quota![0];
@@ -263,6 +275,11 @@ export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly
     overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),
     registration: registration!.map((row) => ({
       poolId: String(row.poolId), runnerId: String(row.runnerId), runnerName: String(row.runnerName), outcome: String(row.outcome),
+    })),
+    controlFailures: controlFailures!.map((row) => ({
+      poolId: String(row.poolId),
+      observation: typeof row.observation === "string" ? row.observation : null,
+      budget: typeof row.budget === "string" ? row.budget : null,
     })),
     quotaHold: latest !== undefined && Number(latest.quota) === 0 && latest.actor === "bunny-quota-error",
     databaseBytes,

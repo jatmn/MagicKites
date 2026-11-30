@@ -31,6 +31,8 @@ export class ControlLoop {
   #running: Promise<void> | null = null;
   #metricsJob: Promise<void> | null = null;
   #costJob: Promise<void> | null = null;
+  #failedMetricsPools: readonly string[] = [];
+  #failedCostPools: readonly string[] = [];
   #again = false;
   #stopped = false;
 
@@ -53,6 +55,11 @@ export class ControlLoop {
     this.#schedule(0);
   }
 
+  collectionFailures(): { metrics: readonly string[]; costs: readonly string[] } {
+    if (!this.#options.holdsLease()) return { metrics: [], costs: [] };
+    return { metrics: this.#failedMetricsPools, costs: this.#failedCostPools };
+  }
+
   /** One pass. Exposed for tests. */
   async pass(): Promise<void> {
     if (!this.#options.holdsLease()) return;
@@ -62,6 +69,9 @@ export class ControlLoop {
         pool: result.poolId, outcome: result.outcome,
         ...(result.policyIssues ? { policyIssues: result.policyIssues.join(",") } : {}),
         ...(result.policyIssues?.includes("invalid-scaling-policy") ? { level: "error" } : {}),
+        ...(result.budget ? { budget: result.budget } : {}),
+        ...(result.demand ? { demand: result.demand.count, demandReason: result.demand.reason } : {}),
+        ...(result.target === undefined ? {} : { target: result.target }),
       });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
@@ -70,7 +80,8 @@ export class ControlLoop {
     const { metrics, usage } = this.#options;
     if (metrics && !this.#metricsJob && !this.#stopped) {
       this.#metricsJob = (async () => {
-        const collected = await collectMetrics(metrics);
+        const collected = await collectMetrics({ ...metrics, log: this.#options.log });
+        if (this.#options.holdsLease()) this.#failedMetricsPools = collected.failedPools;
         const buckets = await rollupTiers(metrics);
         this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
       })().catch((error: unknown) => {
@@ -80,8 +91,10 @@ export class ControlLoop {
       });
     }
     if (usage && !this.#costJob && !this.#stopped) {
-      this.#costJob = collectCostSnapshots(usage).then((snapshots) => {
-        if (snapshots) this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
+      this.#costJob = collectCostSnapshots({ ...usage, log: this.#options.log }).then((snapshots) => {
+        if (!snapshots) return;
+        if (this.#options.holdsLease()) this.#failedCostPools = snapshots.failedPools;
+        this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
       }).catch((error: unknown) => {
         this.#options.log?.("cost-snapshots-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {

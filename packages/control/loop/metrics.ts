@@ -19,6 +19,7 @@ import {
   type PodRecord,
   type StoredMetric,
 } from "../store/metrics.ts";
+import { providerErrorKind } from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const minute = 60_000;
@@ -34,6 +35,7 @@ export interface MetricsDependencies {
   lease(): LeaseIdentity | null;
   bunny: Pick<BunnyClient, "getOverview" | "getCharts">;
   now(): number;
+  log?: (event: string, detail: Record<string, string>) => void;
 }
 
 /**
@@ -43,14 +45,15 @@ export interface MetricsDependencies {
  * newest minute is partial until it closes, and a pod counts as seen only
  * through its last closed minute.
  */
-export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps: number; minutes: number; failed: number }> {
+export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps: number; minutes: number; failed: number; failedPools: string[] }> {
   const lease = deps.lease();
-  if (!lease) return { apps: 0, minutes: 0, failed: 0 };
+  if (!lease) return { apps: 0, minutes: 0, failed: 0, failedPools: [] };
   const now = deps.now();
   const state = await loadLoopState(deps.store);
   let apps = 0;
   let stored = 0;
   let failed = 0;
+  const failedPools = new Set<string>();
   for (const pool of state.pools) {
     for (const runner of pool.runners) {
       if (!runner.appId) continue;
@@ -89,25 +92,33 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
           }
         };
         // Without a usable allocation the CPU percent can't be converted, so it stays missing rather than zero.
+        let invalidCpu = false;
         add("cpuCores", charts.cpuPercent, (value) => {
           try {
             return allocation === null ? null : cpuPercentToCores(value, allocation);
           } catch {
+            invalidCpu = true;
             return null;
           }
         });
+        if (invalidCpu) {
+          failedPools.add(pool.poolId);
+          deps.log?.("metrics-cpu-conversion-error", { pool: pool.poolId, app: runner.appId });
+        }
         add("ramBytes", charts.ramBytes, (value) => value);
         add("ephemeralStorageBytes", charts.ephemeralStorageBytes, (value) => value);
         add("outboundBytes", charts.trafficBytes, (value) => value);
         await recordPodMinutes(deps.store, lease, [...seen.values()], rows, { appId: runner.appId, through: now });
         apps++;
         stored += rows.length;
-      } catch {
+      } catch (error) {
         failed++;
+        failedPools.add(pool.poolId);
+        deps.log?.("metrics-app-error", { pool: pool.poolId, app: runner.appId, error: providerErrorKind(error) });
       }
     }
   }
-  return { apps, minutes: stored, failed };
+  return { apps, minutes: stored, failed, failedPools: [...failedPools] };
 }
 
 /**

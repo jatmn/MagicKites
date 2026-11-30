@@ -1,3 +1,4 @@
+import { providerErrorKind } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   findTelemetryRunner, podInApp, recordJobResources, type JobResources, type TelemetryRunner,
@@ -159,17 +160,22 @@ export function createTelemetryRoute(options: {
    * younger than its first collection is checked here instead.
    */
   livePods?: (appId: string) => Promise<readonly string[]>;
+  log?: (event: string, detail: Record<string, string>) => void;
   now?: () => number;
 }) {
   const now = options.now ?? Date.now;
-  // One live read per app a minute at most, whatever the runner sends; a failed read counts as no pods.
+  // Share in-flight reads and keep successful lists for a minute. An unavailable list is not evidence of absence.
   const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
   const livePods = (appId: string): Promise<readonly string[]> => {
     const time = now();
     const cached = live.get(appId);
     if (cached && time - cached.at < 60_000) return cached.pods;
     if (live.size > 1_000) for (const [key, entry] of live) if (time - entry.at >= 60_000) live.delete(key);
-    const pods = (options.livePods?.(appId) ?? Promise.resolve([])).catch(() => [] as readonly string[]);
+    const pods = Promise.resolve().then(() => options.livePods?.(appId) ?? []).catch((error: unknown) => {
+      if (live.get(appId)?.pods === pods) live.delete(appId);
+      options.log?.("telemetry-live-pods-error", { app: appId, error: providerErrorKind(error) });
+      throw new Refused(503, "live-pods-unavailable");
+    });
     live.set(appId, { at: time, pods });
     return pods;
   };
