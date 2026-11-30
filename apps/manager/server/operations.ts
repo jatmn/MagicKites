@@ -4,7 +4,9 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
-import { ProviderError } from "../../../packages/providers/http.ts";
+import { ProviderError, ProviderWriteError } from "../../../packages/providers/http.ts";
+import type { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
+import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
@@ -37,9 +39,12 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
+  setup?: Partial<Pick<BuildkiteReadClient, "listClusters" | "listQueues"> &
+    Pick<BunnyClient, "listRegistries" | "listRegions" | "resolveImageDigest"> &
+    Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
-  queueKey(clusterId: string, queueId: string): Promise<string>;
+  queueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
@@ -55,6 +60,8 @@ const poolIdPattern = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const idempotencyKeyPattern = /^[A-Za-z0-9_.:-]{8,128}$/;
 const imagePart = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const imageTag = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
+const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+const imageDigestPattern = /^sha256:[0-9a-f]{64}$/;
 const printable = /^[\x21-\x7e]+$/;
 const hour = 3_600_000;
 
@@ -209,6 +216,56 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
   }
 
+  async function setupRoute(request: Request, url: URL): Promise<Response> {
+    const user = await principal(request);
+    require(user, "create-pool");
+    if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+
+    const setup = options.setup;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(poolSaveBudgetMs)]);
+    switch (url.pathname) {
+      case "/v1/setup/pool-options": {
+        const [clusters, registries, regions] = await Promise.all([
+          setup?.listClusters?.(signal).catch(() => null) ?? null,
+          setup?.listRegistries?.(signal).catch(() => null) ?? null,
+          setup?.listRegions?.(signal).catch(() => null) ?? null,
+        ]);
+        return reply({
+          clusters,
+          registries,
+          regions,
+          releaseRegistryId: setup?.releaseRegistryId ?? null,
+          canGenerateAgentToken: options.writesEnabled && setup?.createQueueAgentToken !== undefined,
+        });
+      }
+      case "/v1/setup/queues": {
+        const clusterId = textField(Object.fromEntries(url.searchParams), "clusterId", uuid);
+        const queues = await setup?.listQueues?.(clusterId, signal).catch(() => null);
+        return queues ? reply({ queues }) : reply({ error: "queue-discovery-unavailable" }, 503);
+      }
+      case "/v1/setup/image-digest": {
+        const params = Object.fromEntries(url.searchParams);
+        const registryId = textField(params, "registryId", /^(?:[0-9]{1,20}|dockerhub|github)$/);
+        const image = {
+          namespace: textField(params, "namespace", imagePart, 100),
+          name: textField(params, "name", imagePart, 100),
+          tag: textField(params, "tag", imageTag, 100),
+        };
+        try {
+          const digest = await setup?.resolveImageDigest?.(registryId, image, signal);
+          if (digest && imageDigestPattern.test(digest)) return reply({ digest });
+        } catch (error) {
+          if (error instanceof ProviderError && (error.kind === "not-found" || error.status === 422)) {
+            return reply({ error: "image-digest-unavailable" }, 422);
+          }
+        }
+        return reply({ error: "image-digest-unavailable" }, 503);
+      }
+      default:
+        return reply({ error: "not-found" }, 404);
+    }
+  }
+
   async function createPoolRoute(request: Request): Promise<Response> {
     const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
@@ -218,29 +275,63 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const poolId = textField(body, "id", poolIdPattern, 63);
     const namePattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
     if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
-    const agentToken = textField(body, "agentToken", printable, 512);
-    const created = await createPool(options.store, {
-      poolId,
-      orgSlug: options.organization,
-      clusterId: textField(body, "clusterId", uuid),
-      queueId: textField(body, "queueId", uuid),
-      // The drain decisions bind to the queue key, so it takes the same identifier form.
-      queueKey: textField(body, "queueKey", /^[A-Za-z0-9][A-Za-z0-9_-]*$/, 100),
-      region: textField(body, "region", /^[A-Za-z0-9-]+$/, 32),
-      registryId: textField(body, "registryId", printable),
-      namePattern,
-      encryptedAgentToken: await options.secrets.seal(poolId, agentToken),
-      desiredVersion: textField(image, "tag", imageTag),
-      image: {
-        namespace: textField(image, "namespace", imagePart),
-        name: textField(image, "name", imagePart),
-        digest: textField(image, "digest", /^sha256:[0-9a-f]{64}$/, 71),
-      },
-      adminCeiling: count(body, "adminCeiling", 1, 1_000),
-      actorId: String(user.githubUserId),
-      now: now(),
-      namePrefix: namePrefix(namePattern),
-    }, () => verifyNamePattern(namePattern, deadline, request.signal));
+    const generate = body.generateAgentToken === true;
+    if ((body.generateAgentToken !== undefined && typeof body.generateAgentToken !== "boolean") ||
+        (generate && body.agentToken !== undefined)) throw new RequestError(400, "invalid-field", "agentToken");
+    const generateToken = options.setup?.createQueueAgentToken;
+    if (generate && (!options.writesEnabled || !generateToken)) throw new RequestError(403, "agent-token-generation-disabled");
+    const clusterId = textField(body, "clusterId", uuid);
+    const queueId = textField(body, "queueId", uuid);
+    // The drain decisions bind to the queue key, so it takes the same identifier form.
+    const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
+    let tokenCreated = false;
+    const encryptedAgentToken = generate ? async () => {
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0 || request.signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(remaining)]);
+      const providerKey = await options.queueKey(clusterId, queueId, signal).catch(() => null);
+      if (providerKey === null || signal.aborted) throw new RequestError(503, "queue-verification-unavailable", "queueId");
+      if (providerKey !== queueKey) throw new RequestError(409, "queue-key-mismatch", "queueKey");
+
+      let token: string;
+      try {
+        token = await generateToken!(clusterId, queueId, `MagicKites pool ${poolId}`, signal);
+      } catch (error) {
+        if (error instanceof ProviderWriteError && !error.details.uncertain) {
+          throw new RequestError(422, "agent-token-creation-refused");
+        }
+        throw new RequestError(503, "agent-token-creation-unconfirmed");
+      }
+      tokenCreated = true;
+      const encrypted = await options.secrets.seal(poolId, token);
+      if (signal.aborted || performance.now() >= deadline) throw new RequestError(503, "agent-token-creation-unconfirmed");
+      return encrypted;
+    } : await options.secrets.seal(poolId, textField(body, "agentToken", printable, 512));
+
+    let created: Awaited<ReturnType<typeof createPool>>;
+    try {
+      created = await createPool(options.store, {
+        poolId, clusterId, queueId, queueKey, encryptedAgentToken,
+        orgSlug: options.organization,
+        region: textField(body, "region", /^[A-Za-z0-9-]+$/, 32),
+        registryId: textField(body, "registryId", printable),
+        namePattern,
+        desiredVersion: textField(image, "tag", imageTag),
+        image: {
+          namespace: textField(image, "namespace", imagePart),
+          name: textField(image, "name", imagePart),
+          digest: textField(image, "digest", imageDigestPattern, 71),
+        },
+        adminCeiling: count(body, "adminCeiling", 1, 1_000),
+        actorId: String(user.githubUserId),
+        now: now(),
+        namePrefix: namePrefix(namePattern),
+      }, () => verifyNamePattern(namePattern, deadline, request.signal));
+      if (tokenCreated && created !== "created") throw new RequestError(503, "agent-token-creation-unconfirmed");
+    } catch (error) {
+      if (tokenCreated) throw new RequestError(503, "agent-token-creation-unconfirmed");
+      throw error;
+    }
     switch (created) {
       case "created":
         return reply({ poolId, revision: 0 }, 201);
@@ -300,7 +391,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       const queue = object(body.queue);
       change.queue = {
         clusterId: textField(queue, "clusterId", uuid), queueId: textField(queue, "queueId", uuid),
-        queueKey: textField(queue, "queueKey", /^[A-Za-z0-9][A-Za-z0-9_-]*$/, 100),
+        queueKey: textField(queue, "queueKey", queueKeyPattern, 100),
       };
     }
     if (change.queue || Object.hasOwn(body, "agentToken")) {
@@ -442,13 +533,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   }
 
   return async function handle(request: Request): Promise<Response> {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     const configuration = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/.exec(pathname);
     const power = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/power$/.exec(pathname);
     const pool = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(pathname);
     const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
     const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
+      if (pathname.startsWith("/v1/setup/")) return await setupRoute(request, url);
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
       if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
       if (power) return await poolPowerRoute(request, power[1]!);

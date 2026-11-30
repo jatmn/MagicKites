@@ -2,7 +2,7 @@ import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, send
 
 const apiRoot = "https://api.bunny.net/mc/";
 const pageSize = 100;
-const maxAppPages = 100;
+const maxListPages = 100;
 const maxLogEntries = 1_000;
 const maxLogOffset = 2_147_483_647;
 
@@ -236,6 +236,23 @@ function parseLog(value: unknown) {
   };
 }
 
+export interface BunnyRegistryChoice {
+  id: string;
+  name: string;
+}
+
+export interface BunnyRegionChoice {
+  id: string;
+  name: string;
+  hasCapacity: boolean;
+}
+
+export interface BunnyImageReference {
+  namespace: string;
+  name: string;
+  tag: string;
+}
+
 export class BunnyClient {
   #accessKey: string;
   #fetch: ProviderFetch;
@@ -266,29 +283,68 @@ export class BunnyClient {
     });
   }
 
+  async listRegistries(signal?: AbortSignal): Promise<BunnyRegistryChoice[]> {
+    const result = record(await this.#read("registries", undefined, signal));
+    // Registry objects also contain account identifiers and credential hints.
+    return items(result.items).map((entry) => {
+      const registry = record(entry);
+      return { id: String(count(registry.id)), name: text(registry.displayName) };
+    });
+  }
+
+  async listRegions(signal?: AbortSignal): Promise<BunnyRegionChoice[]> {
+    return this.#listPages("regions", (value) => {
+      const region = record(value);
+      const id = text(region.id);
+      if (!/^[A-Za-z0-9-]{1,32}$/.test(id) || typeof region.hasCapacity !== "boolean") {
+        throw new ProviderError("invalid-response");
+      }
+      return { id, name: text(region.name), hasCapacity: region.hasCapacity };
+    }, signal);
+  }
+
+  async resolveImageDigest(registryId: string, image: BunnyImageReference, signal?: AbortSignal): Promise<string> {
+    if (!/^(?:[0-9]{1,20}|dockerhub|github)$/.test(registryId) ||
+        !imagePartPattern.test(image.namespace) || image.namespace.length > 100 ||
+        !imagePartPattern.test(image.name) || image.name.length > 100 ||
+        !imageTagPattern.test(image.tag) || image.tag.length > 100) throw new ProviderError("invalid-request");
+    const result = record(await readProviderJson({
+      url: new URL("registries/digest", apiRoot), fetch: this.#fetch, signal,
+      headers: { AccessKey: this.#accessKey },
+      body: { registryId, imageNamespace: image.namespace, imageName: image.name, tag: image.tag },
+    }));
+    if (result.imageNamespace !== image.namespace || result.image !== image.name || result.tag !== image.tag ||
+        typeof result.digest !== "string" || !digestPattern.test(result.digest)) throw new ProviderError("invalid-response");
+    return result.digest;
+  }
+
   async listApps(signal?: AbortSignal) {
-    const apps: ReturnType<typeof parseAppItem>[] = [];
+    return this.#listPages("apps", parseAppItem, signal);
+  }
+
+  async #listPages<T extends { id: string }>(path: string, parse: (entry: unknown) => T, signal?: AbortSignal): Promise<T[]> {
+    const entries: T[] = [];
     const ids = new Set<string>();
     const cursors = new Set<string>();
     const query = new URLSearchParams({ limit: String(pageSize) });
     let expectedTotal: number | null = null;
-    for (let page = 0; page < maxAppPages; page++) {
-      const result = record(await this.#read("apps", query, signal));
+    for (let page = 0; page < maxListPages; page++) {
+      const result = record(await this.#read(path, query, signal));
       const pageTotal = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
       expectedTotal ??= pageTotal;
       if (pageTotal !== null && pageTotal !== expectedTotal) throw new ProviderError("invalid-response");
       for (const item of items(result.items)) {
-        const app = parseAppItem(item);
-        if (ids.has(app.id)) throw new ProviderError("invalid-response");
-        ids.add(app.id);
-        apps.push(app);
+        const parsed = parse(item);
+        if (ids.has(parsed.id)) throw new ProviderError("invalid-response");
+        ids.add(parsed.id);
+        entries.push(parsed);
       }
       const cursor = optionalText(result.cursor);
       if (cursor === null) {
-        if (expectedTotal === null ? result.cursor === undefined : apps.length !== expectedTotal) {
+        if (expectedTotal === null ? result.cursor === undefined : entries.length !== expectedTotal) {
           throw new ProviderError("invalid-response");
         }
-        return apps;
+        return entries;
       }
       if (cursors.has(cursor)) throw new ProviderError("invalid-response");
       cursors.add(cursor);

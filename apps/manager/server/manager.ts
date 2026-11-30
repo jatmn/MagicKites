@@ -31,11 +31,13 @@ export interface ManagerParts {
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
-  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs">;
+  bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
+    Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "resolveImageDigest">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs">>;
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
-  buildkiteWrite: EngineDependencies["buildkiteWrite"];
+  buildkiteWrite: EngineDependencies["buildkiteWrite"] &
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteWriteClient, "createQueueAgentToken">>;
   upgradeSmoke?: EngineDependencies["upgradeSmoke"];
   assets: ReadonlyMap<string, StaticAsset>;
   holderId: string;
@@ -195,8 +197,17 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     listApps: listInventory,
     poolSaveBudgetMs: parts.poolSaveBudgetMs,
-    queueKey: (clusterId, queueId) => parts.buildkite.getQueueKey
-      ? parts.buildkite.getQueueKey(clusterId, queueId) : Promise.reject(new Error("queue-verification-unavailable")),
+    queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey
+      ? parts.buildkite.getQueueKey(clusterId, queueId, signal) : Promise.reject(new Error("queue-verification-unavailable")),
+    setup: {
+      releaseRegistryId: config.releaseRegistryId,
+      listClusters: parts.buildkite.listClusters?.bind(parts.buildkite),
+      listQueues: parts.buildkite.listQueues?.bind(parts.buildkite),
+      listRegistries: parts.bunny.listRegistries?.bind(parts.bunny),
+      listRegions: parts.bunny.listRegions?.bind(parts.bunny),
+      resolveImageDigest: parts.bunny.resolveImageDigest?.bind(parts.bunny),
+      createQueueAgentToken: parts.buildkiteWrite.createQueueAgentToken?.bind(parts.buildkiteWrite),
+    },
     now,
     onSubmitted: () => pump.kick(),
     onFleetCapacityChanged: () => loop.kick(),

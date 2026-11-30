@@ -604,7 +604,10 @@ export interface NewPool {
  */
 export async function createPool(
   store: BatchRunner,
-  pool: NewPool & { namePrefix: string },
+  pool: Omit<NewPool, "encryptedAgentToken"> & {
+    namePrefix: string;
+    encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
+  },
   verifyName?: () => Promise<void>,
 ): Promise<"created" | "exists" | "prefix-overlap"> {
   const args = { $poolId: pool.poolId };
@@ -619,6 +622,8 @@ export async function createPool(
   if (existing!.length) return "exists";
   if (overlapping!.length) return "prefix-overlap";
   await verifyName?.();
+  // Prepare a requested token only after the local and Bunny name checks.
+  const token = typeof pool.encryptedAgentToken === "function" ? await pool.encryptedAgentToken() : pool.encryptedAgentToken;
   try {
     await store.runBatch([
       guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
@@ -631,7 +636,7 @@ export async function createPool(
         args: {
           ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
-          $pattern: pool.namePattern, $token: pool.encryptedAgentToken, $version: pool.desiredVersion,
+          $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
           $namespace: pool.image.namespace, $name: pool.image.name, $digest: pool.image.digest,
         },
       },
