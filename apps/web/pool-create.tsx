@@ -5,6 +5,8 @@ import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } fro
 import { read } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
+import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
+import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
 
 const heading = "pool-create-heading";
 const fieldLabels = {
@@ -24,6 +26,7 @@ interface SetupOptions {
   regions: BunnyRegionChoice[] | null;
   releaseRegistryId: string | null;
   canGenerateAgentToken: boolean;
+  podCeiling: PodResourceCeiling;
 }
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
@@ -108,6 +111,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const formRef = useRef<HTMLFormElement>(null);
   const digestReview = useRef<HTMLDivElement>(null);
   const [choices, setChoices] = useState<SetupOptions | null>();
+  const podCeiling = choices?.podCeiling ?? defaultPodResourceCeiling;
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
   const [queue, setQueue] = useState(emptyQueue);
   const [manualQueue, setManualQueue] = useState(false);
@@ -343,6 +347,13 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       setStatus("Resolve and review a Linux AMD64 digest or enter one manually before creating the pool.");
       return;
     }
+    let limits: RunnerResourceLimits;
+    try {
+      limits = readResourceLimits(fields, "poolLimit", podCeiling);
+    } catch (error) {
+      setStatus((error as Error).message);
+      return;
+    }
     const mint = generateToken && !generationUnconfirmed;
     saving.current = true;
     setPending(true);
@@ -360,6 +371,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         registryId: value("registryId"),
         image: { ...imageRepository, tag: tag.trim(), digest: pinnedDigest },
         adminCeiling: Number(value("adminCeiling")),
+        ...(Object.keys(limits).length ? { runnerResources: { limits, overrides: [] } } : {}),
       });
       if (!active()) return;
       if (response.status === 201) {
@@ -392,6 +404,9 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       else if (problem?.error === "name-pattern-app-conflict") showFieldError("namePattern", "Choose a pattern that does not match an existing Bunny app.");
       else if (problem?.error === "app-inventory-unavailable") setStatus("Bunny app names could not be checked. Try again.");
       else if (response.status === 403) setStatus("An installation Admin is required to create a pool.");
+      else if (invalidField?.startsWith("runnerResources.")) {
+        setStatus("Check the runner limits against the current Bunny per-pod ceiling.");
+      }
       else if (invalidField && Object.hasOwn(fieldLabels, invalidField)) {
         showFieldError(invalidField, `Enter a valid ${fieldLabels[invalidField as FieldName]}.`);
       }
@@ -442,6 +457,11 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           </label>}
           {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 1, hint: "Maximum runners the pool can start." })}
         </div>
+      </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>Runner resource limits</legend>
+        <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource.</p>
+        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" /></div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>

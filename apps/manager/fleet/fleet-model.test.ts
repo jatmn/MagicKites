@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import {
   bytes, containerRows, containerStatusLabel, cores, count, metricFraction, poolOverview, safeJobUrl, selectRows,
   type Filters, type Pool,
@@ -36,7 +37,7 @@ function samplePools(): Pool[] {
   const pools: Pool[] = [
     {
       id: "linux", revision: 0, name: "Linux", queue: "ci-linux", region: "LA", desired: 3, inFlight: 3, lastObservedAt: null, status: "observed",
-      observed: 3, agentsReadable: true, queueAgents: [],
+      podCeiling: defaultPodResourceCeiling, observed: 3, agentsReadable: true, queueAgents: [],
       runners: [
         { id: "r1", name: "ci-1", state: "running", release: "0.1.0", digest: null, pods: [pod] },
         {
@@ -54,7 +55,7 @@ function samplePools(): Pool[] {
     },
     {
       id: "mac", revision: null, name: "Mac", queue: "ci-mac", region: "NY", desired: 2, inFlight: 2, lastObservedAt: 0, status: "unknown",
-      observed: null, runners: null, agentsReadable: null, queueAgents: null,
+      podCeiling: defaultPodResourceCeiling, observed: null, runners: null, agentsReadable: null, queueAgents: null,
     },
   ];
   return pools;

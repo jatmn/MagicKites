@@ -1,5 +1,6 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
+import type { PoolRunnerResources, RunnerResourceLimits } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
 // A text import keeps the SQL inside a bundled manager.
 import migration001 from "../migrations/001.sql" with { type: "text" };
@@ -17,6 +18,7 @@ import migration012 from "../migrations/012.sql" with { type: "text" };
 
 import migration013 from "../migrations/013.sql" with { type: "text" };
 import migration014 from "../migrations/014.sql" with { type: "text" };
+import migration015 from "../migrations/015.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -33,6 +35,7 @@ export const migrations = [
   { version: 12, sql: migration012 },
   { version: 13, sql: migration013 },
   { version: 14, sql: migration014 },
+  { version: 15, sql: migration015 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -353,11 +356,13 @@ export interface RunnerRecord {
   releaseDigest: string;
   state: string;
   upgradeRegistrationTimedOut?: true;
+  resourceLimits?: RunnerResourceLimits;
 }
 
-export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut"> & {
+export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits"> & {
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
+  resourceLimitsJson: string | null;
 };
 
 /** Pool settings without the encrypted agent token, and its runners that are not yet deleted. */
@@ -371,10 +376,11 @@ export interface PoolRecord {
   namePattern: string;
   desiredVersion: string;
   powerOff?: true;
+  runnerResources?: PoolRunnerResources;
   runners: RunnerRecord[];
 }
 
-export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff"> & { powerOff: number };
+export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff" | "runnerResources"> & { powerOff: number; runnerResourcesJson: string | null };
 
 /** Every pool, or only the listed pool IDs. */
 export type PoolSelection = "*" | readonly string[];
@@ -383,14 +389,15 @@ const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($pool
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
-    name_pattern AS namePattern, desired_version AS desiredVersion, power_off AS powerOff
+    name_pattern AS namePattern, desired_version AS desiredVersion, power_off AS powerOff,
+    runner_resources_json AS runnerResourcesJson
   FROM pools WHERE archived_at IS NULL AND ${selectedPool}
   ORDER BY pool_id
 `;
 
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
-    app_id AS appId, release_digest AS releaseDigest, state,
+    app_id AS appId, release_digest AS releaseDigest, state, resource_limits_json AS resourceLimitsJson,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
   ORDER BY pool_id, slot
@@ -407,11 +414,17 @@ export function assemblePools(
   pools: readonly PoolRecordRow[],
   runners: readonly (RunnerRecordRow)[],
 ): PoolRecord[] {
-  const byPool = new Map(pools.map(({ powerOff, ...pool }) => [pool.poolId, {
-    ...pool, ...(powerOff === 1 ? { powerOff: true as const } : {}), runners: [] as RunnerRecord[],
+  const byPool = new Map(pools.map(({ powerOff, runnerResourcesJson, ...pool }) => [pool.poolId, {
+    ...pool, ...(powerOff === 1 ? { powerOff: true as const } : {}),
+    ...(runnerResourcesJson ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
+    runners: [] as RunnerRecord[],
   }]));
-  for (const { poolId, upgradeRegistrationTimedOut, ...runner } of runners) {
-    byPool.get(poolId)?.runners.push(upgradeRegistrationTimedOut ? { ...runner, upgradeRegistrationTimedOut: true } : runner);
+  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, ...runner } of runners) {
+    byPool.get(poolId)?.runners.push({
+      ...runner,
+      ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true } : {}),
+      ...(resourceLimitsJson ? { resourceLimits: JSON.parse(resourceLimitsJson) as RunnerResourceLimits } : {}),
+    });
   }
   return [...byPool.values()];
 }

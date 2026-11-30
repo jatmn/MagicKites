@@ -253,7 +253,7 @@ function renderPools() {
       ? (pool) => poolEditors.open(pool.id, (dialog, onDismiss) =>
         openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss))
       : undefined,
-    configure: caps.pool.includes("set-runner-name-pattern")
+    configure: caps.pool.includes("set-runner-resources") || caps.pool.includes("set-runner-name-pattern")
       ? (pool) => poolEditors.open(pool.id, (dialog, onDismiss) =>
         openPoolConfiguration(dialog, pool.id, session, () => { void poll(true); }, onDismiss))
       : undefined,

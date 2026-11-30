@@ -333,7 +333,7 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
       pool: [
         "view-status", "view-usage", "view-policy", "edit-schedule", "edit-scaling-policy",
         "set-manual-override", "pause-agent", "resume-agent", "replace-runner", "retire-runner",
-        "view-logs", "start-pool", "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern",
+        "view-logs", "start-pool", "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern", "set-runner-resources",
       ],
       installation: [],
     },

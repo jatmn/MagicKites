@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Badge, formatUsage, JobLink, LocalTime, Stat, stateStyles } from "./fleet-view.tsx";
+import { Badge, formatUsage, JobLink, LocalTime, runnerResourceReadings, Stat, stateStyles } from "./fleet-view.tsx";
 import { bytes, cores, count, type ContainerRow } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
@@ -48,6 +48,7 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
   const { pool, runner, pod, agent, container } = row;
   const agentState = pod.agent === "unknown" ? "Unknown" : row.state;
   const currentJob = agent?.job;
+  const { cpu, ram } = runnerResourceReadings(row);
 
   const sections = [
     section("Container", [
@@ -67,8 +68,10 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Job started", <LocalTime value={currentJob?.startedAt ?? null} />],
     ]),
     section("Pod resources", [
-      ["CPU used / limit", formatUsage(pod.cpuCores, pod.cpuLimitCores, cores)],
-      ["RAM used / limit", formatUsage(pod.ramBytes, pod.ramLimitBytes, bytes)],
+      ["CPU used / Bunny ceiling", formatUsage(cpu.used, cpu.ceiling, cores)],
+      ["Configured CPU", cpu.configured],
+      ["RAM used / Bunny ceiling", formatUsage(ram.used, ram.ceiling, bytes)],
+      ["Configured RAM", ram.configured],
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
       ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
     ]),

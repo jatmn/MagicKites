@@ -282,6 +282,7 @@ export function createFleetReader(sources: FleetSources) {
         ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
         release: "",
         digest: runner.releaseDigest,
+        ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
         pods,
       };
     }));
@@ -593,6 +594,7 @@ export function createFleetReader(sources: FleetSources) {
         name: pool.poolId,
         queue: pool.queueKey,
         region: pool.region,
+        ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits } : {}),
         inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         power: { off: pool.powerOff === true, remaining: pool.runners.length },
         lastObservedAt,

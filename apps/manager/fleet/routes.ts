@@ -1,3 +1,4 @@
+import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
@@ -78,6 +79,7 @@ interface RunnerSnapshot {
   readonly upgradeRegistrationTimedOut?: true;
   readonly release: string;
   readonly digest: string | null;
+  readonly resourceLimits?: RunnerResourceLimits;
   readonly pods: readonly PodSnapshot[];
 }
 
@@ -88,6 +90,7 @@ export interface PoolSnapshot {
   readonly name: string;
   readonly queue: string;
   readonly region: string;
+  readonly resourceLimits?: RunnerResourceLimits;
   /** The current control-loop target, when there is a decision for this pool. */
   readonly desired?: number;
   readonly inFlight: number;
@@ -111,6 +114,7 @@ interface FleetRoutesOptions {
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
   /** The fleet-wide ceiling, read only for installation-wide grants. */
   readTargetLimit(): Promise<number | null>;
+  readPodCeiling?(): Promise<PodResourceCeiling>;
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
   archived?(pools: FleetAccess["pools"]): Promise<readonly string[]>;
@@ -182,13 +186,15 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
   };
 }
 
-function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported"]) {
+function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
   return {
     id: pool.id,
     revision: pool.revision ?? null,
     name: pool.name,
     queue: pool.queue,
     region: pool.region,
+    podCeiling,
+    ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     desired: pool.desired ?? null,
     inFlight: pool.inFlight,
     ...(pool.power ? { power: pool.power } : {}),
@@ -200,9 +206,10 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     })) ?? null,
     observed: pool.current?.runners.length ?? null,
     agentsReadable: pool.current?.agentsReadable ?? null,
-    runners: pool.current?.runners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods }) => ({
+    runners: pool.current?.runners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits }) => ({
       id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
-      release, digest, pods: pods.map((pod) => projectPod(pod, reported)),
+      release, digest, ...(resourceLimits ? { resourceLimits } : {}),
+      pods: pods.map((pod) => projectPod(pod, reported)),
     })) ?? null,
   };
 }
@@ -216,7 +223,7 @@ function sumKnown(values: readonly (number | null)[]): number | null {
   return sum;
 }
 
-function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLimit: number | null, reported?: FleetRoutesOptions["reported"]) {
+function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLimit: number | null, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
   const runners = pools.flatMap((pool) => (pool.current?.runners ?? []).map((runner) => ({ pool, runner })));
   const pods = runners.flatMap(({ runner }) => runner.pods);
   const complete = pools.every((pool) => pool.current !== null);
@@ -254,7 +261,7 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
       ramBytes: complete ? sumKnown(pods.map(({ ramBytes }) => ramBytes)) : null,
       ramLimitBytes: complete ? sumKnown(pods.map(({ ramLimitBytes }) => ramLimitBytes)) : null,
     },
-    pools: pools.map((pool) => projectPool(pool, reported)),
+    pools: pools.map((pool) => projectPool(pool, podCeiling, reported)),
   };
 }
 
@@ -264,7 +271,7 @@ export type FleetResponse = ReturnType<typeof makeFleet> & {
   runnerActions?: RunnerActionGates;
 };
 
-export function createFleetRoutes({ authorize, readPools, readTargetLimit, reported, archived, poolArchiveEnabled, runnerActions }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, readTargetLimit, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -281,22 +288,23 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, repor
       const id = detail ? parsePoolId(detail[1]!) : null;
       if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
       const query = id ? { poolIds: [id] } : scope;
-      const [snapshots, targetLimit] = await Promise.all([
+      const [snapshots, targetLimit, podCeiling] = await Promise.all([
         "poolIds" in query && query.poolIds.length === 0 ? [] : readPools(query),
         pathname === "/v1/fleet" && access.pools === "*" ? readTargetLimit() : null,
+        readPodCeiling?.() ?? defaultPodResourceCeiling,
       ]);
       const pools = snapshots.filter((pool) => allowed(query, pool.id));
 
       if (id) {
         const pool = pools.find((pool) => pool.id === id);
-        return pool ? reply({ pool: projectPool(pool, reported) }) : reply({ error: "not-found" }, 404);
+        return pool ? reply({ pool: projectPool(pool, podCeiling, reported) }) : reply({ error: "not-found" }, 404);
       }
       if (pathname === "/v1/fleet") {
         return reply({
-          ...makeFleet(access, pools, targetLimit, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled, runnerActions,
+          ...makeFleet(access, pools, targetLimit, podCeiling, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled, runnerActions,
         });
       }
-      return reply({ pools: pools.map((pool) => projectPool(pool, reported)) });
+      return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) });
     } catch {
       return reply({ error: "fleet-unavailable" }, 503);
     }

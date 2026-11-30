@@ -286,6 +286,14 @@ export class BunnyClient {
     });
   }
 
+  async getPodLimits(signal?: AbortSignal): Promise<{ cpuMillis: number | null; memoryBytes: number | null }> {
+    const limits = record(await this.#read("limits", undefined, signal));
+    return {
+      cpuMillis: optionalCount(limits.maxCpuMilliCoresPerPod),
+      memoryBytes: optionalCount(limits.maxMemoryBytesPerPod),
+    };
+  }
+
   async listRegistries(signal?: AbortSignal): Promise<BunnyRegistryChoice[]> {
     const result = record(await this.#read("registries", undefined, signal));
     // Registry objects also contain account identifiers and credential hints.

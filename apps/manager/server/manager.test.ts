@@ -8,6 +8,7 @@ import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
+import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient, type BuildkiteAgentStatus, type BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
@@ -143,6 +144,7 @@ async function fixture(options: {
       getCharts: async () => providers.charts(),
       getSummary: async () => ({ monthlyCost: 1.25 }),
       getLogs: async (appId, query) => providers.logs(appId, query),
+      getPodLimits: bunnySetup?.getPodLimits.bind(bunnySetup),
       listRegistries: bunnySetup?.listRegistries.bind(bunnySetup),
       listRegions: bunnySetup?.listRegions.bind(bunnySetup),
       listImageRepositories: bunnySetup?.listImageRepositories.bind(bunnySetup),
@@ -1310,7 +1312,7 @@ test("pool setup discovers authorized provider choices and a pinned image withou
     clusters: [{ id: newPool.clusterId, name: "CI cluster" }, { id: secondCluster, name: "Second cluster" }],
     registries: [{ id: "4821", name: "Runner images" }],
     regions: [{ id: "DE", name: "Frankfurt", hasCapacity: true }, { id: "NY", name: "New York", hasCapacity: false }],
-    releaseRegistryId: "registry", canGenerateAgentToken: true,
+    releaseRegistryId: "registry", canGenerateAgentToken: true, podCeiling: defaultPodResourceCeiling,
   });
   const queues = await f.send(`/v1/setup/queues?clusterId=${newPool.clusterId}`, { headers });
   expect(await queues.json()).toEqual({ queues: [{ id: queueId, key: "ci-linux" }] });
@@ -1976,7 +1978,10 @@ test("an empty pool can be reconfigured with scoped roles and a fresh queue toke
   const updated = await edit("pool-c", { revision: 0, region: "UK", namePattern: "worker-%02d",
     queue, agentToken: token, confirmedQueueToken: true });
   expect(updated.status).toBe(200);
-  expect(await updated.json()).toEqual({ configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" } });
+  expect(await updated.json()).toEqual({
+    configuration: { ...queue, revision: 1, region: "UK", namePattern: "worker-%02d" },
+    podCeiling: defaultPodResourceCeiling,
+  });
   expect(await (await edit("pool-c", { revision: 0, region: "DE" })).json()).toEqual({ error: "revision-conflict" });
   const cookie = write(null).headers.Cookie;
   const result = await f.send(path, { headers: { Cookie: cookie } });
@@ -3560,4 +3565,77 @@ test("the analytics collector caps each slot and rotates through matched registr
     .toEqual(agents.map(({ runnerId }) => ({ runner_id: runnerId, slot: now })));
   expect(await counts()).toEqual([0]);
   expect(await counts("runners")).toEqual([9]);
+});
+
+test("pool create and configuration validate runner resources against Bunny's account ceiling", async () => {
+  let reads = 0;
+  const f = await fixture({ grants: "1234:admin:*", setupFetch: async (url, init) => {
+    expect(init.method).toBe("GET");
+    expect(url.pathname).toBe("/mc/limits");
+    reads++;
+    return Response.json({ maxCpuMilliCoresPerPod: 1_000, maxMemoryBytesPerPod: 4 * 2 ** 30 });
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const create = (runnerResources: unknown) => f.send("/v1/pools", write({ ...newPool, runnerResources }));
+  const poolPath = `/v1/pools/${newPool.id}`;
+  const configPath = `${poolPath}/configuration`;
+  const headers = { Cookie: write(null).headers.Cookie };
+
+  for (const cpuMillis of [0, -1, 0.5, 1_001, "500", null]) {
+    const response = await create({ limits: { cpuMillis }, overrides: [] });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+  }
+  for (const memoryMiB of [0, 0.5, 4_097]) {
+    expect((await create({ limits: {}, overrides: [{ slot: 1, memoryMiB }] })).status).toBe(400);
+  }
+  const initial = { limits: { cpuMillis: 1_000, memoryMiB: 4_096 }, overrides: [{ slot: 2, cpuMillis: 750 }] };
+  expect((await create(initial)).status).toBe(201);
+  const configuration = await f.send(configPath, { headers });
+  expect(await configuration.json()).toMatchObject({
+    configuration: { runnerResources: initial },
+    podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 },
+  });
+
+  const edit = (runnerResources: unknown, revision = 0) => f.send(configPath, write({ runnerResources, revision }, "PUT"));
+  expect((await edit({ limits: {}, overrides: [{ slot: 1, cpuMillis: 500 }, { slot: 1, memoryMiB: 512 }] })).status).toBe(400);
+  expect((await edit({ limits: { memoryMiB: 4_097 }, overrides: [] })).status).toBe(400);
+  const next = { limits: { cpuMillis: 750 }, overrides: [{ slot: 1, memoryMiB: 512 }] };
+  expect(await (await edit(next)).json()).toMatchObject({ configuration: { revision: 1, runnerResources: next } });
+
+  const fleet = await f.send("/v1/fleet", { headers });
+  expect(await fleet.json()).toMatchObject({
+    pools: [{ resourceLimits: next.limits, podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 } }],
+  });
+  expect((await edit({ limits: {}, overrides: [] })).status).toBe(409);
+  expect((await edit({ limits: {}, overrides: [] }, 1)).status).toBe(200);
+  expect(await (await f.send(configPath, { headers })).json()).toMatchObject({
+    configuration: { runnerResources: { limits: {}, overrides: [] } },
+  });
+  // The configuration update stays local; the only provider HTTP was the account-ceiling GET.
+  expect(reads).toBe(1);
+});
+
+test("validation uses a recent app allocation when the Bunny account ceiling is unavailable", async () => {
+  const f = await fixture({ grants: "1234:admin:*", setupFetch: async (url) => {
+    expect(url.pathname).toBe("/mc/limits");
+    return Response.json({}, { status: 403 });
+  } });
+  f.providers.overview = async () => ({
+    ...overview(), limits: { cpuCores: 1, ramBytes: 4 * 2 ** 30, outboundBytesPerSecond: null },
+  });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  expect((await f.send("/v1/fleet", { headers })).status).toBe(200);
+  const setup = await f.send("/v1/pools/pool-a/configuration", { headers });
+  expect(await setup.json()).toMatchObject({ podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 } });
+
+  const invalid = await f.send("/v1/pools", write({
+    ...newPool, runnerResources: { limits: { cpuMillis: 1_001 }, overrides: [] },
+  }));
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
 });

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,8 +20,21 @@ beforeAll(() => {
     original
       .replace("$(</etc/buildkite-agent/runner-release)", '$(<"$TEST_RUNNER_RELEASE_FILE")')
       .replace("exec /usr/local/bin/buildkite-agent-entrypoint", 'exec "$TEST_UPSTREAM_ENTRYPOINT"')
-      .replace("/usr/local/bin/bunny-telemetry-reporter", '"$TEST_REPORTER"'),
+      .replace("/usr/local/bin/bunny-telemetry-reporter", '"$TEST_REPORTER"')
+      .replace("mount=/sys/fs/cgroup", 'mount="$TEST_CGROUP_MOUNT"')
+      .replaceAll("/proc/self/cgroup", '"$TEST_CGROUP_MEMBERSHIP"'),
   );
+  const testBin = join(fixtureDir, "bin");
+  mkdirSync(testBin);
+  writeFileSync(join(testBin, "stat"), '#!/bin/sh\n[ "$TEST_CGROUP_MODE" != unavailable ] && printf "cgroup2fs\\n"\n', { mode: 0o755 });
+  writeFileSync(join(testBin, "mktemp"), [
+    "#!/bin/sh",
+    'directory=$(command -p mktemp "$@") || exit 1',
+    'touch "$directory/cgroup.procs" "$directory/cpu.max"',
+    '[ "$TEST_CGROUP_MODE" = full ] && touch "$directory/memory.max"',
+    'printf "%s\\n" "$directory"',
+  ].join("\n"), { mode: 0o755 });
+  writeFileSync(join(fixtureDir, "membership"), "0::/\n");
   writeFileSync(join(fixtureDir, "runner-release"), "0.1.0-pilot.1\n");
   // The fake reporter records that it started and whether it received the token.
   writeFileSync(join(fixtureDir, "reporter"), '#!/bin/sh\nprintf "token=%s\\n" "${BK_BUNNY_TELEMETRY_TOKEN-}" > "$TEST_REPORTER_LOG"\n', { mode: 0o755 });
@@ -49,10 +62,15 @@ const credentials = {
   BUILDKITE_AGENT_QUEUE: "ci-linux",
 };
 
-function run(args: string[], env: Record<string, string> = {}) {
+function run(args: string[], env: Record<string, string> = {}, mode: "unavailable" | "full" | "cpu-only" = "unavailable") {
+  const mount = mkdtempSync(join(fixtureDir, "cgroup-"));
+  writeFileSync(join(mount, "cgroup.procs"), "");
   const result = Bun.spawnSync(["bash", wrapper, ...args], {
     env: {
-      PATH: process.env.PATH,
+      PATH: `${join(fixtureDir, "bin")}:${process.env.PATH}`,
+      TEST_CGROUP_MOUNT: mount,
+      TEST_CGROUP_MEMBERSHIP: join(fixtureDir, "membership"),
+      TEST_CGROUP_MODE: mode,
       TEST_RUNNER_RELEASE_FILE: join(fixtureDir, "runner-release"),
       TEST_UPSTREAM_ENTRYPOINT: join(fixtureDir, "upstream"),
       TEST_REPORTER: join(fixtureDir, "reporter"),
@@ -60,7 +78,11 @@ function run(args: string[], env: Record<string, string> = {}) {
       ...env,
     },
   });
+  const groups = readdirSync(mount, { withFileTypes: true }).filter((item) => item.isDirectory());
+  const group = groups[0] && join(mount, groups[0].name);
+  const limit = (file: string) => group && existsSync(join(group, file)) ? readFileSync(join(group, file), "utf8").trim() : undefined;
   return {
+    limits: { cpu: limit("cpu.max"), memory: limit("memory.max"), pid: limit("cgroup.procs") },
     code: result.exitCode,
     out: result.stdout.toString(),
     error: result.stderr.toString(),
@@ -144,4 +166,39 @@ test("starts the telemetry reporter only when the manager set it up, and keeps t
   expect(started.out).toContain("telemetry-token=\n");
   for (let n = 0; n < 20 && !existsSync(log); n++) await Bun.sleep(50);
   expect(readFileSync(log, "utf8")).toBe("token=fixture-telemetry-token\n");
+});
+
+test.each(["1", "500", "1000", "3999"])("keeps one agent per pod within a CPU limit of %s millicores", (cpu) => {
+  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: cpu, BUILDKITE_AGENT_SPAWN: "8" });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("spawn=1\n");
+  expect(result.error).toContain("configured native job CPU limit could not be enforced");
+  expect(result.error).not.toContain("configured native job memory limit");
+});
+
+test("puts the agent and its native job descendants in a child with both requested limits", () => {
+  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "1500", BK_BUNNY_JOB_MEMORY_MIB: "512" }, "full");
+  expect(result.code).toBe(0);
+  expect(result.error).toBe("");
+  expect(result.limits).toEqual({ cpu: `${1_500 * 1_000} ${1_000 ** 2}`, memory: String(512 * 2 ** 20), pid: expect.stringMatching(/^\d+$/) });
+});
+
+test("warns only for the unavailable controller when runtime support is partial", () => {
+  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "250", BK_BUNNY_JOB_MEMORY_MIB: "128" }, "cpu-only");
+  expect(result.code).toBe(0);
+  expect(result.error).toContain("configured native job memory limit could not be enforced");
+  expect(result.error).not.toContain("configured native job CPU limit");
+  expect(result.limits.cpu).toBe(`${250 * 1_000} ${1_000 ** 2}`);
+});
+
+test("rejects malformed resource settings and skips enforcement for help", () => {
+  const env = { ...credentials, BK_BUNNY_JOB_MEMORY_MIB: "invalid-fixture" };
+  const started = run(["start"], env);
+  expect(started.code).toBe(64);
+  expect(started.error).toContain("memory limit in MiB must be a positive whole number");
+  expect(started.error).not.toContain(env.BK_BUNNY_JOB_MEMORY_MIB);
+  const help = run(["start", "--help"], env);
+  expect(help.code).toBe(0);
+  expect(help.error).toBe("");
+  expect(help.out).toContain("arg=--help\n");
 });

@@ -8,7 +8,7 @@ const viewerActions: Capability[] = ["view-status", "view-usage", "view-policy"]
 const managerActions: Capability[] = [
   "edit-schedule", "edit-scaling-policy", "set-manual-override", "pause-agent",
   "resume-agent", "replace-runner", "retire-runner", "view-logs", "start-pool",
-  "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern",
+  "stop-pool", "set-operating-limit", "scale", "set-runner-name-pattern", "set-runner-resources",
 ];
 const adminPoolActions: Capability[] = [
   "delete-pool", "change-pool-queue", "change-agent-token", "set-pool-region", "change-pool-release",

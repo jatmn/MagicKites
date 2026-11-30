@@ -167,6 +167,23 @@ returns the configured `git@github.com:OWNER/REPO.git` URL.
 3. Deploy, then check **Regions and Scaling** and set both the minimum and maximum replicas to **1**. Add capacity with a separate app and agent name for each runner. [Autoscaling settings](https://bunny.net/docs/magic-containers/autoscaling)
 4. In the Buildkite queue, confirm that `ci-linux-01` is connected on `ci-linux` and has the expected Bunny tags and `runner-release`. Compare the app and pod IDs with Bunny. If registration fails, check the Bunny container logs, the queue key, and the token's queue access and **Run jobs** permission.
 
+## Optional runner resource limits
+
+Bunny gives each pod **8 CPU cores and 32 GiB** on a standard account or
+**1 CPU core and 4 GiB** on a trial account. For a manually deployed runner,
+set `BK_BUNNY_JOB_CPU_MILLIS` and `BK_BUNNY_JOB_MEMORY_MIB` as container
+environment variables. For example, `1500` means 1.5 cores and `2048` means
+2 GiB. Use positive whole numbers within your account ceiling. Omit either
+variable to leave that resource at Bunny's ceiling.
+
+The image derives a spawn cap from whole CPU cores with a minimum of one.
+The runner starts at most one agent per pod. With writable cgroup v2
+controllers, it caps the CPU bandwidth and memory of the agent and all
+native job processes in a child cgroup. Check the runner logs for a warning
+if the runtime cannot enforce a configured limit. Jobs on external services
+need limits set there. For a manager-controlled pool, set the defaults and
+runner-slot overrides in the [manager dashboard](managed-deployment.md#runner-cpu-and-memory-limits).
+
 ## Runner telemetry
 
 Runners the management container creates also report what only the container knows: memory and its pressure, OOM kills, CPU throttling, the builds directory's size, executables left running after a job, and each job's peak memory, CPU time and checkout and artifact durations. The entrypoint starts `bunny-telemetry-reporter`, a small POSIX shell script, in the background at low priority when `BK_BUNNY_TELEMETRY_URL`, `BK_BUNNY_TELEMETRY_TOKEN` and Bunny's pod ID are set, and removes the token from the agent's environment. The image's global hooks record job phases for it. It posts at most 4 KB every 10 seconds, keeps up to 100 finished-job records while the manager can't take them and sends them three at a time, and never affects the agent or a job. The finish hook reads the container's counters as each job ends, so a job's record isn't measured from the next one. A runner deployed by hand, without those variables, reports nothing.

@@ -277,3 +277,12 @@ test("reports scoped permission errors without returning response text", async (
     await expect(client.listApps()).rejects.toMatchObject({ kind: "forbidden", status: 403, providerCode: undefined });
   });
 });
+
+test("reads the account's per-pod ceilings from Bunny limits", async () => {
+  await withBunny((url) => {
+    expect(url.pathname).toBe("/mc/limits");
+    return Response.json({ maxCpuMilliCoresPerPod: 1_000, maxMemoryBytesPerPod: 4 * 2 ** 30 });
+  }, async (client) => {
+    expect(await client.getPodLimits()).toEqual({ cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 });
+  });
+});

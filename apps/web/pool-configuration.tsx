@@ -3,6 +3,8 @@ import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
+import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
+import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
 
 interface Configuration {
   revision: number;
@@ -11,6 +13,7 @@ interface Configuration {
   clusterId: string;
   queueId: string;
   queueKey: string;
+  runnerResources?: PoolRunnerResources;
 }
 
 const heading = "pool-configuration-heading";
@@ -18,7 +21,10 @@ const heading = "pool-configuration-heading";
 function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
 }) {
-  const [current, setCurrent] = useState<Configuration>();
+  const [loaded, setLoaded] = useState<{ configuration: Configuration; podCeiling: PodResourceCeiling }>();
+  const current = loaded?.configuration;
+  const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>([]);
+  const nextRow = useRef(0);
   const [status, setStatus] = useState("Loading configuration…");
   const [pending, setPending] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -27,16 +33,18 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
   useEffect(() => {
-    void readJson<{ configuration: Configuration }>(path).then(({ configuration }) => {
+    void readJson<NonNullable<typeof loaded>>(path).then((data) => {
       if (!active()) return;
-      setCurrent(configuration);
+      setLoaded(data);
+      setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
+      nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
       setStatus("");
     }, () => { if (active()) setStatus("Runner configuration is unavailable."); });
   }, [active, path]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!current || saving.current) return;
+    if (!loaded || !current || saving.current) return;
     const fields = new FormData(event.currentTarget);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
     const name = value("namePattern");
@@ -48,6 +56,30 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     if (can("set-pool-region") && region !== current.region) change.region = region;
     if (can("change-pool-queue") && Object.entries(queue).some(([name, value]) => value !== current[name as keyof typeof queue])) {
       change.queue = queue;
+    }
+    if (can("set-runner-resources")) {
+      try {
+        const { podCeiling } = loaded;
+        const limits = readResourceLimits(fields, "poolLimit", podCeiling);
+        const slots = new Set<number>();
+        const overrides = overrideRows.map(({ key }) => {
+          const slot = Number(value(`overrideSlot${key}`));
+          if (!Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
+            throw new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`);
+          }
+          slots.add(slot);
+          const override = readResourceLimits(fields, `override${key}`, podCeiling);
+          if (Object.keys(override).length === 0) throw new Error("Set at least one limit for each runner override.");
+          return { slot, ...override };
+        }).sort((a, b) => a.slot - b.slot);
+        const next = { limits, overrides };
+        if (JSON.stringify(next) !== JSON.stringify(current.runnerResources ?? { limits: {}, overrides: [] })) {
+          change.runnerResources = next;
+        }
+      } catch (error) {
+        setStatus((error as Error).message);
+        return;
+      }
     }
     if (can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
@@ -79,6 +111,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
         : problem?.error === "name-pattern-app-conflict" ? "This runner name pattern matches a Bunny app. Choose a different pattern."
         : problem?.error === "app-inventory-unavailable" ? "Bunny app names could not be checked. Try again."
+        : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against the current Bunny per-pod ceiling."
         : problem?.field ? `Check the ${problem.field} field.` : "The configuration could not be saved.");
     } catch {
       if (active()) setStatus("The manager did not answer. Reopen the configuration to check whether it saved.");
@@ -88,7 +121,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     }
   }
 
-  function input(label: string, name: keyof Omit<Configuration, "revision">, allowed: boolean, resetConfirm = false) {
+  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources">, allowed: boolean, resetConfirm = false) {
     return <label className="field">{label}
       <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
         onInput={resetConfirm ? () => setConfirmed(false) : undefined} />
@@ -98,7 +131,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
     <p className="notice" role="status">{status}</p>
-    {current && <form className="settings-form" onSubmit={(event) => void save(event)}>
+    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)}>
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
       <fieldset className="form-group">
         <legend>Runner placement</legend>
@@ -107,6 +140,25 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           {input("Bunny region code", "region", can("set-pool-region"))}
         </div>
       </fieldset>
+      {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
+        <legend>Runner resource limits</legend>
+        <p className="muted">Leave either pool limit blank to use the Bunny ceiling for that resource.</p>
+        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" /></div>
+        <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
+        {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
+          <legend>Runner override</legend>
+          <div className="form-grid">
+            <label className="field">Runner slot
+              <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
+                defaultValue={initial?.slot} required />
+            </label>
+            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} />
+          </div>
+          <Button onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
+        </fieldset>)}
+        <Button disabled={overrideRows.length >= maxRunnerSlot}
+          onClick={() => setOverrideRows([...overrideRows, { key: nextRow.current++ }])}>Add runner override</Button>
+      </fieldset>}
       <fieldset className="form-group">
         <legend>Buildkite queue</legend>
         <div className="form-grid">

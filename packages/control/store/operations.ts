@@ -1,5 +1,6 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
+import type { PoolRunnerResources, RunnerResourceLimits } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
 
@@ -26,6 +27,7 @@ export interface EnginePool {
   encryptedAgentToken: Uint8Array;
   desiredVersion: string;
   powerOff: boolean;
+  runnerResources?: PoolRunnerResources;
   image: { namespace: string; name: string; digest: string } | null;
 }
 
@@ -151,7 +153,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
-          image_digest AS imageDigest, power_off AS powerOff
+          image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
       args,
     },
@@ -196,6 +198,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       encryptedAgentToken: bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
       powerOff: pool.powerOff === 1,
+      ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: JSON.parse(pool.runnerResourcesJson) as PoolRunnerResources } : {}),
       image: imageParts.every((part) => typeof part === "string")
         ? { namespace: text(pool.imageNamespace), name: text(pool.imageName), digest: text(pool.imageDigest) }
         : null,
@@ -252,6 +255,7 @@ export interface NewRunner {
   accountApps: number;
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
+  resourceLimits?: RunnerResourceLimits;
 }
 
 export interface RunnerChange {
@@ -382,12 +386,13 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND NOT ${poweredOffPool}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, telemetry_token_hash)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash)`,
+          create_request_key, created_at, telemetry_token_hash, resource_limits_json)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
         $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
         $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
+        $resourceLimits: runner.resourceLimits ? JSON.stringify(runner.resourceLimits) : null,
       },
     });
   }
@@ -593,6 +598,7 @@ export interface NewPool {
   desiredVersion: string;
   image: { namespace: string; name: string; digest: string };
   adminCeiling: number;
+  runnerResources?: PoolRunnerResources;
   actorId: string;
   now: number;
 }
@@ -661,14 +667,15 @@ export async function createPool(
         WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`, claimArgs) : noClaim,
       {
         sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
-            name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest)
+            name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest, runner_resources_json)
           VALUES ($poolId, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
-            $version, $namespace, $name, $digest)`,
+            $version, $namespace, $name, $digest, $runnerResources)`,
         args: {
           ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
           $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
           $namespace: pool.image.namespace, $name: pool.image.name, $digest: pool.image.digest,
+          $runnerResources: pool.runnerResources ? JSON.stringify(pool.runnerResources) : null,
         },
       },
       {
@@ -698,10 +705,15 @@ export async function createPool(
 export async function readPoolConfiguration(store: BatchRunner, poolId: string) {
   const [rows] = await store.runBatch([{
     sql: `SELECT revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
-      name_pattern AS namePattern, region FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+      name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson
+      FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
     args: { $poolId: poolId },
   }]);
-  return rows![0] ?? null;
+  const row = rows![0];
+  if (!row) return null;
+  const { runnerResourcesJson, ...configuration } = row;
+  return { ...configuration, ...(typeof runnerResourcesJson === "string"
+    ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}) };
 }
 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
@@ -713,6 +725,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   queue?: { clusterId: string; queueId: string; queueKey: string };
   token?: Uint8Array;
   region?: string;
+  runnerResources?: PoolRunnerResources;
 }, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
@@ -741,10 +754,12 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
         sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
           cluster_id = coalesce($cluster, cluster_id), queue_id = coalesce($queue, queue_id),
           queue_key = coalesce($queueKey, queue_key), encrypted_agent_token = coalesce($token, encrypted_agent_token),
-          region = coalesce($region, region) WHERE pool_id = $poolId`,
+          region = coalesce($region, region), runner_resources_json = coalesce($runnerResources, runner_resources_json)
+          WHERE pool_id = $poolId`,
         args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
           $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
-          $token: change.token ?? null, $region: change.region ?? null },
+          $token: change.token ?? null, $region: change.region ?? null,
+          $runnerResources: change.runnerResources ? JSON.stringify(change.runnerResources) : null },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
@@ -752,7 +767,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
-          $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region, tokenRotated: !!change.token }) },
+          $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region,
+            runnerResources: change.runnerResources, tokenRotated: !!change.token }) },
       },
     ]);
     return "saved";
