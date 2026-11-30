@@ -155,6 +155,11 @@ h3 { font-size: 1rem; }
 .pool-details { display: flex; flex-wrap: wrap; gap: .65rem 1.2rem; }
 .pool-details dt { color: var(--muted); font-size: .72rem; }
 .pool-details dd { margin-top: .18rem; font-size: .86rem; font-weight: 650; }
+.queue-agents { margin-block: .7rem; font-size: .83rem; }
+.queue-agents ul { margin: .35rem 0; padding: 0; list-style: none; }
+.queue-agents li { padding-block: .35rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.queue-agents li .badge { margin-inline-start: .4rem; }
+.queue-agents small { display: block; }
 .badge {
   display: inline-flex;
   max-width: 100%;

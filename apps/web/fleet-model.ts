@@ -49,6 +49,29 @@ export function containerRows(pools: readonly Pool[]): ContainerRow[] {
   })));
 }
 
+function sumReadings(readings: readonly (number | null)[]): number | null {
+  if (readings.length === 0) return null;
+  let total = 0;
+  for (const reading of readings) {
+    if (reading === null) return null;
+    total += reading;
+  }
+  return total;
+}
+
+export function poolOverview(pool: Pool) {
+  const pods = pool.runners?.flatMap((runner) => runner.pods) ?? [];
+  const represented = new Set(pods.flatMap(({ agent, containers }) =>
+    agent && agent !== "unknown" && containers.length ? [agent.id] : []));
+  return {
+    agentsWithoutContainer: pool.queueAgents?.filter((agent) => !represented.has(agent.id)) ?? [],
+    cpuCores: sumReadings(pods.map((pod) => pod.cpuCores)),
+    cpuLimitCores: sumReadings(pods.map((pod) => pod.cpuLimitCores)),
+    ramBytes: sumReadings(pods.map((pod) => pod.ramBytes)),
+    ramLimitBytes: sumReadings(pods.map((pod) => pod.ramLimitBytes)),
+  };
+}
+
 export interface Filters {
   worker: string;
   pool: string;

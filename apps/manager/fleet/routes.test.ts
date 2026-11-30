@@ -12,6 +12,7 @@ const agent = {
   id: "registration-1", name: "ci-01", connection: "connected", activity: "busy",
   paused: false, job, pausedNote: "internal note",
 } as const;
+const queueAgent = { ...agent, podId: "pod-1", region: "DE", managed: true };
 const pod = {
   id: "pod-1", region: "DE", firstSeenAt: now - 100_000, status: "ready",
   containers: [{ id: "container-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
@@ -26,13 +27,13 @@ const runner = {
 };
 const allowedPool: PoolSnapshot = {
   id: "pool-a", name: "CI", queue: "linux", region: "DE", desired: 2,
-  lastObservedAt: now, current: { runners: [runner] },
+  lastObservedAt: now, queueAgents: [queueAgent], current: { runners: [runner] },
 };
 const privatePool: PoolSnapshot = {
-  ...allowedPool, id: "pool-b", name: "Hidden pool", desired: 99, current: { runners: [] },
+  ...allowedPool, id: "pool-b", name: "Hidden pool", desired: 99, queueAgents: [], current: { runners: [] },
 };
 const unavailable: PoolSnapshot = {
-  ...allowedPool, id: "pool-c", name: "Unavailable pool", desired: 1, lastObservedAt: now - 1_000, current: null,
+  ...allowedPool, id: "pool-c", name: "Unavailable pool", desired: 1, lastObservedAt: now - 1_000, queueAgents: null, current: null,
 };
 
 type Scope = Parameters<Parameters<typeof createFleetRoutes>[0]["readPools"]>[0];
@@ -117,23 +118,42 @@ test("keeps missing pool observations distinct from measured zero across the fle
 });
 
 test("reports unknown agent state separately from an unregistered pod and sanitizes job links", async () => {
+  const unknownAgent = { ...agent, activity: "unknown" as const, paused: null, job: { ...job, webUrl: "javascript:alert(1)" } };
+  const blobAgent = { ...agent, id: "registration-2", job: { ...job, webUrl: "blob:https://buildkite.com/fixture" } };
   const pods = [
-    { ...pod, agent: { ...agent, activity: "unknown" as const, paused: null, job: { ...job, webUrl: "javascript:alert(1)" } } },
-    { ...pod, id: "pod-blob", agent: { ...agent, job: { ...job, webUrl: "blob:https://buildkite.com/fixture" } } },
+    { ...pod, agent: unknownAgent },
+    { ...pod, id: "pod-blob", agent: blobAgent },
     { ...pod, id: "pod-2", agent: null, ramBytes: null },
   ];
-  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }] } };
+  const pool = {
+    ...allowedPool,
+    queueAgents: [
+      { ...queueAgent, ...unknownAgent },
+      { ...queueAgent, ...blobAgent, podId: "pod-blob" },
+    ],
+    current: { runners: [{ ...runner, pods }] },
+  };
   const { read } = fixture({ allPools: true }, [pool]);
   const data = await (await read("/v1/fleet")).json();
   expect(data.totals).toMatchObject({ connectedAgents: 2, busyAgents: null, idleAgents: null, pausedAgents: null, unregisteredPods: 1, ramBytes: null });
   const projectedPods = data.pools[0].runners[0].pods;
   expect(projectedPods[0].agent.job.webUrl).toBeNull();
   expect(projectedPods[1].agent.job.webUrl).toBeNull();
+  expect(data.pools[0].queueAgents.map(({ job }: { job: { webUrl: string | null } }) => job.webUrl)).toEqual([null, null]);
+});
+
+test("counts each registration once when more than one pool uses the queue", async () => {
+  const sharedQueue = { ...privatePool, queueAgents: [{ ...queueAgent, managed: false }], current: null };
+  const { read } = fixture({ allPools: true }, [allowedPool, sharedQueue]);
+  const data = await (await read("/v1/fleet")).json();
+  expect(data.totals).toMatchObject({ connectedAgents: 1, busyAgents: 1, observedRunners: null });
+  expect(data.pools.map(({ queueAgents }: { queueAgents: Array<{ managed: boolean }> }) =>
+    queueAgents[0]?.managed)).toEqual([true, false]);
 });
 
 test("keeps pod observations when the registration lookup is unavailable", async () => {
   const pods = [{ ...pod, agent: "unknown" as const }, { ...pod, id: "pod-2", agent: null }];
-  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }], agentsReadable: false } };
+  const pool = { ...allowedPool, queueAgents: null, current: { runners: [{ ...runner, pods }], agentsReadable: false } };
   const { read } = fixture({ allPools: true }, [pool]);
   const data = await (await read("/v1/fleet")).json();
   expect(data.totals).toMatchObject({

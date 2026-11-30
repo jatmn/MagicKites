@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
+import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { loadAssets } from "./app.ts";
@@ -71,7 +72,7 @@ async function fixture(options: {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
     agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
-    status: async (): Promise<BuildkiteAgentStatus> => ({
+    status: async (_registration?: BuildkiteRegistration): Promise<BuildkiteAgentStatus> => ({
       connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
       pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
     }),
@@ -151,7 +152,7 @@ async function fixture(options: {
       getQueueKey: async () => "changed",
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
-      getAgentStatus: async () => (calls.status++, providers.status()),
+      getAgentStatus: async (registration) => (calls.status++, providers.status(registration)),
     },
     assets: await loadAssets(directory),
     // Never GitHub: no release is published in a test unless the test says so.
@@ -288,6 +289,33 @@ test("signs in through the forwarded origin and shows only granted pools with pr
   expect(calls.overview).toBe(2);
 });
 
+test("shows hand-deployed agents on the pool queue when provider writes are off", async () => {
+  const { send, lease, observe, providers, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  observe.run("DELETE FROM runners");
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  providers.agents = async () => [
+    registration({ name: "manual-runner" }),
+    registration({ id: secondId, name: "another-runner", bunnyAppId: null, bunnyPodId: null, bunnyRegion: null }),
+    registration({ id: "3a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", name: "out-of-scope", queue: "other-queue" }),
+  ];
+  const session = await signIn(send);
+  const response = await send("/v1/fleet", { headers: { Cookie: session } });
+  expect(response.status).toBe(200);
+  const data = await response.text();
+  const fleet = JSON.parse(data);
+  expect(fleet.runnerActions.writesEnabled).toBe(false);
+  expect(fleet.totals).toMatchObject({ connectedAgents: 2, busyAgents: 2, observedRunners: 0 });
+  expect(fleet.pools).toMatchObject([{ runners: [], queueAgents: [
+    { name: "manual-runner", connection: "connected", activity: "busy", job: { id: jobId }, managed: false, podId: "pod-1", region: "DE" },
+    { name: "another-runner", connection: "connected", managed: false, podId: null, region: null },
+  ] }]);
+  expect(data).not.toContain("out-of-scope");
+  expect(data).not.toContain("private note");
+  expect(calls.overview).toBe(0);
+});
+
 test("keeps provider gaps distinct from confirmed absence", async () => {
   const { send, lease, observe, providers, advance, calls } = await fixture();
   await lease.step();
@@ -296,7 +324,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
 
   providers.agents = async () => { throw new ProviderError("unavailable"); };
-  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  expect(await pool()).toMatchObject({ queueAgents: null, runners: [{ pods: [{ agent: "unknown" }] }] });
 
   // The queue list's silence alone confirms nothing.
   advance(10_000);
@@ -359,7 +387,10 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   const observedAt = (await pool()).lastObservedAt;
   advance(10_000);
   providers.overview = async () => { throw new ProviderError("unauthorized"); };
-  expect(await pool()).toMatchObject({ status: "unknown", lastObservedAt: observedAt, observed: null, runners: null });
+  expect(await pool()).toMatchObject({
+    status: "unknown", lastObservedAt: observedAt, observed: null, runners: null,
+    queueAgents: [{ name: "ci-01", connection: "connected", managed: true }],
+  });
 });
 
 test("rate-limits sign-in starts and repeated denials per client address", async () => {
@@ -472,7 +503,7 @@ test("the startup loop reports incompatible migration history and releases the l
   expect(store.claimLease("replacement", 30_000)?.fence).toBe(2);
 });
 
-test("uses detailed agent connection state and reports failed status reads as unknown", async () => {
+test("uses detailed agent status and keeps the matched container identity during a status outage", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
   seed(observe);
@@ -495,9 +526,335 @@ test("uses detailed agent connection state and reports failed status reads as un
   advance(10_000);
   providers.status = async () => { throw new ProviderError("unavailable"); };
   const unavailable = await fleet();
-  expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
-  expect(unavailable.totals.connectedAgents).toBeNull();
+  const [pod] = unavailable.pools[0].runners[0].pods;
+  expect(pod).toMatchObject({ agentStatusUnavailable: true, agent: {
+    id: agentId, connection: "connected", activity: "unknown", paused: null, job: null,
+  } });
+  expect(poolOverview(unavailable.pools[0]).agentsWithoutContainer).toEqual([]);
+  expect(unavailable.totals).toMatchObject({ connectedAgents: 1, busyAgents: null, idleAgents: null, pausedAgents: null });
+  expect(unavailable.pools[0].queueAgents).toMatchObject([{ connection: "connected", activity: "unknown" }]);
   expect(await alertKinds()).not.toContain("unregistered-pod");
+});
+
+test("counts a missing list registration confirmed connected by a direct lookup", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect((await fleet()).totals.connectedAgents).toBe(1);
+
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => registration({ id });
+  const recovered = await fleet();
+  expect(calls.direct).toBe(1);
+  expect(recovered.totals.connectedAgents).toBe(1);
+  expect(recovered.pools[0]).toMatchObject({
+    queueAgents: [{ id: agentId, managed: true }],
+    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+  });
+
+  observe.run("UPDATE runners SET state = 'draining' WHERE runner_id = 'runner-a'");
+  providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
+  const disconnected = await fleet();
+  expect(calls.direct).toBe(2);
+  expect(disconnected.totals.connectedAgents).toBe(0);
+  expect(disconnected.pools[0]).toMatchObject({
+    queueAgents: [], runners: [{ pods: [{ agent: { id: agentId, connection: "offline" } }] }],
+  });
+});
+
+test("shares queue and status reads across visible pools with separate ownership", async () => {
+  const { send, lease, observe, providers, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  providers.agents = async () => {
+    if (calls.agents > 1) throw new ProviderError("unavailable");
+    return [registration()];
+  };
+  const session = await signIn(send);
+  const data = await (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect(data.totals.connectedAgents).toBe(1);
+  expect(data.pools.map(({ queueAgents }: { queueAgents: Array<{ managed: boolean }> | null }) =>
+    queueAgents?.map(({ managed }) => managed))).toEqual([[true], [false]]);
+  expect(calls).toMatchObject({ agents: 1, status: 1 });
+});
+
+test("pool details use fresh shared queue data with cached Bunny observations", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+  advance(9_000);
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toHaveLength(1);
+  expect(calls.agents).toBe(1);
+
+  advance(1_000);
+  providers.agents = async () => [];
+  const details = await get("/v1/pools/pool-b");
+  expect(details.pool).toMatchObject({ queueAgents: [], lastObservedAt: 1_800_000_009_000 });
+  const fleet = await get("/v1/fleet");
+  expect(fleet.totals.connectedAgents).toBe(0);
+  expect(fleet.pools.every(({ queueAgents }: { queueAgents: unknown[] }) => queueAgents.length === 0)).toBe(true);
+  expect(calls.agents).toBe(2);
+});
+
+test("refreshes managed pod status and job from the queue without rereading Bunny", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  const healthy = await providers.status();
+  providers.status = async () => ({ ...healthy, connectionState: "disconnected", activity: { kind: "offline" } });
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+
+  advance(9_000);
+  const offline = (await get("/v1/pools/pool-a")).pool;
+  expect(offline.runners[0].pods[0].agent.connection).toBe("offline");
+
+  advance(1_000);
+  providers.status = async () => healthy;
+  const fresh = (await get("/v1/pools/pool-a")).pool;
+  expect(fresh).toMatchObject({
+    lastObservedAt: 1_800_000_009_000,
+    queueAgents: [{ id: agentId, activity: "busy", job: { id: jobId } }],
+    runners: [{ pods: [{ cpuCores: 0.5, agent: { id: agentId, connection: "connected", activity: "busy", job: { id: jobId } } }] }],
+  });
+  expect(poolOverview(fresh).agentsWithoutContainer).toEqual([]);
+  expect(calls).toMatchObject({ overview: 1, agents: 2, status: 2 });
+
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts).not.toContainEqual(expect.objectContaining({ kind: "agent-disconnected", poolId: "pool-a" }));
+});
+
+test("reconciles a missing known registration while Bunny is still cached", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+
+  advance(9_000);
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+  advance(1_000);
+  providers.agents = async () => [];
+  const direct = Promise.withResolvers<ReturnType<typeof registration>>();
+  cleanup.push(() => direct.resolve(registration()));
+  providers.agent = () => direct.promise;
+  const pending = (await get("/v1/pools/pool-a")).pool;
+  expect(pending.runners[0].pods[0]).toMatchObject({ agent: "unknown", agentStatusUnavailable: true });
+  const whilePending = (await get("/v1/alerts")).alerts;
+  expect(whilePending).not.toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+
+  direct.resolve(registration());
+  const { pool } = await get("/v1/pools/pool-a");
+  expect(pool).toMatchObject({
+    queueAgents: [{ id: agentId, connection: "connected" }],
+    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+  });
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts).not.toContainEqual(expect.objectContaining({ kind: "unregistered-pod", poolId: "pool-a" }));
+  expect(calls).toMatchObject({ overview: 1, agents: 2, direct: 1 });
+});
+
+test("remembers a new cached match even while a different direct lookup stalls", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const first = registration();
+  const second = registration({ id: secondId, bunnyPodId: "pod-2" });
+  const hardware = overview();
+  hardware.regions[0]!.pods.push(overview("pod-2").regions[0]!.pods[0]!);
+  providers.overview = async () => hardware;
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+
+  advance(9_000);
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+  advance(1_000);
+  const slow = Promise.withResolvers<ReturnType<typeof registration>>();
+  cleanup.push(() => slow.resolve(first));
+  providers.agents = async () => [second];
+  providers.agent = () => slow.promise;
+  const cached = (await get("/v1/pools/pool-a")).pool;
+  expect(cached.runners[0].pods[1].agent.id).toBe(secondId);
+  expect(calls).toMatchObject({ overview: 1, direct: 1 });
+
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => id === secondId ? second : first;
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents.map(({ id }: { id: string }) => id).sort())
+    .toEqual([agentId, secondId].sort());
+  expect(calls).toMatchObject({ overview: 2, direct: 3 });
+});
+
+test.each([true, false])("isolates a direct lookup after its queue snapshot is replaced (connected: %s)", async (connected) => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+
+  advance(10_000);
+  providers.agents = async () => [];
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  advance(9_999);
+  const direct = Promise.withResolvers<ReturnType<typeof registration>>();
+  const started = Promise.withResolvers<void>();
+  cleanup.push(() => direct.resolve(registration()));
+  providers.agent = () => {
+    started.resolve();
+    return direct.promise;
+  };
+  const older = get("/v1/pools/pool-a");
+  await started.promise;
+  advance(1);
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  expect(calls.agents).toBe(3);
+  if (connected) direct.resolve(registration());
+  else direct.reject(new ProviderError("not-found"));
+  const oldPool = (await older).pool;
+  expect(oldPool.queueAgents.map(({ id }: { id: string }) => id)).toEqual(connected ? [agentId] : []);
+  expect(oldPool.runners[0].pods[0].agent).toEqual(connected
+    ? expect.objectContaining({ id: agentId, connection: "connected" }) : "unknown");
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+
+  // Neither a positive nor a missing result for the old queue generation
+  // may populate the replacement or erase the ID it still needs to verify.
+  providers.agent = async (id) => registration({ id });
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+  expect(calls.direct).toBe(2);
+});
+
+test.each([false, true])("remembers the latest list match after Bunny and queue refreshes overlap (known ID: %s)", async (hasKnownId) => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  const latestId = hasKnownId ? "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" : agentId;
+  if (hasKnownId) {
+    expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+    advance(10_000);
+    providers.agents = async () => [registration({ id: latestId })];
+  }
+  const hardware = Promise.withResolvers<ReturnType<typeof overview>>();
+  const started = Promise.withResolvers<void>();
+  cleanup.push(() => hardware.resolve(overview()));
+  providers.overview = () => {
+    started.resolve();
+    return hardware.promise;
+  };
+  const oldPool = get("/v1/pools/pool-a");
+  await started.promise;
+  await Bun.sleep(0);
+  advance(10_000);
+  providers.agents = async () => [];
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  hardware.resolve(overview());
+  expect((await oldPool).pool.queueAgents).toMatchObject([{ id: latestId }]);
+
+  const queried: string[] = [];
+  providers.agent = async (id) => {
+    queried.push(id);
+    return registration({ id, connectionState: id === latestId ? "connected" : "disconnected" });
+  };
+  const updated = (await get("/v1/pools/pool-a")).pool;
+  expect(queried).toEqual([latestId]);
+  expect(updated).toMatchObject({
+    queueAgents: [{ id: latestId, connection: "connected" }],
+    runners: [{ pods: [{ agent: { id: latestId, connection: "connected" } }] }],
+  });
+  expect(calls).toMatchObject({ overview: hasKnownId ? 2 : 1, agents: hasKnownId ? 3 : 2, direct: 1 });
+});
+
+test.each(["disconnected", "not-found", "unavailable"])("orders overlapping direct evidence when the newer lookup is %s", async (newerOutcome) => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const second = registration({ id: secondId, bunnyPodId: "pod-2" });
+  const hardware = overview();
+  hardware.regions[0]!.pods.push(overview("pod-2").regions[0]!.pods[0]!);
+  providers.overview = async () => hardware;
+  providers.agents = async () => [registration(), second];
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+  advance(1_000);
+  await get("/v1/pools/pool-a");
+
+  advance(9_000);
+  const connected = Promise.withResolvers<ReturnType<typeof registration>>();
+  const olderStarted = Promise.withResolvers<void>();
+  const newerStarted = Promise.withResolvers<void>();
+  const status = Promise.withResolvers<BuildkiteAgentStatus>();
+  const healthy = await providers.status();
+  cleanup.push(() => connected.resolve(registration()), () => status.resolve(healthy));
+  providers.agents = async () => [second];
+  providers.status = () => status.promise;
+  providers.agent = async (id) => {
+    if (calls.direct === 1) {
+      olderStarted.resolve();
+      return connected.promise;
+    }
+    newerStarted.resolve();
+    if (newerOutcome === "disconnected") return registration({ id, connectionState: "disconnected" });
+    throw new ProviderError(newerOutcome as "not-found" | "unavailable");
+  };
+  const older = get("/v1/pools/pool-a");
+  await olderStarted.promise;
+  advance(1_000);
+  const newer = get("/v1/pools/pool-a");
+  await newerStarted.promise;
+  // Settle the older read after the newer direct evidence while Bunny is still waiting on pod 2.
+  await Bun.sleep(0);
+  connected.resolve(registration());
+  await Bun.sleep(0);
+  status.resolve(healthy);
+
+  for (const read of [older, newer, get("/v1/pools/pool-a")]) {
+    const { pool } = await read;
+    const ids = pool.queueAgents.map(({ id }: { id: string }) => id).sort();
+    expect(ids).toEqual(newerOutcome === "unavailable" ? [agentId, secondId].sort() : [secondId]);
+    expect(pool.runners[0].pods[0].agent).toEqual(newerOutcome === "not-found" ? "unknown"
+      : expect.objectContaining({ id: agentId, connection: newerOutcome === "disconnected" ? "offline" : "connected" }));
+  }
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts.some(({ kind, poolId }: { kind: string; poolId?: string }) => kind === "agent-disconnected" && poolId === "pool-a"))
+    .toBe(newerOutcome === "disconnected");
+  expect(calls.direct).toBe(2);
+});
+
+test("applies settled queue status while a later lookup is pending", async () => {
+  const { send, lease, observe, providers } = await fixture();
+  await lease.step();
+  seed(observe);
+  const registrations = [registration(), ...Array.from({ length: 8 }, (_, index) =>
+    registration({ id: `extra-${index}`, bunnyAppId: null, bunnyPodId: null }))];
+  providers.agents = async () => registrations;
+  const healthy = await providers.status();
+  const slow = Promise.withResolvers<BuildkiteAgentStatus>();
+  cleanup.push(() => slow.resolve(healthy));
+  providers.status = async (agent) => {
+    if (agent?.id === "extra-7") return slow.promise;
+    if (agent?.id === agentId) return { ...healthy, connectionState: "disconnected", activity: { kind: "offline" } };
+    return healthy;
+  };
+  const session = await signIn(send);
+  const data = await (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect(data.pools[0].runners[0].pods[0].agent.connection).toBe("offline");
+  expect(data.totals.connectedAgents).toBe(8);
+  expect(data.pools[0].queueAgents).toHaveLength(8);
 });
 
 test("reports a runner's release from its registrations, not the pool's target", async () => {
@@ -523,7 +880,9 @@ test("answers within its budget and reuses a late observation with its completio
   const started = performance.now();
   const response = await send("/v1/pools/pool-a", { headers: { Cookie: session } });
   expect(performance.now() - started).toBeLessThan(2_000);
-  expect((await response.json()).pool).toMatchObject({ status: "unknown", lastObservedAt: null });
+  expect((await response.json()).pool).toMatchObject({
+    status: "unknown", lastObservedAt: null, queueAgents: [{ name: "ci-01", connection: "connected" }],
+  });
 
   advance(12_000);
   slow.resolve(overview());
@@ -549,14 +908,18 @@ test("replaces a stalled observation and ignores its late registration updates",
   const newId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   providers.agents = async () => [registration({ id: newId })];
   providers.status = async () => healthyStatus;
-  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId });
+  expect(await pool()).toMatchObject({
+    queueAgents: [{ id: newId }], runners: [{ pods: [{ agent: { id: newId } }] }],
+  });
 
   oldStatus.resolve(healthyStatus);
   await Bun.sleep(0);
   advance(10_000);
   providers.agents = async () => [];
   providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
-  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId, connection: "offline" });
+  expect(await pool()).toMatchObject({
+    queueAgents: [], runners: [{ pods: [{ agent: { id: newId, connection: "offline" } }] }],
+  });
 });
 
 test("publishes repeated slow refreshes while their replacements are pending", async () => {
@@ -672,7 +1035,8 @@ test("a delayed detail read cannot restore a pool removed by a newer full listin
 
   release();
   expect((await older).status).toBe(404);
-  expect(calls.agents).toBe(2);
+  // The remaining pool reuses the same queue observation.
+  expect(calls.agents).toBe(1);
 });
 
 test("a delayed detail read cannot restore a pool omitted by a newer detail read", async () => {

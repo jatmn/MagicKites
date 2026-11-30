@@ -66,7 +66,7 @@ export function createManager(parts: ManagerParts) {
   // One fleet reader, so the dashboard and the alerts share provider observations.
   const readPools = createFleetReader({
     store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
-    responseBudgetMs: parts.fleetResponseBudgetMs,
+    responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),

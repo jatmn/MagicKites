@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { PoolSnapshot } from "../fleet/routes.ts";
+import type { PoolSnapshot, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
@@ -14,28 +14,56 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
-interface PodAgentObservation {
-  agent: AgentSnapshot;
-  release: string | null;
-  ambiguous?: boolean;
-  statusUnavailable?: boolean;
+interface ObservedAgent {
+  registration: BuildkiteRegistration;
+  snapshot: ReturnType<typeof agentSnapshot>;
+  detailed?: boolean;
+  direct?: true;
+}
+
+interface DirectEvidence {
+  issued: number;
+  confirmed: number;
+  failed: number;
+  pending: Set<number>;
+  agentId?: string;
+}
+
+interface QueueRead {
+  startedAt: number;
+  completedAt: number | null;
+  listed: Promise<BuildkiteRegistration[] | null>;
+  pending: Promise<void>;
+  agents: Map<string, ObservedAgent> | null;
+  directReads: Map<string, DirectEvidence>;
+  readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
+}
+
+interface PoolRefresh {
+  startedAt: number;
+  pending: Promise<void>;
 }
 
 interface PoolObservation {
   pool: PoolRecord;
   storeRead: number;
   attempt: number;
-  refresh: { startedAt: number; pending: Promise<void> } | null;
+  refresh: PoolRefresh | null;
   result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
   lastObservedAt: number | null;
   registrations: ReadonlyMap<string, string>;
+  registrationRead?: { queue: QueueRead; result: NonNullable<PoolObservation["result"]>; pending: Promise<void> };
 }
+
+type StartDirect = (pod: string, id: string) =>
+  ((registration: BuildkiteRegistration | null | undefined) => boolean) | undefined;
 
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
   now?: () => number;
+  log?: (event: string, detail: { error: string }) => void;
   /** Viewers share one finished provider observation per pool for this long. */
   maxAgeMs?: number;
   /** How long a request waits for an observation before reporting the pool unobserved. */
@@ -50,6 +78,7 @@ const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
 // A refresh can outlive an HTTP response and span several provider requests.
 const observationLifetimeMs = 60_000;
+const queueStatusBatchSize = 8;
 
 function connection(state: BuildkiteRegistration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
@@ -69,12 +98,15 @@ function agentSnapshot(
   registration: BuildkiteRegistration,
   status: BuildkiteAgentStatus | null,
 ): Exclude<AgentSnapshot, "unknown" | null> {
-  const activity = status?.activity.kind;
-  const jobId = status?.activity.kind === "busy" ? status.activity.jobId : null;
+  const detailedConnection = status ? connection(status.connectionState) : "unknown";
+  const connected = detailedConnection === "unknown" ? connection(registration.connectionState) : detailedConnection;
+  const restJob = connected === "connected" ? registration.jobId : null;
+  const activity = status?.activity.kind ?? (restJob ? "busy" : "unknown");
+  const jobId = status?.activity.kind === "busy" ? status.activity.jobId ?? restJob : status ? null : restJob;
   return {
     id: registration.id,
     name: registration.name,
-    connection: connection(status?.connectionState ?? registration.connectionState),
+    connection: connected,
     activity: activity === "busy" ? "busy" : activity === "idle" ? "idle" : "unknown",
     paused: status?.paused ?? null,
     // The read adapters supply only the job ID. Its label and link come later.
@@ -82,7 +114,7 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambiguous, statusUnavailable }: PodAgentObservation) {
+function podSnapshot(pod: Pod, region: string, overview: Overview) {
   return {
     id: pod.name,
     region,
@@ -91,9 +123,7 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambi
     containers: pod.containers.map(({ id, name, status, restarts, exitCode }) => ({
       id, name, ready: status.toLowerCase() === "running", restarts, exitCode,
     })),
-    agent,
-    ...(ambiguous ? { agentAmbiguous: true } : {}),
-    ...(statusUnavailable ? { agentStatusUnavailable: true } : {}),
+    agent: "unknown" as const,
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
     ramBytes: pod.ramBytes,
@@ -127,109 +157,235 @@ export function createFleetReader(sources: FleetSources) {
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
   const observations = new Map<string, PoolObservation>();
+  const queueReads = new Map<string, QueueRead>();
+  const queueIdentity = (pool: PoolRecord) => JSON.stringify([pool.queueId, pool.queueKey]);
   const pendingStoreReads = new Set<number>();
   const scopedAbsences = new Map<string, number>();
   let nextStoreRead = 0;
   let latestFullRead = 0;
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
 
+  function logReadFailure(event: string, error: unknown): void {
+    sources.log?.(event, { error: error instanceof ProviderError ? error.kind : "unknown" });
+  }
+
   async function observeAgents(pool: PoolRecord) {
     try {
       const registrations = await sources.buildkite.listAgents(pool.queueId);
       return registrations.filter((registration) => registration.queue === pool.queueKey);
-    } catch {
+    } catch (error) {
+      logReadFailure("fleet-buildkite-queue-error", error);
       return null;
     }
   }
 
-  async function agentFor(
+  async function readPodRegistration(
     pool: PoolRecord,
-    runner: RunnerRecord,
-    pod: Pod,
+    appId: string | null,
+    podId: string,
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
-    keep: Map<string, string>,
-  ): Promise<PodAgentObservation> {
-    if (runner.appId === null) return { agent: "unknown", release: null };
-    const key = podKey(runner.appId, pod.name);
+    remember: (pod: string, id?: string, listed?: true) => void,
+    queue: QueueRead,
+    startDirect: StartDirect,
+    waitForStatus = true,
+  ): Promise<void> {
+    if (appId === null) return;
+    const key = podKey(appId, podId);
     const knownId = known.get(key);
     const matches = registrations?.filter((registration) =>
-      registration.bunnyAppId === runner.appId && registration.bunnyPodId === pod.name);
+      registration.bunnyAppId === appId && registration.bunnyPodId === podId);
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
-      if (knownId) keep.set(key, knownId);
-      return { agent: "unknown", release: null, ambiguous: (matches?.length ?? 0) > 1 };
+      if (knownId) remember(key, knownId);
+      return;
     }
     const [match] = matches;
     if (match) {
-      keep.set(key, match.id);
-      const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
-      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease, statusUnavailable: status === null };
+      remember(key, match.id, true);
+      const status = queue.readStatus(match);
+      if (waitForStatus) await status;
+      return;
     }
 
     // The queue list holds only connected and stopping agents, so its silence
     // shows nothing about the pod. A known registration is read directly and
     // shown offline if Buildkite still returns it for this pod. A 404 shows
     // only that one registration is gone, so the pod stays unknown.
-    if (!knownId) return { agent: "unknown", release: null };
+    if (!knownId) return;
+    const finish = startDirect(key, knownId);
+    if (!finish) return;
+    // A transient or superseded lookup leaves the known ID available for retry.
+    remember(key, knownId);
     try {
       const registration = await sources.buildkite.getAgent(knownId);
-      keep.set(key, knownId);
-      if (registration.bunnyAppId !== runner.appId || registration.bunnyPodId !== pod.name ||
+      if (registration.bunnyAppId !== appId || registration.bunnyPodId !== podId ||
           registration.queue !== pool.queueKey) {
-        return { agent: "unknown", release: null };
+        if (finish(null)) remember(key);
+        return;
       }
-      return { agent: agentSnapshot(registration, null), release: registration.runnerRelease };
+      finish(connection(registration.connectionState) === "unknown" ? undefined : registration);
     } catch (error) {
-      if (!(error instanceof ProviderError && error.kind === "not-found")) keep.set(key, knownId);
-      return { agent: "unknown", release: null };
+      if (error instanceof ProviderError && error.kind === "not-found") {
+        if (finish(null)) remember(key);
+      } else {
+        finish(undefined);
+        logReadFailure("fleet-buildkite-registration-error", error);
+      }
     }
   }
 
-  async function observe(pool: PoolRecord, observation: PoolObservation) {
+  async function observe(
+    pool: PoolRecord,
+    observation: PoolObservation,
+    queue: QueueRead,
+    startDirect: StartDirect,
+  ) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
-      observeAgents(pool),
+      queue.listed,
       Promise.all(live.map((runner) => runner.appId === null ? null : sources.bunny.getOverview(runner.appId)
         // A missing app has no pods. Other failures leave the pool unobserved.
         .catch((error: unknown) => {
           if (error instanceof ProviderError && error.kind === "not-found") return null;
+          logReadFailure("fleet-bunny-overview-error", error);
           throw error;
         }))),
     ]);
     const known = observation.registrations;
     const keep = new Map<string, string>();
+    const listedMatches = new Map<string, string>();
+    const remember = (key: string, id?: string, listed?: true) => {
+      if (id === undefined) keep.delete(key);
+      else {
+        keep.set(key, id);
+        if (listed) listedMatches.set(key, id);
+      }
+    };
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep) })))) : [];
-      // Report a release only when every pod's registration states the same one.
-      const releases = new Set(pods.map(({ release }) => release));
-      const [release] = releases;
+        pods.map(async (pod) => {
+          await readPodRegistration(pool, runner.appId, pod.name, registrations, known, remember, queue, startDirect);
+          return podSnapshot(pod, region, overview);
+        }))) : [];
       return {
         id: runner.runnerId,
         name: runner.plannedName,
         state: runner.state,
         ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
-        release: releases.size === 1 && release ? release : "",
+        release: "",
         digest: runner.releaseDigest,
-        pods: pods.map((observation) => podSnapshot(observation.pod, observation.region, overview!, observation)),
+        pods,
       };
     }));
-    return { runners, registrations: keep, agentsReadable: registrations !== null };
+    return { runners, registrations: keep, listedMatches };
   }
 
-  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
+  function readQueue(pool: PoolRecord, startedAt: number): QueueRead {
+    const key = queueIdentity(pool);
+    const cached = queueReads.get(key);
+    if (cached) return cached;
+
+    const statuses = new Map<string, Promise<BuildkiteAgentStatus | null>>();
+    function readStatus(registration: BuildkiteRegistration) {
+      let status = statuses.get(registration.id);
+      if (!status) {
+        status = sources.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+          logReadFailure("fleet-buildkite-status-error", error);
+          return null;
+        }).then((value) => {
+          const entry = queue.agents?.get(registration.id);
+          if (entry) {
+            entry.snapshot = agentSnapshot(entry.registration, value);
+            entry.detailed = value !== null;
+          }
+          return value;
+        });
+        statuses.set(registration.id, status);
+      }
+      return status;
+    }
+
+    const listed = observeAgents(pool).then((registrations) => {
+      if (registrations) {
+        // Start with REST evidence and apply each detailed read as it settles.
+        queue.agents = new Map(registrations.filter((agent) => connection(agent.connectionState) === "connected")
+          .map((registration) => [registration.id, { registration, snapshot: agentSnapshot(registration, null) }]));
+      }
+      return registrations;
+    });
+    const pending = listed.then(async () => {
+      const candidates = [...(queue.agents?.values() ?? [])];
+      for (let index = 0; index < candidates.length; index += queueStatusBatchSize) {
+        if (queueReads.get(key) !== queue) return;
+        const batch = candidates.slice(index, index + queueStatusBatchSize);
+        await Promise.all(batch.map(({ registration }) => readStatus(registration)));
+      }
+    }).finally(() => { queue.completedAt = now(); });
+    const queue: QueueRead = {
+      startedAt, completedAt: null, listed, pending, agents: null,
+      directReads: new Map(), readStatus,
+    };
+    queueReads.set(key, queue);
+    return queue;
+  }
+
+  function beginDirect(queue: QueueRead, pod: string, id: string, ownsPool: () => boolean) {
+    if (!ownsPool()) return;
+    let evidence = queue.directReads.get(pod);
+    if (!evidence) {
+      evidence = { issued: 0, confirmed: 0, failed: 0, pending: new Set() };
+      queue.directReads.set(pod, evidence);
+    }
+    const read = evidence;
+    const version = ++read.issued;
+    read.pending.add(version);
+    return (registration: BuildkiteRegistration | null | undefined): boolean => {
+      read.pending.delete(version);
+      // A transient error supplies no connection state. Definitive results
+      // from this snapshot are ordered by dispatch, even when it is detached.
+      if (!ownsPool() || version <= read.confirmed) return false;
+      if (registration === undefined) {
+        read.failed = Math.max(read.failed, version);
+        return false;
+      }
+      read.confirmed = version;
+      if (read.agentId) queue.agents?.delete(read.agentId);
+      read.agentId = undefined;
+      // Listed observations take precedence over a conflicting direct result.
+      if (registration && !queue.agents?.has(id)) {
+        queue.agents?.set(id, { registration, snapshot: agentSnapshot(registration, null), direct: true });
+        read.agentId = id;
+      }
+      return true;
+    };
+  }
+
+  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number, queue: QueueRead): PoolRefresh {
     const attempt = ++observation.attempt;
-    const pending = observe(pool, observation).then(({ runners, registrations, agentsReadable }) => {
+    const knownAtStart = observation.registrations;
+    const ownsPool = () => observations.get(pool.poolId) === observation;
+    const pending = observe(pool, observation, queue, (pod, id) => {
+      if (observation.attempt === attempt) return beginDirect(queue, pod, id, ownsPool);
+    }).then(({ runners, registrations, listedMatches }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      observation.result = { attempt, completedAt, current: { runners, agentsReadable } };
+      const result = { attempt, completedAt, current: { runners } };
+      observation.result = result;
       observation.lastObservedAt = completedAt;
-      observation.registrations = registrations;
+      if (observation.attempt !== attempt) return;
+      if (queueReads.get(queueIdentity(pool)) === queue) {
+        observation.registrations = registrations;
+        observation.registrationRead = { queue, result, pending: Promise.resolve() };
+      } else if (observation.registrations === knownAtStart && listedMatches.size) {
+        // This result can update remembered IDs that came before it. They are
+        // only lookup candidates; the newer queue still supplies connectivity.
+        observation.registrations = new Map([...knownAtStart, ...listedMatches]);
+      }
     }, () => {
       if (observation.attempt === attempt) {
         observation.result = { attempt, completedAt: now(), current: null };
@@ -293,30 +449,96 @@ export function createFleetReader(sources: FleetSources) {
     }
   }
 
-  async function current(observation: PoolObservation, pool: PoolRecord) {
+  function readCachedRegistrations(pool: PoolRecord, observation: PoolObservation, result: NonNullable<PoolObservation["result"]>, queue: QueueRead) {
+    const existing = observation.registrationRead;
+    if (existing?.result === result && existing.queue === queue) return existing.pending;
+
+    const ownsPool = () => observations.get(pool.poolId) === observation;
+    const stillCurrent = (): boolean => ownsPool() && observation.result === result &&
+      observation.registrationRead === read && queueReads.get(queueIdentity(pool)) === queue;
+    const known = observation.registrations;
+    const pending = queue.listed.then(async (registrations) => {
+      if (!ownsPool()) return;
+      // Record each match as it settles. A different pod's slow lookup must
+      // not strand a newly matched registration when the queue is refreshed.
+      const keep = new Map(known);
+      if (stillCurrent()) observation.registrations = keep;
+      const remember = (key: string, id?: string) => {
+        if (!stillCurrent()) return;
+        if (id === undefined) keep.delete(key);
+        else keep.set(key, id);
+      };
+      const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
+      await Promise.all((result.current?.runners ?? []).flatMap((runner) => runner.pods.map((pod) =>
+        readPodRegistration(pool, appIds.get(runner.id) ?? null, pod.id, registrations, known, remember, queue,
+          (key, id) => beginDirect(queue, key, id, ownsPool), false))));
+    });
+    const read = { queue, result, pending };
+    observation.registrationRead = read;
+    return pending;
+  }
+
+  function projectContainers(pool: PoolRecord, observed: PoolSnapshot["current"], queue: QueueRead): PoolSnapshot["current"] {
+    const { agents, directReads } = queue;
+    if (!observed) return null;
+    const matches = new Map<string, ObservedAgent | null>();
+    for (const entry of agents?.values() ?? []) {
+      const { bunnyAppId, bunnyPodId } = entry.registration;
+      if (bunnyAppId === null || bunnyPodId === null) continue;
+      const key = podKey(bunnyAppId, bunnyPodId);
+      matches.set(key, matches.has(key) ? null : entry);
+    }
+    const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
+    const runners = observed.runners.map((runner) => {
+      const appId = appIds.get(runner.id);
+      const releases = new Set<string | null>();
+      const pods = runner.pods.map((pod) => {
+        const key = appId ? podKey(appId, pod.id) : null;
+        const entry = key ? matches.get(key) : undefined;
+        const direct = key ? directReads.get(key) : undefined;
+        const unconfirmed = direct && (direct.failed > direct.confirmed || [...direct.pending].some((version) => version > direct.confirmed));
+        const unavailable = entry ? !entry.direct && !entry.detailed : unconfirmed;
+        const agent: AgentSnapshot = entry?.snapshot ?? "unknown";
+        releases.add(entry?.registration.runnerRelease ?? null);
+        return {
+          ...pod,
+          agent,
+          ...(entry === null ? { agentAmbiguous: true } : {}),
+          ...(unavailable ? { agentStatusUnavailable: true } : {}),
+        };
+      });
+      const [release] = releases;
+      return { ...runner, release: releases.size === 1 && release ? release : "", pods };
+    });
+    return { runners, agentsReadable: agents !== null };
+  }
+
+  async function waitForObservation(pending: Promise<unknown>): Promise<void> {
+    const deadline = requestDeadline.getStore();
+    // Keep time to send partial results when a provider stalls.
+    const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([pending, new Promise<void>((resolve) => { timer = setTimeout(resolve, wait); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function current(observation: PoolObservation, pool: PoolRecord, queue: QueueRead) {
     const time = now();
     const cached = observation.result;
     if (cached && time - cached.completedAt < maxAgeMs) {
+      if (cached.current) await waitForObservation(readCachedRegistrations(pool, observation, cached, queue));
       return { current: cached.current, lastObservedAt: observation.lastObservedAt };
     }
     if (!observation.refresh || time - observation.refresh.startedAt >= observationLifetimeMs) {
-      observation.refresh = startRefresh(pool, observation, time);
+      observation.refresh = startRefresh(pool, observation, time, queue);
     }
 
-    const deadline = requestDeadline.getStore();
-    // Stop waiting a little before the request deadline, so the route can
-    // still build and send a partial response with the healthy pools.
-    const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      observation.refresh.pending,
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, wait); }),
-    ]);
-    clearTimeout(timer);
-    return {
-      current: observation.result !== cached ? observation.result?.current ?? null : null,
-      lastObservedAt: observation.lastObservedAt,
-    };
+    await waitForObservation(observation.refresh.pending);
+    const result = observation.result !== cached ? observation.result : null;
+    return { current: result?.current ?? null, lastObservedAt: observation.lastObservedAt };
   }
 
   return async function readPools(scope: PoolScope): Promise<PoolSnapshot[]> {
@@ -332,9 +554,34 @@ export function createFleetReader(sources: FleetSources) {
     } finally {
       finishStoreRead(storeRead);
     }
-    return Promise.all(entries.map(async (observation) => {
+    const time = now();
+    for (const [key, queue] of queueReads) {
+      const expired = queue.completedAt === null
+        ? time - queue.startedAt >= observationLifetimeMs
+        : time - queue.completedAt >= maxAgeMs;
+      if (expired) queueReads.delete(key);
+    }
+    const reads = entries.map((observation) => {
       const { pool } = observation;
-      const { current: observed, lastObservedAt } = await current(observation, pool);
+      return { observation, pool, queue: readQueue(pool, time) };
+    });
+    // Refresh queue evidence independently of cached Bunny observations.
+    const pendingQueues = new Set(reads.map(({ queue }) => queue.pending));
+    const [snapshots] = await Promise.all([
+      Promise.all(reads.map(async ({ observation, pool, queue }) => ({
+        pool, queue, ...await current(observation, pool, queue),
+      }))),
+      waitForObservation(Promise.all(pendingQueues)),
+    ]);
+    return snapshots.map(({ pool, queue, current: observed, lastObservedAt }) => {
+      const agents = queue.agents;
+      const appIds = new Set(pool.runners.map(({ appId }) => appId));
+      const queueAgents: QueueAgentSnapshot[] | null = agents ? [...agents.values()]
+        .filter(({ snapshot }) => snapshot.connection === "connected")
+        .map(({ registration, snapshot }) => ({
+          ...snapshot, podId: registration.bunnyPodId, region: registration.bunnyRegion,
+          managed: registration.bunnyAppId !== null && appIds.has(registration.bunnyAppId),
+        })) : null;
       return {
         id: pool.poolId,
         revision: pool.revision,
@@ -343,8 +590,9 @@ export function createFleetReader(sources: FleetSources) {
         region: pool.region,
         desired: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         lastObservedAt,
-        current: observed,
+        queueAgents,
+        current: projectContainers(pool, observed, queue),
       };
-    }));
+    });
   };
 }

@@ -21,6 +21,12 @@ interface AgentSnapshot {
   readonly job: JobSnapshot | null;
 }
 
+export interface QueueAgentSnapshot extends AgentSnapshot {
+  readonly podId: string | null;
+  readonly region: string | null;
+  readonly managed: boolean;
+}
+
 interface ContainerSnapshot {
   readonly id: string;
   readonly name: string;
@@ -81,6 +87,8 @@ export interface PoolSnapshot {
   readonly region: string;
   readonly desired: number;
   readonly lastObservedAt: number | null;
+  /** Null means the queue list was unavailable, including when no managed runners exist. */
+  readonly queueAgents: readonly QueueAgentSnapshot[] | null;
   readonly current: {
     readonly runners: readonly RunnerSnapshot[];
     /** Whether Buildkite's queue list was read for this observation; false during a Buildkite outage. */
@@ -133,23 +141,23 @@ function buildkiteLink(value: string | null): string | null {
   }
 }
 
+function projectAgent({ id, name, connection, activity, paused, job }: AgentSnapshot): AgentSnapshot {
+  return { id, name, connection, activity, paused, job: job && {
+    id: job.id, label: job.label, startedAt: job.startedAt, webUrl: buildkiteLink(job.webUrl),
+  } };
+}
+
 function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) {
   const agent = pod.agent;
-  const job = agent && agent !== "unknown" ? agent.job : null;
   return {
     id: pod.id,
     region: pod.region,
     firstSeenAt: pod.firstSeenAt,
     status: pod.status,
     containers: pod.containers.map(({ id, name, ready, restarts, exitCode }) => ({ id, name, ready, restarts, exitCode })),
-    agent: agent === null || agent === "unknown" ? agent : {
-      id: agent.id,
-      name: agent.name,
-      connection: agent.connection,
-      activity: agent.activity,
-      paused: agent.paused,
-      job: job && { id: job.id, label: job.label, startedAt: job.startedAt, webUrl: buildkiteLink(job.webUrl) },
-    },
+    agent: agent === null || agent === "unknown" ? agent : projectAgent(agent),
+    ...(pod.agentAmbiguous ? { agentAmbiguous: true } : {}),
+    ...(pod.agentStatusUnavailable ? { agentStatusUnavailable: true } : {}),
     cpuCores: pod.cpuCores,
     cpuLimitCores: pod.cpuLimitCores,
     ramBytes: pod.ramBytes,
@@ -172,6 +180,9 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     desired: pool.desired,
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
+    queueAgents: pool.queueAgents?.map((agent) => ({
+      ...projectAgent(agent), podId: agent.podId, region: agent.region, managed: agent.managed,
+    })) ?? null,
     observed: pool.current?.runners.length ?? null,
     agentsReadable: pool.current?.agentsReadable ?? null,
     runners: pool.current?.runners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods }) => ({
@@ -195,9 +206,10 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported
   const pods = runners.flatMap(({ runner }) => runner.pods);
   const complete = pools.every((pool) => pool.current !== null);
   const registrationKnown = complete && pods.every(({ agent }) => agent !== "unknown");
-  const agents = pods.flatMap(({ agent }) => agent && agent !== "unknown" ? [agent] : []);
-  const connected = agents.filter((agent) => agent.connection === "connected");
-  const reliablyConnected = registrationKnown && agents.every((agent) => agent.connection !== "unknown");
+  // A queue can back more than one pool. Its registrations count once for fleet totals.
+  const connected = [...new Map(pools.flatMap((pool) =>
+    (pool.queueAgents ?? []).map((agent) => [agent.id, agent] as const))).values()];
+  const reliablyConnected = pools.every((pool) => pool.queueAgents !== null);
   const reliablyActive = reliablyConnected && connected.every((agent) => agent.activity !== "unknown");
   const reliablyPaused = reliablyConnected && connected.every((agent) => agent.paused !== null);
 
