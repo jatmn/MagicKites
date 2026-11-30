@@ -2,6 +2,8 @@ import { el, failure, send, type EditorSession } from "./settings.ts";
 import { checkProblem, describePoolRelease, managerNotice, registryNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const unconfirmedReleaseChange = "The manager didn't confirm the release change. Check the pool's release before trying again.";
+const releasesUnavailable = "Releases are unavailable right now.";
 
 /**
  * The latest release and its notes, the manager's update notice and each
@@ -17,12 +19,18 @@ export function createReleases(container: HTMLElement) {
   let session: EditorSession | null = null;
   let request = 0;
   let loadedAt = 0;
+  let changeUnconfirmed = false;
 
   async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
-    if (!session || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
-    const response = await send(`/v1/pools/${encodeURIComponent(pool.poolId)}/release`, session, "PUT",
-      { revision: pool.revision, version, digest, reducedCapacity });
-    status.textContent = response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
+    const editor = session;
+    if (!editor || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
+    const response = await send(`/v1/pools/${encodeURIComponent(pool.poolId)}/release`, editor, "PUT",
+      { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
+    const message = !response ? unconfirmedReleaseChange
+      : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
+    if (session !== editor) return;
+    changeUnconfirmed = response === null;
+    status.textContent = message;
     await load();
   }
 
@@ -89,15 +97,19 @@ export function createReleases(container: HTMLElement) {
       const fresh = el("div");
       render(view, fresh);
       body.replaceChildren(...fresh.childNodes);
-      if (status.textContent === "Releases are unavailable right now.") status.textContent = "";
+      if (changeUnconfirmed) status.textContent = unconfirmedReleaseChange;
+      else if (status.textContent === releasesUnavailable) status.textContent = "";
     } catch {
-      if (current === request) status.textContent = "Releases are unavailable right now.";
+      if (current === request) {
+        status.textContent = changeUnconfirmed ? `${unconfirmedReleaseChange} ${releasesUnavailable}` : releasesUnavailable;
+      }
     }
   }
 
   return {
     show(next: EditorSession) {
       session = next;
+      changeUnconfirmed = false;
       container.hidden = false;
       status.textContent = "";
       void load();
@@ -105,6 +117,7 @@ export function createReleases(container: HTMLElement) {
     hide() {
       request++;
       session = null;
+      changeUnconfirmed = false;
       container.hidden = true;
       body.replaceChildren();
       status.textContent = "";
