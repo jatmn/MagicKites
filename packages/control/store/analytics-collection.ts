@@ -48,7 +48,7 @@ export async function recordAnalyticsJobs(
   store: BatchRunner, lease: LeaseIdentity, agent: AnalyticsAgent, result: BuildkiteAgentJobs, readStartedAt: number, now: number,
 ): Promise<void> {
   const { connectedAt, jobs, complete } = result;
-  const coveredSlot = Math.floor(readStartedAt / analyticsSampleMs) * analyticsSampleMs - analyticsSampleMs;
+  const lastClosedSlot = Math.floor(readStartedAt / analyticsSampleMs) * analyticsSampleMs - analyticsSampleMs;
   const scope = { $runner: agent.runnerId, $pool: agent.poolId, $region: agent.region };
   await store.runBatch([
     leaseGuard(lease),
@@ -67,16 +67,18 @@ export async function recordAnalyticsJobs(
         ON CONFLICT (job_id) DO NOTHING`,
       args: { ...scope, $jobs: JSON.stringify(jobs), $created: agent.createdAt, $at: now, $cutoff: now - jobRetention },
     },
-    // A read can establish absence only for the closed slot preceding its start,
-    // and only for the same registration that was connected across that slot.
-    ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= coveredSlot && coveredSlot >= 0 ? [{
+    // A complete connection page can fill retained, closed slots since this
+    // registration connected. Rotating reads need not all land in one slot.
+    ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= lastClosedSlot ? [{
       sql: `INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot)
         SELECT $runner, a.pool_id, coalesce(sample.value ->> '$.region', a.region), a.slot
         FROM analytics_samples AS a CROSS JOIN json_each(a.runners_json) AS sample
-        WHERE a.pool_id = $pool AND a.slot = $slot AND sample.value ->> '$.runnerId' = $runner
-          AND sample.value ->> '$.agentId' = $agent
+        WHERE a.pool_id = $pool AND a.slot BETWEEN $earliest AND $lastClosed
+          AND sample.value ->> '$.runnerId' = $runner AND sample.value ->> '$.agentId' = $agent
+          AND NOT EXISTS (SELECT 1 FROM analytics_job_reads AS j WHERE j.runner_id = $runner AND j.slot = a.slot)
         ON CONFLICT (runner_id, slot) DO NOTHING`,
-      args: { $runner: agent.runnerId, $pool: agent.poolId, $slot: coveredSlot, $agent: agent.id },
+      args: { $runner: agent.runnerId, $pool: agent.poolId, $agent: agent.id,
+        $earliest: Math.max(connectedAt, now - sampleRetention), $lastClosed: lastClosedSlot },
     }] : []),
   ]);
 }

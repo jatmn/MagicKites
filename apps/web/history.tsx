@@ -159,12 +159,13 @@ function ReportChart({ data, title, unit, stack, link }: {
 function DashboardSummary({ summary, canSeeCost }: { summary: AnalyticsSummary | undefined; canSeeCost: boolean }) {
   if (!summary) return null;
   const show = (value: number | null, unit = "") => value === null ? "Unknown" : `${analyticsNumber.format(value)}${unit}`;
-  const money = (value: number | null) => value === null ? "Unknown" : formatMicrodollars(Math.round(value * 1e6));
+  const money = (value: number | null, incomplete: boolean) => value === null ? "Unknown"
+    : `${formatMicrodollars(Math.round(value * 1e6))}${incomplete ? " · partial coverage" : ""}`;
   return <dl className="analytics-summary">
     <div><dt>Current containers</dt><dd>{show(summary.containers)}</dd></div>
     {canSeeCost && <>
-      <div><dt>Today’s measured cost (UTC)</dt><dd>{money(summary.todayCost)}</dd></div>
-      <div><dt>Month-to-date measured cost</dt><dd>{money(summary.monthCost)}</dd></div>
+      <div><dt>Today’s measured cost (UTC)</dt><dd>{money(summary.todayCost, summary.todayCostIncomplete)}</dd></div>
+      <div><dt>Month-to-date measured cost</dt><dd>{money(summary.monthCost, summary.monthCostIncomplete)}</dd></div>
     </>}
     <div><dt>Average job time in range</dt><dd>{show(summary.averageJobSeconds, " s")}</dd></div>
   </dl>;

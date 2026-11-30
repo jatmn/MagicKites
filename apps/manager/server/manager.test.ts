@@ -3098,7 +3098,7 @@ test("analytics scopes every dimension, estimate, comparison and historic Activi
   expect(await values("queueWait")).toEqual([60]);
   expect(await values("duration")).toEqual([120]);
   expect(await values("passed", "group=release")).toEqual([1]);
-  expect(await values("timedOutJobs")).toEqual([0]);
+  expect(await values("timedOutJobs")).toEqual([]);
   expect(await values("registration", "group=runner")).toEqual([15]);
   for (const metric of ["scale", "errors", "timeouts"]) expect(await values(metric, "group=pool")).toEqual([1]);
   f.observe.run("INSERT INTO cost_snapshots VALUES ('app-a', 'pool-a', ?, 6), ('app-a', 'pool-a', ?, 8), ('app-b', 'pool-b', ?, 99)",
@@ -3185,7 +3185,7 @@ test("a job read only establishes coverage for a completed sample with the same 
 
   f.advance(interval);
   await collect(async () => ({ connectedAt: now - 30_000, jobs: [], complete: true }));
-  expect(covered()).toEqual([{ runner_id: "runner-a", slot: now + interval }]);
+  expect(covered()).toEqual([{ runner_id: "runner-a", slot: now }, { runner_id: "runner-a", slot: now + interval }]);
 });
 
 test("the analytics collector caps each slot and rotates through matched registrations", async () => {
@@ -3193,7 +3193,7 @@ test("the analytics collector caps each slot and rotates through matched registr
   const f = await fixture();
   await f.lease.step();
   seed(f.observe);
-  const agents = Array.from({ length: 12 }, (_, index) => ({
+  const agents = Array.from({ length: 9 }, (_, index) => ({
     runnerId: `runner-${String(index).padStart(2, "0")}`, region: "DE",
     agent: { id: `fixture-agent-${index}`, graphqlId: `fixture-graphql-${index}` },
   }));
@@ -3204,14 +3204,25 @@ test("the analytics collector caps each slot and rotates through matched registr
   }
   f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
     VALUES ('pool-a', 1, 'idle', ?, ?)`, [now, JSON.stringify({ analyticsAgents: agents })]);
+  f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+    [now, now, JSON.stringify(agents.map(({ runnerId, agent }) => ({ runnerId, agentId: agent.id })))]);
+  const session = await signIn(f.send);
+  const counts = async (metric = "jobs") => {
+    const response = await f.send(`/v1/analytics?metric=${metric}&pool=pool-a&from=${now}&to=${now + 300_000}`, { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    return (await response.json()).current.flatMap(({ points }: { points: Array<{ value: number | null }> }) => points.map(({ value }) => value));
+  };
   const requested: string[] = [];
   const collect = () => collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
     buildkite: { getAgentJobs: async ({ id }) => {
       requested.push(id);
-      return { connectedAt: null, jobs: [], complete: false };
+      return { connectedAt: now - 300_000, jobs: [], complete: true };
     } } });
+  f.advance(300_000);
+  await f.lease.step();
   await collect();
   expect(requested).toHaveLength(8);
+  expect(await counts()).toEqual([]);
   await collect();
   expect(requested).toHaveLength(8);
   f.advance(300_000);
@@ -3219,4 +3230,8 @@ test("the analytics collector caps each slot and rotates through matched registr
   await collect();
   expect(requested).toHaveLength(16);
   expect(new Set(requested)).toEqual(new Set(agents.map(({ agent }) => agent.id)));
+  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads ORDER BY runner_id").all())
+    .toEqual(agents.map(({ runnerId }) => ({ runner_id: runnerId, slot: now })));
+  expect(await counts()).toEqual([0]);
+  expect(await counts("runners")).toEqual([9]);
 });

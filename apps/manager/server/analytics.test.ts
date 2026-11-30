@@ -181,3 +181,42 @@ test("keeps simultaneous coarse peaks and derives scoped observed pod lifetimes 
     expect(active.current[0]!.points.filter(({ value }) => value !== null).map(({ value }) => value)).toEqual([1, 1, 1]);
   });
 });
+
+test("cost tiles retain priced spend alongside an unpriced hour in the same day", async () => {
+  await withStore(async (db, read) => {
+    const first = now - 2 * hour;
+    const priced = first + hour;
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('p', 'a', 'app-a', 'DE', ?, ?)",
+      [first, now - minute]);
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?), ('collected:app-a', ?)", [now, now, now]);
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [priced, priced]);
+    for (const at of [first, priced]) for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+      db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'p', ?, ?, 1, 1, NULL, 60, 60, ?)", [metric, at, now]);
+    }
+    const chart = await report(await read(`metric=cost&from=${first}&to=${now}`));
+    expect(chart.current[0]!.points.map(({ value }) => value)).toEqual([null, 1]);
+    const tiles = await (await read("summary=1")).json();
+    expect(tiles).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: true, monthCostIncomplete: true });
+    expect(await (await read("summary=1&pool=b", undefined, true)).json()).toMatchObject({ todayCost: null, monthCost: null });
+  });
+});
+
+test("short job presets keep zero only inside known, closed coverage", async () => {
+  await withStore(async (db, read) => {
+    for (let slot = now - 30 * minute; slot < now; slot += 5 * minute) {
+      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\"}]')", [slot, slot + 1]);
+      db.run("INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot) VALUES ('a', 'a', 'DE', ?)", [slot]);
+    }
+    const values = async (range: string, metric = "jobs") => (await report(await read(`metric=${metric}&range=${range}`)))
+      .current[0]?.points.map(({ value }) => value);
+    expect(await values("5m")).toEqual(Array(5).fill(0));
+    expect(await values("30m")).toEqual(Array(30).fill(0));
+    const clipped = await report(await read(`metric=jobs&from=${now - 4.5 * minute}&to=${now - 0.5 * minute}`));
+    expect(clipped.current[0]!.points).toEqual([{ at: now - 4.5 * minute, to: now - 0.5 * minute, value: 0, samples: 1 }]);
+    db.run("DELETE FROM analytics_job_reads WHERE slot = ?", [now - 5 * minute]);
+    db.run("INSERT INTO analytics_jobs VALUES ('known', 'a', 'a', 'DE', NULL, ?, ?, 'passed')", [now - 2 * minute, now - minute]);
+    expect(await values("5m")).toEqual([null, null, null, null, 1]);
+    expect(await values("30m")).toEqual([...Array(25).fill(0), null, null, null, null, 1]);
+    expect(await values("5m", "failed")).toBeUndefined();
+  });
+});

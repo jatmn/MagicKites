@@ -91,7 +91,7 @@ function utilization(selection: AnalyticsSelection, range: AnalyticsRange, field
       SELECT ${group} AS id, a.slot, min(a.observed_at) AS actualAt, ${value} AS amount
       ${sampleRows} WHERE a.slot >= $from / 300000 * 300000 AND a.slot < $to
         AND a.observed_at >= $from AND a.observed_at < $to AND ${scope.sql}
-      GROUP BY id, a.slot
+      GROUP BY 1, a.slot
     )
     SELECT id, ${bucket("actualAt")} AS at, avg(amount) AS value, count(amount) AS samples
     FROM counts WHERE id IS NOT NULL GROUP BY id, at LIMIT ${maxRows + 1}`,
@@ -121,8 +121,9 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
   const selectedRunnerPool = selection.filters.runner ? `AND EXISTS (
     SELECT 1 FROM runners AS chosen WHERE chosen.pool_id = p.pool_id AND chosen.runner_id = $runner
   )` : "";
+  const overlaps = "a.slot >= $firstSlot AND a.slot < $to AND a.slot + 300000 <= $now";
   return {
-    sql: `WITH observed AS (
+    sql: `WITH RECURSIVE observed AS (
       SELECT ${group} AS id, ${bucket("finished_at")} AS at, ${values[field]} AS value,
         ${field === "wait" ? "count(runnable_at)" : "count(*)"} AS samples
       FROM analytics_jobs AS a JOIN runners AS r USING (runner_id)
@@ -131,7 +132,7 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
     )${count ? `, poolSlots AS (
       SELECT a.slot
       FROM analytics_samples AS a JOIN pools AS p ON p.pool_id = a.pool_id
-      WHERE a.slot >= $from AND a.slot + 300000 <= $to AND ${poolFilter.sql} ${selectedRunnerPool}
+      WHERE ${overlaps} AND ${poolFilter.sql} ${selectedRunnerPool}
       GROUP BY a.slot
       HAVING count(*) = (SELECT count(*) FROM pools AS p WHERE ${poolFilter.sql} ${selectedRunnerPool}
         AND (p.archived_at IS NULL OR p.archived_at > a.slot))
@@ -140,22 +141,27 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
       ${sampleRows}
       LEFT JOIN analytics_job_reads AS j ON j.runner_id = r.runner_id AND j.slot = a.slot
       JOIN poolSlots AS available ON available.slot = a.slot
-      WHERE a.slot >= $from AND a.slot + 300000 <= $to AND ${coveredScope.sql}
-      GROUP BY id, a.slot
+      WHERE ${overlaps} AND ${coveredScope.sql}
+      GROUP BY 1, a.slot
+    ), coverageParts AS (
+      SELECT id, slot, ${bucket("max(slot, $from)")} AS at FROM observedSlots WHERE runners = covered
+      UNION ALL
+      SELECT id, slot, at + $width FROM coverageParts WHERE at + $width < min(slot + 300000, $to)
     ), covered AS (
-      SELECT id, ${bucket("slot")} AS at, count(*) AS samples
-      FROM observedSlots GROUP BY id, at
-      HAVING sum(runners) = sum(covered)
-        AND min(slot) = max(${bucket("slot")}, $from)
-        AND max(slot) + 300000 = min(${bucket("slot")} + $width, $to)
-        AND count(*) * 300000 = min(${bucket("slot")} + $width, $to) - max(${bucket("slot")}, $from)
+      SELECT id, at, count(*) AS samples FROM coverageParts GROUP BY id, at
+      HAVING sum(min(slot + 300000, at + $width, $to) - max(slot, at, $from))
+        = min(at + $width, $to) - max(at, $from)
     ), points AS (
-      SELECT * FROM observed UNION ALL
+      SELECT * FROM observed WHERE value > 0 OR EXISTS (
+        SELECT 1 FROM covered WHERE covered.at = observed.at AND covered.id = observed.id
+      ) UNION ALL
       SELECT covered.id, covered.at, 0 AS value, covered.samples FROM covered
         WHERE NOT EXISTS (SELECT 1 FROM observed WHERE observed.at = covered.at AND observed.id = covered.id)
     )` : ""}
     SELECT * FROM ${count ? "points" : "observed"} WHERE id IS NOT NULL LIMIT ${maxRows + 1}`,
-    args: { ...scope.args, ...rangeArgs(range) },
+    args: { ...scope.args, ...rangeArgs(range), ...(count ? {
+      $firstSlot: Math.floor(range.from / 300_000) * 300_000, $now: range.now,
+    } : {}) },
   };
 }
 
@@ -359,6 +365,7 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
   const idleScope = analyticFilter(selection, samplesColumns);
   const jobScope = analyticFilter(selection, runnerRegion);
   const jobGroup = analyticGroup(selection, runnerRegion);
+  const includePartial = field === "measuredSpend";
   const estimatedUtilization = field === "idleCost" || field === "busyCost";
   const interval = field === "perJob" || field === "perBuildMinute" ? "JOIN denoms AS d USING (id, at)" : "";
   // Basic SQLite works on both adapters, including builds without the optional ceil() function.
@@ -417,9 +424,11 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
     )` : ""}, priced AS (
       SELECT id, ${bucket("bucket_start")} AS at,
         sum(cost${estimatedUtilization ? field === "idleCost" ? " * idleShares" : " * (1 - idleShares)" : ""}) AS spend,
-        count(*) AS samples, min(bucket_start) AS sourceFrom, max(bucket_start + nativeWidth) AS sourceTo
+        count(*) AS samples, min(bucket_start) AS sourceFrom, max(bucket_start + nativeWidth) AS sourceTo,
+        min(complete) AS complete
       FROM native ${estimatedUtilization ? `LEFT JOIN idle AS i ON native.runner = i.runner AND i.at = ${bucket("native.bucket_start")}` : ""}
-      WHERE id IS NOT NULL GROUP BY id, ${bucket("bucket_start")} HAVING min(complete) = 1${estimatedUtilization ? " AND count(idleShares) = count(*)" : ""}
+      WHERE id IS NOT NULL GROUP BY id, ${bucket("bucket_start")}${includePartial ? "" :
+        ` HAVING min(complete) = 1${estimatedUtilization ? " AND count(idleShares) = count(*)" : ""}`}
     )${interval ? `, denoms AS (
       SELECT ${jobGroup} AS id, ${bucket("finished_at")} AS at, count(*) AS jobs,
         sum((finished_at - started_at) / 60000.0) AS buildMinutes
@@ -427,9 +436,19 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
       WHERE finished_at >= $from AND finished_at < $to AND ${jobScope.sql}
       GROUP BY id, at
     )` : ""}
-    SELECT id, at, ${value} AS value, samples, sourceFrom, sourceTo FROM priced ${interval} LIMIT ${maxRows + 1}`,
+    SELECT id, at, ${value} AS value, samples, sourceFrom, sourceTo, complete FROM priced ${interval} LIMIT ${maxRows + 1}`,
     args: { ...scope.args, ...rangeArgs(range), $fineCost: range.fineCost ? 1 : 0,
       $fineRetainedFrom: Math.ceil((range.now - 35 * 86_400_000) / fiveMinutes) * fiveMinutes },
+  };
+}
+
+/** Sum every priced measurement, retaining whether the stated period had gaps. */
+export async function readAnalyticsSpend(store: BatchRunner, selection: AnalyticsSelection, range: AnalyticsRange) {
+  const [rows] = await store.runBatch([costs(selection, range, "measuredSpend")]);
+  const priced = rows!.filter(({ value }) => value !== null);
+  return {
+    value: priced.length ? priced.reduce((sum, row) => sum + Number(row.value), 0) : null,
+    incomplete: rows!.some(({ complete }) => Number(complete) !== 1),
   };
 }
 

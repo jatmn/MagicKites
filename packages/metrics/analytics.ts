@@ -107,7 +107,9 @@ export interface AnalyticsContainerTime {
 export interface AnalyticsSummary {
   containers: number | null;
   todayCost: number | null;
+  todayCostIncomplete: boolean;
   monthCost: number | null;
+  monthCostIncomplete: boolean;
   averageJobSeconds: number | null;
   observedRunnerHours?: number | null;
   containersList?: AnalyticsContainerTime[];

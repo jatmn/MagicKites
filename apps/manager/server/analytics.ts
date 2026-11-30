@@ -5,7 +5,7 @@ import {
 import { bucketStart, isTimestamp, planMetricsReads, selectMetricsRange, type MetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
 import { analyticsEventLimit, readAnalyticsEvents } from "../../../packages/control/store/analytics-events.ts";
 import {
-  analyticsSeriesLimit, readAnalyticsChoices, readAnalyticsValues, readAnalyticsContainerTimes, readAnalyticsJobMean,
+  analyticsSeriesLimit, readAnalyticsChoices, readAnalyticsValues, readAnalyticsContainerTimes, readAnalyticsJobMean, readAnalyticsSpend,
   TooManyAnalyticsSeries, type AnalyticsRange, type AnalyticsValue,
 } from "../../../packages/control/store/analytics.ts";
 import { tierWidths } from "../../../packages/control/store/metrics.ts";
@@ -69,11 +69,6 @@ function mapSeries(values: AnalyticsValue[], interval: AnalyticsRange, labels: M
     });
 }
 
-function sumKnownCost(values: AnalyticsValue[]): number | null {
-  const valuesKnown = values.flatMap(({ value }) => value === null ? [] : [value]);
-  return valuesKnown.length ? valuesKnown.reduce((sum, value) => sum + value, 0) : null;
-}
-
 async function summary(
   store: BatchRunner, selection: AnalyticsSelection, range: MetricsRange, now: number, canSeeCost: boolean, live?: AnalyticsLive,
 ): Promise<AnalyticsSummary> {
@@ -81,13 +76,17 @@ async function summary(
   const date = new Date(now);
   const today = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
   const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
-  const cost = async (from: number) => from >= now || !canSeeCost ? null : sumKnownCost(await readAnalyticsValues(store, fleet,
-    { from, to: now, now, native: false, bucketMilliseconds: day, readTier: "hourly" }, "cost"));
-  const [todayCost, monthCost, averageJobSeconds] = await Promise.all([
+  const cost = async (from: number) => from >= now || !canSeeCost ? null : readAnalyticsSpend(store, fleet,
+    { from, to: now, now, native: false, bucketMilliseconds: day, readTier: "hourly" });
+  const [todaySpend, earlierMonthSpend, averageJobSeconds] = await Promise.all([
     cost(today), month === today ? null : cost(month), readAnalyticsJobMean(store, fleet, range.from, range.to),
   ]);
-  return { containers: live?.currentContainers(fleet, now) ?? null, todayCost,
-    monthCost: month === today ? todayCost : monthCost, averageJobSeconds };
+  const monthSpend = month === today ? todaySpend : earlierMonthSpend;
+  return {
+    containers: live?.currentContainers(fleet, now) ?? null, averageJobSeconds,
+    todayCost: todaySpend?.value ?? null, todayCostIncomplete: todaySpend?.incomplete ?? false,
+    monthCost: monthSpend?.value ?? null, monthCostIncomplete: monthSpend?.incomplete ?? false,
+  };
 }
 
 export async function readAnalytics(store: BatchRunner, grant: GrantSummary, params: URLSearchParams, now: number, live?: AnalyticsLive): Promise<Response> {
