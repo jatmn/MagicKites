@@ -5,6 +5,8 @@ FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3
 WORKDIR /src
 COPY packages/control/store/package.json packages/control/store/bun.lock packages/control/store/
 RUN cd packages/control/store && bun install --frozen-lockfile --production
+COPY apps/web/package.json apps/web/bun.lock apps/web/
+RUN cd apps/web && bun install --frozen-lockfile --production
 # The server imports most packages; node_modules stay out through the .dockerignore.
 COPY packages packages
 COPY apps/manager/auth apps/manager/auth
@@ -12,7 +14,7 @@ COPY apps/manager/fleet apps/manager/fleet
 COPY apps/manager/server apps/manager/server
 COPY apps/web apps/web
 # One bundle for the server and content-hashed files for the UI.
-RUN bun build apps/web/index.html --target browser --minify --outdir /out/web \
+RUN bun apps/web/build.ts /out/web \
     && bun build apps/manager/server/main.ts --target bun --outfile /out/server.js
 
 FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7f561029e26cf9fbed23470

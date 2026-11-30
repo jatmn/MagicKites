@@ -1,0 +1,156 @@
+import { useState } from "react";
+import { createRoot } from "react-dom/client";
+import { fetchJson, queries } from "./queries.ts";
+import { failure, send, type EditorSession } from "./settings.ts";
+import { checkProblem, describePoolRelease, managerNotice, registryNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
+import { Button } from "./ui/button.tsx";
+import { CardTitle } from "./ui/card.tsx";
+
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const releasesUnavailable = "Releases are unavailable right now.";
+type Change = (pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) => void;
+
+function PoolRelease({ pool, latest, capabilities, change }: {
+  pool: PoolReleaseView; latest: ReleasesView["latest"]; capabilities: string[]; change: Change;
+}) {
+  const [reduced, setReduced] = useState(false);
+  return <li>
+    {describePoolRelease(pool)}
+    {latest && pool.upgradeAvailable && capabilities.includes("upgrade") && <>{" "}
+      <Button onClick={() => change(pool, latest.version, latest.digest, reduced, "Upgrade")}>Upgrade to {latest.version}</Button>{" "}
+      <label className="inline">
+        <input type="checkbox" checked={reduced} onChange={(event) => setReduced(event.target.checked)} />
+        {" Allow one fewer runner while replacing, if the pool is full"}
+      </label>
+    </>}
+    {pool.previous && capabilities.includes("rollback") && <>{" "}
+      <Button onClick={() => {
+        const { version, digest } = pool.previous!;
+        change(pool, version, digest, pool.reducedCapacity, "Move");
+      }}>Go back to {pool.previous.version}</Button>
+    </>}
+  </li>;
+}
+
+function ReleaseDetails({ view, capabilities, change }: {
+  view: ReleasesView; capabilities: string[]; change: Change;
+}) {
+  const notice = managerNotice(view);
+  const problem = checkProblem(view);
+  const registry = registryNotice(view);
+  const { latest } = view;
+  return <>
+    {notice && <p className="notice" data-tone="warning">{notice}</p>}
+    {problem && <p className="muted">{problem}</p>}
+    {registry && <p className="muted">{registry}</p>}
+    {latest && <>
+      <p>Latest release: {latest.version}{latest.prerelease ? " (prerelease)" : ""}
+        {latest.publishedAt ? `, published ${dateTime.format(Date.parse(latest.publishedAt))}` : ""}.{" "}
+        {latest.url.startsWith("https://github.com/") &&
+          <a href={latest.url} rel="noopener noreferrer" target="_blank">Release page</a>}
+      </p>
+      {latest.notes && <details><summary>Release notes</summary><pre className="release-notes">{latest.notes}</pre></details>}
+    </>}
+    <p className="muted">This manager runs {view.manager.version}.{view.checkedAt ? ` Checked ${dateTime.format(view.checkedAt)}.` : ""}</p>
+    {view.pools.length > 0 && <ul className="releases">
+      {view.pools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
+        latest={latest} capabilities={capabilities} change={change} />)}
+    </ul>}
+  </>;
+}
+
+/** Preserve pending writes across display refreshes within the same access lifetime. */
+export function createReleases(container: HTMLElement) {
+  const root = createRoot(container);
+  let session: EditorSession | null = null;
+  let accessGeneration = 0;
+  let request = 0;
+  let loadedAt = 0;
+  let renderKey = 0;
+  let view: ReleasesView | null = null;
+  let changeRequest = 0;
+  const releaseOutcomes = new Map<string, { attempt: number; unconfirmed: boolean }>();
+  let changeStatus = "";
+  let loadFailed = false;
+
+  function render() {
+    const messages: string[] = [];
+    for (const [id, outcome] of releaseOutcomes) {
+      if (outcome.unconfirmed) {
+        messages.push(`The manager didn't confirm the release change for pool ${id}. Check its release before trying again.`);
+      }
+    }
+    if (changeStatus) messages.push(changeStatus);
+    if (loadFailed) messages.push(releasesUnavailable);
+    root.render(<>
+      <CardTitle>Releases</CardTitle>
+      <p className="muted" role="status">{messages.join(" ")}</p>
+      {view && <ReleaseDetails key={renderKey} view={view} capabilities={session?.capabilities.pool ?? []}
+        change={(...args) => void change(...args)} />}
+    </>);
+  }
+
+  async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
+    const editor = session;
+    if (!editor || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
+    const generation = accessGeneration;
+    const attempt = ++changeRequest;
+    const response = await send(`/v1/pools/${encodeURIComponent(pool.poolId)}/release`, editor, "PUT",
+      { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
+    const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
+    if (accessGeneration !== generation) return;
+    if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {
+      // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
+      if (!response || response.ok) releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
+      changeStatus = message;
+      render();
+    }
+    await load();
+  }
+
+  async function load() {
+    const current = ++request;
+    loadedAt = Date.now();
+    try {
+      // Readback after a write must start a fresh request if an earlier poll is still pending.
+      const latest = await queries.fetchQuery({
+        queryKey: ["manager-releases", accessGeneration, current],
+        queryFn: ({ signal }) => fetchJson<ReleasesView>("/v1/releases", signal),
+      });
+      if (current !== request) return;
+      view = latest;
+      renderKey++;
+      loadFailed = false;
+    } catch {
+      if (current !== request) return;
+      loadFailed = true;
+    }
+    render();
+  }
+
+  return {
+    show(next: EditorSession) {
+      session = next;
+      container.hidden = false;
+      render();
+      void load();
+    },
+    hide() {
+      accessGeneration++;
+      request++;
+      session = null;
+      view = null;
+      releaseOutcomes.clear();
+      changeStatus = "";
+      loadFailed = false;
+      container.hidden = true;
+      queries.removeQueries({ queryKey: ["manager-releases"] });
+      root.render(null);
+    },
+    refresh: () => { if (!container.hidden) void load(); },
+    poll: () => {
+      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null;
+      if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000) void load();
+    },
+  };
+}

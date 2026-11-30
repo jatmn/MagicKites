@@ -1,6 +1,9 @@
 import type { RunnerActionGates } from "../manager/fleet/routes.ts";
 import type { ContainerRow } from "./fleet-model.ts";
-import { el, send, type EditorSession } from "./settings.ts";
+import { createRoot } from "react-dom/client";
+import { read } from "./queries.ts";
+import { send, type EditorSession } from "./settings.ts";
+import { Button } from "./ui/button.tsx";
 
 const actions = {
   "pause-agent": "Pause agent",
@@ -26,11 +29,7 @@ interface ActionState {
 }
 
 export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
-  const heading = el("h3", {}, "Runner actions");
-  const controls = el("div", { class: "settings-actions" });
-  const status = el("p", { role: "status", class: "notice" });
-  const hint = el("p", { class: "muted" });
-  const retry = el("button", { type: "button", class: "button secondary", hidden: "" }, "Retry submission");
+  const root = createRoot(panel);
   let show: ((row: ContainerRow, session: EditorSession, gates: RunnerActionGates | undefined) => void) | null = null;
   let renderSelected: (() => void) | null = null;
   let selected = "";
@@ -47,11 +46,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
     renderSelected = null;
     selected = "";
     panel.hidden = true;
-    controls.replaceChildren();
-    status.textContent = "";
-    hint.textContent = "";
-    retry.hidden = true;
-    retry.onclick = null;
+    root.render(null);
   }
 
   function create(initial: ContainerRow, initialSession: EditorSession) {
@@ -61,7 +56,6 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
     const key = selected;
     const state: ActionState = states.get(key) ?? { pending: null, operationId: null, submitting: false, reading: false, message: "" };
     states.set(key, state);
-    const buttons = new Map<Action, HTMLButtonElement>();
     const current = () => selected === key && states.get(key) === state;
     const redraw = () => { if (current()) renderSelected?.(); };
 
@@ -77,31 +71,43 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       const connected = row.agent?.connection === "connected";
       const retirementChecks = gates?.missingRetirementChecks ?? [];
       const missingRetirementRelease = row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
-      for (const [action, button] of buttons) {
-        button.hidden = !session.capabilities.pool.includes(action);
+      const hint = !gates?.writesEnabled ? "Provider writes are disabled or unavailable."
+        : retirementChecks.length ? "Replacement and retirement require verified provider checks."
+        : !connected ? "A connected agent is required."
+        : missingRetirementRelease && session.capabilities.pool.includes("retire-runner")
+          ? "Retirement needs a Buildkite registration with a runner release tag." : "";
+      const choices = (Object.keys(actions) as Action[]).filter((action) => session.capabilities.pool.includes(action));
+      const enabled = (action: Action) => {
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
           : action === "resume-agent" ? row.agent?.paused === true
           : row.agent?.paused === false && row.agent.activity === "idle" && retirementChecks.length === 0;
         const runnerReady = row.runner.state === "ready" ||
           (action === "retire-runner" && row.runner.upgradeRegistrationTimedOut === true && !missingRetirementRelease);
-        button.disabled = state.submitting || state.pending !== null || state.operationId !== null ||
-          !gates?.writesEnabled || row.pool.revision === null || !runnerReady || !connected || !agentReady;
-      }
-      if (!gates?.writesEnabled) hint.textContent = "Provider writes are disabled or unavailable.";
-      else if (retirementChecks.length) hint.textContent = "Replacement and retirement require verified provider checks.";
-      else if (!connected) hint.textContent = "A connected agent is required.";
-      else if (missingRetirementRelease && session.capabilities.pool.includes("retire-runner")) {
-        hint.textContent = "Retirement needs a Buildkite registration with a runner release tag.";
-      } else hint.textContent = "";
-      retry.hidden = state.pending === null || state.submitting;
-      if (status.textContent !== state.message) status.textContent = state.message;
+        return !state.submitting && state.pending === null && state.operationId === null &&
+          gates?.writesEnabled && row.pool.revision !== null && runnerReady && connected && agentReady;
+      };
+      root.render(<>
+        <h3>Runner actions</h3>
+        <p className="muted">{hint}</p>
+        <div className="settings-actions">{choices.map((action) => <Button key={action}
+          disabled={!enabled(action)} onClick={() => {
+            if (!current() || !enabled(action) || row.pool.revision === null) return;
+            const job = row.agent?.job;
+            const detail = job ? ` Current job: ${job.label}.` : "";
+            if (!window.confirm(`${actions[action]} for ${row.runner.name} in ${row.pool.name}?${detail}`)) return;
+            state.pending = { action, key: crypto.randomUUID(), revision: row.pool.revision };
+            void submit();
+          }}>{actions[action]}</Button>)}</div>
+        {state.pending && !state.submitting && <Button onClick={() => void submit()}>Retry submission</Button>}
+        <p role="status" className="notice">{state.message}</p>
+      </>);
     }
 
     async function readProgress(id: string) {
       if (!current() || state.operationId !== id || state.reading) return;
       state.reading = true;
       try {
-        const response = await send(`/v1/operations/${encodeURIComponent(id)}`, session, "GET");
+        const response = await read(`/v1/operations/${encodeURIComponent(id)}`);
         if (response.status === 401 || response.status === 403 || response.status === 404) {
           state.message = "This operation is no longer available here.";
           state.operationId = null;
@@ -167,26 +173,10 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       }
     }
 
-    for (const action of Object.keys(actions) as Action[]) {
-      const label = actions[action];
-      const button = el("button", { type: "button", class: "button secondary" }, label);
-      button.addEventListener("click", () => {
-        if (!current() || button.disabled || row.pool.revision === null) return;
-        const job = row.agent?.job;
-        const detail = job ? ` Current job: ${job.label}.` : "";
-        if (!window.confirm(`${label} for ${row.runner.name} in ${row.pool.name}?${detail}`)) return;
-        state.pending = { action, key: crypto.randomUUID(), revision: row.pool.revision };
-        void submit();
-      });
-      buttons.set(action, button);
-      controls.append(button);
-    }
-    retry.onclick = () => { void submit(); };
     renderSelected = render;
     return update;
   }
 
-  panel.append(heading, hint, controls, retry, status);
   return {
     clear,
     reset() {

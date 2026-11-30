@@ -106,18 +106,24 @@ function compare(first: number | string | null, second: number | string | null, 
   return direction === "ascending" ? ascending : -ascending;
 }
 
-export function selectRows(
-  rows: readonly ContainerRow[], filters: Filters, field: SortField, direction: SortDirection,
-): ContainerRow[] {
-  const search = filters.worker.trim().toLowerCase();
-  const value = sortValues[field];
-  return rows.filter(({ worker, pool, pod, state, runner }) =>
-    worker.toLowerCase().includes(search) &&
+export function filterContainers(row: ContainerRow, filters: Filters): boolean {
+  const { worker, pool, pod, state, runner } = row;
+  return worker.toLowerCase().includes(filters.worker.trim().toLowerCase()) &&
     (!filters.pool || pool.id === filters.pool) &&
     (!filters.region || pod.region === filters.region) &&
     (!filters.state || state === filters.state) &&
-    (!filters.release || runner.release === filters.release),
-  ).sort((a, b) => compare(value(a), value(b), direction) || compare(a.worker, b.worker, "ascending"));
+    (!filters.release || runner.release === filters.release);
+}
+
+export function compareContainers(a: ContainerRow, b: ContainerRow, field: SortField, direction: SortDirection): number {
+  const value = sortValues[field];
+  return compare(value(a), value(b), direction) || compare(a.worker, b.worker, "ascending");
+}
+
+export function selectRows(
+  rows: readonly ContainerRow[], filters: Filters, field: SortField, direction: SortDirection,
+): ContainerRow[] {
+  return rows.filter((row) => filterContainers(row, filters)).sort((a, b) => compareContainers(a, b, field, direction));
 }
 
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
