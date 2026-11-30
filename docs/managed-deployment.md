@@ -83,21 +83,27 @@ pull credentials and record its registry ID. [Bunny image registries](https://bu
    have reached your plan's cluster limit, add the queue to an existing
    cluster. Record the cluster UUID and queue key. Keep dispatch enabled. The
    example used below is `ci-linux`. [Buildkite limits](https://buildkite.com/docs/platform/limits) · [Buildkite queues](https://buildkite.com/docs/agent/queues)
-2. For private GitHub.com checkout with Buildkite-managed credentials, open
-   **Buildkite organization Settings → Repository Providers** and select
-   **GitHub** with full access. Install its GitHub App for the pilot repository.
-   **GitHub (Limited Access)** has no code permission. In **Agents → cluster →
-   queue → Settings**, enable **Use GitHub App token for checkout**.
-   For SSH checkout instead, configure a Buildkite checkout secret in the
-   cluster and allow the agent token to read it. For GitHub Enterprise Server,
-   use the App with code access enabled, the same queue setting, and an HTTPS
-   repository URL.
-   [Buildkite's GitHub provider setup](https://buildkite.com/docs/pipelines/source-control/github#github-repository-provider-options) ·
-   [Self-hosted code access](https://buildkite.com/docs/agent/self-hosted/code-access)
-3. To use a manually created token, open **Agent Tokens** and select
-   **Selected queues** with only the pilot queue. You can skip this step if
-   you plan to let the manager generate one. Run preflight with
-   `--generate-agent-token` for that path. For a manually created token, enable
+2. Choose a checkout method for a private repository.
+   - **GitHub App token.** In Buildkite organization **Settings → Repository
+     Providers**, enable the full-access **GitHub** provider and install the
+     app for the pilot repository. **GitHub (Limited Access)** has no code
+     access. Enable **Use GitHub App token for checkout** on the pilot queue.
+     For GitHub Enterprise Server, enable code access for the App and use an
+     HTTPS repository URL.
+   - **Read-only GitHub.com SSH deploy key.** Leave **Use GitHub App token
+     for checkout** off on the pilot queue. In the repository's **Settings →
+     Deploy keys**, add the public key of a dedicated SSH key pair with
+     **Allow write access** clear. Generate the pair privately and leave its
+     passphrase empty for unattended checkout. Store its private key as
+     `PILOT_CHECKOUT_KEY` in the Buildkite cluster's **Secrets**, restrict
+     access to the pilot pipeline and trusted branches. Choose **Use remote
+     URL** when creating the pipeline and enter `git@github.com:OWNER/REPO.git`.
+   [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
+   [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+3. To create the token manually, open **Agent Tokens** and select
+   **Selected queues** with only the pilot queue. To generate a token in
+   **Create pool**, run preflight with `--generate-agent-token`. A manually
+   created token lets you limit its permissions to the pilot's needs. Enable
    **Run jobs**, **Upload steps**, **Upload artifacts**,
    and **Write build metadata** for the smoke pipeline. Enable **Code repository
    access** for GitHub App checkout or **Read secrets** for the SSH secret.
@@ -105,7 +111,7 @@ pull credentials and record its registry ID. [Bunny image registries](https://bu
 4. In your pilot repository, commit the [smoke pipeline](../examples/smoke/.buildkite/pipeline.yml)
    at `.buildkite/pipeline.yml`. Set the queue to your selected key throughout
    the file. In Buildkite create the pipeline in the pilot cluster and select
-   the pilot repository using the connection established in step 2. Set the
+   the pilot repository using the integration or SSH URL from step 2. Set the
    following as its initial YAML step, using the same queue key. Wait to start
    the first build until the runner registers.
 
@@ -123,15 +129,25 @@ select the same queue in the manager's **Create pool** form. Keep
 `--no-interpolation` so each smoke job expands its own shell variables,
 including the runner's app and pod IDs. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
 
-If you chose SSH checkout with a Buildkite secret, put the following block
-alongside `command` in the initial step and in each smoke step and use the
-repository's SSH URL. Replace `PILOT_CHECKOUT_KEY` with your secret name.
-[Buildkite SSH checkout](https://buildkite.com/docs/agent/self-hosted/code-access#using-buildkite-secrets-recommended)
+For SSH deploy-key checkout, add this block alongside `command` in the
+initial dashboard upload step and in each smoke command step in
+`.buildkite/pipeline.yml`. Buildkite fetches the key for each step by secret
+name. Keep the key value in Buildkite Secrets and run only trusted jobs on
+the pilot queue. The runner checks `github.com` against GitHub's published SSH
+host keys. [Buildkite SSH checkout](https://buildkite.com/docs/pipelines/configure/git-checkout#ssh-key-from-buildkite-secrets) ·
+[Secret access policies](https://buildkite.com/docs/pipelines/security/secrets/buildkite-secrets/access-policies)
 
 ```yaml
 checkout:
   ssh_secret: PILOT_CHECKOUT_KEY
 ```
+
+Keep the SSH pilot queue in a cluster that runs only trusted pipelines. Use a
+separate cluster and queue for untrusted pull requests. Leave repository
+triggers off, including pull requests and third-party forks, and limit
+**Build & Read** and **Full Access** to trusted operators and API identities.
+Require the intended pipeline, trusted branch and queue in the secret policy.
+[SSH pilot build controls](quickstart.md#protect-the-ssh-pilot)
 
 ## Prepare manager credentials
 
@@ -430,12 +446,21 @@ resuming sign-in. Keep the restriction in place if the check failed.
 5. In Buildkite, create a build at the commit with the smoke pipeline. Confirm
    it checks out the repository, reports `x86_64`, and uploads
    `smoke-output/runner.txt`. Match its agent and pod to the runner you just
-   verified. If checkout reports that the **GitHub** repository provider is
-   required, open **Repository Providers**, install the full-access GitHub App
-   for this repo, and verify the queue checkout setting and the agent token's
-   **Code repository access** before retrying. Record the build URL or job
-   ID, runner image digest, `agentVersion` captured above, and observed result
-   in the pilot record.
+   verified. If App-token checkout reports that the **GitHub** repository
+   provider is required, check the full-access installation in **Repository
+   Providers**, the queue checkout setting, and **Code repository access**.
+   If SSH checkout fails, verify the SSH repository URL, the queue's GitHub
+   App checkout setting, **Read secrets**, the secret access policy, and the
+   secret name in both the upload and smoke steps. When switching off App
+   checkout, drain and replace any pods that used it before retrying. For a
+   managed pool with verified retirement checks, use **Turn pool off** and
+   wait for the old runners to be removed. Then use **Turn pool on** to
+   restore its saved policy. For an initial pilot without verified checks,
+   use a fresh SSH pilot runner and queue. Verify the new job's SSH remote
+   on the newly registered runner.
+   [Verify the SSH remote](quickstart.md#switch-a-pilot-from-github-app-checkout-to-ssh)
+   Record the build URL or job ID, runner image digest, `agentVersion`
+   captured above, and observed result in the pilot record.
 
 ## Validate retirement after the first smoke build
 
@@ -483,7 +508,9 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    interpolation enabled by omitting `--no-interpolation` and leaving
    `BUILDKITE_PIPELINE_NO_INTERPOLATION` unset. The upload resolves the
    manager-provided `MAGICKITES_SMOKE_QUEUE`, `MAGICKITES_SMOKE_APP`, and
-   `MAGICKITES_SMOKE_POD` so the smoke job targets the successor.
+   `MAGICKITES_SMOKE_POD` so the smoke job targets the successor. If this
+   pipeline uses SSH deploy-key checkout, authorize it in the secret's access
+   policy and add `checkout.ssh_secret` to the upload and smoke steps.
    [Manager setup reference](../apps/manager/server/README.md)
 4. Sign in as a pool Admin. The dashboard offers discovered releases for
    upgrades. For an unpublished image, read the pool's current `revision`
