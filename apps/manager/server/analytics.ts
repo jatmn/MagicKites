@@ -1,14 +1,25 @@
-import { analyticsDimensions, analyticsMetrics, type AnalyticsFilter, type AnalyticsMetric, type AnalyticsResponse, type AnalyticsSeries } from "../../../packages/metrics/analytics.ts";
-import { bucketStart, isTimestamp, selectMetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
+import {
+  analyticsDimensions, analyticsMetrics, type AnalyticsDashboardResponse, type AnalyticsFilter, type AnalyticsMetric,
+  type AnalyticsResponse, type AnalyticsSeries, type AnalyticsSummary,
+} from "../../../packages/metrics/analytics.ts";
+import { bucketStart, isTimestamp, planMetricsReads, selectMetricsRange, type MetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
 import { analyticsEventLimit, readAnalyticsEvents } from "../../../packages/control/store/analytics-events.ts";
-import { readAnalyticsChoices, readAnalyticsValues, TooManyAnalyticsSeries } from "../../../packages/control/store/analytics.ts";
+import {
+  analyticsSeriesLimit, readAnalyticsChoices, readAnalyticsValues, readAnalyticsContainerTimes, readAnalyticsJobMean,
+  TooManyAnalyticsSeries, type AnalyticsRange, type AnalyticsValue,
+} from "../../../packages/control/store/analytics.ts";
+import { tierWidths } from "../../../packages/control/store/metrics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { GrantSummary } from "../auth/grants.ts";
+import { liveAnalyticsBucket, type AnalyticsLive } from "./analytics-live.ts";
 
-const day = 86_400_000;
+const minute = 60_000;
+const fiveMinutes = 5 * minute;
+const hour = 60 * minute;
+const day = 24 * hour;
 const maxRange = 366 * day;
-const presets = new Set(["1h", "5h", "12h", "24h", "3d", "7d", "30d", "90d", "1y"]);
+const presets = new Set(["5m", "30m", "1h", "5h", "12h", "24h", "3d", "7d", "30d", "90d", "1y"]);
 const dimensions = Object.keys(analyticsDimensions).filter((key): key is AnalyticsFilter => key !== "fleet");
 const safeId = /^[^\x00-\x1f\x7f]{1,256}$/;
 
@@ -16,7 +27,70 @@ function reply(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
-export async function readAnalytics(store: BatchRunner, grant: GrantSummary, params: URLSearchParams, now: number): Promise<Response> {
+/** Check both periods against the same elapsed bucket structure before overlaying them. */
+function alignment(periods: readonly AnalyticsRange[], metric: AnalyticsMetric) {
+  const definition = analyticsMetrics[metric];
+  const priced = definition.type === "cost" && definition.field !== "providerCost";
+  return periods.some((period) => {
+    if (priced) {
+      const sourceWidth = period.bucketMilliseconds >= hour && !period.fineCost ? hour : fiveMinutes;
+      return period.from % sourceWidth !== 0 || period.bucketMilliseconds % sourceWidth !== 0;
+    }
+    if (definition.type !== "resources") return false;
+    return planMetricsReads(period, period.now).some(({ readTier, from }) => {
+      if (readTier === null || readTier === "live") return false;
+      const sourceWidth = readTier === "minute" ? minute : tierWidths[readTier];
+      return (from - period.from) % sourceWidth !== 0 || period.bucketMilliseconds % sourceWidth !== 0;
+    });
+  }) ? "native" : "elapsed";
+}
+
+function mapSeries(values: AnalyticsValue[], interval: AnalyticsRange, labels: Map<string, string>, cumulative: boolean): AnalyticsSeries[] {
+  const points = new Map<string, Map<number, AnalyticsValue>>();
+  for (const value of values) {
+    if (!points.has(value.id)) points.set(value.id, new Map());
+    points.get(value.id)!.set(value.at, value);
+  }
+  const { from, to, bucketMilliseconds: width } = interval;
+  return [...points].sort(([a], [b]) => (labels.get(a) ?? a).localeCompare(labels.get(b) ?? b) || a.localeCompare(b))
+    .map(([id, measurements]) => {
+      const buckets: AnalyticsSeries["points"] = [];
+      let running = 0;
+      for (let at = interval.native ? bucketStart(from, width) : from; at < to; at += width) {
+        const point = measurements.get(at);
+        if (cumulative && point?.value != null) running += point.value;
+        buckets.push({
+          at: Math.max(from, at), to: Math.min(to, at + width),
+          value: point?.value == null ? null : cumulative ? running : point.value, samples: point?.samples ?? 0,
+          ...(point?.sourceFrom === undefined ? {} : { sourceFrom: point.sourceFrom, sourceTo: point.sourceTo }),
+        });
+      }
+      return { id, label: labels.get(id) ?? id, points: buckets };
+    });
+}
+
+function sumKnownCost(values: AnalyticsValue[]): number | null {
+  const valuesKnown = values.flatMap(({ value }) => value === null ? [] : [value]);
+  return valuesKnown.length ? valuesKnown.reduce((sum, value) => sum + value, 0) : null;
+}
+
+async function summary(
+  store: BatchRunner, selection: AnalyticsSelection, range: MetricsRange, now: number, canSeeCost: boolean, live?: AnalyticsLive,
+): Promise<AnalyticsSummary> {
+  const fleet = { ...selection, group: "fleet" as const };
+  const date = new Date(now);
+  const today = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  const month = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+  const cost = async (from: number) => from >= now || !canSeeCost ? null : sumKnownCost(await readAnalyticsValues(store, fleet,
+    { from, to: now, now, native: false, bucketMilliseconds: day, readTier: "hourly" }, "cost"));
+  const [todayCost, monthCost, averageJobSeconds] = await Promise.all([
+    cost(today), month === today ? null : cost(month), readAnalyticsJobMean(store, fleet, range.from, range.to),
+  ]);
+  return { containers: live?.currentContainers(fleet, now) ?? null, todayCost,
+    monthCost: month === today ? todayCost : monthCost, averageJobSeconds };
+}
+
+export async function readAnalytics(store: BatchRunner, grant: GrantSummary, params: URLSearchParams, now: number, live?: AnalyticsLive): Promise<Response> {
   const selection: AnalyticsSelection = { pools: grant.pools, group: "fleet", filters: {} };
   for (const dimension of dimensions) {
     const value = params.get(dimension);
@@ -38,12 +112,13 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   const group = params.get("group") ?? "fleet";
   if (!Object.hasOwn(analyticsDimensions, group)) return reply({ error: "invalid-group" }, 400);
   selection.group = group as AnalyticsSelection["group"];
-  const metric = params.get("metric") ?? "runners";
-  if (!Object.hasOwn(analyticsMetrics, metric)) return reply({ error: "invalid-metric" }, 400);
-  if (analyticsMetrics[metric as AnalyticsMetric].type === "cost" &&
-    !grant.capabilities.installation.includes("view-usage") && !grant.capabilities.pool.includes("view-usage")) {
-    return reply({ error: "not-found" }, 404);
+  const many = params.has("metrics");
+  const metrics = [...new Set(many ? params.get("metrics")!.split(",") : [params.get("metric") ?? "runners"])] as AnalyticsMetric[];
+  if (metrics.length > 10 || metrics.some((metric) => !Object.hasOwn(analyticsMetrics, metric))) {
+    return reply({ error: "invalid-metric" }, 400);
   }
+  const canSeeCost = grant.capabilities.installation.includes("view-usage") || grant.capabilities.pool.includes("view-usage");
+  if (!canSeeCost && metrics.some((metric) => analyticsMetrics[metric].type === "cost")) return reply({ error: "not-found" }, 404);
   let request: MetricsRangeRequest;
   const preset = params.get("range") ?? (params.has("from") ? "custom" : "24h");
   if (presets.has(preset)) request = { preset: preset as Exclude<MetricsRangeRequest, { from: number } | { timeZone: string }>["preset"], now };
@@ -53,60 +128,102 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     if (from < 0 || to - from > maxRange) return reply({ error: "invalid-range" }, 400);
     request = { from, to, now };
   } else return reply({ error: "invalid-range" }, 400);
-
   let interval;
   try {
     interval = selectMetricsRange(request);
+    if (preset === "5m" && live) {
+      const to = bucketStart(now, liveAnalyticsBucket);
+      interval = { ...interval, from: to - 5 * minute, to };
+    }
   } catch {
     return reply({ error: "invalid-range" }, 400);
   }
-  // Runner sampling/usage are no finer than five minutes; hourly-priced
-  // usage can never fill a bucket narrower than an hour.
-  const definition = analyticsMetrics[metric as AnalyticsMetric];
-  const width = Math.max(interval.bucketMilliseconds, definition.type === "cost" ? 3_600_000
-    : definition.type === "utilization" || definition.type === "jobs" ? 300_000 : 60_000);
-  const range = { ...interval, bucketMilliseconds: width, now };
+  if (params.get("summary") === "1") return reply(await summary(store, selection, interval, now, canSeeCost, live));
+  if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
   const compare = params.get("compare") === "1";
-  const prior = { ...range, from: Math.max(0, 2 * range.from - range.to), to: range.from };
-  const options = { ...selection, filters: {} };
-  const choices = await readAnalyticsChoices(store, options, compare ? prior.from : range.from, range.to);
+  const starting = compare ? Math.max(0, 2 * interval.from - interval.to) : interval.from;
+  const [choices, events, rates] = await Promise.all([
+    readAnalyticsChoices(store, { ...selection, filters: {} }, starting, interval.to),
+    params.get("options") === "1" ? [] : readAnalyticsEvents(store, selection, interval.from, preset === "5m" ? now : interval.to),
+    metrics.some((metric) => analyticsMetrics[metric].type === "cost" && metric !== "providerCost") ? store.runBatch([{
+      sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: interval.to },
+    }]) : null,
+  ]);
   if (params.get("options") === "1") return reply(choices);
   const labels = new Map((selection.group === "fleet" ? [{ id: "*", label: "Visible fleet" }] : choices[selection.group])
     .map(({ id, label }) => [id, label]));
-  try {
-    const [current, previous, events, rates] = await Promise.all([
-      readAnalyticsValues(store, selection, range, metric as AnalyticsMetric),
-      compare ? readAnalyticsValues(store, selection, prior, metric as AnalyticsMetric) : null,
-      readAnalyticsEvents(store, selection, range.from, range.to),
-      definition.type === "cost" && definition.field !== "providerCost" ? store.runBatch([{
-        sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: range.to },
-      }]) : null,
-    ]);
-    const mapSeries = (values: typeof current, from: number, to: number): AnalyticsSeries[] => {
-      const points = new Map<string, Map<number, typeof current[number]>>();
-      for (const value of values) {
-        if (!points.has(value.id)) points.set(value.id, new Map());
-        points.get(value.id)!.set(value.at, value);
-      }
-      return [...points].sort(([a], [b]) => (labels.get(a) ?? a).localeCompare(labels.get(b) ?? b) || a.localeCompare(b))
-        .map(([id, measurements]) => {
-          const buckets: AnalyticsSeries["points"] = [];
-          for (let at = bucketStart(from, width); at < to; at += width) {
-            const point = measurements.get(at);
-            buckets.push({ at, value: point?.value ?? null, samples: point?.samples ?? 0 });
+  const eventPage = events.slice(0, analyticsEventLimit);
+  const moreEvents = events.length > analyticsEventLimit;
+  const reports: AnalyticsDashboardResponse["reports"] = {};
+  const seriesLimited: AnalyticsMetric[] = [];
+  const shorter = preset === "5m" || preset === "30m";
+  for (let offset = 0; offset < metrics.length; offset += 4) {
+    await Promise.all(metrics.slice(offset, offset + 4).map(async (metric) => {
+      const definition = analyticsMetrics[metric];
+      const width = Math.max(interval.bucketMilliseconds,
+        definition.type === "cost" ? shorter ? fiveMinutes : hour :
+        definition.type === "utilization" || (!shorter && definition.type === "jobs") ? fiveMinutes : minute);
+      let range: AnalyticsRange = { ...interval, bucketMilliseconds: width, now, native: false };
+      let prior = { ...range, from: Math.max(0, 2 * range.from - range.to), to: range.from };
+      if (compare && definition.type === "resources") {
+        try {
+          const retained = selectMetricsRange({ from: prior.from, to: prior.to, now });
+          if (retained.bucketMilliseconds > prior.bucketMilliseconds) {
+            range = { ...range, bucketMilliseconds: retained.bucketMilliseconds };
+            prior = { ...prior, bucketMilliseconds: retained.bucketMilliseconds, readTier: retained.readTier };
           }
-          return { id, label: labels.get(id) ?? id, points: buckets };
-        });
-    };
-    const result: AnalyticsResponse = {
-      from: range.from, to: range.to, width, current: mapSeries(current, range.from, range.to),
-      previous: previous === null ? null : { from: prior.from, to: prior.to, series: mapSeries(previous, prior.from, prior.to) },
-      events: events.slice(0, analyticsEventLimit), moreEvents: events.length > analyticsEventLimit,
-      rateCardMissing: rates !== null && rates[0]!.length === 0,
-    };
-    return reply(result);
-  } catch (error) {
-    if (error instanceof TooManyAnalyticsSeries) return reply({ error: "too-many-series" }, 422);
-    throw error;
+        } catch {
+          // A prior period can extend beyond retention. Its series stays a gap.
+        }
+      }
+      const both = compare ? [range, prior] : [range];
+      if (alignment(both, metric) === "native") {
+        const canPair = (width: number, days: number) => both.every((period) =>
+          period.from >= now - days * day && period.from % width === 0 && period.bucketMilliseconds % width === 0);
+        if (definition.type === "cost" && metric !== "providerCost" && canPair(fiveMinutes, 35)) {
+          range.fineCost = prior.fineCost = true;
+        }
+        if (definition.type === "resources") {
+          if (canPair(minute, 2)) range.readTier = prior.readTier = "minute";
+          else if (canPair(fiveMinutes, 35)) range.readTier = prior.readTier = "five-minute";
+        }
+      }
+      const mode = alignment(both, metric);
+      range.native = prior.native = mode === "native";
+
+      const liveTo = bucketStart(now, liveAnalyticsBucket);
+      const liveFrom = liveTo - 5 * minute;
+      const liveCurrent = preset === "5m" && live ? live.read(selection, liveFrom, liveTo, metric) : null;
+      const livePrior = liveCurrent && compare ? live!.read(selection, liveFrom - 5 * minute, liveFrom, metric) : null;
+      const useLive = liveCurrent !== null && (!compare || livePrior !== null);
+      if (useLive) {
+        range = { ...range, from: liveFrom, to: liveTo, bucketMilliseconds: liveAnalyticsBucket, native: false };
+        prior = { ...range, from: liveFrom - 5 * minute, to: liveFrom };
+      }
+      try {
+        const [current, previous] = useLive ? [liveCurrent, livePrior] : await Promise.all([
+          readAnalyticsValues(store, selection, range, metric),
+          compare ? readAnalyticsValues(store, selection, prior, metric) : null,
+        ]);
+        if (new Set([...current, ...previous ?? []].map(({ id }) => id)).size > analyticsSeriesLimit) {
+          throw new TooManyAnalyticsSeries();
+        }
+        // A clipped comparison at the Unix epoch cannot be overlaid as an equal-duration range.
+        const effectiveAlignment = useLive ? "elapsed" : compare && range.to - range.from !== prior.to - prior.from ? "native" : mode;
+        const cumulative = metric === "cumulativeCost";
+        reports[metric] = {
+          from: range.from, to: range.to, width: range.bucketMilliseconds, alignment: effectiveAlignment, source: useLive ? "live" : "stored",
+          current: mapSeries(current, range, labels, cumulative),
+          previous: previous === null ? null : { from: prior.from, to: prior.to, series: mapSeries(previous, prior, labels, cumulative) },
+          events: many ? [] : eventPage.filter(({ at }) => at >= range.from && at < range.to), moreEvents,
+          rateCardMissing: definition.type === "cost" && metric !== "providerCost" && rates !== null && rates[0]!.length === 0,
+        };
+      } catch (error) {
+        if (error instanceof TooManyAnalyticsSeries) seriesLimited.push(metric);
+        else throw error;
+      }
+    }));
   }
+  if (many) return reply({ reports, seriesLimited, events: eventPage, moreEvents } satisfies AnalyticsDashboardResponse);
+  return reports[metrics[0]!] ? reply(reports[metrics[0]!]) : reply({ error: "too-many-series" }, 422);
 }

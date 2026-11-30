@@ -71,6 +71,26 @@ test("missing minutes are reported, not priced as zero, and minutes without a ca
   expect(unpriced.complete).toBe(false);
 });
 
+test("counts priced and unpriced readings independently, including measured zero", () => {
+  const estimate = estimateUsage({
+    buckets: [
+      ...bucket(from, "hourly", { cpu: 1, ram: null, egress: null, pool: "unpriced" }),
+      ...bucket(from + hour, "hourly", { cpu: 1, ram: 0, egress: 0, pod: "pod-2", pool: "priced" }),
+      ...bucket(from + hour, "hourly", { cpu: null, ram: 0, egress: null, pod: "pod-3", pool: "measured-zero" }),
+    ],
+    rateCards: [{ ...card, effectiveFrom: from + hour, cpuCoreHour: 1_000_000 }],
+    from, through: from + 2 * hour, periodEnd,
+  });
+  expect(estimate.totals).toMatchObject({
+    completePodMinutes: 60, unpricedPodMinutes: 60,
+    pricedMinutes: { any: 120, cpu: 60, ram: 120, egress: 60 }, cost: { total: 1_000_000 },
+  });
+  expect(estimate.pools.find(({ poolId }) => poolId === "unpriced")?.pricedMinutes.any).toBe(0);
+  expect(estimate.pools.find(({ poolId }) => poolId === "measured-zero")).toMatchObject({
+    completePodMinutes: 0, pricedMinutes: { any: 60, cpu: 0, ram: 60, egress: 0 }, cost: { total: 0 },
+  });
+});
+
 test("forecasts month end from complete, well-measured days and suppresses it otherwise", () => {
   const days = (count: number, values: Parameters<typeof bucket>[2]) =>
     Array.from({ length: count * 24 }, (_, n) => bucket(from + n * hour, "hourly", values)).flat();
@@ -150,7 +170,9 @@ test("budget usage scales measured spend up for missing minutes and is complete 
   const period = { startMs: from, endMs: periodEnd };
   const totals = (expected: number, complete: number, total: number, unpriced = 0) => ({
     coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, expectedPodMinutes: expected,
-    completePodMinutes: complete, unpricedPodMinutes: unpriced, cost: { cpu: total, ram: 0, egress: 0, total },
+    completePodMinutes: complete, unpricedPodMinutes: unpriced,
+    pricedMinutes: { any: complete, cpu: complete, ram: complete, egress: complete },
+    cost: { cpu: total, ram: 0, egress: 0, total },
   });
   expect(budgetUsageOf(totals(100, 96, 960), period, from + hour, true, true))
     .toEqual({ periodStartMs: from, coveredThroughMs: from + hour, spendMicrodollars: 1000, complete: true, source: "validated-estimate" });

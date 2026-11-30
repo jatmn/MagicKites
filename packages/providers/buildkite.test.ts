@@ -349,3 +349,42 @@ test("reads completed command facts only from the requested Buildkite registrati
     await expect(client.getAgentJobs({ id: firstId, graphqlId: "another-agent" })).rejects.toThrow("invalid-response");
   });
 });
+
+test("reserves low GraphQL quota for status reads and stops retrying analytics", async () => {
+  let statusReads = 0;
+  let jobReads = 0;
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const { query } = await request.json() as { query: string };
+    if (query.includes("AgentStatus")) {
+      statusReads++;
+      return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
+        "RateLimit-User-Remaining": "900", "RateLimit-User-Reset": "30",
+      } });
+    }
+    jobReads++;
+    return Response.json({}, { status: 429, headers: { "Retry-After": "0" } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+    expect(jobReads).toBe(1);
+    await client.getAgentStatus(registration);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+    await client.getAgentStatus(registration);
+    expect(statusReads).toBe(2);
+    expect(jobReads).toBe(1);
+  });
+
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    const { query } = await request.json() as { query: string };
+    expect(query).toContain("AgentStatus");
+    return Response.json({ data: { agent: graphqlAgent() } }, { headers: {
+      "RateLimit-Remaining": "3950", "RateLimit-Reset": "30",
+    } });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await client.getAgentStatus(registration);
+    await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
+  });
+});

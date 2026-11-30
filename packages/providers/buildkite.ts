@@ -250,6 +250,7 @@ export class BuildkiteReadClient {
   readonly #agentsUrl: URL;
   readonly #fetch: ProviderFetch;
   readonly #headers: Headers;
+  #analyticsBlockedUntil = 0;
 
   constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
     if (
@@ -335,11 +336,27 @@ export class BuildkiteReadClient {
     return { listed, directlyChecked };
   }
 
+  // Only optional analytics waits when GraphQL reports that either quota reserve is low.
+  #fetchGraphQL: ProviderFetch = async (url, init) => {
+    const response = await this.#fetch(url, init);
+    let waitMs = response.status === 429 ? (buildkiteRateLimitDelayMs(response.headers) ?? 300_000) : 0;
+    for (const [scope, reserve] of [["RateLimit-User", 1_000], ["RateLimit", 4_000]] as const) {
+      const remaining = response.headers.get(`${scope}-Remaining`);
+      const reset = response.headers.get(`${scope}-Reset`);
+      if (remaining === null || !/^\d+$/.test(remaining) || Number(remaining) > reserve + 55) continue;
+      const reportedDelay = reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 : NaN;
+      waitMs = Math.max(waitMs, Number.isSafeInteger(reportedDelay) ? Math.max(1_000, reportedDelay) : 300_000);
+    }
+    if (waitMs > 0) this.#analyticsBlockedUntil = Math.max(this.#analyticsBlockedUntil, Date.now() + waitMs);
+    return response;
+  };
+
   /** Read a bounded page of command jobs assigned to this verified Buildkite registration. */
   async getAgentJobs(registration: Pick<BuildkiteRegistration, "id" | "graphqlId">, signal?: AbortSignal): Promise<BuildkiteAgentJobs> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
+    if (Date.now() < this.#analyticsBlockedUntil) throw new ProviderError("rate-limited");
     const envelope = object(await readProviderJson({
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, signal,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal, retry: false,
       body: { query: agentJobsQuery, variables: { slug: `${this.#organization}/${registration.id}` } },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
@@ -355,13 +372,20 @@ export class BuildkiteReadClient {
       return date === null ? null : Date.parse(date);
     };
     const jobs: BuildkiteJobFact[] = [];
+    let complete = !hasNextPage;
     for (const edge of edges) {
       const node = object(object(edge).node);
       if (node.state !== "FINISHED" && node.state !== "TIMED_OUT" && node.state !== "CANCELED") continue;
-      if (node.agent == null || object(node.agent).uuid !== registration.id) continue;
+      if (node.agent == null || object(node.agent).uuid !== registration.id) {
+        complete = false;
+        continue;
+      }
       const startedAt = ms(node.startedAt);
       const finishedAt = ms(node.finishedAt) ?? (node.state === "CANCELED" ? ms(node.canceledAt) : null);
-      if (startedAt === null || finishedAt === null || finishedAt < startedAt) continue;
+      if (startedAt === null || finishedAt === null || finishedAt < startedAt) {
+        complete = false;
+        continue;
+      }
       const runnableAt = ms(node.runnableAt);
       if (node.state === "FINISHED" && (typeof node.passed !== "boolean" || typeof node.softFailed !== "boolean")) {
         throw new ProviderError("invalid-response");
@@ -372,7 +396,7 @@ export class BuildkiteReadClient {
           : node.softFailed ? "soft-failed" : node.passed ? "passed" : "failed",
       });
     }
-    return { connectedAt: ms(agent.connectedAt), jobs, complete: !hasNextPage };
+    return { connectedAt: ms(agent.connectedAt), jobs, complete };
   }
 
   async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {
@@ -384,7 +408,7 @@ export class BuildkiteReadClient {
       variables: { slug: `${this.#organization}/${registration.id}` },
     };
     const envelope = object(await readProviderJson({
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, body,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (envelope.errors !== undefined) {

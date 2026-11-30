@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   analyticsDimensions, analyticsMetrics, type AnalyticsChoices, type AnalyticsDimension,
   type AnalyticsFilter, type AnalyticsFilters, type AnalyticsMetric, type AnalyticsResponse,
+  type AnalyticsDashboardResponse, type AnalyticsSummary, type AnalyticsEvent,
 } from "../../packages/metrics/analytics.ts";
 import { AnalyticsChart, analyticsDate, analyticsNumber } from "./analytics-chart.tsx";
 import { analyticsCsv } from "./analytics-model.ts";
@@ -11,25 +12,56 @@ import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { formatBucket } from "./history-model.ts";
 import { queries, read } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
+import { formatMicrodollars } from "./usage-model.ts";
 import { CardTitle } from "./ui/card.tsx";
 
 const ranges = {
-  "1h": "Last hour", "5h": "Last 5 hours", "12h": "Last 12 hours", "24h": "Last 24 hours", "3d": "Last 3 days",
+  "5m": "Last 5 minutes", "30m": "Last 30 minutes", "1h": "Last hour", "5h": "Last 5 hours", "12h": "Last 12 hours", "24h": "Last 24 hours", "3d": "Last 3 days",
   "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", "1y": "Last year", custom: "Custom range",
 };
 const filterKeys: AnalyticsFilter[] = ["pool", "runner", "region", "release"];
 const metricGroups = {
   utilization: "Runners", registration: "Registration", jobs: "Buildkite jobs", resources: "Resources",
-  operations: "Operations", cost: "Cost",
+  operations: "Operations", lifetime: "Container lifetime", cost: "Cost",
 };
 const costOnly = (metric: AnalyticsMetric) => analyticsMetrics[metric].type === "cost";
 type PoolChoice = { id: string; name: string };
+type AnalyticsView = "overview" | "containers" | "jobs" | "cost" | "detail";
+type ChartPanel = { title: string; metrics: AnalyticsMetric[]; stack?: boolean };
+const analyticsViews: Record<Exclude<AnalyticsView, "detail">, ChartPanel[]> = {
+  overview: [
+    { title: "CPU", metrics: ["cpuCores", "cpuPeak"] },
+    { title: "Memory", metrics: ["ramBytes", "ramPeak"] },
+    { title: "Runner state", metrics: ["running", "starting", "draining"], stack: true },
+    { title: "Runner activity", metrics: ["busy", "idle", "paused"], stack: true },
+  ],
+  containers: [
+    { title: "Observed running pods", metrics: ["activePods"], stack: true },
+    { title: "Runner state", metrics: ["running", "starting", "draining"], stack: true },
+    { title: "Runner activity", metrics: ["busy", "idle", "paused"], stack: true },
+    { title: "Observed runner-hours", metrics: ["runnerHours"], stack: true },
+    { title: "Completed container lifetime", metrics: ["lifetime"] },
+  ],
+  jobs: [
+    { title: "Completed jobs", metrics: ["jobs"], stack: true },
+    { title: "Job duration", metrics: ["duration"] },
+    { title: "Queue wait", metrics: ["queueWait"] },
+    { title: "Job success rate", metrics: ["successRate"] },
+  ],
+  cost: [
+    { title: "Cost per period", metrics: ["cost"], stack: true },
+    { title: "Cumulative measured cost", metrics: ["cumulativeCost"] },
+    { title: "Idle and busy cost", metrics: ["idleCost", "busyCost"], stack: true },
+  ],
+};
+
 
 const metricCoverage = {
-  utilization: "Runner counts are sampled every five minutes. Busy and idle counts need readable Buildkite activity.",
+  utilization: "Stored runner counts sample every five minutes. Busy and idle counts need readable Buildkite activity.",
   registration: "Time from the manager creating a runner record to its first verified Buildkite connection.",
   jobs: "From completed command jobs visible to Buildkite’s API for the managed agent. Unseen jobs and periods without reads can leave gaps.",
   resources: "From Bunny pod measurements. Missing pod observations can leave gaps.",
+  lifetime: "Container time uses the span between first and last observed Bunny minutes. Runner-hours sum those pod times. The runner-state chart uses the manager’s lifecycle records.",
   operations: "Uses recorded operation outcomes. Pool-wide operations can lack a runner, region, or release.",
   cost: "Uses measured Bunny usage and the rate card. Idle cost is estimated from sampled time without a job. Build minutes are observed command-job run minutes.",
 };
@@ -42,25 +74,28 @@ async function fetchAnalytics<T>(path: string, signal: AbortSignal): Promise<T> 
   return await response.json() as T;
 }
 
-function downloadCsv(data: AnalyticsResponse, metric: AnalyticsMetric) {
-  const file = new Blob([analyticsCsv(data, metric, analyticsMetrics[metric].unit)], { type: "text/csv;charset=utf-8" });
+function downloadCsv(reports: AnalyticsDashboardResponse["reports"]) {
+  const parts = Object.entries(reports).map(([key, data]) => analyticsCsv(data, key as AnalyticsMetric, analyticsMetrics[key as AnalyticsMetric].unit));
+  const csv = parts.map((part, index) => index === 0 ? part : part.slice(part.indexOf("\r\n") + 2)).join("");
+  const file = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const href = URL.createObjectURL(file);
   const link = document.createElement("a");
   link.href = href;
-  link.download = `magickites-${metric}.csv`;
+  const [single] = Object.keys(reports);
+  link.download = Object.keys(reports).length === 1 ? `magickites-${single}.csv` : "magickites-analytics.csv";
   link.click();
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-function EventLinks({ data }: { data: AnalyticsResponse }) {
-  if (!data.events.length) return null;
+function EventLinks({ events, moreEvents }: { events: AnalyticsEvent[]; moreEvents: boolean }) {
+  if (!events.length) return null;
   return <details className="analytics-detail">
-    <summary>Activity markers ({data.events.length}{data.moreEvents ? "+" : ""})</summary>
-    <ul>{data.events.map((event) => <li key={event.id}>
+    <summary>Activity markers ({events.length}{moreEvents ? "+" : ""})</summary>
+    <ul>{events.map((event) => <li key={event.id}>
       <a href={analyticsEventHref(event)}>{analyticsDate.format(event.at)} · {event.poolId} · {event.kind}</a>
       {" "} {event.action}{event.outcome ? ` · ${event.outcome}` : ""}
     </li>)}</ul>
-    {data.moreEvents && <p className="muted">Showing the newest markers. Choose a shorter date range to see earlier events.</p>}
+    {moreEvents && <p className="muted">Showing the newest markers. Choose a shorter date range to see earlier events.</p>}
   </details>;
 }
 
@@ -87,10 +122,84 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
   </details>;
 }
 
+function hasMeasurements(data: AnalyticsResponse | undefined) {
+  return !!data && [...data.current, ...(data.previous?.series ?? [])]
+    .some(({ points }) => points.some(({ value }) => value !== null));
+}
+
+function mergeChartReports(metrics: AnalyticsMetric[], reports: AnalyticsDashboardResponse["reports"], events: AnalyticsEvent[]) {
+  const available = metrics.flatMap((metric) => reports[metric] ? [{ metric, data: reports[metric]! }] : []);
+  const first = available[0]?.data;
+  if (!first) return undefined;
+  const lines = (previous: boolean) => available.flatMap(({ metric, data }) =>
+    (previous ? data.previous?.series ?? [] : data.current).map((series) => metrics.length === 1 ? series : {
+      ...series, id: `${metric}:${series.id}`, label: `${analyticsMetrics[metric].label} · ${series.label}`,
+    }));
+  return { ...first, current: lines(false), previous: first.previous && { ...first.previous, series: lines(true) }, events,
+    rateCardMissing: available.some(({ data }) => data.rateCardMissing) };
+}
+
+function ReportChart({ data, title, unit, stack, link }: {
+  data: AnalyticsResponse; title: string; unit: string; stack: boolean; link: string;
+}) {
+  const separate = data.previous && data.alignment === "native";
+  const { previous } = data;
+  return <>
+    {separate && <p className="muted">Stored intervals use their original clock boundaries. The periods appear separately so different elapsed intervals are not overlaid.</p>}
+    {separate && <p className="muted">Current period</p>}
+    <AnalyticsChart data={separate ? { ...data, previous: null } : data} label={title} unit={unit} stacked={stack} link={link} />
+    {separate && previous && <>
+      <p className="muted">Previous period</p>
+      <AnalyticsChart data={{ ...data, ...previous, current: previous.series, previous: null, events: [] }}
+        label={`${title}, previous period`} unit={unit} stacked={stack} link={`${link}-previous`} />
+    </>}
+  </>;
+}
+
+function DashboardSummary({ summary, canSeeCost }: { summary: AnalyticsSummary | undefined; canSeeCost: boolean }) {
+  if (!summary) return null;
+  const show = (value: number | null, unit = "") => value === null ? "Unknown" : `${analyticsNumber.format(value)}${unit}`;
+  const money = (value: number | null) => value === null ? "Unknown" : formatMicrodollars(Math.round(value * 1e6));
+  return <dl className="analytics-summary">
+    <div><dt>Current containers</dt><dd>{show(summary.containers)}</dd></div>
+    {canSeeCost && <>
+      <div><dt>Today’s measured cost (UTC)</dt><dd>{money(summary.todayCost)}</dd></div>
+      <div><dt>Month-to-date measured cost</dt><dd>{money(summary.monthCost)}</dd></div>
+    </>}
+    <div><dt>Average job time in range</dt><dd>{show(summary.averageJobSeconds, " s")}</dd></div>
+  </dl>;
+}
+
+function ContainerTimes({ summary }: { summary: Pick<AnalyticsSummary, "containersList" | "moreContainers" | "lifetimeCounts" | "observedRunnerHours"> }) {
+  const ended = summary.lifetimeCounts?.some((count) => count > 0);
+  return <div className="analytics-lifetimes">
+    <dl className="analytics-summary"><div><dt>Total observed runner-hours in range</dt>
+      <dd>{summary.observedRunnerHours == null ? "Unknown" : analyticsNumber.format(summary.observedRunnerHours)}</dd></div></dl>
+    <h3>Container lifetime distribution</h3>
+    {ended ? <dl className="analytics-summary">
+      {["Under 5 min", "5–30 min", "30 min–2 h", "2–12 h", "12 h or more"].map((label, index) => (
+        <div key={label}><dt>{label}</dt><dd>{summary.lifetimeCounts![index]}</dd></div>
+      ))}
+    </dl> : <p className="muted">No completed container lifetimes observed for these dates.</p>}
+    <details className="analytics-detail">
+      <summary>Observed uptime by container</summary>
+      {summary.containersList?.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Observed container uptime">
+        <table><thead><tr>{["Container", "Runner", "Pool", "Hours observed", "Lifecycle"].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+          <tbody>{summary.containersList.map(({ podId, runner, poolId, hours, ended }) => <tr key={podId}>
+            <td>{podId}</td><td>{runner}</td><td>{poolId}</td><td>{analyticsNumber.format(hours)}</td><td>{ended ? "Completed" : "End unconfirmed"}</td>
+          </tr>)}</tbody></table>
+      </div> : <p className="muted">No observed container uptime for these filters and dates.</p>}
+      {summary.moreContainers && <p className="muted">Showing the 50 longest observed lifetimes. Narrow the filters to inspect other containers.</p>}
+    </details>
+  </div>;
+}
+
 /** History and monthly cost use the same authorized analytics and CSV contract. */
 export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
   pools: readonly PoolChoice[]; active: boolean; billing?: { from: number; to: number; pool: string }; canSeeCost: boolean;
 }) {
+  const link = useId();
+  const [view, setView] = useState<AnalyticsView>(billing ? "detail" : "overview");
   const [metric, setMetric] = useState<AnalyticsMetric>(billing ? "cost" : "runners");
   const [group, setGroup] = useState<AnalyticsDimension>("fleet");
   const [range, setRange] = useState<keyof typeof ranges>("24h");
@@ -101,8 +210,11 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
   const [compare, setCompare] = useState(false);
   const [stacked, setStacked] = useState(false);
   const [rangeError, setRangeError] = useState("");
+  const shownView = view === "cost" && !canSeeCost ? "overview" : view;
   const selected = !canSeeCost && costOnly(metric) ? "runners" : metric;
   const definition = analyticsMetrics[selected];
+  const panels = shownView === "detail" ? [] : analyticsViews[shownView];
+  const panelMetrics = [...new Set(panels.flatMap(({ metrics }) => metrics))];
   const interval = billing ?? (range === "custom" ? custom : undefined);
   const params = new URLSearchParams();
   if (interval) {
@@ -118,30 +230,58 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     enabled: ready,
     refetchInterval: 60_000,
   }, queries);
-  params.set("metric", selected);
+  if (shownView === "detail") params.set("metric", selected);
+  else params.set("metrics", panelMetrics.join(","));
   params.set("group", group);
   for (const filter of filterKeys) {
     const value = filter === "pool" && billing ? billing.pool : filters[filter];
     if (value) params.set(filter, value);
   }
   const path = `/v1/analytics?${params}`;
+  const summaryParams = new URLSearchParams(params);
+  summaryParams.delete("metrics");
+  summaryParams.delete("metric");
+  summaryParams.delete("group");
+  const summaryPath = `/v1/analytics?${summaryParams}&summary=1`;
+  const containerPath = `/v1/analytics?${summaryParams}&containers=1`;
+  const summary = useQuery({
+    queryKey: ["manager-history", summaryPath],
+    queryFn: ({ signal }) => fetchAnalytics<AnalyticsSummary>(summaryPath, signal),
+    enabled: ready && !billing, refetchInterval: 60_000,
+  }, queries);
+  const containers = useQuery({
+    queryKey: ["manager-history", containerPath],
+    queryFn: ({ signal }) => fetchAnalytics<AnalyticsSummary>(containerPath, signal),
+    enabled: ready && shownView === "containers", refetchInterval: 60_000,
+  }, queries);
+  const refresh = range === "5m" && !billing ? 10_000 : range === "30m" && !billing ? 30_000 : 60_000;
   const series = useQuery({
     queryKey: ["manager-history", path],
-    queryFn: ({ signal }) => fetchAnalytics<AnalyticsResponse>(path, signal),
+    queryFn: ({ signal }) => fetchAnalytics<AnalyticsResponse | AnalyticsDashboardResponse>(path, signal),
     enabled: ready,
-    refetchInterval: 60_000,
+    refetchInterval: refresh,
   }, queries);
-  const data = series.data;
-  const hasData = !!data && [...data.current, ...(data.previous?.series ?? [])]
-    .some(({ points }) => points.some(({ value }) => value !== null));
-  const allowStack = !["queueWait", "registration", "duration", "perJob", "perBuildMinute"].includes(selected) && group !== "fleet";
+  const grid = series.data && "reports" in series.data ? series.data : undefined;
+  const data = series.data && "current" in series.data ? series.data : undefined;
+  const reports = grid?.reports ?? (data ? { [selected]: data } : {});
+  const hasData = Object.values(reports).some(hasMeasurements);
+  const allowStack = shownView === "detail" ? !["queueWait", "registration", "lifetime", "duration", "successRate", "cpuPeak",
+    "ramPeak", "perJob", "perBuildMinute", "cumulativeCost"].includes(selected) && group !== "fleet" : panels.some(({ stack }) => stack);
   const status = rangeError || (!ready ? !billing && range === "custom" ? "Choose a start and end." : "" : series.isError
     ? series.error.message : series.isPending ? "Loading analytics…" : hasData
-      ? `${definition.label} per ${formatBucket(data!.width)} · gaps are missing data`
+      ? data ? `${definition.label} per ${formatBucket(data.width)} · gaps are missing data` : ""
       : "No measurements for these filters and dates.");
+  const events = data?.events ?? grid?.events ?? [];
+  const ratesMissing = Object.values(reports).some(({ rateCardMissing }) => rateCardMissing);
+  const hasPrior = Object.values(reports).find(({ previous }) => previous)?.previous;
   return <div className="analytics-dashboard">
     <div className="filters analytics-filters">
-      <label>Metric<select value={selected} onChange={(event) => setMetric(event.target.value as AnalyticsMetric)}>
+      <label>View<select value={shownView} onChange={(event) => setView(event.target.value as AnalyticsView)}>
+        {!billing && <><option value="overview">Overview</option><option value="containers">Containers</option><option value="jobs">Jobs</option></>}
+        {canSeeCost && <option value="cost">Cost charts</option>}
+        <option value="detail">Metric detail</option>
+      </select></label>
+      {shownView === "detail" && <label>Metric<select value={selected} onChange={(event) => setMetric(event.target.value as AnalyticsMetric)}>
         {Object.entries(metricGroups).map(([type, label]) => {
           if (billing ? type !== "cost" : type === "cost" && !canSeeCost) return null;
           return <optgroup key={type} label={label}>
@@ -149,7 +289,7 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
               .map(([id, metric]) => <option key={id} value={id}>{metric.label}</option>)}
           </optgroup>;
         })}
-      </select></label>
+      </select></label>}
       <label>Breakdown<select value={group} onChange={(event) => setGroup(event.target.value as AnalyticsDimension)}>
         {Object.entries(analyticsDimensions).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select></label>
@@ -188,21 +328,43 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     <div className="analytics-actions">
       <label><input type="checkbox" checked={compare} onChange={(event) => setCompare(event.target.checked)} /> Compare previous period</label>
       {allowStack && <label><input type="checkbox" checked={stacked} onChange={(event) => setStacked(event.target.checked)} /> Stacked view</label>}
-      {data && hasData && !series.isError && <Button onClick={() => downloadCsv(data, selected)}>Download CSV</Button>}
+      {hasData && !series.isError && <Button onClick={() => downloadCsv(reports)}>Download CSV</Button>}
     </div>
     <p className="muted" role="status">{status}</p>
     {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
-    {data?.rateCardMissing && <p>{billing ? "Set a rate card below to price measured usage." : <a href="#/usage">Set a rate card in Usage / Billing</a>}</p>}
-    {compare && data?.previous && <p className="muted">Previous period · {analyticsDate.format(data.previous.from)} to {analyticsDate.format(data.previous.to)}</p>}
-    {ready && <p className="muted">{selected === "providerCost"
+    {ratesMissing && <p>{billing ? "Set a rate card below to price measured usage." : <a href="#/usage">Set a rate card in Usage / Billing</a>}</p>}
+    {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
+    {!billing && ready && <DashboardSummary summary={summary.data} canSeeCost={canSeeCost} />}
+    {ready && shownView === "detail" && <p className="muted">{selected === "providerCost"
       ? "Latest Bunny monthly cost per app in each bucket. These snapshots are separate from rate-card estimates and forecasts."
       : metricCoverage[definition.type]}</p>}
+    {ready && shownView === "overview" && <p className="muted">Charts share the selected range, zoom and hover cursor. A gap means the source did not have enough observations.</p>}
+    {ready && shownView === "jobs" && <p className="muted">{metricCoverage.jobs} Success rate excludes canceled jobs.</p>}
+    {ready && shownView === "containers" && <p className="muted">{metricCoverage.lifetime}</p>}
+    {ready && shownView === "cost" && <p className="muted">Cumulative measured cost adds priced intervals. Missing intervals are omitted and can make the total incomplete.</p>}
     {data && !series.isError && <>
-      {(hasData || data.events.length > 0) && <AnalyticsChart key={path} data={data} label={definition.label} unit={definition.unit} stacked={stacked && allowStack} />}
-      <EventLinks data={data} />
+      {(hasData || events.length > 0) && <ReportChart key={path} data={data} title={definition.label} unit={definition.unit} stack={stacked && allowStack} link={link} />}
       <RecentMeasurements data={data} />
     </>}
+    {grid && !series.isError && <div className="analytics-grid">
+      {panels.map(({ title, metrics, stack }, index) => {
+        const panel = mergeChartReports(metrics, reports, index === 0 ? events : []);
+        const hasPanel = hasMeasurements(panel);
+        return <section className="analytics-panel" key={title} aria-label={title}>
+          <h3>{title}</h3>
+          {grid.seriesLimited.some((metric) => metrics.includes(metric)) && <p className="muted">Filter the scope or choose a shorter range to see this breakdown.</p>}
+          {!hasPanel && <p className="muted">No measurements for this range.</p>}
+          {panel && <p className="muted">{panel.source === "live" ? "Live fleet observations" : "Stored history"} · {formatBucket(panel.width)} bins</p>}
+          {panel && (hasPanel || panel.events.length > 0) && <ReportChart key={path} data={panel} title={title}
+            unit={analyticsMetrics[metrics[0]!].unit} stack={stacked && !!stack} link={link} />}
+        </section>;
+      })}
+    </div>}
+    {shownView === "containers" && containers.data && <ContainerTimes summary={containers.data} />}
+    {shownView === "containers" && containers.isError && <p className="muted">Container lifetimes are unavailable. <Button onClick={() => void containers.refetch()}>Retry lifetimes</Button></p>}
+    {!series.isError && <EventLinks events={events} moreEvents={data?.moreEvents ?? grid?.moreEvents ?? false} />}
+
   </div>;
 }
 

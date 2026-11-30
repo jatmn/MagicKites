@@ -33,7 +33,7 @@ export interface PoolBudget {
 
 const zeroTotals: UsageTotals = {
   coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, expectedPodMinutes: 0, completePodMinutes: 0,
-  unpricedPodMinutes: 0, cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+  unpricedPodMinutes: 0, pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 }, cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
 };
 
 /**

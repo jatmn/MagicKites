@@ -1,5 +1,6 @@
 import { Fragment, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
@@ -9,24 +10,12 @@ import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
-interface Totals {
-  coreHours: number;
-  ramGbHours: number;
-  ramBlockHours: number;
-  egressGb: number;
-  runnerHours: number;
-  expectedPodMinutes: number;
-  completePodMinutes: number;
-  unpricedPodMinutes: number;
-  cost: { cpu: number; ram: number; egress: number; total: number };
-}
-
 interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
     through: number;
-    totals: Totals;
-    pools: Array<{ poolId: string } & Totals>;
+    totals: UsageTotals;
+    pools: Array<{ poolId: string } & UsageTotals>;
     complete: boolean;
     forecast: { monthEndMicrodollars: number; lookbackDays: number } | null;
     forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
@@ -200,13 +189,15 @@ function Budgets({ budgets, pool, editor }: { budgets: BudgetView[] | null; pool
   </div>;
 }
 
-function UsageRow({ name, totals }: { name: string; totals: Totals }) {
-  const cost = (value: number) => totals.completePodMinutes === 0 || totals.unpricedPodMinutes >= totals.completePodMinutes ? "—" : formatMicrodollars(value);
+function UsageRow({ name, totals }: { name: string; totals: UsageTotals }) {
+  const cost = (metric: keyof UsageTotals["cost"]) => {
+    const minutes = totals.pricedMinutes[metric === "total" ? "any" : metric];
+    return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
+  };
   return <tr>
     <th scope="row">{name}</th>
     {[number.format(totals.runnerHours), number.format(totals.coreHours), number.format(totals.ramGbHours),
-      number.format(totals.egressGb), formatMicrodollars(totals.cost.cpu), formatMicrodollars(totals.cost.ram),
-      formatMicrodollars(totals.cost.egress), formatMicrodollars(totals.cost.total)].map((text, index) =>
+      number.format(totals.egressGb), cost("cpu"), cost("ram"), cost("egress"), cost("total")].map((text, index) =>
       <td key={index}>{text}</td>)}
   </tr>;
 }
@@ -217,14 +208,14 @@ function UsageDetails({ data, budgets, pool, editor, dirty }: {
   const { estimate, provider } = data;
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
-  const monthCost = totals.completePodMinutes === 0 ? "No cost measurements yet"
-    : totals.unpricedPodMinutes >= totals.completePodMinutes
-    ? "Set a rate card to price measured usage"
-    : `${formatMicrodollars(totals.cost.total)}${totals.unpricedPodMinutes
-      ? ` · ${number.format(totals.unpricedPodMinutes / 60)} runner-hours not priced (no rate card)` : ""}`;
+  const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner-hour${minutes === 60 ? "" : "s"}`;
+  const monthCost = totals.pricedMinutes.any
+    ? `${formatMicrodollars(totals.cost.total)} · ${runnerHours(totals.pricedMinutes.any)} with priced readings${totals.unpricedPodMinutes
+      ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced (no rate card)` : ""}`
+    : totals.unpricedPodMinutes ? "Set a rate card to price measured usage" : "No cost measurements yet";
   const summary = [
     [data.period.current ? "Estimated month to date" : "Estimated month total", monthCost],
-    ...(data.period.current ? [["Forecast", totals.completePodMinutes ? describeForecast(estimate) : "No forecast without cost measurements"]] : []),
+    ...(data.period.current ? [["Forecast", totals.pricedMinutes.any ? describeForecast(estimate) : "No forecast without priced measurements"]] : []),
     ["Usage through", estimate.measured ? dateTime.format(estimate.through) : "Nothing measured yet"],
     ["Measured", coverage === null ? "No runners this month" : `${coverage}% of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
     ["Bunny monthly cost", provider.monthlyCost === null ? "No samples"

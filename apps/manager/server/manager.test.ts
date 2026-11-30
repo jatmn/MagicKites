@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
+import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
@@ -3147,7 +3148,7 @@ test("the loop samples only managed registrations and collects their job facts o
   await f.loop.stop();
   expect(lookedUp).toEqual([agentId]);
   expect(f.observe.query("SELECT pool_id, region, runners_json FROM analytics_samples ORDER BY pool_id").all()).toEqual([
-    { pool_id: "pool-a", region: "DE", runners_json: JSON.stringify([{ runnerId: "runner-a", activity: "busy", region: "DE" }]) },
+    { pool_id: "pool-a", region: "DE", runners_json: JSON.stringify([{ runnerId: "runner-a", activity: "busy", region: "DE", agentId, state: "ready" }]) },
     { pool_id: "pool-b", region: "DE", runners_json: "[]" },
   ]);
   expect(f.observe.query("SELECT runner_id, pool_id, outcome FROM analytics_jobs").all()).toEqual([
@@ -3156,5 +3157,66 @@ test("the loop samples only managed registrations and collects their job facts o
   expect(f.observe.query("SELECT runner_id, duration_ms FROM analytics_registrations").all()).toEqual([
     { runner_id: "runner-a", duration_ms: 25_000 },
   ]);
-  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads").all()).toEqual([{ runner_id: "runner-a", slot: now }]);
+  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads").all()).toEqual([]);
+});
+
+test("a job read only establishes coverage for a completed sample with the same registration", async () => {
+  const now = 1_800_000_000_000;
+  const interval = 300_000;
+  const f = await fixture({
+    analyticsJobs: async () => ({ connectedAt: now - 30_000, jobs: [], complete: true }),
+  });
+  await f.lease.step();
+  seed(f.observe);
+  await f.loop.pass();
+  await f.loop.stop();
+  const covered = () => f.observe.query("SELECT runner_id, slot FROM analytics_job_reads ORDER BY slot").all();
+  expect(covered()).toEqual([]);
+
+  const collect = async (getAgentJobs: NonNullable<ManagerParts["buildkite"]["getAgentJobs"]>) => {
+    await f.lease.step();
+    await f.loop.pass();
+    await collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease,
+      now: f.parts.now!, buildkite: { getAgentJobs } });
+  };
+  f.advance(interval);
+  await collect(async () => { throw new ProviderError("unavailable"); });
+  expect(covered()).toEqual([]);
+
+  f.advance(interval);
+  await collect(async () => ({ connectedAt: now - 30_000, jobs: [], complete: true }));
+  expect(covered()).toEqual([{ runner_id: "runner-a", slot: now + interval }]);
+});
+
+test("the analytics collector caps each slot and rotates through matched registrations", async () => {
+  const now = 1_800_000_000_000;
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  const agents = Array.from({ length: 12 }, (_, index) => ({
+    runnerId: `runner-${String(index).padStart(2, "0")}`, region: "DE",
+    agent: { id: `fixture-agent-${index}`, graphqlId: `fixture-graphql-${index}` },
+  }));
+  for (const [index, { runnerId }] of agents.entries()) {
+    f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+      create_request_key, created_at) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:fixture', 'ready', ?, ?)`,
+    [runnerId, index + 2, `ci-${index + 2}`, `app-${index + 2}`, `request-${index + 2}`, now - 300_000]);
+  }
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`, [now, JSON.stringify({ analyticsAgents: agents })]);
+  const requested: string[] = [];
+  const collect = () => collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
+    buildkite: { getAgentJobs: async ({ id }) => {
+      requested.push(id);
+      return { connectedAt: null, jobs: [], complete: false };
+    } } });
+  await collect();
+  expect(requested).toHaveLength(8);
+  await collect();
+  expect(requested).toHaveLength(8);
+  f.advance(300_000);
+  await f.lease.step();
+  await collect();
+  expect(requested).toHaveLength(16);
+  expect(new Set(requested)).toEqual(new Set(agents.map(({ agent }) => agent.id)));
 });

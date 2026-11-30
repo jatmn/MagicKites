@@ -52,6 +52,8 @@ export interface UsageTotals {
   completePodMinutes: number;
   /** Measured pod-minutes no rate card covered. */
   unpricedPodMinutes: number;
+  /** Priced pod-minutes per metric and the minimum covered by any metric. */
+  pricedMinutes: { any: number; cpu: number; ram: number; egress: number };
   /** Integer microdollars for the priced, measured minutes. */
   cost: { cpu: number; ram: number; egress: number; total: number };
 }
@@ -81,7 +83,8 @@ type Accumulator = Omit<UsageTotals, "cost"> & { cpuCost: number; ramCost: numbe
 function empty(): Accumulator {
   return {
     coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0,
-    expectedPodMinutes: 0, completePodMinutes: 0, unpricedPodMinutes: 0, cpuCost: 0, ramCost: 0, egressCost: 0,
+    expectedPodMinutes: 0, completePodMinutes: 0, unpricedPodMinutes: 0,
+    pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 }, cpuCost: 0, ramCost: 0, egressCost: 0,
   };
 }
 
@@ -149,7 +152,9 @@ export function estimateUsage(input: {
     const measured = (bucket: UsageBucket | undefined) => bucket && bucket.average !== null ? bucket.completeMinutes : 0;
     // Minutes where all three were measured. Buckets don't say which minutes each metric missed, so
     // count the fewest the three can share.
-    const complete = Math.max(0, measured(cpu) + measured(ram) + measured(egress) - 2 * expected);
+    const cpuMinutes = measured(cpu), ramMinutes = measured(ram), egressMinutes = measured(egress);
+    const availableMinutes = Math.max(cpuMinutes, ramMinutes, egressMinutes);
+    const complete = Math.max(0, cpuMinutes + ramMinutes + egressMinutes - 2 * expected);
     const coreHours = cpu?.average != null ? cpu.average * cpu.completeMinutes / 60 : 0;
     // Memory uses the stored block-minutes, which add up the same in every tier; an older bucket
     // without them rounds its average up instead.
@@ -172,11 +177,15 @@ export function estimateUsage(input: {
       target.expectedPodMinutes += expected;
       target.completePodMinutes += complete;
       if (card) {
+        target.pricedMinutes.any += availableMinutes;
+        target.pricedMinutes.cpu += cpuMinutes;
+        target.pricedMinutes.ram += ramMinutes;
+        target.pricedMinutes.egress += egressMinutes;
         target.cpuCost += coreHours * card.cpuCoreHour;
         target.ramCost += ramBlockHours * card.ramBlockHour;
         target.egressCost += egressGb * card.egressGb;
       } else {
-        target.unpricedPodMinutes += Math.max(measured(cpu), measured(ram), measured(egress));
+        target.unpricedPodMinutes += availableMinutes;
       }
     }
   }

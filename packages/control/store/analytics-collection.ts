@@ -10,6 +10,7 @@ const sampleRetention = 35 * day;
 export interface AnalyticsRunnerSample {
   runnerId: string;
   activity: "idle" | "busy" | "paused" | null;
+  state?: string;
   region?: string;
   agent?: { id: string; graphqlId: string };
 }
@@ -19,7 +20,6 @@ export interface AnalyticsAgent {
   poolId: string;
   region: string;
   createdAt: number;
-  slot: number;
   id: string;
   graphqlId: string;
 }
@@ -27,26 +27,28 @@ export interface AnalyticsAgent {
 export async function readAnalyticsAgents(store: BatchRunner, now: number): Promise<AnalyticsAgent[]> {
   const [rows] = await store.runBatch([{
     sql: `SELECT r.runner_id AS runnerId, latest.pool_id AS poolId, r.created_at AS createdAt,
-        latest.observed_at / 300000 * 300000 AS slot, sample.value ->> '$.region' AS region,
+        sample.value ->> '$.region' AS region,
         sample.value ->> '$.agent.id' AS id, sample.value ->> '$.agent.graphqlId' AS graphqlId
       FROM pool_activity AS latest
       JOIN pools AS p ON p.pool_id = latest.pool_id AND p.archived_at IS NULL
       CROSS JOIN json_each(latest.snapshot_json, '$.analyticsAgents') AS sample
       JOIN runners AS r ON r.runner_id = sample.value ->> '$.runnerId' AND r.pool_id = latest.pool_id AND r.deleted_at IS NULL
-      WHERE latest.observed_at >= $cutoff AND sample.value ->> '$.agent.id' IS NOT NULL`,
+      WHERE latest.observed_at >= $cutoff AND sample.value ->> '$.agent.id' IS NOT NULL
+      ORDER BY r.runner_id`,
     args: { $cutoff: now - 2 * analyticsSampleMs },
   }]);
   return rows!.map((row) => ({
     runnerId: String(row.runnerId), poolId: String(row.poolId), region: String(row.region),
-    createdAt: Number(row.createdAt), slot: Number(row.slot), id: String(row.id), graphqlId: String(row.graphqlId),
+    createdAt: Number(row.createdAt), id: String(row.id), graphqlId: String(row.graphqlId),
   }));
 }
 
 /** Replace neither the first registration nor a finished job when a poll overlaps the last one. */
 export async function recordAnalyticsJobs(
-  store: BatchRunner, lease: LeaseIdentity, agent: AnalyticsAgent, result: BuildkiteAgentJobs, now: number,
+  store: BatchRunner, lease: LeaseIdentity, agent: AnalyticsAgent, result: BuildkiteAgentJobs, readStartedAt: number, now: number,
 ): Promise<void> {
   const { connectedAt, jobs, complete } = result;
+  const coveredSlot = Math.floor(readStartedAt / analyticsSampleMs) * analyticsSampleMs - analyticsSampleMs;
   const scope = { $runner: agent.runnerId, $pool: agent.poolId, $region: agent.region };
   await store.runBatch([
     leaseGuard(lease),
@@ -65,10 +67,16 @@ export async function recordAnalyticsJobs(
         ON CONFLICT (job_id) DO NOTHING`,
       args: { ...scope, $jobs: JSON.stringify(jobs), $created: agent.createdAt, $at: now, $cutoff: now - jobRetention },
     },
-    ...(complete ? [{
+    // A read can establish absence only for the closed slot preceding its start,
+    // and only for the same registration that was connected across that slot.
+    ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= coveredSlot && coveredSlot >= 0 ? [{
       sql: `INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot)
-        VALUES ($runner, $pool, $region, $slot) ON CONFLICT (runner_id, slot) DO NOTHING`,
-      args: { ...scope, $slot: agent.slot },
+        SELECT $runner, a.pool_id, coalesce(sample.value ->> '$.region', a.region), a.slot
+        FROM analytics_samples AS a CROSS JOIN json_each(a.runners_json) AS sample
+        WHERE a.pool_id = $pool AND a.slot = $slot AND sample.value ->> '$.runnerId' = $runner
+          AND sample.value ->> '$.agentId' = $agent
+        ON CONFLICT (runner_id, slot) DO NOTHING`,
+      args: { $runner: agent.runnerId, $pool: agent.poolId, $slot: coveredSlot, $agent: agent.id },
     }] : []),
   ]);
 }

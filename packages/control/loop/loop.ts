@@ -100,7 +100,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
   for (const runner of pool.runners) {
-    const sample: AnalyticsRunnerSample = { runnerId: runner.runnerId, activity: null };
+    const sample: AnalyticsRunnerSample = { runnerId: runner.runnerId, activity: null, state: runner.state };
     analytics.push(sample);
     // A runner still being created has no app to match a registration to.
     if (!runner.appId) {

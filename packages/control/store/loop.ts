@@ -229,7 +229,7 @@ export async function recordObservation(
         ON CONFLICT (pool_id, slot) DO UPDATE SET observed_at = excluded.observed_at,
           region = excluded.region, runners_json = excluded.runners_json
         WHERE excluded.observed_at >= analytics_samples.observed_at`,
-      args: { $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region, $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region }) => ({ runnerId, activity, region }))) },
+      args: { $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region, $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region, agent, state }) => ({ runnerId, activity, region, agentId: agent?.id, state }))) },
     }] : []),
     ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
       sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL

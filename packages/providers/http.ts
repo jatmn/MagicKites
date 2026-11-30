@@ -56,6 +56,8 @@ interface ReadOptions {
   headers: HeadersInit;
   signal?: AbortSignal;
   getRateLimitDelayMs?: (headers: Headers) => number | undefined;
+  /** Low-priority reads may leave retries to the caller's collection schedule. */
+  retry?: boolean;
   /** Inspect only the selected response statuses for an allowlisted code. */
   errorCode?: { status: number; read(body: unknown): string | undefined };
   // A body is used only for Buildkite GraphQL queries. Do not send mutations here.
@@ -146,7 +148,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
     }
 
-    if (options.signal?.aborted || (failure.kind !== "unavailable" && failure.kind !== "rate-limited")) break;
+    if (options.retry === false || options.signal?.aborted || (failure.kind !== "unavailable" && failure.kind !== "rate-limited")) break;
     const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
     try {

@@ -1,3 +1,4 @@
+import { AnalyticsLive } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
@@ -68,6 +69,7 @@ export function createManager(parts: ManagerParts) {
   const now = parts.now ?? Date.now;
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
+  const analyticsLive = new AnalyticsLive();
   // One fleet reader, so the dashboard and the alerts share provider observations.
   const observePools = createFleetReader({
     store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
@@ -79,6 +81,7 @@ export function createManager(parts: ManagerParts) {
       readPoolControlFacts(parts.store, "allPools" in scope ? "*" : scope.poolIds),
     ]);
     const time = now();
+    analyticsLive.record(pools, time, "allPools" in scope);
     return pools.map((pool) => {
       const { capacityTarget, ...control } = facts.get(pool.id) ?? {};
       // A changed setting or a late control pass must not show a target for older inputs.
@@ -209,7 +212,7 @@ export function createManager(parts: ManagerParts) {
     onChanged: () => loop.kick(),
   });
   const metrics = createMetricsRoutes({
-    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
+    readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now, live: analyticsLive,
   });
   const usage = createUsageRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
