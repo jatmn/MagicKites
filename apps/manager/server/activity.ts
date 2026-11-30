@@ -217,7 +217,10 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       const logPath = /^\/v1\/runners\/([A-Za-z0-9-]{1,64})\/logs$/.exec(path);
       if (logPath) return await logs(request, user, logPath[1]!);
       const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
-      if (path === "/v1/activity") return reply({ activity: await readActivity(options.store, poolIds) });
+      if (path === "/v1/activity") return reply({
+        access: { githubUserId: user.githubUserId, pools: poolIds },
+        activity: await readActivity(options.store, poolIds),
+      });
       if (path === "/v1/alerts") {
         const time = now();
         const [pools, facts, budgets] = await Promise.all([
