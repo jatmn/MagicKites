@@ -42,15 +42,26 @@ docker run --rm "$pilot_image" --version
 docker image push "$pilot_image"
 ```
 
-Resolve the published Linux AMD64 manifest digest and keep the tag bound to
-it. Run `docker run --rm --platform linux/amd64 REPOSITORY@DIGEST --version`
-with the actual repository and digest. Save that output as the single-line
-`agentVersion` for the pilot record and any release manifest. Use a new tag
-for each new build. [Release image checks](../tools/README.md#gather-the-image-information)
+For GHCR, run `docker logout ghcr.io` after pushing to remove the publisher
+login. Confirm a newly published private pilot package is **Private**. Sign
+back in with the same `read:packages` credentials that Bunny will use. Pass
+the reader token on standard input to
+`docker login ghcr.io --username BUNNY_PULL_USER --password-stdin`.
 
-When first publishing a private pilot image to GHCR, confirm the new package
-is **Private**. Run `docker logout ghcr.io` after publishing and verifying the
-image to remove the publisher credentials from Docker. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
+Resolve the published Linux AMD64 manifest digest and keep the tag bound to
+it. Replace the repository and digest placeholders below. The explicit pull
+verifies access with the reader credentials even if the image is already
+cached. [Docker image pull](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier)
+
+```sh
+docker pull --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST
+docker run --rm --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST --version
+```
+
+Save the version output as the single-line `agentVersion` for the pilot record
+and any release manifest. Use a new tag for each new build. Run
+`docker logout ghcr.io` after verification if you signed in to GHCR. Use the
+same pull credentials when connecting the registry in Bunny. [Release image checks](../tools/README.md#gather-the-image-information)
 
 Once a [GitHub release](https://github.com/jatmn/MagicKites/releases) is available, download its assets and check them against the release's `SHA256SUMS`. The verified `release.json` gives the runner repository and the digest to deploy.
 

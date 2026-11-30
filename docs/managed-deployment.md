@@ -52,19 +52,29 @@ deliberately supplies no agent configuration. It should name
 `BUILDKITE_AGENT_TOKEN` and `BUILDKITE_AGENT_QUEUE` as missing and exit with
 status 64.
 
+For GHCR, run `docker logout ghcr.io` after pushing to remove the publisher
+login. Confirm a newly published private pilot package is **Private**. Sign
+back in with the same `read:packages` credentials that Bunny will use. Pass
+the reader token on standard input to
+`docker login ghcr.io --username BUNNY_PULL_USER --password-stdin`.
+
 Resolve the published Linux AMD64 manifest digest for each image and keep its
-tag bound to that digest. Run
-`docker run --rm --platform linux/amd64 RUNNER_REPOSITORY@DIGEST --version`
-with the actual runner repository and digest. Save that output as the
-single-line `agentVersion` for the pilot record and any release manifest.
-For a published release, use the image references in the verified release
-assets. [Release image checks](../tools/README.md#gather-the-image-information)
+tag bound to that digest. Replace the repository and digest placeholders
+below. Explicit pulls verify access with the reader credentials even if the
+images are already cached. [Docker image pull](https://docs.docker.com/reference/cli/docker/image/pull/#pull-an-image-by-digest-immutable-identifier)
 
-When first publishing a private pilot image to GHCR, confirm the new package
-is **Private**. Run `docker logout ghcr.io` after publishing and verifying the
-images to remove the publisher credentials from Docker.
+```sh
+docker pull --platform linux/amd64 MANAGER_REPOSITORY@MANAGER_DIGEST
+docker pull --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST
+docker run --rm --platform linux/amd64 RUNNER_REPOSITORY@RUNNER_DIGEST --version
+```
 
-In **Magic Containers → Image Registries**, connect the registry using the
+Save the version output as the single-line `agentVersion` for the pilot record
+and any release manifest. For a published release, use the image references in
+the verified release assets. [Release image checks](../tools/README.md#gather-the-image-information)
+
+Run `docker logout ghcr.io` after verification if you signed in to GHCR.
+In **Magic Containers → Image Registries**, connect the registry with the same
 pull credentials and record its registry ID. [Bunny image registries](https://bunny.net/docs/magic-containers/image-registries)
 
 ## Prepare the Buildkite queue and pilot pipeline
@@ -455,13 +465,15 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    least two. Leave a spare runner slot under the fleet ceiling and a spare app
    slot under Bunny's account quota. Any enforcing budget must allow the
    extra runner while both versions are up.
-3. With writes enabled and the five retirement checks recorded, set
-   `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to a trusted pipeline in the pool's
-   Buildkite cluster. Commit the
+3. With writes enabled and the five retirement checks recorded, create a
+   separate Buildkite pipeline in the pool's cluster for upgrade smoke. Set
+   `BK_BUNNY_UPGRADE_SMOKE_PIPELINE` to that pipeline's slug. Commit the
    [upgrade-smoke example](../examples/upgrade-smoke/.buildkite/pipeline.yml)
-   as `.buildkite/pipeline.yml` in its repository. On a queue available during
-   upgrades, configure the initial dashboard step to run
-   `buildkite-agent pipeline upload .buildkite/pipeline.yml`. Leave
+   as `.buildkite/upgrade-smoke.yml` on the repository's `main` branch. Keep
+   the ordinary smoke file at `.buildkite/pipeline.yml` if both pipelines use
+   this repository. On a queue available during upgrades, configure the
+   upgrade pipeline's initial dashboard step to run
+   `buildkite-agent pipeline upload .buildkite/upgrade-smoke.yml`. Leave
    interpolation enabled by omitting `--no-interpolation` and leaving
    `BUILDKITE_PIPELINE_NO_INTERPOLATION` unset. The upload resolves the
    manager-provided `MAGICKITES_SMOKE_QUEUE`, `MAGICKITES_SMOKE_APP`, and

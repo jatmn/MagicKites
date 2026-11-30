@@ -1,5 +1,6 @@
-# Use this command in the dashboard upload step.
-# buildkite-agent pipeline upload .buildkite/pipeline.yml
+# Copy this file to .buildkite/upgrade-smoke.yml on the pilot repository's main branch.
+# Use this command in the upgrade pipeline's dashboard upload step.
+# buildkite-agent pipeline upload .buildkite/upgrade-smoke.yml
 # Leave interpolation enabled. Omit --no-interpolation and leave
 # BUILDKITE_PIPELINE_NO_INTERPOLATION unset so the manager's build variables
 # select the successor queue, app and pod before this step is scheduled.
