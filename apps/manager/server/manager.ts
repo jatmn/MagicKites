@@ -30,6 +30,7 @@ export interface ManagerParts {
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"];
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"];
+  upgradeSmoke?: EngineDependencies["upgradeSmoke"];
   assets: ReadonlyMap<string, StaticAsset>;
   holderId: string;
   log?: (event: string, detail?: Record<string, string | number>) => void;
@@ -106,6 +107,7 @@ export function createManager(parts: ManagerParts) {
       bunnyWrite: parts.bunnyWrite,
       buildkite: parts.buildkite,
       buildkiteWrite: parts.buildkiteWrite,
+      upgradeSmoke: parts.upgradeSmoke,
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
@@ -194,6 +196,7 @@ export function createManager(parts: ManagerParts) {
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
       watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
+      upgradeSmoke: parts.upgradeSmoke,
       onChanged: () => loop.kick(),
     }),
     assets: parts.assets,

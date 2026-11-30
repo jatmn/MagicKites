@@ -1,0 +1,11 @@
+steps:
+  - label: "Verify the replacement runner"
+    key: "magickites-upgrade-smoke"
+    timeout_in_minutes: 5
+    agents:
+      queue: "${MAGICKITES_SMOKE_QUEUE:?}"
+      bunny-app-id: "${MAGICKITES_SMOKE_APP:?}"
+      bunny-pod-id: "${MAGICKITES_SMOKE_POD:?}"
+    command: |
+      test "$(uname -m)" = "x86_64"
+      git rev-parse --is-inside-work-tree

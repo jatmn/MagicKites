@@ -391,7 +391,9 @@ async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentit
 function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, pool: LoopPool): boolean {
   if (active.finished || active.initiatorType !== "system" || active.kind !== "replace-runner") return false;
   const recorded = JSON.parse(active.target) as { upgrade?: boolean; digest?: string };
-  return recorded.upgrade === true && recorded.digest !== undefined && recorded.digest !== pool.imageDigest;
+  const digest = active.rollbackDigest ?? recorded.digest;
+  // Smoke verification handles the changed pin and can drain the temporary successor itself.
+  return active.step !== "smoke" && recorded.upgrade === true && digest !== undefined && digest !== pool.imageDigest;
 }
 
 /** Ready runners created from a release other than the pool's current one. */

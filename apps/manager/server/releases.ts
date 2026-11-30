@@ -1,7 +1,7 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import { readPoolReleases, setPoolRelease, type PoolRelease } from "../../../packages/control/store/releases.ts";
+import { readPoolReleases, releaseNeedsReplacement, setPoolRelease, type PoolRelease } from "../../../packages/control/store/releases.ts";
 import { digestPattern, versionPattern } from "../../../packages/providers/release-manifest.ts";
 import { ReleaseCheckError, type PublishedRelease, type ReleaseChannel } from "../../../packages/providers/releases.ts";
 
@@ -127,6 +127,7 @@ export interface ReleaseRoutesOptions {
    * only a pool pulling through this registry is offered a published release; unset, none is.
    */
   releaseRegistryId?: string;
+  upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
   now?: () => number;
   /** Called after an accepted change, so the control loop starts replacing runners at once. */
   onChanged?: () => void;
@@ -209,6 +210,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       },
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
+      upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
       pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId)),
     });
   }
@@ -240,9 +242,16 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     if (current.digest === digest && current.version === version) {
       return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId) }, 409);
     }
+    const needsReplacement = await releaseNeedsReplacement(options.store, poolId, digest);
+    if (needsReplacement) {
+      if (!options.upgradeSmoke) return reply({ error: "upgrade-smoke-not-configured" }, 409);
+      const compatible = await options.upgradeSmoke.matchesCluster(current.clusterId).catch(() => null);
+      if (compatible === null) return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
+      if (!compatible) return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
+    }
     const saved = await setPoolRelease(options.store, {
       poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,
-      actorId: String(user.githubUserId), now: now(),
+      actorId: String(user.githubUserId), now: now(), requireNoReplacement: !needsReplacement,
     });
     const [latest] = await readPoolReleases(options.store, [poolId]);
     if (saved !== "saved") return reply({ error: saved, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
