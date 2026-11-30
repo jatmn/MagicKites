@@ -4,6 +4,8 @@ import { QueryClient } from "@tanstack/react-query";
 export const queries = new QueryClient({
   defaultOptions: {
     queries: {
+      // Let the bounded fetch settle even if the browser reports being offline.
+      networkMode: "always",
       retry: false,
       gcTime: 0,
       refetchOnWindowFocus: false,

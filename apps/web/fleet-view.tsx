@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
+import { Component, createRef, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type Row } from "@tanstack/react-table";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
@@ -207,10 +207,39 @@ function AgentState({ row }: { row: ContainerRow }) {
   </>;
 }
 
+type RunnerRowsProps = { rows: Row<ContainerRow>[]; search: RefObject<HTMLInputElement | null> };
+type RowFocus = { control: HTMLElement; rowKey: string };
+
+class RunnerRows extends Component<RunnerRowsProps> {
+  private readonly body = createRef<HTMLTableSectionElement>();
+
+  // Read focus immediately before React mutates the table.
+  getSnapshotBeforeUpdate(): RowFocus | null {
+    const control = document.activeElement;
+    if (!(control instanceof HTMLElement) || !this.body.current?.contains(control)) return null;
+    const rowKey = control.closest("tr")?.dataset.rowKey;
+    return rowKey === undefined ? null : { control, rowKey };
+  }
+
+  componentDidUpdate(_props: RunnerRowsProps, _state: unknown, focus: RowFocus | null) {
+    if (!focus || focus.control.isConnected || document.activeElement !== document.body) return;
+    const row = Array.from(this.body.current?.rows ?? []).find((entry) => entry.dataset.rowKey === focus.rowKey);
+    const control = row?.querySelector<HTMLButtonElement>(".worker-button") ?? this.props.search.current;
+    control?.focus({ preventScroll: true });
+  }
+
+  render() {
+    return <tbody id="containers" ref={this.body}>{this.props.rows.map((row) => <tr key={row.id} data-row-key={row.id}>
+      {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
+    </tr>)}</tbody>;
+  }
+}
+
 export function RunnerTable({ rows, pools, completeCoverage, open }: {
   rows: ContainerRow[]; pools: readonly Pool[]; completeCoverage: boolean; open: (row: ContainerRow) => void;
 }) {
   const [filter, setFilter] = useState(emptyFilters);
+  const search = useRef<HTMLInputElement>(null);
   const [sort, setSort] = useState<{ id: SortField; desc: boolean }>({ id: "worker", desc: false });
   const sorting = useMemo(() => [sort], [sort]);
   const options = useMemo<Record<Filter, Choice[]>>(() => ({
@@ -275,7 +304,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open }: {
     </div>
     <div className="filters">
       <label className="search">Worker name
-        <input id="worker-search" type="search" placeholder="Search workers" autoComplete="off"
+        <input id="worker-search" ref={search} type="search" placeholder="Search workers" autoComplete="off"
           value={filter.worker} onChange={(event) => setFilter({ ...filter, worker: event.target.value })} />
       </label>
       {(Object.keys(labels) as Filter[]).map((key) => <label key={key}>{labels[key]}
@@ -295,9 +324,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open }: {
               </button>
               : flexRender(header.column.columnDef.header, header.getContext())}
           </th>)}</tr>)}</thead>
-        <tbody id="containers">{visible.map((row) => <tr key={row.id} data-row-key={row.id}>
-          {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
-        </tr>)}</tbody>
+        <RunnerRows rows={visible} search={search} />
       </table>
     </div>
     {!visible.length && <p className="empty">{rows.length ? "No containers match these filters."
