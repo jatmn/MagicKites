@@ -17,9 +17,21 @@ docker run --rm bk-bunny:dev start
 
 The root Bun checks cover the worker. Managed packages run their checks from their own directories.
 
-The version command succeeds without credentials. The last command exits nonzero and identifies the required token and queue variables by name.
+The version command succeeds without credentials. The last command exits with status 64 and names the missing `BUILDKITE_AGENT_TOKEN` and `BUILDKITE_AGENT_QUEUE` variables.
 
 There is no published MagicKites release yet. For the pilot, choose a new version tag and an image repository in your private registry. Log in to the registry using your operator credentials, then build and push the versioned image. Replace the example values with yours.
+
+For GitHub Container Registry (GHCR), use a classic personal access token with
+`write:packages` to push. Use separate credentials with `read:packages` for
+package inspection and Bunny's private pulls. Pass the publisher token on
+standard input to `docker login ghcr.io --username YOUR_LOGIN --password-stdin`.
+If a push reports a scope error after a successful login, check
+`write:packages` on the publisher token.
+[GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+
+Before pushing to an existing GHCR package for a private pilot, confirm it is
+**Private** in its package settings, even if the source repository is public.
+[GitHub package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
 ```sh
 pilot_version=0.1.0-pilot.1
@@ -30,7 +42,15 @@ docker run --rm "$pilot_image" --version
 docker image push "$pilot_image"
 ```
 
-Record the image digest printed by the push and keep the tag bound to that digest. Use a new tag for each new build. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
+Resolve the published Linux AMD64 manifest digest and keep the tag bound to
+it. Run `docker run --rm --platform linux/amd64 REPOSITORY@DIGEST --version`
+with the actual repository and digest. Save that output as the single-line
+`agentVersion` for the pilot record and any release manifest. Use a new tag
+for each new build. [Release image checks](../tools/README.md#gather-the-image-information)
+
+When first publishing a private pilot image to GHCR, confirm the new package
+is **Private**. Run `docker logout ghcr.io` after publishing and verifying the
+image to remove the publisher credentials from Docker. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
 
 Once a [GitHub release](https://github.com/jatmn/MagicKites/releases) is available, download its assets and check them against the release's `SHA256SUMS`. The verified `release.json` gives the runner repository and the digest to deploy.
 
@@ -40,7 +60,10 @@ jq -r '"\(.repository)@\(.digest)"' release.json
 
 ## Set up Buildkite
 
-1. In **Agents**, open the pilot cluster and create a self-hosted queue with the key `ci-linux`. Use that key in the Bunny app and both copies of the pipeline configuration if you choose another key. [Queue configuration](https://buildkite.com/docs/agent/queues)
+1. In **Agents**, open the pilot cluster and create a self-hosted queue with the
+   key `ci-linux`. If you have reached your plan's cluster limit, add the
+   queue to an existing cluster and use it for the pipeline and agent token.
+   [Buildkite limits](https://buildkite.com/docs/platform/limits) · [Queue configuration](https://buildkite.com/docs/agent/queues)
 2. In **Agent Tokens**, create a token with **Selected queues** limited to this queue. For this pilot enable **Run jobs**, **Upload steps**, **Upload artifacts** and **Write build metadata**. Keep the token for the Bunny container environment. [Scoped agent tokens](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
 3. For a private GitHub repository, install the full-access Buildkite GitHub App integration for that repository, enable **Use GitHub App token for checkout** in the queue settings, and add **Code repository access** to the agent token. For other providers, configure Buildkite's SSH checkout credentials separately. [Self-hosted checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access)
 4. In your pilot repository, commit [the smoke example](../examples/smoke/.buildkite/pipeline.yml) at `.buildkite/pipeline.yml` in the repository root. Create a Buildkite pipeline for the repository in the same cluster as the queue. Use the YAML steps editor to configure its initial step. [Define pipeline steps](https://buildkite.com/docs/pipelines/configure/defining-steps)
@@ -53,7 +76,11 @@ steps:
     command: buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml
 ```
 
-The initial step also checks out the pilot repository. The upload option leaves shell variables for the agent that executes each job to expand. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
+If you chose a different queue key, update the dashboard upload step above,
+the top-level queue and both parallel steps in `.buildkite/pipeline.yml`, and
+`BUILDKITE_AGENT_QUEUE` on the Bunny app. The initial step also checks out the
+pilot repository. Keep `--no-interpolation` so each smoke job expands its own
+shell variables, including the runner's app and pod IDs. [Dynamic pipelines](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines)
 
 For SSH checkout with a Buildkite secret, use the repository's SSH URL, store the checkout key as a secret in the pilot cluster, and enable **Read secrets** on the pilot agent token. Add this block alongside `command` in the dashboard upload step and in each smoke command step in `.buildkite/pipeline.yml`. Replace `PILOT_CHECKOUT_KEY` with your secret name. Buildkite applies this setting per step. [SSH checkout with Buildkite secrets](https://buildkite.com/docs/agent/self-hosted/code-access#using-buildkite-secrets-recommended)
 
