@@ -1,4 +1,4 @@
-import { Component, createRef, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Component, createRef, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type Row } from "@tanstack/react-table";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
@@ -167,19 +167,16 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   </li>;
 }
 
-export function PoolsPanel({ data, actions, create, status }: {
-  data: FleetResponse; actions: PoolActions; create?: () => void; status: string;
+export function PoolsPanel({ pool, actions, writesEnabled, status }: {
+  pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string;
 }) {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
-      <CardTitle id="pools-heading">Pools</CardTitle>
-      <p className="muted">{count(data.totals.observedPools)} of {count(data.totals.totalPools)} observed
-        {data.runnerActions?.writesEnabled === false ? " · Provider writes are off" : ""}</p>
-      {create && <Button onClick={create}>Create pool</Button>}
+      <CardTitle id="pools-heading">Pool overview</CardTitle>
+      {writesEnabled === false && <p className="muted">Provider writes are off</p>}
     </div>
-    {!data.pools.length && <p className="empty">No pools are available to this account.</p>}
     <p className="notice" role="status">{status}</p>
-    <ul className="pools">{data.pools.map((pool) => <PoolCard key={pool.id} pool={pool} actions={actions} />)}</ul>
+    <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} /></ul>
   </Card>;
 }
 
@@ -235,12 +232,17 @@ class RunnerRows extends Component<RunnerRowsProps> {
   }
 }
 
-export function RunnerTable({ rows, pools, completeCoverage, open }: {
+export type RunnerTableState = { filter: Filters; sort: { id: SortField; desc: boolean } };
+export const initialRunnerTableState: RunnerTableState = { filter: emptyFilters, sort: { id: "worker", desc: false } };
+
+export function RunnerTable({ rows, pools, completeCoverage, open, state, onChange }: {
   rows: ContainerRow[]; pools: readonly Pool[]; completeCoverage: boolean; open: (row: ContainerRow) => void;
+  state: RunnerTableState; onChange: (state: RunnerTableState) => void;
 }) {
-  const [filter, setFilter] = useState(emptyFilters);
+  const { filter, sort } = state;
   const search = useRef<HTMLInputElement>(null);
-  const [sort, setSort] = useState<{ id: SortField; desc: boolean }>({ id: "worker", desc: false });
+  const setFilter = (filter: Filters) => onChange({ filter, sort });
+  const setSort = (sort: RunnerTableState["sort"]) => onChange({ filter, sort });
   const sorting = useMemo(() => [sort], [sort]);
   const options = useMemo<Record<Filter, Choice[]>>(() => ({
     pool: choices(pools.map((pool) => [pool.id, pool.name])),
@@ -262,7 +264,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open }: {
   const columns = useMemo(() => {
     const definitions: ColumnDef<ContainerRow>[] = [
       { id: "worker", accessorKey: "worker", header: "Worker", cell: ({ row: { original: row } }) => <>
-        <Button variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+        <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
         <small>{row.pool.name} · {row.pod.region}</small><small>{row.container.name}</small>
       </> },
       { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },

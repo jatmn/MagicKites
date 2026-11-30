@@ -148,18 +148,18 @@ check passes and raw request logging is off.
 
 ## Configure the first pool
 
-1. As an installation Admin, open **Fleet capacity** and enter the Bunny
-   application quota from the dashboard and a fleet ceiling. The quota includes
-   other apps in the same account, including the manager.
-2. Under **Pools**, choose **Create pool**. Supply a pool ID, Buildkite cluster
+1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
+   Bunny application quota from the dashboard and a fleet ceiling. The quota
+   includes other apps in the same account, including the manager.
+2. Under **Setup**, choose **Create pool**. Supply a pool ID, Buildkite cluster
    and queue UUIDs and queue key, and the queue's scoped agent token. Enter the
    Bunny region code and registry ID, the runner image namespace, name, version
    tag and digest, a name pattern such as `managed-linux-%02d`, and the pool
    ceiling. The manager checks new patterns against existing Bunny apps.
-3. Open the pool settings and save a scaling policy. Start with a Fixed target of
-   one runner for the pilot. Automatic scaling requires a saved policy, a pool
-   ceiling, and a fleet ceiling. Provider writes must be enabled for the
-   manager to launch runners.
+3. In **Pools**, open the pool and choose **Settings** to save a scaling policy.
+   Start with a Fixed target of one runner for the pilot. Automatic scaling
+   requires a saved policy, a pool ceiling, and a fleet ceiling. Provider
+   writes must be enabled for the manager to launch runners.
    [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
 
 ## Validate before enabling writes

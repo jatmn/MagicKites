@@ -5,8 +5,8 @@ import { Button } from "./ui/button.tsx";
 
 const heading = "pool-create-heading";
 
-function CreatePool({ dialog, session, refresh, active }: {
-  dialog: HTMLDialogElement; session: EditorSession; refresh: () => void; active: () => boolean;
+function CreatePool({ dialog, session, refresh, active, dismiss }: {
+  dialog: HTMLDialogElement; session: EditorSession; refresh: () => void; active: () => boolean; dismiss: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
@@ -39,7 +39,7 @@ function CreatePool({ dialog, session, refresh, active }: {
       });
       if (!active()) return;
       if (response.status === 201) {
-        dialog.close();
+        dismiss();
         refresh();
         return;
       }
@@ -56,14 +56,14 @@ function CreatePool({ dialog, session, refresh, active }: {
       if (active()) setStatus("The manager did not answer. Refresh the fleet before trying again.");
     } finally {
       dialog.removeEventListener("cancel", prevent);
-      if (form.isConnected) dialog.removeAttribute("closedby");
+      if (active()) dialog.removeAttribute("closedby");
       saving.current = false;
       if (active()) setPending(false);
     }
   }
 
   return <>
-    <DialogHeading id={heading} close={() => dialog.close()} disabled={pending} cancel>Create pool</DialogHeading>
+    <DialogHeading id={heading} close={dismiss} disabled={pending} cancel>Create pool</DialogHeading>
     <form className="settings-form" onSubmit={(event) => void submit(event)}>
       <label className="field">Pool ID<input name="id" required autoComplete="off" maxLength={63} placeholder="ci-linux" />
         <span className="muted field-hint">Use lowercase letters, digits and hyphens.</span></label>
@@ -87,7 +87,7 @@ function CreatePool({ dialog, session, refresh, active }: {
   </>;
 }
 
-export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSession, refresh: () => void) {
+export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSession, refresh: () => void, onDismiss: () => void) {
   dialog.removeAttribute("closedby");
-  openDialog(dialog, heading, (active) => <CreatePool dialog={dialog} session={session} refresh={refresh} active={active} />);
+  return openDialog(dialog, heading, (active, dismiss) => <CreatePool dialog={dialog} session={session} refresh={refresh} active={active} dismiss={dismiss} />, onDismiss);
 }

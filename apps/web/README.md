@@ -1,6 +1,8 @@
 # Fleet dashboard
 
-An installation Admin can create a pool from the **Pools** section, including on a new installation with no pools. Creation saves the pool's configuration and ceiling. Open the pool's settings to set its scaling policy and start it when provider writes are enabled.
+The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Setup**, **Usage / Billing**, **Activity**, **History**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+
+An installation Admin can create a pool from **Setup**, including on a new installation with no pools. Creation saves the pool's configuration and ceiling. Open the pool's details and choose **Settings** to set its scaling policy and start it when provider writes are enabled.
 
 The container dialog offers authorized users pause, resume, replacement and retirement for the selected runner. The panel shows provider-write and retirement gates and tracks the operation after submission. The Activity panel also shows operations after the container dialog closes.
 
