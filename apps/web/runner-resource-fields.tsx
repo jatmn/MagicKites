@@ -31,11 +31,7 @@ export function readResourceLimits(
     result.cpuMillis = millis / 1_000 === cores ? millis : NaN;
   }
   if (memory) result.memoryMiB = Number(memory);
-  // The surrounding form can save unrelated settings while keeping these values.
-  const invalid = invalidRunnerLimit({
-    cpuMillis: result.cpuMillis === saved?.cpuMillis ? undefined : result.cpuMillis,
-    memoryMiB: result.memoryMiB === saved?.memoryMiB ? undefined : result.memoryMiB,
-  }, ceiling);
+  const invalid = invalidRunnerLimit(result, ceiling, saved);
   if (invalid === "cpuMillis") throw new Error(`Enter CPU in increments of 0.001 cores, up to ${ceiling.cpuMillis / 1_000} cores.`);
   if (invalid === "memoryMiB") throw new Error(`Enter memory as whole MiB, up to ${Math.floor(ceiling.memoryBytes / bytesPerMiB)} MiB.`);
   return result;

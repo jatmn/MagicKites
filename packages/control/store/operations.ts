@@ -711,8 +711,8 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
   }]);
   const row = rows![0];
   if (!row) return null;
-  const { runnerResourcesJson, ...configuration } = row;
-  return { ...configuration, ...(typeof runnerResourcesJson === "string"
+  const { revision, runnerResourcesJson, ...configuration } = row;
+  return { ...configuration, revision: integer(revision), ...(typeof runnerResourcesJson === "string"
     ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}) };
 }
 

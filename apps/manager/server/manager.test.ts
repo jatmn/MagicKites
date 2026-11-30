@@ -3672,3 +3672,66 @@ test("uses trial bounds until a Bunny ceiling is verified and retains verified b
   f.advance(31_000);
   expect(await (await edit(0)).json()).toMatchObject({ configuration: { revision: 1, runnerResources: request } });
 });
+
+test("verified account ceilings take precedence over later app allocations, per resource", async () => {
+  let account = { maxCpuMilliCoresPerPod: 1_000, maxMemoryBytesPerPod: null as number | null };
+  let available = true;
+  const f = await fixture({ grants: "1234:admin:*", setupFetch: async (url) => {
+    expect(url.pathname).toBe("/mc/limits");
+    return available ? Response.json(account) : Response.json({}, { status: 403 });
+  } });
+  f.providers.overview = async () => ({
+    ...overview(), limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+  });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const config = "/v1/pools/pool-b/configuration";
+  const ceiling = async () => (await (await f.send(config, { headers })).json()).podCeiling;
+  const fleet = () => f.send("/v1/fleet", { headers });
+  const edit = (limits: object) => f.send(config, write({ revision: 0, runnerResources: { limits, overrides: [] } }, "PUT"));
+
+  expect(await ceiling()).toEqual(minimumPodResourceCeiling);
+  expect((await fleet()).status).toBe(200);
+  expect(await ceiling()).toEqual({ cpuMillis: 1_000, memoryBytes: 32 * 2 ** 30 });
+  expect(await (await edit({ cpuMillis: 2_000 })).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+
+  account = { ...account, maxMemoryBytesPerPod: 4 * 2 ** 30 };
+  f.advance(31_000);
+  expect(await ceiling()).toEqual(minimumPodResourceCeiling);
+  available = false;
+  f.advance(31_000);
+  expect((await fleet()).status).toBe(200);
+  expect(await ceiling()).toEqual(minimumPodResourceCeiling);
+  expect(await (await edit({ memoryMiB: 8_192 })).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.memoryMiB" });
+});
+
+test("resource edits validate changed values and keep saved limits at the same slot during an outage", async () => {
+  const f = await fixture({ grants: "1234:admin:*", setupFetch: async () => Response.json({}, { status: 403 }) });
+  await f.lease.step();
+  seed(f.observe);
+  const saved = {
+    limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    overrides: [{ slot: 1, cpuMillis: 3_000, memoryMiB: 6_144 }],
+  };
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = ?", [JSON.stringify(saved), "pool-b"]);
+  const write = await sessionWithCsrf(f.send);
+  const config = "/v1/pools/pool-b/configuration";
+  const edit = (runnerResources: object, revision = 0) => f.send(config, write({ revision, runnerResources }, "PUT"));
+  const lowered = {
+    limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+    overrides: [{ slot: 1, cpuMillis: 3_000 }],
+  };
+
+  const response = await edit(lowered);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ configuration: { revision: 1, runnerResources: lowered }, podCeiling: minimumPodResourceCeiling });
+
+  const moved = { ...lowered, overrides: [{ ...lowered.overrides[0], slot: 2 }] };
+  expect(await (await edit(moved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.overrides.cpuMillis" });
+  const increased = { ...lowered, limits: { ...lowered.limits, cpuMillis: 2_500 } };
+  expect(await (await edit(increased, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+  expect(await (await edit(saved)).json()).toEqual({ error: "revision-conflict" });
+  expect(await (await edit(saved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.memoryMiB" });
+});

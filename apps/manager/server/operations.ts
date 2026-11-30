@@ -101,8 +101,8 @@ function count(input: Record<string, unknown>, field: string, min: number, max: 
   return value;
 }
 
-function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): PoolRunnerResources {
-  function limits(input: Record<string, unknown>, prefix: string): RunnerResourceLimits {
+function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling, saved?: PoolRunnerResources): PoolRunnerResources {
+  function limits(input: Record<string, unknown>, prefix: string, savedLimits?: RunnerResourceLimits): RunnerResourceLimits {
     const result: RunnerResourceLimits = {};
     for (const field of ["cpuMillis", "memoryMiB"] as const) {
       if (!Object.hasOwn(input, field)) continue;
@@ -110,18 +110,19 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
       if (typeof value !== "number") throw new RequestError(400, "invalid-field", `${prefix}.${field}`);
       result[field] = value;
     }
-    const invalid = invalidRunnerLimit(result, ceiling);
+    const invalid = invalidRunnerLimit(result, ceiling, savedLimits);
     if (invalid) throw new RequestError(400, "invalid-field", `${prefix}.${invalid}`);
     return result;
   }
 
   const field = "runnerResources";
   const config = object(input);
-  const defaults = limits(object(config.limits), `${field}.limits`);
+  const defaults = limits(object(config.limits), `${field}.limits`, saved?.limits);
   if (!Array.isArray(config.overrides) || config.overrides.length > maxRunnerSlot) {
     throw new RequestError(400, "invalid-field", `${field}.overrides`);
   }
   const slots = new Set<number>();
+  const savedSlots = new Map(saved?.overrides.map((override) => [override.slot, override]));
   const overrides = config.overrides.map((raw: unknown) => {
     const override = object(raw);
     const slot = override.slot;
@@ -129,7 +130,7 @@ function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling): Pool
       throw new RequestError(400, "invalid-field", `${field}.overrides.slot`);
     }
     slots.add(slot);
-    const values = limits(override, `${field}.overrides`);
+    const values = limits(override, `${field}.overrides`, savedSlots.get(slot));
     if (Object.keys(values).length === 0) throw new RequestError(400, "invalid-field", `${field}.overrides`);
     return { slot, ...values };
   });
@@ -453,7 +454,11 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     if (Object.hasOwn(body, "runnerResources")) {
       require(user, "set-runner-resources", poolId);
-      change.runnerResources = parseRunnerResources(body.runnerResources, await readPodCeiling());
+      const saved = await readPoolConfiguration(options.store, poolId);
+      if (!saved) throw new RequestError(404, "not-found");
+      if (saved.revision !== revision) throw new RequestError(409, "revision-conflict");
+      // The store checks this revision again when committing the edit.
+      change.runnerResources = parseRunnerResources(body.runnerResources, await readPodCeiling(), saved.runnerResources);
     }
     if (change.queue || Object.hasOwn(body, "agentToken")) {
       require(user, "change-agent-token", poolId);

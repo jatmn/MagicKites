@@ -62,13 +62,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         const { podCeiling } = loaded;
         const limits = readResourceLimits(fields, "poolLimit", podCeiling, current.runnerResources?.limits);
         const slots = new Set<number>();
-        const overrides = overrideRows.map(({ key, initial }) => {
+        const savedSlots = new Map(current.runnerResources?.overrides.map((override) => [override.slot, override]));
+        const overrides = overrideRows.map(({ key }) => {
           const slot = Number(value(`overrideSlot${key}`));
           if (!Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
             throw new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`);
           }
           slots.add(slot);
-          const override = readResourceLimits(fields, `override${key}`, podCeiling, initial);
+          const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot));
           if (Object.keys(override).length === 0) throw new Error("Set at least one limit for each runner override.");
           return { slot, ...override };
         }).sort((a, b) => a.slot - b.slot);

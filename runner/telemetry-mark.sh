@@ -13,11 +13,15 @@ case $job in *[!0-9a-f-]*|'') exit 0 ;; esac
 failed=0
 case ${1-} in
     job-start)
+        # Keep the latest attachment for samples even when a job finishes between rounds.
+        job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP-}
         {
             printf 'started=%s\n' "$now" &&
-            if [ -n "${BK_BUNNY_JOB_CPU_CGROUP-}" ]; then printf 'job-cpu-quota=1\n'; fi
+            if [ -n "$job_cpu_cgroup" ]; then printf 'job-cpu-quota=1\n'; fi
         } > "$state/jobs/$job.tmp" 2>/dev/null &&
             mv "$state/jobs/$job.tmp" "$state/jobs/$job" 2>/dev/null &&
+            printf '%s\n' "$job_cpu_cgroup" > "$state/job-cpu-cgroup.tmp" 2>/dev/null &&
+            mv "$state/job-cpu-cgroup.tmp" "$state/job-cpu-cgroup" 2>/dev/null &&
             printf '%s\n' "$job" > "$state/current" 2>/dev/null || exit 1
         ;;
     checkout-start|checkout-end|artifact-start|artifact-end)

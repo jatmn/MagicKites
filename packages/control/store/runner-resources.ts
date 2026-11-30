@@ -26,12 +26,15 @@ export const maxRunnerSlot = 1_000;
 export function invalidRunnerLimit(
   limits: RunnerResourceLimits,
   ceiling: PodResourceCeiling,
+  saved?: RunnerResourceLimits,
 ): keyof RunnerResourceLimits | undefined {
   const { cpuMillis, memoryMiB } = limits;
-  if (cpuMillis !== undefined && (!Number.isSafeInteger(cpuMillis) || cpuMillis < 1 || cpuMillis > ceiling.cpuMillis)) {
+  if (cpuMillis !== undefined && (!Number.isSafeInteger(cpuMillis) || cpuMillis < 1 ||
+      (cpuMillis !== saved?.cpuMillis && cpuMillis > ceiling.cpuMillis))) {
     return "cpuMillis";
   }
-  if (memoryMiB !== undefined && (!Number.isSafeInteger(memoryMiB) || memoryMiB < 1 || memoryMiB > Math.floor(ceiling.memoryBytes / bytesPerMiB))) {
+  if (memoryMiB !== undefined && (!Number.isSafeInteger(memoryMiB) || memoryMiB < 1 ||
+      (memoryMiB !== saved?.memoryMiB && memoryMiB > Math.floor(ceiling.memoryBytes / bytesPerMiB)))) {
     return "memoryMiB";
   }
 }

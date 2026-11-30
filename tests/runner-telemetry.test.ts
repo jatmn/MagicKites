@@ -256,8 +256,30 @@ esac
 `);
   const result = f.run({ ON_POST: step, BK_BUNNY_TELEMETRY_ROUNDS: "3", BK_BUNNY_JOB_CPU_CGROUP: leaf });
   expect(result.exitCode).toBe(0);
-  const [first, , finished] = f.payloads();
-  expect(first.sample).toMatchObject({ memoryBytes: 1000, throttledSeconds: 4.5 });
-  expect(finished.sample.throttledSeconds).toBe(7.5);
+  const [first, running, finished] = f.payloads();
+  expect(running.sample.throttledSeconds).toBe(attached ? 4.5 : 1.5);
+  expect(finished.sample.throttledSeconds).toBe(attached ? 7.5 : 2.5);
+  expect(first.sample).toMatchObject({ memoryBytes: 1000, throttledSeconds: 1.5 });
   expect(finished.finished).toEqual([expect.objectContaining({ id: job, throttledSeconds: attached ? 3 : 1 })]);
+});
+
+test("a brief job that cannot attach switches the sampled counter back to the pod", () => {
+  const f = fixture();
+  const leaf = join(f.cgroup, "job");
+  mkdirSync(leaf);
+  writeFileSync(join(leaf, "cpu.stat"), `throttled_usec ${4_500_000}\n`);
+  const step = join(f.root, "step");
+  const unattached = crypto.randomUUID();
+  writeFileSync(step, `case "$1" in
+  1)
+     ${f.marks(job, "job-start", "finished")}
+     ;;
+  2) unset BK_BUNNY_JOB_CPU_CGROUP
+     ${f.marks(unattached, "job-start", "finished")}
+     ;;
+esac
+`);
+  const result = f.run({ ON_POST: step, BK_BUNNY_TELEMETRY_ROUNDS: "3", BK_BUNNY_JOB_CPU_CGROUP: leaf });
+  expect(result.exitCode).toBe(0);
+  expect(f.payloads().map(({ sample }) => sample.throttledSeconds)).toEqual([1.5, 4.5, 1.5]);
 });

@@ -72,13 +72,14 @@ export function createManager(parts: ManagerParts) {
   const now = parts.now ?? Date.now;
   type BunnyPodLimits = Awaited<ReturnType<NonNullable<ManagerParts["bunny"]["getPodLimits"]>>>;
   let accountLimits: { expiresAt: number; result: Promise<void> } | undefined;
-  const lastVerified: Partial<PodResourceCeiling> = {};
+  const verifiedAccount: Partial<PodResourceCeiling> = {};
+  const observedApp: Partial<PodResourceCeiling> = {};
   const podLimitAgeMs = 30_000;
 
-  function rememberPodLimits(values: BunnyPodLimits) {
+  function rememberPodLimits(target: Partial<PodResourceCeiling>, values: BunnyPodLimits) {
     for (const key of ["cpuMillis", "memoryBytes"] as const) {
       const value = values[key];
-      if (value !== null && Number.isSafeInteger(value) && value > 0) lastVerified[key] = value;
+      if (value !== null && Number.isSafeInteger(value) && value > 0) target[key] = value;
     }
   }
 
@@ -86,13 +87,14 @@ export function createManager(parts: ManagerParts) {
     if (parts.bunny.getPodLimits && (!accountLimits || accountLimits.expiresAt <= now())) {
       accountLimits = {
         expiresAt: now() + podLimitAgeMs,
-        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500)).then(rememberPodLimits, () => {}),
+        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500))
+          .then((limits) => rememberPodLimits(verifiedAccount, limits), () => {}),
       };
     }
     await accountLimits?.result;
     return {
-      cpuMillis: lastVerified.cpuMillis ?? fallback.cpuMillis,
-      memoryBytes: lastVerified.memoryBytes ?? fallback.memoryBytes,
+      cpuMillis: verifiedAccount.cpuMillis ?? observedApp.cpuMillis ?? fallback.cpuMillis,
+      memoryBytes: verifiedAccount.memoryBytes ?? observedApp.memoryBytes ?? fallback.memoryBytes,
     };
   }
   // Runners' own reports, kept in memory for the container view only.
@@ -104,7 +106,7 @@ export function createManager(parts: ManagerParts) {
     bunny: { async getOverview(appId) {
       const overview = await parts.bunny.getOverview(appId);
       const { cpuCores, ramBytes } = overview.limits;
-      rememberPodLimits({ cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
+      rememberPodLimits(observedApp, { cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
       return overview;
     } },
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,

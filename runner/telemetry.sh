@@ -134,8 +134,13 @@ while :; do
     cpu=$(field "$cgroup/cpu.stat" usage_usec)
     pod_throttled=$(field "$cgroup/cpu.stat" throttled_usec)
     quota_throttled=$pod_throttled
+    sample_throttled=$pod_throttled
     if [ "$job_cpu_cgroup" != "$cgroup" ]; then
         quota_throttled=$(field "$job_cpu_cgroup/cpu.stat" throttled_usec)
+        # A prepared quota applies only after the job reports attachment.
+        if [ "$(cat "$state/job-cpu-cgroup" 2>/dev/null)" = "$job_cpu_cgroup" ]; then
+            sample_throttled=$quota_throttled
+        fi
     fi
     throttled=$pod_throttled
     [ "$tracked_quota" = 1 ] && throttled=$quota_throttled
@@ -223,7 +228,7 @@ while :; do
     left='[]'
     [ -z "$current" ] && left=$(leftovers)
     printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s},"job":%s,"finished":[%s]}' \
-        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$quota_throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
+        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$sample_throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.
