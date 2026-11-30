@@ -5,6 +5,7 @@ export interface SettingsView {
   /** Schedule and override edits name this; capacity edits name policyRevision. */
   settingsVersion: string;
   policyRevision: number;
+  powerOff?: boolean;
   schedule: {
     timeZone: string; weekdays: number[]; startMinute: number; endMinute: number; openingTarget: number;
   } | null;

@@ -61,6 +61,7 @@ const poolsList = byId("pools");
 const poolEmpty = byId("pool-empty");
 const poolActionStatus = byId("pool-action-status");
 const deletingPools = new Set<string>();
+const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
 const createPoolButton = byId<HTMLButtonElement>("create-pool");
 const poolCreation = byId<HTMLDialogElement>("pool-create");
 const rowCount = byId("row-count");
@@ -191,6 +192,7 @@ function resetAccountViews() {
   currentSession = null;
   maintenance.clear();
   deletingPools.clear();
+  poolPowerChanges.clear();
   poolActionStatus.textContent = "";
   closeFleetStream();
   runnerActions.reset();
@@ -309,6 +311,56 @@ function renderQueueAgents(agents: NonNullable<Pool["queueAgents"]>) {
   return section;
 }
 
+function renderPoolPower(pool: Pool, session: Session | null) {
+  const { power, revision } = pool;
+  if (!power) return null;
+  const details = node("div");
+  const { off, remaining } = power;
+  details.append(node("p", undefined, off
+    ? remaining === 0 ? "Pool off. No managed runners remain." : `Pool off. Draining ${remaining} managed ${remaining === 1 ? "runner" : "runners"}.`
+    : "Pool on."));
+  if (off && remaining > 0) {
+    if (runnerActionGates?.writesEnabled === false) {
+      details.append(node("p", "notice", "The manager will drain runners when provider writes are enabled."));
+    } else if (runnerActionGates?.missingRetirementChecks.length) {
+      details.append(node("p", "notice", "The manager needs verified retirement checks before it can drain this pool."));
+    }
+  }
+  if (!session?.capabilities.pool.includes(off ? "start-pool" : "stop-pool") || revision === null) return details;
+  const button = node("button", "button secondary", off ? "Turn pool on" : "Turn pool off");
+  button.type = "button";
+  button.setAttribute("aria-label", `Turn pool ${pool.name} ${off ? "on" : "off"}`);
+  const status = node("p", "muted", poolPowerChanges.get(pool.id)?.message);
+  status.setAttribute("role", "status");
+  button.disabled = poolPowerChanges.get(pool.id)?.pending === true;
+  button.addEventListener("click", async () => {
+    if (!sameAccess(currentSession, session) || poolPowerChanges.get(pool.id)?.pending) return;
+    if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return;
+    const change = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
+    poolPowerChanges.set(pool.id, change);
+    button.disabled = true;
+    status.textContent = change.message;
+    try {
+      const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
+      change.message = response.ok
+        ? off ? "Pool turned on. Saved settings apply." : "Pool turned off. Follow its drain progress here."
+        : response.status === 409 ? "The pool changed. Review its latest state before trying again." : "The manager could not change pool power.";
+    } catch {
+      change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";
+    } finally {
+      if (poolPowerChanges.get(pool.id) === change) {
+        change.pending = false;
+        status.textContent = change.message;
+        button.disabled = false;
+        void poll(true);
+        activity.refresh();
+      }
+    }
+  });
+  details.append(button, status);
+  return details;
+}
+
 function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   const panel = node("li", "pool-card");
   const head = node("div", "pool-heading");
@@ -342,6 +394,8 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
     panel.append(node("p", "notice", describeInventoryFailure(pool.control.inventoryFailure)));
   }
   const session = currentSession;
+  const power = renderPoolPower(pool, session);
+  if (power) panel.append(power);
   if (session?.capabilities.pool.includes("view-policy")) {
     const settings = node("button", "button secondary", "Settings");
     settings.type = "button";

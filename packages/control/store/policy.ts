@@ -3,6 +3,15 @@ import { guard, GuardFailedError, type BatchRunner } from "./batch";
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
 
+/** Settings and power changes share the same pool-scoped Activity read. */
+export const poolSettingsEvents = `(
+  SELECT pool_id, occurred_at, actor_type, actor_id, kind, before_json, after_json, rowid AS event_order FROM pool_events
+  UNION ALL
+  SELECT pool_id, occurred_at, 'github', actor_id, CASE WHEN power_off = 1 THEN 'power-off' ELSE 'power-on' END,
+    json_object('off', 1 - power_off), json_object('off', power_off), rowid
+  FROM pool_power_events
+)`;
+
 /** A pool's editable settings: schedule, override and the current capacity policy revision. */
 export interface PoolPolicy {
   poolId: string;
@@ -11,6 +20,7 @@ export interface PoolPolicy {
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
   fleetStop: boolean;
+  powerOff: boolean;
   /** The capacity policy revision that limit and scaling edits must name. */
   policyRevision: number;
   adminCeiling: number | null;
@@ -26,7 +36,7 @@ export async function readPoolPolicy(store: BatchRunner, poolId: string): Promis
   const [pools, policies] = await store.runBatch([
     {
       sql: `SELECT pool_id AS poolId, revision, schedule_json AS scheduleJson, override_kind AS overrideKind,
-          override_count AS overrideCount, override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop
+          override_count AS overrideCount, override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff
         FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
       args: { $poolId: poolId },
     },
@@ -48,6 +58,7 @@ export async function readPoolPolicy(store: BatchRunner, poolId: string): Promis
       ? { kind: pool.overrideKind, count: int(pool.overrideCount), until: int(pool.overrideUntil) }
       : null,
     fleetStop: Number(pool.fleetStop) === 1,
+    powerOff: pool.powerOff === 1,
     policyRevision: policy ? Number(policy.revision) : 0,
     adminCeiling: policy ? int(policy.adminCeiling) : null,
     operatingMaximum: policy ? int(policy.operatingMaximum) : null,
@@ -111,12 +122,48 @@ export async function setPoolAvailability(
   return true;
 }
 
-/** The latest schedule and override changes for a pool, newest first. */
+/** Change the hold and shorten superseded actions without discarding provider readback. */
+export async function setPoolPower(
+  store: BatchRunner, poolId: string, revision: number, off: boolean, actorId: string, now: number,
+): Promise<"saved" | "not-found" | "revision-conflict"> {
+  const args = { $poolId: poolId, $revision: revision, $off: Number(off), $now: now };
+  try {
+    await store.runBatch([
+      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", { $poolId: poolId }),
+      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+        { $poolId: poolId, $revision: revision }),
+      {
+        // Record a real transition before its guarded update, in the same transaction.
+        sql: `INSERT INTO pool_power_events (pool_id, occurred_at, actor_id, power_off)
+          SELECT pool_id, $now, $actor, $off FROM pools WHERE pool_id = $poolId AND power_off <> $off`,
+        args: { $poolId: poolId, $off: Number(off), $now: now, $actor: actorId },
+      },
+      {
+        sql: `UPDATE pools SET power_off = $off, revision = revision + 1
+          WHERE pool_id = $poolId AND revision = $revision AND power_off <> $off`,
+        args: { $poolId: poolId, $revision: revision, $off: Number(off) },
+      },
+      {
+        sql: `UPDATE operations SET deadline = min(deadline, $now), next_at = min(next_at, $now), reason = 'superseded'
+          WHERE changes() = 1 AND $off = 1 AND pool_id = $poolId AND finished_at IS NULL
+            AND kind IN ('scale', 'replace-runner')
+            AND json_extract(target_json, '$.shutdown') IS NOT 1`,
+        args: { $poolId: args.$poolId, $off: args.$off, $now: args.$now },
+      },
+    ]);
+    return "saved";
+  } catch (error) {
+    if (error instanceof GuardFailedError && (error.guard === "revision-conflict" || error.guard === "not-found")) return error.guard;
+    throw error;
+  }
+}
+
+/** The latest settings changes for a pool, newest first. */
 export async function readPoolEvents(store: BatchRunner, poolId: string, limit = 20) {
   const [rows] = await store.runBatch([{
     sql: `SELECT occurred_at AS occurredAt, actor_type AS actorType, actor_id AS actorId, kind, before_json AS beforeJson,
         after_json AS afterJson
-      FROM pool_events WHERE pool_id = $poolId ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
+      FROM ${poolSettingsEvents} WHERE pool_id = $poolId ORDER BY occurred_at DESC, event_order DESC LIMIT $limit`,
     args: { $poolId: poolId, $limit: limit },
   }]);
   return rows!.map((row) => ({

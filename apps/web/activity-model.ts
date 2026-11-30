@@ -20,6 +20,7 @@ export interface ActivityView {
   operation?: {
     id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
     finished: boolean; uncertain: boolean; lastOutcome: string | null;
+    refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
   };
 }
@@ -40,16 +41,21 @@ function who(actor: string): string {
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
-    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure } = entry.operation;
+    const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure, refusedRunner } = entry.operation;
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
     const code = finished ? errorCode : lastOutcome;
     const registrationError = code?.startsWith("registration-unknown-")
       ? `Buildkite could not be read (${code.slice("registration-unknown-".length)})`
       : code === "registration-timeout" ? "Buildkite registration did not verify within 15 minutes" : null;
-    const latest = registrationError ?? lastOutcome;
+    const writeRefusal = code && /^(pause-agent|resume-agent|delete-app)-refused-([a-z-]+?)(?:-http-(\d+))?$/.exec(code);
+    const refusal = writeRefusal
+      ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the app" : writeRefusal[1] === "pause-agent"
+        ? "Buildkite refused to pause the agent" : "Buildkite refused to resume the agent"}${refusedRunner ? ` for ${refusedRunner}` : ""} (${writeRefusal[2]}${writeRefusal[3] ? `, HTTP ${writeRefusal[3]}` : ""})`
+      : null;
+    const latest = registrationError ?? refusal ?? lastOutcome;
     const state = !finished ? `in progress (${phase})${latest ? `: ${latest}` : ""}`
       : phase === "done" ? "done"
-      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? errorCode}` : ""}`;
+      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? refusal ?? errorCode}` : ""}`;
     const confirmation = uncertain
       ? `, still being confirmed${finished && lastOutcome && lastOutcome !== errorCode ? ` (${lastOutcome})` : ""}`
       : "";
@@ -66,6 +72,9 @@ export function describeActivity(entry: ActivityView): string {
     return `Release for ${where} changed${previousVersion ? ` from ${previousVersion}` : ""} to ${version ?? "another release"} by ${who(entry.actor)}.`;
   }
   if (entry.kind === "capacity") return `Capacity limits or scaling changed for ${where} by ${who(entry.actor)}.`;
+  if (entry.kind === "settings" && (entry.action === "power-off" || entry.action === "power-on")) {
+    return `Pool ${entry.poolId} was turned ${entry.action === "power-off" ? "off" : "on"} by ${who(entry.actor)}.`;
+  }
   if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
   const budget: Record<string, string> = {
     "policy-changed": "Budget changed", "hold-latched": "Budget hold latched", "hold-released": "Budget hold released",

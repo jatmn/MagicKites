@@ -194,7 +194,9 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     const budget: PoolBudget = budgets?.get(pool.poolId) ??
       (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
     try {
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, budget));
+      // A pool's explicit Off hold can drain it even when budget evaluation fails.
+      const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
+      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits));
     } catch (error) {
       if (error instanceof GuardFailedError) return results;
       results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -234,11 +236,14 @@ async function passPool(
 
   const occupied = pool.runners.length;
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
+  const idleRecoveryAvailable = pool.powerOff && !pool.activeCapacityOperation &&
+    pool.shutdownRecovery.busy !== null && pool.shutdownRecovery.idle === null;
   let result: PassDecision;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
-    // Keep the ambiguous create fenced. A fleet stop drains idle runners; a budget shutdown can also pause busy ones.
+  } else if ((budget.shutdown || pool.fleetStop) && (pool.activeCapacityOperation?.startupReadback || idleRecoveryAvailable)) {
+    // Keep startup readback fenced while draining other runners. When it finishes under Off,
+    // a newly ready idle runner can still drain beside a busy recovery.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
     const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
     const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
@@ -247,7 +252,7 @@ async function passPool(
       ? await submit(deps, lease, pool, candidate.intentId, "retire-runner",
         { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
         candidate.runner.runnerId, now, reason)
-      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
+      : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation?.id };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
@@ -387,7 +392,8 @@ async function passPool(
       policyNotice,
       capacityTarget,
       observationFailure: observed.readFailure,
-      budgetFailure: budget.unavailable ? "budget-unavailable" : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
+      budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
+        : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
     }),
     recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
@@ -407,7 +413,8 @@ async function shutdownRecoveryCandidate(
 ) {
   const shutdown = reason === "budget-shutdown-recovery";
   const intentPrefix = shutdown ? "shutdown-recovery" : reason;
-  const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
+  const working = ready.filter(({ runnerId, powerDrainRetryAt }) => observed.workingRunners.has(runnerId) &&
+    (!pool.powerOff || powerDrainRetryAt === null || powerDrainRetryAt <= now));
   const select = async (lane: "idle" | "busy") => {
     if (pool.shutdownRecovery[lane]) return;
     const idle = lane === "idle";

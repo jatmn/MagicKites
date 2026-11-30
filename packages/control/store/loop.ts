@@ -1,5 +1,5 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
-import type { LeaseIdentity } from "./contracts";
+import { startupReadback, type LeaseIdentity } from "./contracts";
 import { occupyingStates, type RegistrationTimeout } from "./operations";
 import { fleetStopPredicate } from "./policy.ts";
 
@@ -16,6 +16,7 @@ export interface LoopRunner {
   releaseDigest: string;
   releaseVersion: string | null;
   registrationTimeout: RegistrationTimeout | null;
+  powerDrainRetryAt: number | null;
   /** The runner's activity row, if the loop has observed it. */
   activity: {
     generation: number;
@@ -36,6 +37,7 @@ export interface LoopPool {
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
   fleetStop: boolean;
+  powerOff: boolean;
   scalingJson: string | null;
   poolCeiling: number | null;
   operatingMaximum: number | null;
@@ -48,7 +50,7 @@ export interface LoopPool {
   reducedCapacityUpgrade: boolean;
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
   activeCapacityOperation: {
-    id: string; kind: string; target: string; initiatorType: string; finished: boolean; unresolvedCreate: boolean;
+    id: string; kind: string; target: string; initiatorType: string; finished: boolean; startupReadback: boolean;
     step: string | null; rollbackDigest: string | null;
   } | null;
   shutdownRecovery: { idle: string | null; busy: string | null };
@@ -78,7 +80,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
           desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
-          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
+          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
@@ -90,8 +92,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt,
           json_extract(active.progress_json, '$.step') AS activeStep,
           json_extract(active.progress_json, '$.rollbackDigest') AS activeRollbackDigest,
-          active.finished_at IS NOT NULL AND active.provider_effect_uncertain = 1
-            AND json_extract(active.progress_json, '$.step') = 'create' AS unresolvedCreate,
+          ${startupReadback("active")} AS startupReadback,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
             WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL
             AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
@@ -111,6 +112,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
+          power_drain_retry_at AS powerDrainRetryAt,
           runner_activity.generation, runner_activity.active_job_id AS activeJobId,
           runner_activity.last_job_id AS lastJobId, runner_activity.refresh_operation_id AS refreshOperationId,
           runner_activity.last_finished_at AS lastFinishedAt,
@@ -131,6 +133,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       releaseVersion: optionalText(row.releaseVersion),
       registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
         ? row.registrationTimeout : null,
+      powerDrainRetryAt: optionalInt(row.powerDrainRetryAt),
       activity: row.generation === null || row.generation === undefined ? null : {
         generation: int(row.generation),
         activeJobId: optionalText(row.activeJobId),
@@ -156,6 +159,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
         : null,
       fleetStop: Number(row.fleetStop) === 1,
+      powerOff: row.powerOff === 1,
       scalingJson: optionalText(row.scalingJson),
       poolCeiling: optionalInt(row.poolCeiling),
       operatingMaximum: optionalInt(row.operatingMaximum),
@@ -168,7 +172,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),
           initiatorType: String(row.activeInitiator), finished: row.activeFinishedAt !== null,
           step: optionalText(row.activeStep), rollbackDigest: optionalText(row.activeRollbackDigest),
-          unresolvedCreate: Number(row.unresolvedCreate) === 1,
+          startupReadback: Number(row.startupReadback) === 1,
         }
         : null,
       shutdownRecovery: { idle: optionalText(row.idleRecovery), busy: optionalText(row.busyRecovery) },

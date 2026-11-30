@@ -176,6 +176,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
     if (!view) return;
     const current = view;
     const sections: HTMLElement[] = [];
+    if (current.powerOff) sections.push(el("p", { class: "notice" }, "This pool is off. Saved settings apply when it is turned on."));
     sections.push(section("Availability", el("p", {}, describeAvailability(current, (at) => dateTime.format(new Date(at))))));
     if (!can("edit-schedule") && !can("edit-scaling-policy")) {
       sections.push(el("p", { class: "muted" }, "Your role can view these settings but not change them."));
@@ -393,7 +394,7 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
       for (const event of current.history.slice(0, 5)) {
         list.append(el("li", {}, `${dateTime.format(new Date(event.occurredAt))}: ${event.kind} changed by ${event.actor}`));
       }
-      sections.push(section("Recent schedule changes", list));
+      sections.push(section("Recent settings changes", list));
     }
     if (current.changedBy) {
       sections.push(el("p", { class: "muted" }, `Capacity policy last changed by ${current.changedBy}${current.changedAt ? ` on ${dateTime.format(new Date(current.changedAt))}` : ""}.`));

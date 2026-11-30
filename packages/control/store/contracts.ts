@@ -13,6 +13,7 @@ import migration008 from "../migrations/008.sql" with { type: "text" };
 import migration009 from "../migrations/009.sql" with { type: "text" };
 import migration010 from "../migrations/010.sql" with { type: "text" };
 import migration011 from "../migrations/011.sql" with { type: "text" };
+import migration012 from "../migrations/012.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -26,6 +27,7 @@ export const migrations = [
   { version: 9, sql: migration009 },
   { version: 10, sql: migration010 },
   { version: 11, sql: migration011 },
+  { version: 12, sql: migration012 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -159,7 +161,7 @@ export interface OperationSubmission {
 
 export type OperationSubmissionResult =
   | { status: "accepted"; operationId: string; replayed: boolean }
-  | { status: "conflict"; reason: "request_key" | "revision"; currentRevision: number }
+  | { status: "conflict"; reason: "request_key" | "revision" | "pool_off"; currentRevision: number }
   | { status: "conflict"; reason: "active_operation"; currentRevision: number; activeOperationId: string }
   | { status: "not_found"; resource: "pool" | "runner" }
   | { status: "lease_lost" };
@@ -188,6 +190,7 @@ export interface SubmissionState {
   priorId: string | null;
   priorHash: string | null;
   runnerExists: 0 | 1;
+  blockedByPower: 0 | 1;
   activeId: string | null;
 }
 
@@ -195,8 +198,19 @@ export function isShutdownRecovery(reason: string): boolean {
   return reason === "budget-shutdown-recovery" || reason === "fleet-stop-recovery";
 }
 
+/** A drain can use the recovery lane while another operation only reads startup evidence. */
+export function startupReadback(operation: string): string {
+  return `(
+    (${operation}.finished_at IS NOT NULL AND ${operation}.provider_effect_uncertain = 1
+      AND json_extract(${operation}.progress_json, '$.step') IS 'create')
+    OR (pools.power_off = 1 AND ${operation}.finished_at IS NULL
+      AND json_extract(${operation}.progress_json, '$.step') IS 'verify')
+  )`;
+}
+
 export const submissionStateSql = `
   SELECT pools.revision, prior.id AS priorId, prior.request_hash AS priorHash,
+    (pools.power_off = 1 AND $requiresPower = 1) AS blockedByPower,
     ($runnerId IS NULL OR EXISTS(
       SELECT 1 FROM runners WHERE pool_id = $poolId AND runner_id = $runnerId
     )) AS runnerExists,
@@ -204,8 +218,9 @@ export const submissionStateSql = `
       (SELECT id FROM operations
        WHERE pool_id = $poolId AND affects_capacity = 1
          AND (finished_at IS NULL OR provider_effect_uncertain = 1)
-         AND ($affectsCapacity = 1 OR ($recoveryLane IS NOT NULL AND NOT (
-           finished_at IS NOT NULL AND provider_effect_uncertain = 1 AND json_extract(progress_json, '$.step') IS 'create'
+         AND ($affectsCapacity = 1 OR ($recoveryLane IS NOT NULL AND (
+           NOT ${startupReadback("operations")}
+           OR json_extract(progress_json, '$.runnerId') IS $runnerId
          )))),
       (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
        WHERE candidate.pool_id = $poolId AND candidate.deleted_at IS NULL
@@ -215,7 +230,7 @@ export const submissionStateSql = `
       (SELECT parked.id FROM operations AS parked
        WHERE parked.pool_id = $poolId AND parked.affects_capacity = 1 AND $affectsCapacity = 1
          AND json_extract(parked.progress_json, '$.pausedForShutdown') = 1
-         AND CASE WHEN EXISTS (SELECT 1 FROM budget_state
+         AND CASE WHEN pools.power_off = 1 OR EXISTS (SELECT 1 FROM budget_state
            WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
              AND json_extract(hold_json, '$.mode') = 'shutdown')
            THEN $budgetShutdown = 0
@@ -249,6 +264,8 @@ export function submissionStateArgs(command: OperationSubmission) {
     $fleetStopScaleToZero: Number(command.initiatorType === "system" && scale?.fleetStop === true && scale.runners === 0),
     $explicitScaleToZero: Number(command.initiatorType !== "system" && scale?.runners === 0),
     $recoveryLane: recoveryLane,
+    $requiresPower: Number(command.kind === "replace-runner" ||
+      (command.kind === "scale" && !(command.initiatorType === "system" && scale?.shutdown === true))),
   };
 }
 
@@ -257,7 +274,7 @@ export function alreadyDecided(
   state: SubmissionState | undefined,
 ): OperationSubmissionResult | null {
   if (!state) return { status: "not_found", resource: "pool" };
-  const { revision: currentRevision, priorId, priorHash, runnerExists, activeId } = state;
+  const { revision: currentRevision, priorId, priorHash, runnerExists, blockedByPower, activeId } = state;
   if (!Number.isSafeInteger(currentRevision)) throw new Error("Invalid pool revision");
   if (priorId !== null) {
     if (priorHash !== command.requestHash) {
@@ -268,6 +285,7 @@ export function alreadyDecided(
   if (currentRevision !== command.expectedRevision) {
     return { status: "conflict", reason: "revision", currentRevision };
   }
+  if (blockedByPower === 1) return { status: "conflict", reason: "pool_off", currentRevision };
   if (!runnerExists) return { status: "not_found", resource: "runner" };
   if (activeId !== null) {
     return { status: "conflict", reason: "active_operation", currentRevision, activeOperationId: activeId };
@@ -290,7 +308,7 @@ export const insertOperationSql = `
     SELECT 1 FROM (${submissionStateSql}) AS state
     WHERE state.priorId IS NULL AND state.revision = $expectedRevision
       AND state.revision < ${Number.MAX_SAFE_INTEGER}
-      AND state.runnerExists = 1 AND state.activeId IS NULL
+      AND state.runnerExists = 1 AND state.blockedByPower = 0 AND state.activeId IS NULL
   )
 `;
 
@@ -347,8 +365,11 @@ export interface PoolRecord {
   region: string;
   namePattern: string;
   desiredVersion: string;
+  powerOff?: true;
   runners: RunnerRecord[];
 }
+
+export type PoolRecordRow = Omit<PoolRecord, "runners" | "powerOff"> & { powerOff: number };
 
 /** Every pool, or only the listed pool IDs. */
 export type PoolSelection = "*" | readonly string[];
@@ -357,7 +378,7 @@ const selectedPool = "($all = 1 OR pool_id IN (SELECT value FROM json_each($pool
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, queue_id AS queueId, queue_key AS queueKey, region,
-    name_pattern AS namePattern, desired_version AS desiredVersion
+    name_pattern AS namePattern, desired_version AS desiredVersion, power_off AS powerOff
   FROM pools WHERE archived_at IS NULL AND ${selectedPool}
   ORDER BY pool_id
 `;
@@ -378,10 +399,12 @@ export function listPoolsArgs(selection: PoolSelection) {
 }
 
 export function assemblePools(
-  pools: readonly Omit<PoolRecord, "runners">[],
+  pools: readonly PoolRecordRow[],
   runners: readonly (RunnerRecordRow)[],
 ): PoolRecord[] {
-  const byPool = new Map(pools.map((pool) => [pool.poolId, { ...pool, runners: [] as RunnerRecord[] }]));
+  const byPool = new Map(pools.map(({ powerOff, ...pool }) => [pool.poolId, {
+    ...pool, ...(powerOff === 1 ? { powerOff: true as const } : {}), runners: [] as RunnerRecord[],
+  }]));
   for (const { poolId, upgradeRegistrationTimedOut, ...runner } of runners) {
     byPool.get(poolId)?.runners.push(upgradeRegistrationTimedOut ? { ...runner, upgradeRegistrationTimedOut: true } : runner);
   }

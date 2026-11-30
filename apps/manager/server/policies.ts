@@ -92,6 +92,7 @@ function present(policy: PoolPolicy, now: number, events: Awaited<ReturnType<typ
     revision: policy.revision,
     settingsVersion: settingsVersion(policy),
     policyRevision: policy.policyRevision,
+    powerOff: policy.powerOff,
     schedule,
     override,
     availability,

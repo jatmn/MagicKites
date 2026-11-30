@@ -86,7 +86,7 @@ export function createManager(parts: ManagerParts) {
         capacityTarget.observedAt <= time && time - capacityTarget.observedAt <= poolObservationFreshnessMs;
       return {
         ...pool,
-        ...(currentTarget ? { desired: capacityTarget.count } : {}),
+        ...(pool.power?.off ? { desired: 0 } : currentTarget ? { desired: capacityTarget.count } : {}),
         ...(Object.keys(control).length ? { control } : {}),
       };
     });
@@ -194,6 +194,8 @@ export function createManager(parts: ManagerParts) {
     onSubmitted: () => pump.kick(),
     onFleetCapacityChanged: () => loop.kick(),
     onFleetStopped: () => loop.kick(),
+    onPoolPowerChanged: () => { pump.kick(); loop.kick(); },
+    log: parts.log,
   });
   const policies = createPolicyRoutes({
     readPrincipal: (request) => auth.readPrincipal(request),

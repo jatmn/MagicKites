@@ -10,6 +10,7 @@ import { readActivity, readAlertFacts, readPoolControlFacts } from "../store/act
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
+import { setPoolPower } from "../store/policy.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -2312,6 +2313,214 @@ test("a budget shutdown retires nothing once its hold is gone, and pauses a busy
   expect(outcomes).toContain("drain-job-running");
   expect(outcomes.at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([runner!.appId!]);
+});
+
+test("a policy-less pool turned off drains its running job and reaches zero", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  const agent = f.agentState(f.registrations[0]!.id);
+  agent.busy = true;
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  const [drain] = await runPass({ ...f.deps, store: f.store });
+  expect(drain).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 0 });
+  let waitedForJob = false;
+  for (let step = 0; step < 40; step++) {
+    const result = await advance(f.deps, drain!.operationId!);
+    if (result.outcome === "drain-job-running") {
+      waitedForJob = true;
+      expect(agent.paused).toBe(true);
+      expect(f.calls.remove).toEqual([]);
+      agent.busy = false;
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(waitedForJob).toBe(true);
+  expect(f.calls.remove).toEqual([runner!.appId!]);
+  expect(f.store.listPools("*")[0]).toMatchObject({ powerOff: true, runners: [] });
+  expect(f.apps.map(({ id }) => id)).toEqual(["unmanaged"]);
+});
+
+test.each([true, false])("turning a pool off at create dispatch fences an unsent create (leave off: %s)", async (leaveOff) => {
+  const f = await fixture();
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.deps.store = {
+    runBatch: async (statements) => {
+      const rows = await runBatch(statements);
+      if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
+        const revision = f.store.listPools("*")[0]!.revision;
+        expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toBe("saved");
+        if (!leaveOff) expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toBe("saved");
+      }
+      return rows;
+    },
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, create)).outcome).toBe(leaveOff ? "pool-off" : "deadline");
+  expect(f.calls.create).toEqual([]);
+  expect(f.store.listPools("*")[0]!.runners).toEqual([]);
+});
+
+test("turning a pool off drains known runners while an already-dispatched create is reconciled", async () => {
+  const f = await fixture();
+  const [known] = await poolOf(f, 1);
+  const listApps = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = async () => (await listApps()).filter(({ id }) => id !== "app-late");
+  f.behaviour.create = async ({ name }) => {
+    f.apps.push({ id: "app-late", name, status: "active" });
+    throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  f.advanceTime(120_000);
+  expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+  const [firstDrain] = await runPass({ ...f.deps, store: f.store });
+  expect((await run(f, firstDrain!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(await f.view(create)).toMatchObject({ uncertain: true });
+  expect(f.calls.remove).toEqual([known!.appId!]);
+
+  f.deps.bunny.listApps = listApps;
+  expect((await advance(f.deps, create)).outcome).toBe("app-found");
+  f.advanceTime(60_000);
+  expect((await advance(f.deps, create)).outcome).toBe("resolved");
+  f.register("app-late");
+  const [lastDrain] = await runPass({ ...f.deps, store: f.store });
+  expect((await run(f, lastDrain!.operationId!, true, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.store.listPools("*")[0]!.runners).toEqual([]);
+});
+
+test("a policy-less pool keeps verifying a recorded create across Off and On", async () => {
+  const f = await fixture();
+  const operation = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, operation)).outcome).toBe("created");
+  const [runner] = f.runners();
+  expect(runner).toMatchObject({ appId: "app-1", state: "starting" });
+  const power = (off: boolean) => setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, off, "1234", f.now);
+  expect(await power(true)).toBe("saved");
+  await advance(f.deps, operation);
+  expect(await power(false)).toBe("saved");
+  f.register(runner!.appId!);
+  await run(f, operation, false);
+  await runPass({ ...f.deps, store: f.store });
+  expect(f.runners()[0]!.state).toBe("ready");
+  expect(f.calls.create).toHaveLength(1);
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("a powered-off pool drains other runners while an app is registering", async () => {
+  const f = await fixture();
+  const [ready] = await poolOf(f, 1);
+  const operation = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, operation)).outcome).toBe("created");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect((await advance(f.deps, operation)).outcome).toBe("registration-pending");
+  const [drain] = await runPass({ ...f.deps, store: f.store });
+  expect(drain).toMatchObject({ outcome: "submitted" });
+  expect(drain!.operationId).not.toBe(operation);
+  expect((await run(f, drain!.operationId!, false, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([ready!.appId!]);
+  expect(f.runners().find(({ appId }) => appId === "app-2")?.state).toBe("starting");
+  expect(await f.view(operation)).toMatchObject({ phase: "verify" });
+});
+
+test("an off pool drains a newly ready idle runner while the busy recovery waits", async () => {
+  const f = await fixture();
+  const [busyRunner] = await poolOf(f, 1);
+  const busyAgent = f.agentState(f.registrations[0]!.id);
+  busyAgent.busy = true;
+  const operation = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, operation)).outcome).toBe("created");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  const [busyDrain] = await runPass({ ...f.deps, store: f.store });
+  expect(busyDrain).toMatchObject({ outcome: "submitted" });
+  const busyId = busyDrain!.operationId!;
+  const lane = f.observe.query("SELECT json_extract(target_json, '$.recoveryLane') AS lane FROM operations WHERE id = ?");
+  expect(lane.get(busyId)).toEqual({ lane: "busy" });
+  let result = await advance(f.deps, busyId);
+  for (let step = 0; step < 20 && result.nextAt !== null && result.outcome !== "drain-job-running"; step++) {
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    result = await advance(f.deps, busyId);
+  }
+  expect(result.outcome).toBe("drain-job-running");
+  expect(busyAgent.paused).toBe(true);
+
+  f.register("app-2");
+  expect((await advance(f.deps, operation)).outcome).toBe("pool-off");
+  expect(f.runners().find(({ appId }) => appId === "app-2")?.state).toBe("ready");
+  const [idleDrain] = await runPass({ ...f.deps, store: f.store });
+  expect(idleDrain).toMatchObject({ outcome: "submitted" });
+  const idleId = idleDrain!.operationId!;
+  expect(idleId).not.toBe(busyId);
+  expect(lane.get(idleId)).toEqual({ lane: "idle" });
+  expect((await runPass({ ...f.deps, store: f.store }))[0]).toMatchObject({ outcome: "operation-active", operationId: idleId });
+  expect((await run(f, idleId, false, 80)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual(["app-2"]);
+  expect(f.runners().find(({ appId }) => appId === busyRunner!.appId)?.state).toBe("draining");
+  expect(busyAgent).toMatchObject({ busy: true, paused: true });
+});
+
+test("turning a pool on during a busy drain releases the pause without deleting the runner", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  const registration = f.registrations[0]!;
+  const agent = f.agentState(registration.id);
+  agent.busy = true;
+  const power = (off: boolean) => setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, off, "1234", f.now);
+  expect(await power(true)).toBe("saved");
+  const [drain] = await runPass({ ...f.deps, store: f.store });
+  const id = drain!.operationId!;
+  let paused = false;
+  for (let step = 0; step < 20; step++) {
+    const result = await advance(f.deps, id);
+    if (result.outcome === "drain-job-running") {
+      paused = agent.paused;
+      break;
+    }
+    expect(result.nextAt).not.toBeNull();
+    if (result.nextAt! > f.now) f.advanceTime(result.nextAt! - f.now);
+  }
+  expect(paused).toBe(true);
+  expect(await power(false)).toBe("saved");
+  await run(f, id, false);
+  expect(agent).toMatchObject({ busy: true, paused: false });
+  expect(f.calls.resume).toEqual([registration.id]);
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("an off drain cools down a refused runner and removes another idle runner", async () => {
+  const f = await fixture();
+  const [healthy, refused] = await poolOf(f, 2);
+  const healthyAgent = f.registrations.find(({ bunnyAppId }) => bunnyAppId === healthy!.appId)!;
+  const refusedAgent = f.registrations.find(({ bunnyAppId }) => bunnyAppId === refused!.appId)!;
+  const pause = f.behaviour.pause;
+  f.behaviour.pause = async (id, request) => {
+    if (id === refusedAgent.id) throw new ProviderWriteError("forbidden", 403, { uncertain: false });
+    return pause(id, request);
+  };
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  const [drain] = await runPass({ ...f.deps, store: f.store });
+  expect(await run(f, drain!.operationId!, false)).toContain("pause-agent-refused-forbidden-http-403");
+  expect(await f.view(drain!.operationId!)).toMatchObject({ phase: "deferred", errorCode: "pause-agent-refused-forbidden-http-403" });
+  expect((await readActivity(f.store, ["pool-a"])).find(({ kind }) => kind === "operation")?.operation)
+    .toMatchObject({ errorCode: "pause-agent-refused-forbidden-http-403", refusedRunner: refused!.name });
+  const [nextDrain] = await runPass({ ...f.deps, store: f.store });
+  let result = await advance(f.deps, nextDrain!.operationId!);
+  for (let step = 0; step < 25 && result.nextAt !== null && result.outcome !== "pool-power-drain-backoff"; step++) {
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+    result = await advance(f.deps, nextDrain!.operationId!);
+  }
+  expect(result.outcome).toBe("pool-power-drain-backoff");
+  expect(f.calls.remove).toEqual([healthy!.appId!]);
+  expect(f.runners().find(({ appId }) => appId === healthy!.appId)?.state).toBe("deleted");
+  expect(f.calls.pause).toMatchObject([{ id: refusedAgent.id }, { id: healthyAgent.id }]);
+  expect(f.runners().find(({ appId }) => appId === refused!.appId)?.state).toBe("ready");
+  f.advanceTime(5 * 60_000);
+  f.behaviour.pause = pause;
+  expect((await run(f, nextDrain!.operationId!, false, 25)).at(-1)).toBe("done");
+  expect(f.store.listPools("*")[0]!.runners).toEqual([]);
 });
 
 test("a create refused outright gives back its reservation, so the retry still fits", async () => {

@@ -7,6 +7,7 @@ import type { ProviderFailure } from "../../providers/http.ts";
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
+const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
   OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
 
@@ -24,6 +25,7 @@ export interface EnginePool {
   namePattern: string;
   encryptedAgentToken: Uint8Array;
   desiredVersion: string;
+  powerOff: boolean;
   image: { namespace: string; name: string; digest: string } | null;
 }
 
@@ -39,6 +41,7 @@ export interface EngineRunner {
   releaseVersion: string | null;
   state: string;
   registrationTimeout: RegistrationTimeout | null;
+  powerDrainRetryAt: number | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
 }
@@ -148,14 +151,14 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
-          image_digest AS imageDigest
+          image_digest AS imageDigest, power_off AS powerOff
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
       args,
     },
     {
       sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
-          registration_timeout AS registrationTimeout,
+          registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
@@ -192,6 +195,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       namePattern: text(pool.namePattern),
       encryptedAgentToken: bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
+      powerOff: pool.powerOff === 1,
       image: imageParts.every((part) => typeof part === "string")
         ? { namespace: text(pool.imageNamespace), name: text(pool.imageName), digest: text(pool.imageDigest) }
         : null,
@@ -206,6 +210,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       state: text(runner.state),
       registrationTimeout: runner.registrationTimeout === "scale" || runner.registrationTimeout === "upgrade"
         ? runner.registrationTimeout : null,
+      powerDrainRetryAt: optionalInteger(runner.powerDrainRetryAt),
       activityGeneration: integer(runner.activityGeneration),
     })),
     limits: {
@@ -254,6 +259,7 @@ export interface RunnerChange {
   state: string;
   expectedState?: string;
   registrationTimeout?: RegistrationTimeout;
+  powerDrainRetryAt?: number;
   appId?: string;
   deletedAt?: number;
 }
@@ -351,6 +357,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id AND pools.image_digest = $digest
       AND (json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1 OR NOT (${fleetStopPredicate}))
+      AND pools.power_off = 0
       AND NOT EXISTS (SELECT 1 FROM budget_state
         WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
           AND json_extract(hold_json, '$.mode') = 'shutdown')
@@ -372,6 +379,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
+      AND NOT ${poweredOffPool}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash)
@@ -394,13 +402,14 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     statements.push({
       sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
-            ELSE coalesce($registrationTimeout, registration_timeout) END
+            ELSE coalesce($registrationTimeout, registration_timeout) END,
+          power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at)
         WHERE runner_id = $runnerId AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
           AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
         $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
-        $registrationTimeout: change.registrationTimeout ?? null,
+        $registrationTimeout: change.registrationTimeout ?? null, $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
       },
     }, guard("runner", "changes() = 1"));
     if (change.state === "deleted") {
@@ -528,7 +537,7 @@ export async function ownsRunnerApp(
 /**
  * The lease and the pool's shutdown hold, read in one statement so both describe the same moment: a
  * shutdown's pause or delete goes out only if this manager still holds the lease and a shutdown hold on the
- * fleet or the pool still stands.
+ * fleet or the pool still stands, or the pool is off.
  */
 export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }>;
 export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest: string):
@@ -537,7 +546,7 @@ export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdent
   const [rows] = await store.runBatch([{
     sql: `SELECT
         EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
-        EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
+        ${poweredOffPool} OR EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
         EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND image_digest = $digest) AS pinMatches`,
     args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $digest: rollbackDigest ?? null },
@@ -547,14 +556,18 @@ export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdent
   return rollbackDigest === undefined ? result : { ...result, pinMatches: Number(row.pinMatches) === 1 };
 }
 
-export async function leaseAndFleetStop(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+export async function leaseAndFleetStop(
+  store: BatchRunner, lease: LeaseIdentity, poolId: string, operationId?: string,
+): Promise<{ lease: boolean; hold: boolean; powerOff: boolean; deadline: number | null }> {
   const [rows] = await store.runBatch([{
     sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
-      AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold`,
-    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+      AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold, ${poweredOffPool} AS powerOff,
+      (SELECT deadline FROM operations WHERE id = $operationId) AS deadline`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $operationId: operationId ?? null },
   }]);
   const row = rows![0]!;
-  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
+  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1, powerOff: row.powerOff === 1,
+    deadline: optionalInteger(row.deadline) };
 }
 
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */

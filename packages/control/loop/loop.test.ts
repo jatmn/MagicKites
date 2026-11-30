@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setPoolCapacity } from "../store/policy.ts";
+import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
@@ -103,6 +103,22 @@ test("without a scaling policy a pass observes and records its heartbeat but sub
   expect(f.operations()).toEqual([]);
   expect(f.observe.query("SELECT state, generation FROM pool_activity").get()).toEqual({ state: "idle", generation: 0 });
   expect(f.observe.query("SELECT last_heartbeat_at AS at FROM manager_lease").get()).toEqual({ at: f.now });
+});
+
+test("turning a pool off holds its target at zero and turning it on reuses its saved policy", async () => {
+  const policy = { mode: "fixed", fixedCount: 2, shutdownQuietMinutes: 5, runnerRefreshMinutes: null };
+  const f = await fixture(policy);
+  const before = await runPass(f.deps);
+  expect(before[0]).toMatchObject({ target: 2, outcome: "submitted" });
+  const revision = f.store.listPools("*")[0]!.revision;
+  expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toBe("saved");
+  expect(f.observe.query("SELECT deadline, reason FROM operations").get()).toEqual({ deadline: f.now, reason: "superseded" });
+  f.finishAll("deferred");
+  expect((await runPass(f.deps))[0]).toMatchObject({ target: 0, outcome: "steady" });
+  expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toBe("saved");
+  expect((await runPass(f.deps))[0]).toMatchObject({ target: 2, outcome: "submitted" });
+  expect(f.observe.query("SELECT operating_maximum, scaling_json FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2").get())
+    .toEqual({ operating_maximum: 3, scaling_json: JSON.stringify(policy) });
 });
 
 test("an existing scaling policy still needs a pool ceiling", async () => {
