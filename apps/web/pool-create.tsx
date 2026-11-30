@@ -53,6 +53,15 @@ function CreateField({ name, hint, error, ...input }: Omit<ComponentProps<"input
   </div>;
 }
 
+// Only these status and error pairs establish that the manager did not mint.
+const generationRefusals = new Map<string, number>([
+  ["invalid-body", 400], ["invalid-field", 400], ["authentication-required", 401], ["forbidden", 403],
+  ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
+  ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
+  ["json-required", 415], ["agent-token-creation-refused", 422],
+  ["app-inventory-unavailable", 503], ["queue-verification-unavailable", 503],
+]);
+
 function CreatePool({ dialog, session, refresh, active, dismiss }: {
   dialog: HTMLDialogElement; session: EditorSession; refresh: () => void; active: () => boolean; dismiss: () => void;
 }) {
@@ -190,7 +199,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       }
       const problem = await response.json().catch(() => null) as { error?: string; field?: string } | null;
       if (!active()) return;
-      if (problem?.error === "agent-token-creation-unconfirmed") {
+      if (mint && generationRefusals.get(problem?.error ?? "") !== response.status) {
         showUnconfirmedGeneration();
         return;
       }
@@ -205,7 +214,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       }
       const invalidField = !manualImage && ["namespace", "name", "tag"].includes(problem?.field ?? "") ? "imageReference"
         : problem?.field === "name" ? "imageName" : problem?.field;
-      if (problem?.error === "pool-exists") showFieldError("id", "That pool ID is already in use.");
+      if (problem?.error === "pool-creation-in-progress") setStatus("Another pool save is in progress. Check Pools before trying again.");
+      else if (problem?.error === "pool-exists") showFieldError("id", "That pool ID is already in use.");
       else if (problem?.error === "name-pattern-overlaps") showFieldError("namePattern", "Choose a pattern that does not overlap another pool.");
       else if (problem?.error === "name-pattern-app-conflict") showFieldError("namePattern", "Choose a pattern that does not match an existing Bunny app.");
       else if (problem?.error === "app-inventory-unavailable") setStatus("Bunny app names could not be checked. Try again.");

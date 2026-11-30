@@ -1335,6 +1335,54 @@ test("only explicit authorized pool creation generates a verified queue token an
   expect(attempts).toBe(1);
 });
 
+test("shared pool creation claims prevent concurrent token creation and conflicting names", async () => {
+  const mintStarted = Promise.withResolvers<void>();
+  const finishMint = Promise.withResolvers<void>();
+  let attempts = 0;
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url) => {
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname.endsWith("/tokens")).toBe(true);
+    if (++attempts === 1) {
+      mintStarted.resolve();
+      await finishMint.promise;
+    }
+    return Response.json({ token: "fixture-private-generated-token", allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
+  } });
+  await f.lease.step();
+  const otherStore = new SqliteControlStore(join(f.directory, "store.sqlite"), f.parts.now!);
+  const other = createManager({ ...f.parts, holderId: "manager-b",
+    store: { ...f.parts.store, runBatch: (batch) => otherStore.runBatch(batch) } });
+  cleanup.push(() => otherStore.close(), () => other.lease.stop(), () => other.loop.stop());
+  await f.lease.stop();
+  await other.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const sendOther = (path: string, body: object, method = "POST") =>
+    other.app(new Request(`http://10.0.0.5:3000${path}`, write(body, method, { Host: "ci-admin.example.test" })), "203.0.113.1");
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  expect((await f.send("/v1/pools", write({ ...newPool, id: "rename-me", namePattern: "unrelated-%02d" }))).status).toBe(201);
+  f.observe.run("INSERT INTO pool_creation_claims VALUES (?, 'ci-linux-', 'expired-owner', ?)", [newPool.id, f.parts.now!()]);
+  const first = f.send("/v1/pools", write(generate));
+  await Promise.race([mintStarted.promise, first.then(() => { throw new Error("first request did not mint"); })]);
+  try {
+    const duplicate = await sendOther("/v1/pools", { ...generate, namePattern: "other-%02d" });
+    expect(await duplicate.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(duplicate.status).toBe(409);
+    const overlapping = await sendOther("/v1/pools", { ...generate, id: "other-pool", namePattern: "ci-linux-child-%02d" });
+    expect(await overlapping.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(overlapping.status).toBe(409);
+    expect((await sendOther("/v1/pools", newPool)).status).toBe(409);
+    expect((await sendOther("/v1/pools/rename-me/configuration", { revision: 0, namePattern: newPool.namePattern }, "PUT")).status)
+      .toBe(409);
+  } finally {
+    finishMint.resolve();
+    await first;
+  }
+  expect((await first).status).toBe(201);
+  expect(attempts).toBe(1);
+  expect(f.observe.query("SELECT pool_id FROM pool_creation_claims").all()).toEqual([]);
+  expect(f.store.listPools("*").map(({ poolId }) => poolId).sort()).toEqual(["pool-c", "rename-me"]);
+});
+
 test("a rejected scope or uncertain provider response leaves the pool unsaved and does not retry token creation", async () => {
   let status = 422;
   let attempts = 0;

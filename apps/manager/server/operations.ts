@@ -337,6 +337,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         return reply({ poolId, revision: 0 }, 201);
       case "exists":
         return reply({ error: "pool-exists" }, 409);
+      case "pool-creation-in-progress":
+        return reply({ error: created }, 409);
       case "prefix-overlap":
         // Two pools whose name prefixes overlap could plan the same app name.
         return reply({ error: "name-pattern-overlaps", field: "namePattern" }, 409);
