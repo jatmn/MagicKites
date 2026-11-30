@@ -696,6 +696,99 @@ test("remembers a new cached match even while a different direct lookup stalls",
   expect(calls).toMatchObject({ overview: 2, direct: 3 });
 });
 
+test.each([true, false])("isolates a direct lookup after its queue snapshot is replaced (connected: %s)", async (connected) => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+
+  advance(10_000);
+  providers.agents = async () => [];
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  advance(9_999);
+  const direct = Promise.withResolvers<ReturnType<typeof registration>>();
+  const started = Promise.withResolvers<void>();
+  cleanup.push(() => direct.resolve(registration()));
+  providers.agent = () => {
+    started.resolve();
+    return direct.promise;
+  };
+  const older = get("/v1/pools/pool-a");
+  await started.promise;
+  advance(1);
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+  expect(calls.agents).toBe(3);
+  if (connected) direct.resolve(registration());
+  else direct.reject(new ProviderError("not-found"));
+  const oldPool = (await older).pool;
+  expect(oldPool.queueAgents.map(({ id }: { id: string }) => id)).toEqual(connected ? [agentId] : []);
+  expect(oldPool.runners[0].pods[0].agent).toEqual(connected
+    ? expect.objectContaining({ id: agentId, connection: "connected" }) : "unknown");
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+
+  // Neither a positive nor a missing result for the old queue generation
+  // may populate the replacement or erase the ID it still needs to verify.
+  providers.agent = async (id) => registration({ id });
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+  expect(calls.direct).toBe(2);
+});
+
+test("a late cached direct lookup cannot overwrite a newer disconnect for the same pod", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  const second = registration({ id: secondId, bunnyPodId: "pod-2" });
+  const hardware = overview();
+  hardware.regions[0]!.pods.push(overview("pod-2").regions[0]!.pods[0]!);
+  providers.overview = async () => hardware;
+  providers.agents = async () => [registration(), second];
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  await get("/v1/pools/pool-b");
+  advance(1_000);
+  await get("/v1/pools/pool-a");
+
+  advance(9_000);
+  const connected = Promise.withResolvers<ReturnType<typeof registration>>();
+  const olderStarted = Promise.withResolvers<void>();
+  const newerStarted = Promise.withResolvers<void>();
+  const status = Promise.withResolvers<BuildkiteAgentStatus>();
+  const healthy = await providers.status();
+  cleanup.push(() => connected.resolve(registration()), () => status.resolve(healthy));
+  providers.agents = async () => [second];
+  providers.status = () => status.promise;
+  providers.agent = async (id) => {
+    if (calls.direct === 1) {
+      olderStarted.resolve();
+      return connected.promise;
+    }
+    newerStarted.resolve();
+    return registration({ id, connectionState: "disconnected" });
+  };
+  const older = get("/v1/pools/pool-a");
+  await olderStarted.promise;
+  advance(1_000);
+  const newer = get("/v1/pools/pool-a");
+  await newerStarted.promise;
+  // Settle the older read after the newer direct evidence while Bunny is still waiting on pod 2.
+  await Bun.sleep(0);
+  connected.resolve(registration());
+  await Bun.sleep(0);
+  status.resolve(healthy);
+
+  for (const read of [older, newer, get("/v1/pools/pool-a")]) {
+    const { pool } = await read;
+    expect(pool.queueAgents.map(({ id }: { id: string }) => id)).toEqual([secondId]);
+    expect(pool.runners[0].pods[0].agent).toMatchObject({ id: agentId, connection: "offline" });
+  }
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "agent-disconnected", poolId: "pool-a" }));
+  expect(calls.direct).toBe(2);
+});
+
 test("applies settled queue status while a later lookup is pending", async () => {
   const { send, lease, observe, providers } = await fixture();
   await lease.step();

@@ -28,6 +28,7 @@ interface QueueRead {
   pending: Promise<void>;
   agents: Map<string, ObservedAgent> | null;
   unconfirmedPods: Set<string>;
+  directReads: Map<string, { agentId?: string }>;
   readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
 }
 
@@ -47,7 +48,7 @@ interface PoolObservation {
   registrationRead?: { queue: QueueRead; result: NonNullable<PoolObservation["result"]>; pending: Promise<void> };
 }
 
-type ReconcileDirect = (pod: string, id: string, registration: BuildkiteRegistration | null | undefined) => void;
+type StartDirect = (pod: string, id: string) => ((registration: BuildkiteRegistration | null) => boolean) | undefined;
 
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
@@ -176,9 +177,9 @@ export function createFleetReader(sources: FleetSources) {
     podId: string,
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
-    keep: Map<string, string>,
+    remember: (pod: string, id?: string) => void,
     queue: QueueRead,
-    reconcileDirect: ReconcileDirect,
+    startDirect: StartDirect,
     waitForStatus = true,
   ): Promise<void> {
     if (appId === null) return;
@@ -188,12 +189,12 @@ export function createFleetReader(sources: FleetSources) {
       registration.bunnyAppId === appId && registration.bunnyPodId === podId);
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
-      if (knownId) keep.set(key, knownId);
+      if (knownId) remember(key, knownId);
       return;
     }
     const [match] = matches;
     if (match) {
-      keep.set(key, match.id);
+      remember(key, match.id);
       const status = queue.readStatus(match);
       if (waitForStatus) await status;
       return;
@@ -204,24 +205,23 @@ export function createFleetReader(sources: FleetSources) {
     // shown offline if Buildkite still returns it for this pod. A 404 shows
     // only that one registration is gone, so the pod stays unknown.
     if (!knownId) return;
-    reconcileDirect(key, knownId, undefined);
+    const finish = startDirect(key, knownId);
+    if (!finish) return;
+    // A transient or superseded lookup leaves the known ID available for retry.
+    remember(key, knownId);
     try {
       const registration = await sources.buildkite.getAgent(knownId);
       if (registration.bunnyAppId !== appId || registration.bunnyPodId !== podId ||
           registration.queue !== pool.queueKey) {
-        keep.delete(key);
-        reconcileDirect(key, knownId, null);
+        if (finish(null)) remember(key);
         return;
       }
-      keep.set(key, knownId);
-      reconcileDirect(key, knownId, registration);
+      finish(registration);
     } catch (error) {
       if (error instanceof ProviderError && error.kind === "not-found") {
-        keep.delete(key);
-        reconcileDirect(key, knownId, null);
+        if (finish(null)) remember(key);
       } else {
         logReadFailure("fleet-buildkite-registration-error", error);
-        keep.set(key, knownId);
       }
     }
   }
@@ -230,7 +230,7 @@ export function createFleetReader(sources: FleetSources) {
     pool: PoolRecord,
     observation: PoolObservation,
     queue: QueueRead,
-    reconcileDirect: ReconcileDirect,
+    startDirect: StartDirect,
   ) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
@@ -246,11 +246,15 @@ export function createFleetReader(sources: FleetSources) {
     ]);
     const known = observation.registrations;
     const keep = new Map<string, string>();
+    const remember = (key: string, id?: string) => {
+      if (id === undefined) keep.delete(key);
+      else keep.set(key, id);
+    };
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
         pods.map(async (pod) => {
-          await readPodRegistration(pool, runner.appId, pod.name, registrations, known, keep, queue, reconcileDirect);
+          await readPodRegistration(pool, runner.appId, pod.name, registrations, known, remember, queue, startDirect);
           return podSnapshot(pod, region, overview);
         }))) : [];
       return {
@@ -307,29 +311,40 @@ export function createFleetReader(sources: FleetSources) {
         await Promise.all(batch.map(({ registration }) => readStatus(registration)));
       }
     }).finally(() => { queue.completedAt = now(); });
-    const queue: QueueRead = { startedAt, completedAt: null, listed, pending, agents: null, unconfirmedPods: new Set(), readStatus };
+    const queue: QueueRead = {
+      startedAt, completedAt: null, listed, pending, agents: null,
+      unconfirmedPods: new Set(), directReads: new Map(), readStatus,
+    };
     queueReads.set(key, queue);
     return queue;
   }
 
-  function recordDirect(queue: QueueRead, pod: string, id: string, registration: BuildkiteRegistration | null | undefined) {
-    if (registration === undefined) {
-      queue.unconfirmedPods.add(pod);
-      return;
-    }
-    queue.unconfirmedPods.delete(pod);
-    const previous = queue.agents?.get(id);
-    // A direct result only supersedes evidence from an earlier direct lookup.
-    if (previous && !previous.direct) return;
-    if (registration) queue.agents?.set(id, { registration, snapshot: agentSnapshot(registration, null), direct: true });
-    else queue.agents?.delete(id);
+  function beginDirect(queue: QueueRead, pod: string, id: string, ownsPool: () => boolean) {
+    if (!ownsPool()) return;
+    const read = { agentId: queue.directReads.get(pod)?.agentId };
+    queue.directReads.set(pod, read);
+    queue.unconfirmedPods.add(pod);
+    return (registration: BuildkiteRegistration | null): boolean => {
+      // The request can still render this queue after the cache replaces it.
+      // Only a newer lookup of this pod within this snapshot supersedes it.
+      if (!ownsPool() || queue.directReads.get(pod) !== read) return false;
+      queue.unconfirmedPods.delete(pod);
+      if (read.agentId) queue.agents?.delete(read.agentId);
+      read.agentId = undefined;
+      // Listed observations take precedence over a conflicting direct result.
+      if (registration && !queue.agents?.has(id)) {
+        queue.agents?.set(id, { registration, snapshot: agentSnapshot(registration, null), direct: true });
+        read.agentId = id;
+      }
+      return true;
+    };
   }
 
   function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number, queue: QueueRead): PoolRefresh {
     const attempt = ++observation.attempt;
-    const pending = observe(pool, observation, queue, (pod, id, registration) => {
-      if (observations.get(pool.poolId) === observation && observation.attempt === attempt &&
-          queueReads.get(queueIdentity(pool)) === queue) recordDirect(queue, pod, id, registration);
+    const ownsPool = () => observations.get(pool.poolId) === observation;
+    const pending = observe(pool, observation, queue, (pod, id) => {
+      if (observation.attempt === attempt) return beginDirect(queue, pod, id, ownsPool);
     }).then(({ runners, registrations }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
@@ -338,7 +353,7 @@ export function createFleetReader(sources: FleetSources) {
       const result = { attempt, completedAt, current: { runners } };
       observation.result = result;
       observation.lastObservedAt = completedAt;
-      if (observation.attempt === attempt) {
+      if (observation.attempt === attempt && queueReads.get(queueIdentity(pool)) === queue) {
         observation.registrations = registrations;
         observation.registrationRead = { queue, result, pending: Promise.resolve() };
       }
@@ -409,19 +424,25 @@ export function createFleetReader(sources: FleetSources) {
     const existing = observation.registrationRead;
     if (existing?.result === result && existing.queue === queue) return existing.pending;
 
-    const stillCurrent = (): boolean => observations.get(pool.poolId) === observation && observation.result === result &&
+    const ownsPool = () => observations.get(pool.poolId) === observation;
+    const stillCurrent = (): boolean => ownsPool() && observation.result === result &&
       observation.registrationRead === read && queueReads.get(queueIdentity(pool)) === queue;
+    const known = observation.registrations;
     const pending = queue.listed.then(async (registrations) => {
-      if (!stillCurrent()) return;
-      const known = observation.registrations;
+      if (!ownsPool()) return;
       // Record each match as it settles. A different pod's slow lookup must
       // not strand a newly matched registration when the queue is refreshed.
       const keep = new Map(known);
-      observation.registrations = keep;
+      if (stillCurrent()) observation.registrations = keep;
+      const remember = (key: string, id?: string) => {
+        if (!stillCurrent()) return;
+        if (id === undefined) keep.delete(key);
+        else keep.set(key, id);
+      };
       const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
       await Promise.all((result.current?.runners ?? []).flatMap((runner) => runner.pods.map((pod) =>
-        readPodRegistration(pool, appIds.get(runner.id) ?? null, pod.id, registrations, known, keep, queue,
-          (key, id, registration) => { if (stillCurrent()) recordDirect(queue, key, id, registration); }, false))));
+        readPodRegistration(pool, appIds.get(runner.id) ?? null, pod.id, registrations, known, remember, queue,
+          (key, id) => beginDirect(queue, key, id, ownsPool), false))));
     });
     const read = { queue, result, pending };
     observation.registrationRead = read;
