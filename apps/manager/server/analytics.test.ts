@@ -201,6 +201,34 @@ test("cost tiles retain priced spend alongside an unpriced hour in the same day"
   });
 });
 
+test("cost tiles mark closed expected usage beyond the rollup watermark as partial", async () => {
+  await withStore(async (db, read) => {
+    const first = now - 2 * hour;
+    const through = now - hour;
+    const addPod = (pod: string, runner: string, from: number, last: number) => db.run(
+      "INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES (?, ?, ?, 'DE', ?, ?)",
+      [pod, runner, `app-${runner}`, from, last],
+    );
+    addPod("p", "a", first, now - minute);
+    addPod("other", "b", through, now - minute);
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?), ('collected:app-a', ?)",
+      [through, through, now]);
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [first, first]);
+    for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+      db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'p', ?, ?, 1, 1, NULL, 60, 60, ?)", [metric, first, through]);
+    }
+    const tiles = async (params = "", all = false) => (await read(`summary=1${params}`, undefined, all)).json();
+    expect(await tiles()).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: true, monthCostIncomplete: true });
+
+    db.run("UPDATE pods SET last_seen_at = ? WHERE pod_id = 'p'", [through - minute]);
+    addPod("new", "a", now, now);
+    expect(await tiles()).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: false, monthCostIncomplete: false });
+    expect(await tiles("&pool=b", true))
+      .toMatchObject({ todayCost: null, monthCost: null, todayCostIncomplete: true, monthCostIncomplete: true });
+    expect(await tiles("", true)).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: true, monthCostIncomplete: true });
+  });
+});
+
 test("short job presets keep zero only inside known, closed coverage", async () => {
   await withStore(async (db, read) => {
     for (let slot = now - 30 * minute; slot < now; slot += 5 * minute) {

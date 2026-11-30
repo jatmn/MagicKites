@@ -365,7 +365,7 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
   const idleScope = analyticFilter(selection, samplesColumns);
   const jobScope = analyticFilter(selection, runnerRegion);
   const jobGroup = analyticGroup(selection, runnerRegion);
-  const includePartial = field === "measuredSpend";
+  const summarizeSpend = field === "measuredSpend";
   const estimatedUtilization = field === "idleCost" || field === "busyCost";
   const interval = field === "perJob" || field === "perBuildMinute" ? "JOIN denoms AS d USING (id, at)" : "";
   // Basic SQLite works on both adapters, including builds without the optional ceil() function.
@@ -374,7 +374,7 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
   const value = field === "perJob" ? "spend / nullif(jobs, 0)" : field === "perBuildMinute" ? "spend / nullif(buildMinutes, 0)" : "spend";
   return {
     // As in measurePeriod, use one usage tier per hour and the rate effective
-    // at that hour. Exclude buckets with incomplete measurements or pricing.
+    // at that hour. The spend summary also reports missing price coverage.
     sql: `WITH RECURSIVE marks AS (
       SELECT min($to, coalesce((SELECT position FROM metric_watermarks WHERE name = 'rollup:five-minute'), $from)) AS through,
         coalesce((SELECT position FROM metric_watermarks WHERE name = 'rollup:hourly'), $from) AS hourly
@@ -427,7 +427,7 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
         count(*) AS samples, min(bucket_start) AS sourceFrom, max(bucket_start + nativeWidth) AS sourceTo,
         min(complete) AS complete
       FROM native ${estimatedUtilization ? `LEFT JOIN idle AS i ON native.runner = i.runner AND i.at = ${bucket("native.bucket_start")}` : ""}
-      WHERE id IS NOT NULL GROUP BY id, ${bucket("bucket_start")}${includePartial ? "" :
+      WHERE id IS NOT NULL GROUP BY id, ${bucket("bucket_start")}${summarizeSpend ? "" :
         ` HAVING min(complete) = 1${estimatedUtilization ? " AND count(idleShares) = count(*)" : ""}`}
     )${interval ? `, denoms AS (
       SELECT ${jobGroup} AS id, ${bucket("finished_at")} AS at, count(*) AS jobs,
@@ -436,19 +436,23 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
       WHERE finished_at >= $from AND finished_at < $to AND ${jobScope.sql}
       GROUP BY id, at
     )` : ""}
-    SELECT id, at, ${value} AS value, samples, sourceFrom, sourceTo, complete FROM priced ${interval} LIMIT ${maxRows + 1}`,
+    ${summarizeSpend ? `SELECT sum(spend) AS value, coalesce(min(complete), 1) = 0 OR EXISTS (
+      SELECT 1 FROM expected CROSS JOIN marks
+      WHERE id IS NOT NULL AND max(first, through, $from) < min(last, $closedTo)
+    ) AS incomplete FROM priced` :
+      `SELECT id, at, ${value} AS value, samples, sourceFrom, sourceTo FROM priced ${interval} LIMIT ${maxRows + 1}`}`,
     args: { ...scope.args, ...rangeArgs(range), $fineCost: range.fineCost ? 1 : 0,
-      $fineRetainedFrom: Math.ceil((range.now - 35 * 86_400_000) / fiveMinutes) * fiveMinutes },
+      $fineRetainedFrom: Math.ceil((range.now - 35 * 86_400_000) / fiveMinutes) * fiveMinutes,
+      ...(summarizeSpend ? { $closedTo: Math.floor(Math.min(range.to, range.now) / 60_000) * 60_000 } : {}) },
   };
 }
 
 /** Sum every priced measurement, retaining whether the stated period had gaps. */
 export async function readAnalyticsSpend(store: BatchRunner, selection: AnalyticsSelection, range: AnalyticsRange) {
-  const [rows] = await store.runBatch([costs(selection, range, "measuredSpend")]);
-  const priced = rows!.filter(({ value }) => value !== null);
+  const [[row]] = await store.runBatch([costs(selection, range, "measuredSpend")]);
   return {
-    value: priced.length ? priced.reduce((sum, row) => sum + Number(row.value), 0) : null,
-    incomplete: rows!.some(({ complete }) => Number(complete) !== 1),
+    value: row!.value === null ? null : Number(row!.value),
+    incomplete: Number(row!.incomplete) === 1,
   };
 }
 

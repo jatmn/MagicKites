@@ -3188,6 +3188,43 @@ test("a job read only establishes coverage for a completed sample with the same 
   expect(covered()).toEqual([{ runner_id: "runner-a", slot: now }, { runner_id: "runner-a", slot: now + interval }]);
 });
 
+test("job coverage leaves slots with potentially expired Buildkite history unknown", async () => {
+  const now = 1_800_000_000_000;
+  const day = 86_400_000;
+  const interval = 300_000;
+  const expired = now - 31 * day;
+  const older = now - day - interval;
+  const boundary = now - day;
+  const recent = now - interval;
+  const connectedAt = expired - interval;
+  const f = await fixture();
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE runners SET created_at = ? WHERE runner_id = 'runner-a'", [connectedAt - 1]);
+  const agent = { id: "fixture-agent", graphqlId: "fixture-graphql" };
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`,
+  [now, JSON.stringify({ analyticsAgents: [{ runnerId: "runner-a", region: "DE", agent }] })]);
+  for (const slot of [expired, older, boundary, recent]) {
+    f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+      [slot, slot, JSON.stringify([{ runnerId: "runner-a", agentId: agent.id }])]);
+  }
+  await collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
+    buildkite: { getAgentJobs: async () => ({ connectedAt, jobs: [], complete: true }) } });
+  const session = await signIn(f.send);
+  const counts = async (slot: number) => {
+    const response = await f.send(`/v1/analytics?metric=jobs&pool=pool-a&from=${slot}&to=${slot + interval}`,
+      { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    return (await response.json()).current.flatMap(({ points }: { points: Array<{ value: number | null }> }) =>
+      points.map(({ value }) => value));
+  };
+  expect(await counts(recent)).toEqual([0]);
+  expect(await counts(boundary)).toEqual([0]);
+  expect(await counts(older)).toEqual([]);
+  expect(await counts(expired)).toEqual([]);
+});
+
 test("the analytics collector caps each slot and rotates through matched registrations", async () => {
   const now = 1_800_000_000_000;
   const f = await fixture();

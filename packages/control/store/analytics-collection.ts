@@ -6,6 +6,9 @@ export const analyticsSampleMs = 5 * 60_000;
 const day = 86_400_000;
 const jobRetention = 400 * day;
 const sampleRetention = 35 * day;
+// Stay well inside Buildkite's shortest build retention period while giving
+// rotating reads time to close gaps between passes.
+const jobCoverageLookback = day;
 
 export interface AnalyticsRunnerSample {
   runnerId: string;
@@ -67,8 +70,7 @@ export async function recordAnalyticsJobs(
         ON CONFLICT (job_id) DO NOTHING`,
       args: { ...scope, $jobs: JSON.stringify(jobs), $created: agent.createdAt, $at: now, $cutoff: now - jobRetention },
     },
-    // A complete connection page can fill retained, closed slots since this
-    // registration connected. Rotating reads need not all land in one slot.
+    // A complete connection page can fill recent, closed slots for this registration.
     ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= lastClosedSlot ? [{
       sql: `INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot)
         SELECT $runner, a.pool_id, coalesce(sample.value ->> '$.region', a.region), a.slot
@@ -78,7 +80,7 @@ export async function recordAnalyticsJobs(
           AND NOT EXISTS (SELECT 1 FROM analytics_job_reads AS j WHERE j.runner_id = $runner AND j.slot = a.slot)
         ON CONFLICT (runner_id, slot) DO NOTHING`,
       args: { $runner: agent.runnerId, $pool: agent.poolId, $agent: agent.id,
-        $earliest: Math.max(connectedAt, now - sampleRetention), $lastClosed: lastClosedSlot },
+        $earliest: Math.max(connectedAt, readStartedAt - jobCoverageLookback), $lastClosed: lastClosedSlot },
     }] : []),
   ]);
 }
