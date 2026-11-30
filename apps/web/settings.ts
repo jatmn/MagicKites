@@ -190,6 +190,10 @@ export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, sess
       const controls = el("div", { class: "settings-actions" });
       controls.append(field("Runners while started (optional)", count), startNow, stopNow, clear);
       sections.push(section("Start or stop", controls));
+    } else if (can("set-manual-override") && current.override?.kind === "stop") {
+      const clear = el("button", { class: "button secondary", type: "button" }, "Clear stop override");
+      clear.addEventListener("click", () => void save("override", { override: null }, { settingsVersion: current.settingsVersion }));
+      sections.push(section("Start or stop", clear));
     }
 
     // Capacity.

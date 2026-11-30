@@ -6,7 +6,7 @@ import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
-import type { LeaseIdentity, OperationSubmission, OperationSubmissionResult } from "../store/contracts.ts";
+import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import {
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
@@ -207,20 +207,24 @@ async function passPool(
   let result: PoolPassResult;
   if (budget.unavailable) {
     result = { poolId: pool.poolId, outcome: "budget-unavailable" };
-  } else if (budget.shutdown && pool.activeCapacityOperation?.unresolvedCreate) {
-    // Keep the ambiguous create fenced. An idle drain can proceed while a busy runner finishes its job.
+  } else if ((budget.shutdown || pool.fleetStop) && pool.activeCapacityOperation?.unresolvedCreate) {
+    // Keep the ambiguous create fenced. A fleet stop drains idle runners; a budget shutdown can also pause busy ones.
     const ready = pool.runners.filter(({ state, appId }) => state === "ready" && appId !== null);
-    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now);
+    const reason = budget.shutdown ? "budget-shutdown-recovery" : "fleet-stop-recovery";
+    const candidate = await shutdownRecoveryCandidate(deps, pool, ready, observed, now, reason);
+    const stopTarget = budget.shutdown ? { shutdown: true } : { fleetStop: true };
     result = candidate && deps.writesEnabled && !missingPilotGates(deps.verified).length
-      ? await submit(deps, lease, pool, `shutdown-recovery:${candidate.runner.runnerId}`, "retire-runner",
-        { runnerId: candidate.runner.runnerId, shutdown: true, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
-        candidate.runner.runnerId, now, "budget-shutdown-recovery")
+      ? await submit(deps, lease, pool, candidate.intentId, "retire-runner",
+        { runnerId: candidate.runner.runnerId, ...stopTarget, recoveryLane: candidate.lane, idleRetry: candidate.idleRetry },
+        candidate.runner.runnerId, now, reason)
       : { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery ?? pool.activeCapacityOperation.id };
   } else if (activeRecovery) {
     result = { poolId: pool.poolId, outcome: "operation-active", operationId: activeRecovery };
   } else if (budget.shutdown && (!policy || pool.poolCeiling === null || fleetCeiling === null)) {
     // A shutdown hold drains a pool to zero whether or not it has a scaling policy.
-    result = await shutdownWithoutPolicy(deps, lease, pool, now);
+    result = await stopWithoutPolicy(deps, lease, pool, now, true);
+  } else if ((!policy || pool.poolCeiling === null || fleetCeiling === null) && pool.fleetStop) {
+    result = await stopWithoutPolicy(deps, lease, pool, now, false);
   } else if (!policy || pool.poolCeiling === null || fleetCeiling === null) {
     // Without a policy nothing else moves the pool, but a shutdown drain whose hold is gone winds down.
     const active = pool.activeCapacityOperation;
@@ -260,6 +264,7 @@ async function passPool(
       return { demand, target };
     };
     const { demand } = targetFor(occupied);
+    const fleetStop = !budget.shutdown && pool.fleetStop;
     let { target } = targetFor(occupied);
     // A scheduled close keeps dispatch open for the quiet time, so a late job
     // still runs and restarts the countdown. A manual stop applies at once.
@@ -281,7 +286,7 @@ async function passPool(
       // successor doesn't count, but a policy that now wants another runner at
       // that size (a busy job, a higher count) or fewer (a stop) supersedes it.
       // A scheduled close still in its quiet time keeps it, as it keeps the pool.
-      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean };
+      const recorded = JSON.parse(active.target) as { runners?: number; steady?: number; shutdown?: boolean; fleetStop?: boolean };
       const steadyTarget = (() => {
         if (recorded.steady === undefined) return null;
         const atSteady = targetFor(recorded.steady);
@@ -291,7 +296,8 @@ async function passPool(
         (active.kind === "replace-runner"
           ? (steadyTarget === null ? target < occupied - 1 || target > occupied : steadyTarget !== recorded.steady)
           // A scale is judged by its kind of drain too: a budget shutdown pauses busy runners, an ordinary one doesn't.
-          : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold"));
+          : recorded.runners !== target || (recorded.shutdown === true) !== (demand.reason === "shutdown-hold") ||
+            (recorded.fleetStop === true) !== fleetStop);
       if (stale) await supersedeOperation(deps.store, lease, active.id, now);
       result = { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", demand, target, operationId: active.id };
     } else if (stopPending) {
@@ -305,7 +311,8 @@ async function passPool(
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
       // A budget shutdown says so, and the engine retires only while that hold is persisted.
-      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true } : { runners: target };
+      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
+        : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
     } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
         pool.runners.every(({ state }) => state === "ready")) {
@@ -339,26 +346,32 @@ async function passPool(
 
 async function shutdownRecoveryCandidate(
   deps: LoopDependencies, pool: LoopPool, ready: LoopPool["runners"], observed: Observed, now: number,
+  reason: "budget-shutdown-recovery" | "fleet-stop-recovery",
 ) {
+  const shutdown = reason === "budget-shutdown-recovery";
+  const intentPrefix = shutdown ? "shutdown-recovery" : reason;
   const working = ready.filter(({ runnerId }) => observed.workingRunners.has(runnerId));
   const select = async (lane: "idle" | "busy") => {
     if (pool.shutdownRecovery[lane]) return;
     const idle = lane === "idle";
-    let oldest: { runner: (typeof working)[number]; finishedAt: number } | undefined;
+    let oldest: { runner: (typeof working)[number]; intentId: string; finishedAt: number } | undefined;
     for (const runner of working) {
       if (observed.idleRunners.has(runner.runnerId) !== idle) continue;
-      const attempt = await lastIntentAttempt(deps.store, pool.poolId, `shutdown-recovery:${runner.runnerId}`);
+      const intentId = `${intentPrefix}:${runner.runnerId}`;
+      // Older fleet-stop attempts may still use the budget recovery prefix.
+      const attempt = await lastIntentAttempt(deps.store, pool.poolId, intentId, reason);
       // Within each group, first attempts get a turn even after an older cooldown expires.
-      if (!attempt) return { runner, lane, idleRetry: undefined };
+      if (!attempt) return { runner, intentId, lane, idleRetry: undefined };
       const wait = Math.min(maxBackoffMs, retryBackoffMs * 2 ** (attempt.attempts - 1));
       if (attempt.finishedAt !== null && now - attempt.finishedAt >= wait &&
           (!oldest || attempt.finishedAt < oldest.finishedAt)) {
-        oldest = { runner, finishedAt: attempt.finishedAt };
+        oldest = { runner, intentId, finishedAt: attempt.finishedAt };
       }
     }
-    if (oldest) return { runner: oldest.runner, lane, idleRetry: idle || undefined };
+    if (oldest) return { runner: oldest.runner, intentId: oldest.intentId, lane, idleRetry: idle || undefined };
   };
   const idle = await select("idle");
+  if (!shutdown) return idle;
   // An untried idle runner gets its first turn. After repeated failed idle retries,
   // an eligible busy runner gets the slot even if more idle retries are due.
   if (idle && (!idle.idleRetry || pool.shutdownRecovery.busy ||
@@ -367,21 +380,23 @@ async function shutdownRecoveryCandidate(
   return await select("busy") ?? idle;
 }
 
-/** Drain a pool with no scaling policy to zero under a shutdown hold. */
-async function shutdownWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number): Promise<PoolPassResult> {
+/** Drain a pool with no scaling policy after a fleet stop or under a budget shutdown hold. */
+async function stopWithoutPolicy(deps: LoopDependencies, lease: LeaseIdentity, pool: LoopPool, now: number, shutdown: boolean): Promise<PoolPassResult> {
   const occupied = pool.runners.length;
   const active = pool.activeCapacityOperation;
   if (active) {
     const recorded = JSON.parse(active.target) as { runners?: number; shutdown?: boolean };
-    // Only a shutdown drain to zero fits: an ordinary one lacks the busy-runner barrier.
-    const stale = !active.finished && active.initiatorType === "system" && (recorded.runners !== 0 || recorded.shutdown !== true);
+    const stale = !active.finished && active.initiatorType === "system" &&
+      (recorded.runners !== 0 || (recorded.shutdown === true) !== shutdown);
     if (stale) await supersedeOperation(deps.store, lease, active.id, now);
     return { poolId: pool.poolId, outcome: stale ? "superseded" : "operation-active", target: 0, operationId: active.id };
   }
   if (occupied === 0) return { poolId: pool.poolId, outcome: "steady", target: 0 };
   if (!deps.writesEnabled) return { poolId: pool.poolId, outcome: "writes-disabled", target: 0 };
   if (missingPilotGates(deps.verified).length) return { poolId: pool.poolId, outcome: "retirement-not-verified", target: 0 };
-  return { ...await submit(deps, lease, pool, "scale:0:shutdown-hold:no-policy", "scale", { runners: 0, shutdown: true }, undefined, now), target: 0 };
+  const reason = shutdown ? "shutdown-hold" : "fleet-stop";
+  const target = shutdown ? { runners: 0, shutdown: true } : { runners: 0, fleetStop: true };
+  return { ...await submit(deps, lease, pool, `scale:0:${reason}:no-policy`, "scale", target, undefined, now), target: 0 };
 }
 
 /**
@@ -478,7 +493,8 @@ async function submit(
   // Back off after deferrals in a row, whatever their intent, so a deferral
   // that never clears doesn't resubmit every pass.
   // A budget shutdown must happen, so a drain that ran out of time on a long job is retried at once.
-  const recent = (target as { shutdown?: boolean }).shutdown === true ? [] : await recentSystemAttempts(deps.store, pool.poolId);
+  const recent = (target as { shutdown?: boolean }).shutdown === true || isShutdownRecovery(reason)
+    ? [] : await recentSystemAttempts(deps.store, pool.poolId);
   const deferrals = recent.findIndex(({ phase }) => phase !== "deferred");
   const streak = deferrals === -1 ? recent.length : deferrals;
   if (streak > 0 && recent[0]!.finishedAt !== null) {
@@ -495,7 +511,7 @@ async function submit(
     requestHash: requestKey,
     expectedRevision: pool.revision,
     kind,
-    affectsCapacity: reason !== "budget-shutdown-recovery",
+    affectsCapacity: !isShutdownRecovery(reason),
     targetJson: JSON.stringify(target),
     initiatorType: "system",
     initiatorId: "control-loop",

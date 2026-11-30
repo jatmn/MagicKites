@@ -32,6 +32,8 @@ const capabilityPolicy = {
   "set-runner-name-pattern": ["manager", "pool"],
 
   "create-pool": ["admin", "installation"],
+  "pause-fleet": ["manager", "installation"],
+  "stop-fleet": ["admin", "installation"],
   "delete-pool": ["admin", "pool"],
   "change-pool-queue": ["admin", "pool"],
   "change-agent-token": ["admin", "pool"],

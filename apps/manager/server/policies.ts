@@ -65,7 +65,7 @@ function activeOverride(policy: PoolPolicy, now: number): PoolPolicy["override"]
 
 /** A short fingerprint of the schedule and override, which their editors must name. */
 function settingsVersion(policy: PoolPolicy): string {
-  const text = JSON.stringify([policy.scheduleJson, policy.override]);
+  const text = JSON.stringify([policy.scheduleJson, policy.override, policy.fleetStop]);
   return new Bun.CryptoHasher("sha256").update(text).digest("hex").slice(0, 16);
 }
 
@@ -165,7 +165,7 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
       return accepted(null, current)();
     }
     const revision = availabilityEdit ? 0 : count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
-    const expected = { scheduleJson: policy.scheduleJson, override: policy.override };
+    const expected = { scheduleJson: policy.scheduleJson, override: policy.override, fleetStop: policy.fleetStop };
     const ceiling = policy.adminCeiling ?? 0;
     const operatingMaximum = Math.min(policy.operatingMaximum ?? ceiling, ceiling);
 
@@ -191,8 +191,10 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
             const schedule = parseSchedule(body.schedule);
             if (schedule.openingTarget > operatingMaximum) throw new RequestError(422, "exceeds-operating-maximum", "openingTarget");
             scheduleJson = JSON.stringify(schedule);
-            // An override lasts until the new schedule's next boundary.
-            if (override) override = { ...override, until: evaluateSchedule(schedule, time).nextTransition.at };
+            // A persistent stop remains in force until explicitly changed.
+            if (override && !policy.fleetStop) {
+              override = { ...override, until: evaluateSchedule(schedule, time).nextTransition.at };
+            }
           } catch (error) {
             if (error instanceof ScheduleFieldError) throw new RequestError(400, "invalid-field", error.field, error.message);
             throw error;

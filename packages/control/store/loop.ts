@@ -1,6 +1,7 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { occupyingStates } from "./operations";
+import { fleetStopPredicate } from "./policy.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const latestPolicy = (column: string, kind: string, id: string) => `
@@ -31,6 +32,7 @@ export interface LoopPool {
   queueKey: string;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
+  fleetStop: boolean;
   scalingJson: string | null;
   poolCeiling: number | null;
   operatingMaximum: number | null;
@@ -73,7 +75,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey,
           schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
-          override_until AS overrideUntil,
+          override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
@@ -88,11 +90,13 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           active.finished_at IS NOT NULL AND active.provider_effect_uncertain = 1
             AND json_extract(active.progress_json, '$.step') = 'create' AS unresolvedCreate,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
-            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL
+            AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
             AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
             AND json_extract(recovery.target_json, '$.recoveryLane') IS 'idle' LIMIT 1) AS idleRecovery,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
-            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL AND recovery.reason = 'budget-shutdown-recovery'
+            WHERE candidate.pool_id = pools.pool_id AND candidate.deleted_at IS NULL
+            AND recovery.reason IN ('budget-shutdown-recovery', 'fleet-stop-recovery')
             AND (recovery.finished_at IS NULL OR recovery.provider_effect_uncertain = 1)
             AND json_extract(recovery.target_json, '$.recoveryLane') IS NOT 'idle' LIMIT 1) AS busyRecovery
         FROM pools LEFT JOIN pool_activity ON pool_activity.pool_id = pools.pool_id
@@ -144,6 +148,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       override: row.overrideKind === "open" || row.overrideKind === "stop"
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }
         : null,
+      fleetStop: Number(row.fleetStop) === 1,
       scalingJson: optionalText(row.scalingJson),
       poolCeiling: optionalInt(row.poolCeiling),
       operatingMaximum: optionalInt(row.operatingMaximum),
@@ -217,13 +222,15 @@ export async function recordObservation(
 }
 
 /** The latest attempt for a control-loop intent, so a pass doesn't repeat one too soon. */
-export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string) {
+export async function lastIntentAttempt(store: BatchRunner, poolId: string, intentId: string, reason?: string) {
   const [rows] = await store.runBatch([{
     sql: `SELECT id, phase, finished_at AS finishedAt, provider_effect_uncertain AS uncertain,
-        (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent) AS attempts
+        (SELECT count(*) FROM operations WHERE pool_id = $poolId AND intent_id = $intent
+          AND ($reason IS NULL OR reason = $reason)) AS attempts
       FROM operations WHERE pool_id = $poolId AND intent_id = $intent
+        AND ($reason IS NULL OR reason = $reason)
       ORDER BY rowid DESC LIMIT 1`,
-    args: { $poolId: poolId, $intent: intentId },
+    args: { $poolId: poolId, $intent: intentId, $reason: reason ?? null },
   }]);
   const row = rows![0];
   return row

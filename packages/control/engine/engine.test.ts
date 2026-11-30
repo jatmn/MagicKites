@@ -8,6 +8,7 @@ import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, 
 import { supersedeOperation } from "../store/loop.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -280,6 +281,18 @@ test("a stale inventory keeps a lost create fenced across lease takeover until t
   expect((await advance(f.deps, id)).outcome).toBe("resolved");
   const next = await f.submit("pool-a", "scale", { runners: 1 });
   expect(await run(f, next)).toEqual(["verify-existing", "registered", "done"]);
+  expect(f.calls.create).toHaveLength(1);
+});
+
+test("fleet stop blocks growth and a cleared fleet stop cannot start a drain", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  const stop = await f.submit("pool-a", "scale", { runners: 0, fleetStop: true });
+  expect((await advance(f.deps, stop)).outcome).toBe("fleet-stop-cleared");
+  expect(f.calls.pause).toHaveLength(0);
+  const growth = await f.submit("pool-a", "scale", { runners: 2 });
+  f.observe.run("UPDATE pools SET override_kind = 'stop', stop_reason = 'fleet-stop', stop_intent_at = ? WHERE pool_id = 'pool-a'", [f.now]);
+  expect((await advance(f.deps, growth)).outcome).toBe("fleet-stopped");
   expect(f.calls.create).toHaveLength(1);
 });
 
@@ -1091,15 +1104,60 @@ test("lifting a shutdown hold lets a verified replacement finish in a full manua
   status = "passed";
   f.advanceTime(parked.nextAt! - f.now);
   expect(await listDueOperations(f.store, f.now, 20)).toContain(upgrade);
-  expect((await advance(f.deps, upgrade)).outcome).toBe("guard-resume-upgrade");
+  const blocked = await advance(f.deps, upgrade);
+  expect(blocked.outcome).toBe("guard-resume-upgrade");
   expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
   expect((await advance(f.deps, shutdown)).outcome).toBe("budget-shutdown-released");
+  f.advanceTime(blocked.nextAt! - f.now);
+  expect(await listDueOperations(f.store, f.now, 20)).toContain(upgrade);
   expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-passed");
   expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("ready");
   expect((await run(f, upgrade, true, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([original!.appId!]);
   expect(f.calls.create).toHaveLength(2);
 });
+
+test.each(["pending", "passed"] as const)(
+  "a fleet stop drains the pool after shutdown parks an upgrade with smoke %s", async (smoke) => {
+    const f = await fixture({ poolCeiling: 2 });
+    const [original] = await poolOf(f, 1);
+    const upgraded = `sha256:${"c".repeat(64)}`;
+    f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [upgraded]);
+    f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => smoke };
+    const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
+    expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
+    expect((await advance(f.deps, upgrade)).outcome).toBe("created");
+    const successor = f.runners().find(({ id }) => id !== original!.id)!;
+    f.register(successor.appId!);
+    const getApp = f.deps.bunny.getApp;
+    f.deps.bunny.getApp = async (appId) => {
+      const app = await getApp(appId);
+      return appId === successor.appId
+        ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: upgraded })) }
+        : app;
+    };
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-intent");
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const parked = await advance(f.deps, upgrade);
+    expect(parked.outcome).toBe("upgrade-smoke-budget-shutdown");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+    f.observe.run("UPDATE budget_state SET hold_json = NULL WHERE scope_kind = 'fleet'");
+    f.advanceTime(5 * 60_000); // Let the control loop's backoff for the parked attempt expire.
+
+    expect((await advance(f.deps, upgrade)).outcome).toBe(smoke === "pending" ? "upgrade-smoke-pending" : "guard-resume-upgrade");
+    const [stop] = await runPass({ ...f.deps, store: f.store });
+    expect(stop?.outcome).toBe("submitted");
+    // The pump reads the persisted due time. In a one-slot batch, an older upgrade can hide the drain.
+    const [due] = await listDueOperations(f.store, f.now, 1);
+    expect(due).toBe(stop!.operationId!);
+    const outcomes = await run(f, due!, false, 80);
+    expect(outcomes.at(-1)).toBe("done");
+    expect(outcomes).not.toContain("registered");
+    expect(f.calls.remove).toEqual([original!.appId!, successor.appId!]);
+    expect(f.calls.create).toHaveLength(2);
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-superseded");
+  },
+);
 
 test.each(["before dispatch", "during rollback retirement"] as const)(
   "reselecting an upgrade pin %s preserves smoke verification", async (scenario) => {
@@ -1799,6 +1857,26 @@ test("a hold latched after the create intent withholds the call and frees the sl
   expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
 });
 
+test("a fleet stop saved during create dispatch withholds the call and releases its reservation", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.deps.store = {
+    runBatch: async (statements) => {
+      const rows = await runBatch(statements);
+      if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
+        expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+      }
+      return rows;
+    },
+  };
+  const create = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, create)).outcome).toBe("fleet-stopped");
+  expect(f.calls.create).toEqual([]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["deleted"]);
+  expect(f.observe.query("SELECT operation_id FROM capacity_reservations").all()).toEqual([]);
+});
+
 const shutdownHold = (now: number) => ({
   mode: "shutdown", latchedAtMs: now, periodStartMs: utcBudgetPeriod(now).startMs, policyRevision: 1, reason: "exhausted",
   spendMicrodollars: 1, coveredThroughMs: now,
@@ -1836,6 +1914,86 @@ test("a budget shutdown drains a known runner while a lost create is still fence
   expect(f.calls.remove).toEqual([known!.appId!, "app-late"]);
   expect(f.calls.create).toHaveLength(2);
 });
+
+test.each(["active", "cleared before dispatch"] as const)(
+  "fleet-stop recovery keeps a lost create fenced with the stop %s", async (stop) => {
+    const f = await fixture();
+    const [idle, busy] = await poolOf(f, 2);
+    f.agentState(f.registrations[1]!.id).busy = true;
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: 3 });
+    expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+
+    const [recovery] = await runPass({ ...f.deps, store: f.store });
+    expect(recovery?.outcome).toBe("submitted");
+    expect(f.observe.query("SELECT runner_id, reason, affects_capacity FROM operations WHERE id = ?").get(recovery!.operationId!))
+      .toEqual({ runner_id: idle!.id, reason: "fleet-stop-recovery", affects_capacity: 0 });
+    if (stop === "cleared before dispatch") {
+      const runBatch = f.store.runBatch.bind(f.store);
+      f.deps.store = {
+        runBatch: async (statements) => {
+          const rows = await runBatch(statements);
+          if (statements.some(({ args }) => args?.$outcome === "pause-agent-proposed")) {
+            f.observe.run("UPDATE pools SET override_kind = NULL, stop_reason = NULL, stop_intent_at = NULL WHERE pool_id = 'pool-a'");
+          }
+          return rows;
+        },
+      };
+    }
+    const outcomes = await run(f, recovery!.operationId!, true, 80);
+    if (stop === "active") {
+      expect(outcomes.at(-1)).toBe("done");
+      expect(f.calls.remove).toEqual([idle!.appId!]);
+      expect((await runPass({ ...f.deps, store: f.store }))[0]?.outcome).toBe("operation-active");
+    } else {
+      expect(outcomes).toContain("superseded");
+      expect(f.calls.pause).toEqual([]);
+      expect(f.calls.remove).toEqual([]);
+    }
+    expect(f.runners().find(({ id }) => id === busy!.id)?.state).toBe("ready");
+    expect(f.agentState(f.registrations[1]!.id).paused).toBe(false);
+    expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  },
+);
+
+test.each(["dedicated", "previously shared"] as const)(
+  "budget shutdown ignores a fleet stop's %s retry history", async (history) => {
+    const f = await fixture();
+    const [runner] = await poolOf(f, 1);
+    f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", undefined, { uncertain: true }); };
+    const create = await f.submit("pool-a", "scale", { runners: 2 });
+    expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
+    f.advanceTime(120_000);
+    expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
+    expect(await applyFleetMaintenance(f.store, "stop", f.store.listPools("*"), "1234", f.now)).toBe("saved");
+
+    const [fleetStop] = await runPass({ ...f.deps, store: f.store });
+    expect(fleetStop?.outcome).toBe("submitted");
+    const agent = f.agentState(f.registrations[0]!.id);
+    agent.busy = true;
+    expect((await run(f, fleetStop!.operationId!)).at(-1)).toBe("retirement-activity-changed");
+    expect(agent.paused).toBe(false);
+    if (history === "previously shared") {
+      const oldIntent = `shutdown-recovery:${runner!.id}`;
+      const oldKey = `loop:${oldIntent}:1`;
+      f.observe.run("UPDATE operations SET intent_id = ?, request_key = ?, request_hash = ? WHERE id = ?",
+        [oldIntent, oldKey, oldKey, fleetStop!.operationId!]);
+    }
+
+    await fleetBudget(f, { limit: 1, spend: 2, allowance: 0, hold: shutdownHold(f.now) });
+    const [shutdown] = await runPass({ ...f.deps, store: f.store });
+    expect(shutdown?.outcome).toBe("submitted");
+    expect(f.observe.query("SELECT runner_id, intent_id FROM operations WHERE id = ?").get(shutdown!.operationId!))
+      .toEqual({ runner_id: runner!.id, intent_id: `shutdown-recovery:${runner!.id}` });
+    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe("retirement-started");
+    expect((await advance(f.deps, shutdown!.operationId!)).outcome).toBe("pause-agent-sent");
+    expect(agent.paused).toBe(true);
+    expect(await f.view(create)).toMatchObject({ phase: "needs_attention", uncertain: true });
+  },
+);
 
 test.each(["untried idle", "recovered idle", "busy fallback", "busy amid idle retries", "recovered idle amid busy drain"] as const)(
   "ambiguous-create shutdown selects the %s runner without dropping the create fence", async (scenario) => {

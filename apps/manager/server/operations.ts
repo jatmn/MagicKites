@@ -1,11 +1,13 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
+import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
+import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
+import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
 import {
   archivePool,
   createPool,
@@ -24,7 +26,10 @@ export interface OperationRoutesOptions {
   /** Rejects when the session store is unavailable; null means not signed in. */
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
-  store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
+  store: BatchRunner & {
+    submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult>;
+    listPools(scope: "*"): MaybePromise<PoolRecord[]>;
+  };
   secrets: SecretBox;
   writesEnabled: boolean;
   poolArchiveEnabled?: boolean;
@@ -35,6 +40,7 @@ export interface OperationRoutesOptions {
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
   onSubmitted?: () => void;
+  onFleetStopped?: () => void;
 }
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -261,6 +267,50 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 
+  async function fleetOperationsRoute(request: Request): Promise<Response> {
+    if (request.method !== "POST") throw new RequestError(405, "method-not-allowed");
+    const user = await principal(request);
+    const body = await readJson(request);
+    if (body.action !== "pause" && body.action !== "stop") throw new RequestError(400, "invalid-field", "action");
+    require(user, body.action === "pause" ? "pause-fleet" : "stop-fleet");
+    if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    if (body.action === "stop") {
+      const missing = missingPilotGates(options.verified);
+      if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
+    }
+    if (!Array.isArray(body.pools) || body.pools.length < 1 || body.pools.length > 50) {
+      throw new RequestError(400, "invalid-field", "pools");
+    }
+    const expected = new Map<string, { revision: number; runnerDigest: string }>();
+    for (const entry of body.pools) {
+      const item = object(entry);
+      const id = textField(item, "id", poolIdPattern, 63);
+      if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
+      expected.set(id, {
+        revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1),
+        runnerDigest: textField(item, "runnerDigest", /^[0-9a-f]{64}$/, 64),
+      });
+    }
+    const pools = await options.store.listPools("*");
+    if (pools.length !== expected.size) return reply({ error: "fleet-changed" }, 409);
+    const matches = await Promise.all(pools.map(async ({ poolId, revision, runners }) => {
+      const preview = expected.get(poolId);
+      return preview?.revision === revision &&
+        preview.runnerDigest === await runnerSetDigest(runners.map(({ runnerId }) => runnerId));
+    }));
+    if (matches.some((match) => !match)) {
+      return reply({ error: "fleet-changed" }, 409);
+    }
+    if (body.action === "pause" && pools.reduce((total, pool) => total + pool.runners.length, 0) > 100) {
+      throw new RequestError(422, "fleet-too-large");
+    }
+    const result = await applyFleetMaintenance(options.store, body.action, pools, String(user.githubUserId), now());
+    if (result !== "saved") return reply({ error: result }, 409);
+    if (body.action === "pause") options.onSubmitted?.();
+    else options.onFleetStopped?.();
+    return reply({ action: body.action, pools: pools.length }, 202);
+  }
+
   async function submitRoute(request: Request, poolId: string): Promise<Response> {
     const user = await principal(request);
     const key = request.headers.get("Idempotency-Key");
@@ -341,6 +391,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     try {
       if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
       if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
+      if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
       if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
       if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {
         return await fleetPolicyRoute(request);

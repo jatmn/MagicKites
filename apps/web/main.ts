@@ -9,6 +9,7 @@ import { createUsage } from "./usage.ts";
 import { createActivity, createAlerts, loadLogs } from "./activity.ts";
 import { createReleases } from "./releases.ts";
 import { openPoolConfiguration } from "./pool-configuration.ts";
+import { createFleetMaintenance } from "./fleet-maintenance.ts";
 import type { ActivityView } from "./activity-model.ts";
 import { createRunnerActions } from "./runner-actions.ts";
 import { openPoolCreation } from "./pool-create.ts";
@@ -97,6 +98,10 @@ const history = createHistory(byId("history"));
 const usage = createUsage(byId("usage"));
 const alerts = createAlerts(byId("alerts"));
 const activity = createActivity(byId("activity"));
+const maintenance = createFleetMaintenance(byId("fleet-maintenance"), byId<HTMLDialogElement>("fleet-maintenance-dialog"), () => {
+  void poll(true);
+  activity.refresh();
+});
 const releases = createReleases(byId("releases"));
 let historyPools = "";
 let fleetStream: EventSource | null = null;
@@ -180,6 +185,7 @@ function renderNotice(message = "", tone?: "warning") {
 /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
 function resetAccountViews() {
   currentSession = null;
+  maintenance.clear();
   deletingPools.clear();
   poolActionStatus.textContent = "";
   closeFleetStream();
@@ -201,6 +207,7 @@ function resetAccountViews() {
 
 /** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
 function clearFleet() {
+  maintenance.clear();
   identity.hidden = true;
   accountName.replaceChildren();
   accountRole.replaceChildren();
@@ -516,6 +523,7 @@ function renderFleet(data: FleetResponse) {
   runnerActionGates = data.runnerActions;
   completeCoverage = data.totals.observedPools === data.totals.totalPools;
   rows = containerRows(data.pools);
+  if (currentSession) maintenance.update(currentSession, data.pools, rows);
   fleet.hidden = false;
   renderTotals(data.totals);
 
