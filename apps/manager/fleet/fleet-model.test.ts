@@ -26,7 +26,7 @@ function samplePools(): Pool[] {
   const pools: Pool[] = [
     {
       id: "linux", revision: 0, name: "Linux", queue: "ci-linux", region: "LA", desired: 3, lastObservedAt: null, status: "observed",
-      observed: 3,
+      observed: 3, agentsReadable: true,
       runners: [
         { id: "r1", name: "ci-1", state: "running", release: "0.1.0", digest: null, pods: [pod] },
         {
@@ -44,7 +44,7 @@ function samplePools(): Pool[] {
     },
     {
       id: "mac", revision: null, name: "Mac", queue: "ci-mac", region: "NY", desired: 2, lastObservedAt: 0, status: "unknown",
-      observed: null, runners: null,
+      observed: null, runners: null, agentsReadable: null,
     },
   ];
   return pools;

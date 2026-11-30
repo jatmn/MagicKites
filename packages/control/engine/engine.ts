@@ -137,7 +137,7 @@ type Carried = { restoreTo?: number; thenRetire?: string; successor?: string; ma
 type ScaleProgress =
   | ({ step?: undefined } & Carried)
   | ({ step: "create"; runnerId: string; sentAt: number; dispatchPending?: true } & Carried)
-  | ({ step: "verify"; runnerId: string; since: number } & Carried)
+  | ({ step: "verify"; runnerId: string; since: number; lastRegistrationOutcome?: string } & Carried)
   | SmokeProgress
   | RetireProgress;
 
@@ -305,6 +305,14 @@ class Stepper {
   }
 }
 
+/** A connected registration proves readiness for an ordinary runner on its expected release. */
+export function matchesRunnerRegistration(
+  registration: BuildkiteRegistration, appId: string | null, queueKey: string, release: string,
+): boolean {
+  return appId !== null && registration.bunnyAppId === appId && registration.queue === queueKey &&
+    registration.runnerRelease === release && registration.connectionState === "connected";
+}
+
 function occupying(runner: EngineRunner): boolean {
   return (occupyingStates as readonly string[]).includes(runner.state);
 }
@@ -393,22 +401,39 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (progress.step === "verify") {
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
     if (!runner?.appId) return step.finish("needs_attention", "runner-missing");
+    // A retry that was active before migration may already have selected a timed-out app.
+    // Give up that old verification window even if the control loop recovered it meanwhile.
+    if (runner.registrationTimeout || runner.state === "ready") {
+      if (isReleaseUpgrade(state.operation)) return step.finish("needs_attention", "registration-timeout");
+      return step.wait("inspect", carry, now, runner.registrationTimeout ? "registration-already-timed-out" : "registered");
+    }
     // The deadline holds even while Buildkite can't be read.
-    if (now >= progress.since + registrationTimeoutMs) return step.finish("needs_attention", "registration-timeout");
+    if (now >= progress.since + registrationTimeoutMs) {
+      return step.finish("needs_attention", "registration-timeout", {
+        updateRunner: {
+          runnerId: runner.runnerId, state: "starting", expectedState: "starting",
+          registrationTimeout: isReleaseUpgrade(state.operation) ? "upgrade" : "scale",
+        },
+      });
+    }
+    // Persist changes to the diagnosis. A repeat only needs a fresh due
+    // time, so a long outage does not add the same Activity event every poll.
+    const retry = (outcome: string) => progress.lastRegistrationOutcome === outcome
+      ? step.later(now + pollMs, outcome)
+      : step.wait("verify", { ...progress, lastRegistrationOutcome: outcome }, now + pollMs, outcome);
     let registrations: BuildkiteRegistration[];
     try {
       registrations = await deps.buildkite.listAgents(pool.queueId);
-    } catch {
-      return step.later(now + pollMs, "registration-unknown");
+    } catch (error) {
+      return retry(`registration-unknown-${errorKind(error)}`);
     }
-    const matches = registrations.filter((registration) =>
-      registration.bunnyAppId === runner.appId && registration.queue === pool.queueKey &&
-      // Verified against the release it was created with: a release change since then doesn't strand it.
-      registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion) && registration.connectionState === "connected");
+    // Verify against the release the runner was created with, even if the pool changed pins.
+    const release = runner.releaseVersion ?? pool.desiredVersion;
+    const matches = registrations.filter((registration) => matchesRunnerRegistration(registration, runner.appId, pool.queueKey, release));
     const registered = matches[0];
     if (registered) {
       if (isReleaseUpgrade(state.operation)) {
-        if (matches.length !== 1 || !registered.bunnyPodId) return step.later(now + pollMs, "upgrade-smoke-pod-unknown");
+        if (matches.length !== 1 || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
         const target = {
           requestId: state.operation.id, appId: runner.appId, podId: registered.bunnyPodId,
           queue: pool.queueKey, agentId: registered.id,
@@ -426,15 +451,22 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       });
       return { nextAt: now, outcome: "registered" };
     }
-    return step.later(now + pollMs, "registration-pending");
+    return retry("registration-pending");
   }
 
-  const unverified = live.find(({ state: runnerState }) => runnerState === "starting");
+  // A timed-out app still counts toward the target and all ceilings. It
+  // cannot block creating a different app in an otherwise free slot.
+  const unverified = live.find((runner) => runner.state === "starting" && !runner.registrationTimeout);
   if (unverified) {
     return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, ...carry }, now, "verify-existing");
   }
   if (live.some(({ state: runnerState }) => runnerState === "creating")) {
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
+  }
+  // Occupancy can allow growth before every app is ready, but should not take
+  // ready capacity away on a normal reduction while a registration is unresolved.
+  if (live.length >= target && live.some((runner) => runner.state === "starting" && runner.registrationTimeout)) {
+    return step.finish("needs_attention", "registration-timeout");
   }
   if (live.length > target) {
     return chooseRetirement(step, live, budgetShutdown ? "shutdown" : "ordinary");
@@ -1122,7 +1154,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
   const runnerId = (state.operation.target as { runnerId?: unknown }).runnerId;
   const runner = state.runners.find((candidate) => candidate.runnerId === runnerId);
-  if (!runner || !runner.appId || runner.state !== "ready") return step.finish("deferred", "runner-not-ready");
+  // An operator can drain a failed upgrade successor without promoting it past the smoke gate.
+  const retireTimedOutUpgrade = state.operation.kind === "retire-runner" && state.operation.initiatorType === "github" &&
+    runner?.state === "starting" && runner.registrationTimeout === "upgrade";
+  if (!runner?.appId || (runner.state !== "ready" && !retireTimedOutUpgrade)) return step.finish("deferred", "runner-not-ready");
   const missing = missingPilotGates(step.deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
@@ -1296,8 +1331,10 @@ async function startRetirement(
   const bound = await bindRetirement(step, runner);
   if (bound === "invalid") return step.finish("needs_attention", "retirement-identity-invalid");
   if (bound === "unknown") {
-    // Until the identity can be read, wait; at the deadline, give up without having touched anything.
-    return now >= state.operation.deadline
+    // Cleanup of an already timed-out upgrade must give the capacity operation
+    // slot back immediately when the app cannot be bound to a safe drain.
+    const timedOutUpgrade = runner.state === "starting" && runner.registrationTimeout === "upgrade";
+    return timedOutUpgrade || now >= state.operation.deadline
       ? step.finish("deferred", "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }

@@ -293,6 +293,9 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
     stat("Last observed", localTime(pool.lastObservedAt)),
   );
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
+  if (pool.agentsReadable === false) {
+    panel.append(node("p", "muted", "Buildkite could not be read. Agent state, current jobs and releases are unavailable."));
+  }
   const session = currentSession;
   if (session?.capabilities.pool.includes("view-policy")) {
     const settings = node("button", "button secondary", "Settings");

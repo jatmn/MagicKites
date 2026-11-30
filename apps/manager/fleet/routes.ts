@@ -66,6 +66,7 @@ interface RunnerSnapshot {
   readonly id: string;
   readonly name: string;
   readonly state: string;
+  readonly upgradeRegistrationTimedOut?: true;
   readonly release: string;
   readonly digest: string | null;
   readonly pods: readonly PodSnapshot[];
@@ -172,8 +173,10 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
     observed: pool.current?.runners.length ?? null,
-    runners: pool.current?.runners.map(({ id, name, state, release, digest, pods }) => ({
-      id, name, state, release, digest, pods: pods.map((pod) => projectPod(pod, reported)),
+    agentsReadable: pool.current?.agentsReadable ?? null,
+    runners: pool.current?.runners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods }) => ({
+      id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
+      release, digest, pods: pods.map((pod) => projectPod(pod, reported)),
     })) ?? null,
   };
 }

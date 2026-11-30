@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
 import { supersedeOperation } from "../store/loop.ts";
+import { readActivity, readAlertFacts } from "../store/activity.ts";
 import { GuardFailedError } from "../store/batch.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
@@ -344,8 +345,9 @@ test("a manager that lost its lease sends nothing", async () => {
 test("an unregistered runner reaches needs-attention at the registration deadline", async () => {
   const f = await fixture();
   const id = await f.submit("pool-a", "scale", { runners: 1 });
-  const outcomes = await run(f, id, false, 200);
-  expect(outcomes.at(-1)).toBe("registration-timeout");
+  await advance(f.deps, id);
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
   expect(await f.view(id)).toMatchObject({ phase: "needs_attention", errorCode: "registration-timeout" });
   expect(f.calls.create).toHaveLength(1);
 });
@@ -477,14 +479,89 @@ test("a step that waits persists its next time, so the pump doesn't retry it eve
   expect(next_at).toBe(f.now + 10_000);
 });
 
-test("verification times out even while Buildkite can't be read", async () => {
-  const f = await fixture();
+test("registration records Buildkite read errors and retains the timed-out runner's capacity", async () => {
+  const f = await fixture({ fleetCeiling: 2 });
+  const id = await f.submit("pool-a", "scale", { runners: 1 });
+  const createdAt = f.now;
+  const first = await advance(f.deps, id);
+  f.advanceTime(first.nextAt! - f.now);
+  const listAgents = f.deps.buildkite.listAgents;
+  f.deps.buildkite.listAgents = async () => { throw new ProviderError("forbidden", 403); };
+  const retry = await advance(f.deps, id);
+  expect(retry.outcome).toBe("registration-unknown-forbidden");
+  expect(await readActivity(f.store, ["pool-a"])).toContainEqual(expect.objectContaining({
+    operation: expect.objectContaining({ id, finished: false, lastOutcome: "registration-unknown-forbidden" }),
+  }));
+  expect((await readAlertFacts(f.store, ["pool-a"], f.now)).registration).toEqual([
+    { poolId: "pool-a", runnerId: "runner-1", runnerName: "pool-a-01", outcome: "registration-unknown-forbidden" },
+  ]);
+  expect((await readAlertFacts(f.store, ["pool-b"], f.now)).registration).toEqual([]);
+
+  f.advanceTime(createdAt + 15 * 60_000 - f.now);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
+  expect((await readAlertFacts(f.store, ["pool-a"], f.now)).registration).toEqual([
+    { poolId: "pool-a", runnerId: "runner-1", runnerName: "pool-a-01", outcome: "registration-timeout" },
+  ]);
+
+  // A follow-up scale can admit a second slot without putting the first back in its wait window.
+  const next = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, next)).outcome).toBe("created");
+  expect(f.calls.create.map(({ name }) => name)).toEqual(["pool-a-01", "pool-a-02"]);
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners().map(({ appId }) => appId)).toEqual(["app-1", "app-2"]);
+
+  f.deps.buildkite.listAgents = listAgents;
+  f.register("app-2");
+  expect(await run(f, next, false)).toEqual(["registered", "registration-timeout"]);
+  const reduce = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await run(f, reduce, false)).toEqual(["registration-timeout"]);
+  expect(f.calls.remove).toEqual([]);
+
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify({
+    mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null,
+  }));
+  const loop = { ...f.deps, store: f.store };
+  expect((await runPass(loop))[0]).toMatchObject({ outcome: "registration-timeout", target: 1 });
+  f.advanceTime(60_000);
+  expect((await runPass(loop))[0]).toMatchObject({ outcome: "registration-timeout", target: 1 });
+  expect(f.calls.remove).toEqual([]);
+
+  f.register("app-1");
+  await runPass(loop);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "ready"]);
+  expect((await readAlertFacts(f.store, ["pool-a"], f.now)).registration).toEqual([]);
+});
+
+test("a scale at the existing ceiling does not extend a previously timed-out verification", async () => {
+  const f = await fixture({ fleetCeiling: 1 });
   const id = await f.submit("pool-a", "scale", { runners: 1 });
   await advance(f.deps, id);
-  f.deps.buildkite.listAgents = async () => { throw new Error("unavailable"); };
-  const outcomes = await run(f, id, false, 200);
-  expect(outcomes.at(-1)).toBe("registration-timeout");
-  expect(outcomes).toContain("registration-unknown");
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
+  const next = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await run(f, next, false)).toEqual(["registration-timeout"]);
+  expect(f.calls.create).toHaveLength(1);
+
+  // An older manager may already have started a fresh window on the same runner.
+  const active = await f.submit("pool-a", "scale", { runners: 1 });
+  f.observe.query("UPDATE operations SET phase = 'verify', progress_json = ? WHERE id = ?")
+    .run(JSON.stringify({ step: "verify", runnerId: "runner-1", since: f.now }), active);
+  expect(await run(f, active, false)).toEqual(["registration-already-timed-out", "registration-timeout"]);
+
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify({
+    mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null,
+  }));
+  f.register("app-1", { runnerRelease: "0.1.0" });
+  const deps = { ...f.deps, store: f.store };
+  await runPass(deps);
+  expect(f.runners()[0]!.state).toBe("starting");
+  f.registrations.pop();
+  f.register("app-1", { connectionState: "stopping" });
+  f.register("app-1");
+  deps.buildkite.listAgents = async () => f.registrations;
+  expect((await runPass(deps))[0]).toMatchObject({ outcome: "steady", target: 1 });
+  expect(f.runners()[0]!.state).toBe("ready");
+  expect(f.calls.create).toHaveLength(1);
 });
 
 test("an agent token that can't be decrypted needs attention before any intent is recorded", async () => {
@@ -1045,6 +1122,59 @@ test("a create-first upgrade waits for the successor smoke job before starting r
   expect((await run(f, id, true, 80)).at(-1)).toBe("done");
   expect(f.calls.remove).toEqual([original!.appId!]);
   expect(attempts).toHaveLength(1);
+});
+
+test("a registration after an upgrade timeout does not replace its missing smoke proof", async () => {
+  const f = await fixture({ poolCeiling: 2 });
+  const [original] = await poolOf(f, 1);
+  let smokeStarts = 0;
+  f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => { smokeStarts++; }, read: async () => "passed" };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
+  expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, upgrade)).outcome).toBe("created");
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("registration-timeout");
+
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!);
+  await runPass({ ...f.deps, store: f.store });
+  const scale = await f.submit("pool-a", "scale", { runners: 2 });
+  expect(await run(f, scale, false)).toEqual(["registration-timeout"]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "starting"]);
+  expect(f.calls.remove).toEqual([]);
+  expect(smokeStarts).toBe(0);
+
+  expect(f.store.listPools(["pool-a"])[0]!.runners).toContainEqual(expect.objectContaining({
+    runnerId: successor.id, upgradeRegistrationTimedOut: true,
+  }));
+  const retire = await f.submit("pool-a", "retire-runner", { runnerId: successor.id }, successor.id);
+  expect((await run(f, retire, false, 60)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([successor.appId!]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "deleted"]);
+  expect(smokeStarts).toBe(0);
+});
+
+test("an unbound timed-out upgrade retirement leaves spare capacity available immediately", async () => {
+  const f = await fixture({ poolCeiling: 3 });
+  const [original] = await poolOf(f, 1);
+  f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => "passed" };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
+  expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, upgrade)).outcome).toBe("created");
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("registration-timeout");
+
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!, { runnerRelease: null });
+  const retire = await f.submit("pool-a", "retire-runner", { runnerId: successor.id }, successor.id);
+  expect(await advance(f.deps, retire)).toEqual({ nextAt: null, outcome: "retirement-identity-unknown" });
+  expect(await f.view(retire)).toMatchObject({ phase: "deferred", uncertain: false });
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+
+  const growth = await f.submit("pool-a", "scale", { runners: 3 });
+  expect((await advance(f.deps, growth)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(3);
 });
 
 test("rolling back a create-first upgrade retires the extra runner in a full manual pool", async () => {

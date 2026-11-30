@@ -2,7 +2,7 @@ import {
   clampCapacity, observePool, parseScalingPolicy, poolDemand, shutdownQuietDeadline,
   type PoolActivity, type PoolDemand, type ScalingPolicy,
 } from "../activity/policy.ts";
-import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
+import { matchesRunnerRegistration, missingPilotGates, type PilotGate } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
@@ -60,6 +60,7 @@ export interface PoolPassResult {
 interface Observed {
   activity: PoolActivity;
   runners: RunnerActivityUpdate[];
+  recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
@@ -86,12 +87,21 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const idleRunners = new Set<string>();
   const workingRunners = new Set<string>();
   const runners: RunnerActivityUpdate[] = [];
+  const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
   for (const runner of pool.runners) {
     // A runner still being created has no app to match a registration to.
     if (!runner.appId) {
       complete = false;
       continue;
+    }
+    // Verification and ordinary recovery use the same readiness evidence.
+    // A timed-out release upgrade still requires its separate smoke proof.
+    if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
+        registrations?.some((registration) => matchesRunnerRegistration(
+          registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion,
+        ))) {
+      recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
     }
     const matches = registrations?.filter(({ bunnyAppId }) => bunnyAppId === runner.appId) ?? [];
     const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
@@ -141,7 +151,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, freshnessMs);
-  return { activity, runners, idleRunners, workingRunners };
+  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations };
 }
 
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
@@ -307,6 +317,11 @@ async function passPool(
     } else if (target < occupied && missing.length) {
       // The engine would only defer it, so don't submit a reduction it can't carry out.
       result = { poolId: pool.poolId, outcome: "retirement-not-verified", demand, target };
+    } else if (target < occupied && !budget.shutdown && !fleetStop &&
+        pool.runners.some((runner) => runner.state === "starting" && runner.registrationTimeout)) {
+      // Alert facts already report the unresolved timeout. Avoid repeatedly taking
+      // the operation slot for a reduction that could remove the healthy runner.
+      result = { poolId: pool.poolId, outcome: "registration-timeout", demand, target };
     } else if (target !== occupied) {
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
@@ -337,6 +352,7 @@ async function passPool(
     poolId: pool.poolId,
     activity: observed.activity,
     snapshotJson: JSON.stringify(observed.activity),
+    recoveredRegistrations: observed.recoveredRegistrations,
     runners: observed.runners.map((runner) => refreshed && runner.runnerId === result.refreshRunnerId
       ? { ...runner, refreshedGeneration: runner.generation, refreshOperationId: result.operationId! }
       : runner),

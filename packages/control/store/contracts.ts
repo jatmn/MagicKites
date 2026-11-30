@@ -12,6 +12,7 @@ import migration007 from "../migrations/007.sql" with { type: "text" };
 import migration008 from "../migrations/008.sql" with { type: "text" };
 import migration009 from "../migrations/009.sql" with { type: "text" };
 import migration010 from "../migrations/010.sql" with { type: "text" };
+import migration011 from "../migrations/011.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -24,6 +25,7 @@ export const migrations = [
   { version: 8, sql: migration008 },
   { version: 9, sql: migration009 },
   { version: 10, sql: migration010 },
+  { version: 11, sql: migration011 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -327,7 +329,13 @@ export interface RunnerRecord {
   appId: string | null;
   releaseDigest: string;
   state: string;
+  upgradeRegistrationTimedOut?: true;
 }
+
+export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut"> & {
+  poolId: string;
+  upgradeRegistrationTimedOut: number | null;
+};
 
 /** Pool settings without the encrypted agent token, and its runners that are not yet deleted. */
 export interface PoolRecord {
@@ -356,7 +364,8 @@ export const listPoolsSql = `
 
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
-    app_id AS appId, release_digest AS releaseDigest, state
+    app_id AS appId, release_digest AS releaseDigest, state,
+    CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
   ORDER BY pool_id, slot
 `;
@@ -370,9 +379,11 @@ export function listPoolsArgs(selection: PoolSelection) {
 
 export function assemblePools(
   pools: readonly Omit<PoolRecord, "runners">[],
-  runners: readonly (RunnerRecord & { poolId: string })[],
+  runners: readonly (RunnerRecordRow)[],
 ): PoolRecord[] {
   const byPool = new Map(pools.map((pool) => [pool.poolId, { ...pool, runners: [] as RunnerRecord[] }]));
-  for (const { poolId, ...runner } of runners) byPool.get(poolId)?.runners.push(runner);
+  for (const { poolId, upgradeRegistrationTimedOut, ...runner } of runners) {
+    byPool.get(poolId)?.runners.push(upgradeRegistrationTimedOut ? { ...runner, upgradeRegistrationTimedOut: true } : runner);
+  }
   return [...byPool.values()];
 }

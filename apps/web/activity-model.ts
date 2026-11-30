@@ -31,11 +31,15 @@ function who(actor: string): string {
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
-    const { phase, finished, errorCode, uncertain, target } = entry.operation;
+    const { phase, finished, errorCode, lastOutcome, uncertain, target } = entry.operation;
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
-    const state = !finished ? `in progress (${phase})`
+    const code = finished ? errorCode : lastOutcome;
+    const registrationError = code?.startsWith("registration-unknown-")
+      ? `Buildkite could not be read (${code.slice("registration-unknown-".length)})`
+      : code === "registration-timeout" ? "Buildkite registration did not verify within 15 minutes" : null;
+    const state = !finished ? `in progress (${phase})${registrationError ? `: ${registrationError}` : ""}`
       : phase === "done" ? "done"
-      : `${phase.replace("_", " ")}${errorCode ? `: ${errorCode}` : ""}`;
+      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? errorCode}` : ""}`;
     return `${entry.action}${runners} on ${where}, ${state}${uncertain ? ", still being confirmed" : ""}, started by ${who(entry.actor)}.`;
   }
   if (entry.kind === "release") {

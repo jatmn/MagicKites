@@ -133,13 +133,14 @@ test("reports unknown agent state separately from an unregistered pod and saniti
 
 test("keeps pod observations when the registration lookup is unavailable", async () => {
   const pods = [{ ...pod, agent: "unknown" as const }, { ...pod, id: "pod-2", agent: null }];
-  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }] } };
+  const pool = { ...allowedPool, current: { runners: [{ ...runner, pods }], agentsReadable: false } };
   const { read } = fixture({ allPools: true }, [pool]);
   const data = await (await read("/v1/fleet")).json();
   expect(data.totals).toMatchObject({
     observedPools: 1, observedRunners: 1, readyPods: 2, cpuCores: 2, ramBytes: 0,
     connectedAgents: null, busyAgents: null, idleAgents: null, pausedAgents: null, unregisteredPods: null,
   });
+  expect(data.pools[0].agentsReadable).toBe(false);
   expect(data.pools[0].runners[0].pods).toMatchObject([
     { id: "pod-1", agent: "unknown", cpuCores: 1 },
     { id: "pod-2", agent: null, cpuCores: 1 },

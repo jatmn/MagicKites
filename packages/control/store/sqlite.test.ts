@@ -119,7 +119,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }]);
   });
 });
 
@@ -133,7 +133,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }]);
   });
 });
 
@@ -452,7 +452,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -460,6 +460,34 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     for (const table of ["pool_activity", "runner_activity", "capacity_policy", "capacity_reservations", "pods", "pod_registrations"]) {
       expect(tableExists(observe, table)).toBe(true);
     }
+  });
+});
+
+test("retains the timeout of a starting runner from a version 10 database", () => {
+  return withStore(({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    observe.transaction(() => {
+      for (const migration of migrations.filter(({ version }) => version <= 10)) {
+        observe.exec(migration.sql);
+        observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, 500)", [migration.version]);
+      }
+      seedPools(observe);
+      addRunner(observe, "old", "pool-a", 1, "app-a");
+      addRunner(observe, "unverified", "pool-b", 1, "app-b");
+      observe.run("UPDATE runners SET state = 'starting'");
+      observe.run("UPDATE runners SET create_request_key = 'old-operation:1' WHERE runner_id = 'old'");
+      observe.run(`INSERT INTO operations (
+          id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+          initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at, error_code
+        ) VALUES ('old-operation', 'pool-a', 'request', 'hash', 0, 'scale', 1, '{"runners":1}',
+          'system', 'control-loop', 'fixed', 1, 'needs_attention', 1000, 1000, 1000, 'registration-timeout')`);
+    })();
+
+    expect(first.applyMigrations(lease)).toBe(true);
+    expect(observe.query("SELECT runner_id, state, registration_timeout FROM runners ORDER BY runner_id").all()).toEqual([
+      { runner_id: "old", state: "starting", registration_timeout: "scale" },
+      { runner_id: "unverified", state: "starting", registration_timeout: null },
+    ]);
   });
 });
 
