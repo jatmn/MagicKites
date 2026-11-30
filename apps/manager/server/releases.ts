@@ -123,8 +123,8 @@ export interface ReleaseRoutesOptions {
   /** The manager image's own release. */
   managerRelease: string;
   /**
-   * The Bunny registry ID that pulls the project's published images. Bunny's API can't list registries, so
-   * only a pool pulling through this registry is offered a published release; unset, none is.
+   * The Bunny registry ID that pulls the project's published images. Only pools using this
+   * registry are offered a published release.
    */
   releaseRegistryId?: string;
   upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };

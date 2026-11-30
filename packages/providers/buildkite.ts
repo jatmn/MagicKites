@@ -1,9 +1,9 @@
-import { invalidWrite, ProviderError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
+import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
 const graphQLEndpoint = "https://graphql.buildkite.com/v1";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const maxAgentPages = 100;
+const maxListPages = 100;
 const pageSize = 100;
 
 // A slug scopes the lookup to the configured organization. The returned IDs
@@ -206,7 +206,7 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
     (queueIds.length === 1 && queueIds[0] !== request.searchParams.get("cluster_queue_id")) ||
     pages.length !== 1 ||
     page !== currentPage + 1 ||
-    page > maxAgentPages
+    page > maxListPages
   ) {
     throw new ProviderError("invalid-response");
   }
@@ -245,6 +245,16 @@ function parseActivity(agent: Record<string, unknown>, state: ConnectionState): 
   }
 }
 
+export interface BuildkiteClusterChoice {
+  id: string;
+  name: string;
+}
+
+export interface BuildkiteQueueChoice {
+  id: string;
+  key: string;
+}
+
 export class BuildkiteReadClient {
   readonly #organization: string;
   readonly #agentsUrl: URL;
@@ -265,14 +275,37 @@ export class BuildkiteReadClient {
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
   }
 
-  async getQueueKey(clusterId: string, queueId: string): Promise<string> {
+  async getQueueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string> {
     if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`, restOrigin);
     const queue = object(await readProviderJson({
-      url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs, signal,
     }));
     if (text(queue.id).toLowerCase() !== queueId.toLowerCase()) throw new ProviderError("invalid-response");
     return text(queue.key);
+  }
+
+  async listClusters(signal?: AbortSignal): Promise<BuildkiteClusterChoice[]> {
+    const url = new URL(`/v2/organizations/${this.#organization}/clusters`, restOrigin);
+    return this.#list(url, (entry) => {
+      const cluster = object(entry);
+      const id = text(cluster.id);
+      if (!uuidPattern.test(id)) throw new ProviderError("invalid-response");
+      return { id, name: text(cluster.name) };
+    }, signal);
+  }
+
+  async listQueues(clusterId: string, signal?: AbortSignal): Promise<BuildkiteQueueChoice[]> {
+    if (!uuidPattern.test(clusterId)) throw new ProviderError("invalid-request");
+    const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues`, restOrigin);
+    const queues = await this.#list(url, (entry) => {
+      const queue = object(entry);
+      const id = text(queue.id);
+      if (!uuidPattern.test(id)) throw new ProviderError("invalid-response");
+      return { id, key: text(queue.key), hosted: queue.hosted === true };
+    }, signal);
+    return queues.filter(({ key, hosted }) => !hosted && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(key))
+      .map(({ id, key }) => ({ id, key }));
   }
 
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
@@ -280,26 +313,29 @@ export class BuildkiteReadClient {
     if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(this.#agentsUrl);
     url.searchParams.set("cluster_queue_id", queueId);
-    url.searchParams.set("per_page", String(pageSize));
-    const agents = new Map<string, BuildkiteRegistration>();
-    let page: number | null = 1;
+    return this.#list(url, parseRegistration);
+  }
 
+  async #list<T extends { id: string }>(url: URL, parse: (entry: unknown) => T, signal?: AbortSignal): Promise<T[]> {
+    url.searchParams.set("per_page", String(pageSize));
+    const entries = new Map<string, T>();
+    let page: number | null = 1;
     while (page !== null) {
       url.searchParams.set("page", String(page));
       const { data, headers } = await readProviderResponse({
-        url, headers: this.#headers, fetch: this.#fetch,
+        url, headers: this.#headers, fetch: this.#fetch, signal,
         getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       });
       if (!Array.isArray(data)) throw new ProviderError("invalid-response");
       for (const entry of data) {
-        const agent = parseRegistration(entry);
-        if (agents.has(agent.id)) throw new ProviderError("invalid-response");
-        agents.set(agent.id, agent);
+        const parsed = parse(entry);
+        if (entries.has(parsed.id)) throw new ProviderError("invalid-response");
+        entries.set(parsed.id, parsed);
       }
       // Follow the documented page number but never replay URLs or credentials from the header.
       page = nextPage(headers.get("Link"), url, page);
     }
-    return [...agents.values()];
+    return [...entries.values()];
   }
 
   async getAgent(agentId: string): Promise<BuildkiteRegistration> {
@@ -461,6 +497,7 @@ export interface PauseRequest {
  * classify it before acting again. Never pause a whole queue.
  */
 export class BuildkiteWriteClient {
+  readonly #organization: string;
   readonly #agentsUrl: URL;
   readonly #fetch: ProviderFetch;
   readonly #headers: Headers;
@@ -472,9 +509,31 @@ export class BuildkiteWriteClient {
     ) {
       throw new ProviderError("invalid-request");
     }
+    this.#organization = organization;
     this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
     this.#fetch = fetch;
     this.#headers = new Headers({ Authorization: `Bearer ${token}` });
+  }
+
+  /** Create a token for exactly one queue. Its value is only returned by this request. */
+  async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal): Promise<string> {
+    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !/^[ -~]{1,100}$/.test(description)) throw invalidWrite();
+    const { status, data } = await sendProviderWrite({
+      url: new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`, restOrigin),
+      method: "POST",
+      fetch: this.#fetch,
+      headers: this.#headers,
+      signal,
+      body: { description, allow_all_queues: false, allowed_queue_ids: [queueId] },
+    });
+    const result = data && typeof data === "object" ? data as Record<string, unknown> : {};
+    const ids = result.allowed_queue_ids;
+    if (status !== 201 || result.allow_all_queues !== false || !Array.isArray(ids) || ids.length !== 1 ||
+        typeof ids[0] !== "string" || ids[0].toLowerCase() !== queueId.toLowerCase() ||
+        typeof result.token !== "string" || !/^[\x21-\x7e]{1,512}$/.test(result.token)) {
+      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+    }
+    return result.token;
   }
 
   async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {

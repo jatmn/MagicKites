@@ -60,7 +60,7 @@ interface ReadOptions {
   retry?: boolean;
   /** Inspect only the selected response statuses for an allowlisted code. */
   errorCode?: { status: number; read(body: unknown): string | undefined };
-  // A body is used only for Buildkite GraphQL queries. Do not send mutations here.
+  // Some provider reads are documented as POST. Do not send mutations here.
   body?: unknown;
 }
 
@@ -196,6 +196,7 @@ interface WriteOptions {
   fetch: ProviderFetch;
   headers: HeadersInit;
   body?: unknown;
+  signal?: AbortSignal;
   /** Map provider-specific statuses, such as a quota response, before the defaults. */
   classify?: (status: number) => ProviderErrorKind | undefined;
   /** Extract safe details and check whether the error indicates the write may have applied. */
@@ -250,6 +251,8 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
   const body = options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
+  if (options.signal?.aborted) throw new ProviderWriteError("unavailable", undefined, { uncertain: false });
+  const timeout = AbortSignal.timeout(writeTimeoutMs);
   let response: Response;
   try {
     response = await options.fetch(options.url, {
@@ -260,7 +263,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
       keepalive: false,
       headers,
       body,
-      signal: AbortSignal.timeout(writeTimeoutMs),
+      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
     });
   } catch {
     throw new ProviderWriteError("unavailable", undefined, { uncertain: true });

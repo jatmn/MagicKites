@@ -6,12 +6,13 @@ import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
 import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
+import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
+import { BuildkiteReadClient, BuildkiteWriteClient, type BuildkiteAgentStatus, type BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
 import { BunnyClient } from "../../../packages/providers/bunny.ts";
-import { ProviderError } from "../../../packages/providers/http.ts";
+import { ProviderError, type ProviderFetch } from "../../../packages/providers/http.ts";
 import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
@@ -58,6 +59,7 @@ async function fixture(options: {
   streamIntervalMs?: number;
   poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
+  setupFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
@@ -97,6 +99,10 @@ async function fixture(options: {
       nextOffset: null as number | null,
     }),
   };
+  const bunnySetup = options.setupFetch && new BunnyClient({ accessKey: "fixture-bunny-key", fetch: options.setupFetch });
+  const buildkiteOptions = { organization: "example-org", token: "fixture-buildkite-api-token", fetch: options.setupFetch };
+  const buildkiteSetup = options.setupFetch && new BuildkiteReadClient(buildkiteOptions);
+  const buildkiteSetupWrite = options.setupFetch && new BuildkiteWriteClient(buildkiteOptions);
   const parts: ManagerParts = {
     streamIntervalMs: options.streamIntervalMs,
     poolSaveBudgetMs: options.poolSaveBudgetMs,
@@ -137,6 +143,9 @@ async function fixture(options: {
       getCharts: async () => providers.charts(),
       getSummary: async () => ({ monthlyCost: 1.25 }),
       getLogs: async (appId, query) => providers.logs(appId, query),
+      listRegistries: bunnySetup?.listRegistries.bind(bunnySetup),
+      listRegions: bunnySetup?.listRegions.bind(bunnySetup),
+      resolveImageDigest: bunnySetup?.resolveImageDigest.bind(bunnySetup),
     },
     bunnyWrite: {
       createRunnerApp: async (request) => {
@@ -146,7 +155,8 @@ async function fixture(options: {
       },
       deleteApp: async () => {},
     },
-    buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {} },
+    buildkiteWrite: { pauseAgent: async () => {}, resumeAgent: async () => {},
+      createQueueAgentToken: buildkiteSetupWrite?.createQueueAgentToken.bind(buildkiteSetupWrite) },
     upgradeSmoke: {
       matchesCluster: async () => {
         if (providers.smokePipelineUnavailable) throw new Error("smoke pipeline unavailable");
@@ -156,7 +166,9 @@ async function fixture(options: {
       read: async () => "pending",
     },
     buildkite: {
-      getQueueKey: async () => "changed",
+      getQueueKey: buildkiteSetup?.getQueueKey.bind(buildkiteSetup) ?? (async () => "changed"),
+      listClusters: buildkiteSetup?.listClusters.bind(buildkiteSetup),
+      listQueues: buildkiteSetup?.listQueues.bind(buildkiteSetup),
       getAgentJobs: options.analyticsJobs,
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
@@ -1224,6 +1236,246 @@ const newPool = {
   agentToken: "fixture-private-agent-token", adminCeiling: 3,
   image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
 };
+
+test("pool setup discovers authorized provider choices and a pinned image without exposing credentials", async () => {
+  const secondCluster = "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b";
+  const clusterPath = "/v2/organizations/example-org/clusters";
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url, init) => {
+    const headers = new Headers(init.headers);
+    if (url.host === "api.buildkite.com") {
+      expect(headers.get("Authorization")).toBe("Bearer fixture-buildkite-api-token");
+      if (url.pathname === clusterPath && url.searchParams.get("page") === "1") {
+        return Response.json([{ id: newPool.clusterId, name: "CI cluster", description: "private note" }], {
+          headers: { Link: `<https://api.buildkite.com${clusterPath}?page=2&per_page=100>; rel="next"` },
+        });
+      }
+      if (url.pathname === clusterPath) return Response.json([{ id: secondCluster, name: "Second cluster" }]);
+      if (url.pathname === `${clusterPath}/${newPool.clusterId}/queues`) return Response.json([
+        { id: queueId, key: "ci-linux" },
+        { id: secondCluster, key: "hosted", hosted: true },
+      ]);
+    } else if (url.host === "api.bunny.net") {
+      expect(headers.get("AccessKey")).toBe("fixture-bunny-key");
+      if (url.pathname === "/mc/registries") return Response.json({
+        items: [{ id: 4821, displayName: "Runner images", firstPasswordSymbols: "private", userName: "registry-user" }],
+      });
+      if (url.pathname === "/mc/regions") {
+        if (!url.searchParams.has("nextCursor")) return Response.json({
+          items: [{ id: "DE", name: "Frankfurt", hasCapacity: true }], cursor: "eu-next", meta: { totalItems: 2 },
+        });
+        expect(url.searchParams.get("nextCursor")).toBe("eu-next");
+        return Response.json({ items: [{ id: "NY", name: "New York", hasCapacity: false }], cursor: null, meta: { totalItems: 2 } });
+      }
+      if (url.pathname === "/mc/registries/digest") {
+        expect(init.method).toBe("POST");
+        expect(init.redirect).toBe("error");
+        expect(JSON.parse(String(init.body))).toEqual({ registryId: "4821", imageNamespace: "jatmn", imageName: "runner", tag: "0.2.0" });
+        return Response.json({ imageNamespace: "jatmn", image: "runner", tag: "0.2.0", digest: newPool.image.digest });
+      }
+    }
+    throw new Error("unexpected fixture route");
+  } });
+  await f.lease.step();
+  const path = "/v1/setup/pool-options";
+  expect((await f.send(path)).status).toBe(401);
+  const headers = { Cookie: await signIn(f.send) };
+  const response = await f.send(path, { headers });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(await response.json()).toEqual({
+    clusters: [{ id: newPool.clusterId, name: "CI cluster" }, { id: secondCluster, name: "Second cluster" }],
+    registries: [{ id: "4821", name: "Runner images" }],
+    regions: [{ id: "DE", name: "Frankfurt", hasCapacity: true }, { id: "NY", name: "New York", hasCapacity: false }],
+    releaseRegistryId: "registry", canGenerateAgentToken: true,
+  });
+  const queues = await f.send(`/v1/setup/queues?clusterId=${newPool.clusterId}`, { headers });
+  expect(await queues.json()).toEqual({ queues: [{ id: queueId, key: "ci-linux" }] });
+  const digest = await f.send("/v1/setup/image-digest?registryId=4821&namespace=jatmn&name=runner&tag=0.2.0", { headers });
+  expect(await digest.json()).toEqual({ digest: newPool.image.digest });
+  const rejected = await f.send("/v1/setup/image-digest?registryId=https%3A%2F%2Flocalhost&namespace=jatmn&name=runner&tag=0.2.0", { headers });
+  expect(await rejected.json()).toEqual({ error: "invalid-field", field: "registryId" });
+
+  const scoped = await fixture({ grants: "1234:admin:pool-a", setupFetch: async () => { throw new Error("must not read providers"); } });
+  await scoped.lease.step();
+  expect((await scoped.send(path, { headers: { Cookie: await signIn(scoped.send) } })).status).toBe(403);
+});
+
+test("only explicit authorized pool creation generates a verified queue token and encrypts it", async () => {
+  const cluster = `/v2/organizations/example-org/clusters/${newPool.clusterId}`;
+  let attempts = 0;
+  const token = "fixture-private-generated-token";
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url, init) => {
+    if (url.pathname === `${cluster}/queues/${queueId}`) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname).toBe(`${cluster}/tokens`);
+    expect(init.method).toBe("POST");
+    expect(init.keepalive).toBe(false);
+    expect(JSON.parse(String(init.body))).toEqual({
+      description: "MagicKites pool pool-c", allow_all_queues: false, allowed_queue_ids: [queueId],
+    });
+    attempts++;
+    return Response.json({ token, allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  expect((await f.send("/v1/pools", write(generate, "POST", { Origin: "https://foreign.example" }))).status).toBe(401);
+  const mismatched = await f.send("/v1/pools", write({ ...generate, queueKey: "other" }));
+  expect(await mismatched.json()).toEqual({ error: "queue-key-mismatch", field: "queueKey" });
+  expect(attempts).toBe(0);
+  const created = await f.send("/v1/pools", write(generate));
+  expect(created.status).toBe(201);
+  expect(await created.json()).toEqual({ poolId: "pool-c", revision: 0 });
+  const saved = f.store.listPools("*")[0]!;
+  expect(saved.queueId).toBe(queueId);
+  const { sealed } = f.observe.query<{ sealed: Uint8Array }, []>(
+    "SELECT encrypted_agent_token AS sealed FROM pools WHERE pool_id = 'pool-c'",
+  ).get()!;
+  expect(await new SecretBox(f.parts.config.secretsKey).open("pool-c", sealed)).toBe(token);
+  expect((await f.send("/v1/pools", write(generate))).status).toBe(409);
+  expect(attempts).toBe(1);
+});
+
+test("shared pool creation claims prevent concurrent token creation and conflicting names", async () => {
+  const mintStarted = Promise.withResolvers<void>();
+  const finishMint = Promise.withResolvers<void>();
+  let attempts = 0;
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url) => {
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname.endsWith("/tokens")).toBe(true);
+    if (++attempts === 1) {
+      mintStarted.resolve();
+      await finishMint.promise;
+    }
+    return Response.json({ token: "fixture-private-generated-token", allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
+  } });
+  await f.lease.step();
+  const otherStore = new SqliteControlStore(join(f.directory, "store.sqlite"), f.parts.now!);
+  const other = createManager({ ...f.parts, holderId: "manager-b",
+    store: { ...f.parts.store, runBatch: (batch) => otherStore.runBatch(batch) } });
+  cleanup.push(() => otherStore.close(), () => other.lease.stop(), () => other.loop.stop());
+  await f.lease.stop();
+  await other.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const sendOther = (path: string, body: object, method = "POST") =>
+    other.app(new Request(`http://10.0.0.5:3000${path}`, write(body, method, { Host: "ci-admin.example.test" })), "203.0.113.1");
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  expect((await f.send("/v1/pools", write({ ...newPool, id: "rename-me", namePattern: "unrelated-%02d" }))).status).toBe(201);
+  f.observe.run("INSERT INTO pool_creation_claims VALUES (?, 'ci-linux-', 'expired-owner', ?)", [newPool.id, f.parts.now!()]);
+  const first = f.send("/v1/pools", write(generate));
+  await Promise.race([mintStarted.promise, first.then(() => { throw new Error("first request did not mint"); })]);
+  try {
+    const duplicate = await sendOther("/v1/pools", { ...generate, namePattern: "other-%02d" });
+    expect(await duplicate.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(duplicate.status).toBe(409);
+    const overlapping = await sendOther("/v1/pools", { ...generate, id: "other-pool", namePattern: "ci-linux-child-%02d" });
+    expect(await overlapping.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(overlapping.status).toBe(409);
+    expect((await sendOther("/v1/pools", newPool)).status).toBe(409);
+    expect((await sendOther("/v1/pools/rename-me/configuration", { revision: 0, namePattern: newPool.namePattern }, "PUT")).status)
+      .toBe(409);
+  } finally {
+    finishMint.resolve();
+    await first;
+  }
+  expect((await first).status).toBe(201);
+  expect(attempts).toBe(1);
+  expect(f.observe.query("SELECT pool_id FROM pool_creation_claims").all()).toEqual([]);
+  expect(f.store.listPools("*").map(({ poolId }) => poolId).sort()).toEqual(["pool-c", "rename-me"]);
+});
+
+test.each(["provider response lost", "pool save failed"] as const)("a competing save cannot mint after %s", async (failure) => {
+  const firstInventory = Promise.withResolvers<void>();
+  const proceedToMint = Promise.withResolvers<void>();
+  const mintStarted = Promise.withResolvers<void>();
+  const loseReply = Promise.withResolvers<void>();
+  const competingInventory = Promise.withResolvers<void>();
+  const finishInventory = Promise.withResolvers<void>();
+  let attempts = 0;
+  let inventories = 0;
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url) => {
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname.endsWith("/tokens")).toBe(true);
+    if (++attempts === 1) {
+      mintStarted.resolve();
+      await loseReply.promise;
+      if (failure === "provider response lost") throw new Error("fixture provider response lost");
+    }
+    return Response.json({ token: "fixture-extra-token", allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
+  } });
+  f.parts.bunny.listApps = async () => {
+    if (++inventories === 1) {
+      firstInventory.resolve();
+      await proceedToMint.promise;
+    } else {
+      competingInventory.resolve();
+      await finishInventory.promise;
+    }
+    return [];
+  };
+  await f.lease.step();
+  if (failure === "pool save failed") {
+    const runBatch = f.parts.store.runBatch;
+    f.parts.store.runBatch = async (statements) => {
+      if (attempts === 1 && statements.some(({ sql }) => sql.includes("INSERT INTO pools ("))) {
+        throw new Error("fixture failed pool save");
+      }
+      return await runBatch(statements);
+    };
+  }
+  const write = await sessionWithCsrf(f.send);
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  const first = f.send("/v1/pools", write(generate));
+  // Let both requests pass the initial checks before the first claim is taken.
+  await Promise.race([firstInventory.promise, first.then(() => { throw new Error("first request skipped inventory"); })]);
+  const second = f.send("/v1/pools", write(generate));
+  try {
+    await Promise.race([competingInventory.promise, second.then(() => { throw new Error("second request skipped inventory"); })]);
+    proceedToMint.resolve();
+    await Promise.race([mintStarted.promise, first.then(() => { throw new Error("first request did not mint"); })]);
+    loseReply.resolve();
+    const unconfirmed = await first;
+    expect(unconfirmed.status).toBe(503);
+    expect(await unconfirmed.json()).toEqual({ error: "agent-token-creation-unconfirmed" });
+    finishInventory.resolve();
+    const blocked = await second;
+    expect(blocked.status).toBe(409);
+    expect(await blocked.json()).toEqual({ error: "pool-creation-in-progress" });
+    expect(attempts).toBe(1);
+    expect(f.store.listPools("*")).toEqual([]);
+  } finally {
+    proceedToMint.resolve();
+    loseReply.resolve();
+    finishInventory.resolve();
+    await Promise.all([first, second]);
+  }
+});
+
+test("a rejected scope or uncertain provider response leaves the pool unsaved and does not retry token creation", async () => {
+  let status = 422;
+  let attempts = 0;
+  const f = await fixture({ grants: "1234:admin:*", writes: true, setupFetch: async (url) => {
+    if (url.pathname.endsWith(`/queues/${queueId}`)) return Response.json({ id: queueId, key: "ci-linux" });
+    expect(url.pathname.endsWith("/tokens")).toBe(true);
+    attempts++;
+    return Response.json({ token: "private-provider-value", allow_all_queues: true }, { status });
+  } });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const generate = { ...newPool, agentToken: undefined, generateAgentToken: true };
+  const refused = await f.send("/v1/pools", write(generate));
+  expect(refused.status).toBe(422);
+  expect(await refused.json()).toEqual({ error: "agent-token-creation-refused" });
+  status = 201;
+  const unconfirmed = await f.send("/v1/pools", write(generate));
+  expect(unconfirmed.status).toBe(503);
+  expect(await unconfirmed.json()).toEqual({ error: "agent-token-creation-unconfirmed" });
+  expect(attempts).toBe(2);
+  expect(f.store.listPools("*")).toEqual([]);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
+  f.advance(30_000);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  expect(attempts).toBe(2);
+});
 
 test("pool creation refuses a pattern that would allocate an existing Bunny app name", async () => {
   const f = await fixture({ grants: "1234:admin:*" });

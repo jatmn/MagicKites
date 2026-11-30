@@ -76,7 +76,7 @@ export function SetupPage({ create }: { create?: () => void }) {
     <CardTitle id="setup-action-heading">Create a pool</CardTitle>
     {create ? <>
       <ol className="setup-steps">
-        <li>Choose a Buildkite queue and its queue-scoped agent token.</li>
+        <li>Choose a Buildkite queue, then provide or generate its agent token.</li>
         <li>Provide the Bunny registry and Linux AMD64 runner image.</li>
         <li>After creation, save a scaling policy in the pool’s settings.</li>
       </ol>

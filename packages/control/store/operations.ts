@@ -597,32 +597,68 @@ export interface NewPool {
   now: number;
 }
 
+/** The provider may have issued a token that the caller could not save. */
+export class UnconfirmedPoolTokenWrite extends Error {
+  constructor() {
+    super("The pool's token write could not be confirmed");
+    this.name = "UnconfirmedPoolTokenWrite";
+  }
+}
+
+// A crashed manager's claim expires after the seven-second production save deadline.
+const poolCreationClaimMs = 30_000;
+const poolNamePrefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
+const matchesPrefix = (column: string) =>
+  `(substr($prefix, 1, length(${column})) = ${column} OR substr(${column}, 1, length($prefix)) = $prefix)`;
+const claimsPrefix = `EXISTS (SELECT 1 FROM pool_creation_claims WHERE expires_at > {{now}} AND ${matchesPrefix("name_prefix")})`;
+
 /**
- * Create a pool and its first capacity policy revision. Runner names start
- * with the pool's prefix, the text before the slot, so no prefix may start
- * another pool's prefix: two pools could otherwise plan the same app name.
+ * Create a pool and its first capacity policy revision. Check name prefixes
+ * in both directions because they determine which app names each pool can use.
  */
 export async function createPool(
   store: BatchRunner,
-  pool: NewPool & { namePrefix: string },
+  pool: Omit<NewPool, "encryptedAgentToken"> & {
+    namePrefix: string;
+    encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
+  },
   verifyName?: () => Promise<void>,
-): Promise<"created" | "exists" | "prefix-overlap"> {
+): Promise<"created" | "exists" | "prefix-overlap" | "pool-creation-in-progress"> {
   const args = { $poolId: pool.poolId };
-  // A pool's prefix is the name pattern up to its % placeholder.
-  const prefixOf = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
-  const overlap = `EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL
-    AND (substr($prefix, 1, length(${prefixOf})) = ${prefixOf} OR substr(${prefixOf}, 1, length($prefix)) = $prefix))`;
-  const [existing, overlapping] = await store.runBatch([
-    { sql: "SELECT 1 AS found FROM pools WHERE pool_id = $poolId", args },
-    { sql: `SELECT 1 AS found WHERE ${overlap}`, args: { $prefix: pool.namePrefix } },
-  ]);
-  if (existing!.length) return "exists";
-  if (overlapping!.length) return "prefix-overlap";
-  await verifyName?.();
+  const prefix = { $prefix: pool.namePrefix };
+  const poolAvailable = [
+    guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
+    guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
+  ];
+  const noClaim = guard("pool-creation-in-progress", `NOT ${claimsPrefix} AND NOT EXISTS (
+    SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`, { ...args, ...prefix });
+  const prepareToken = pool.encryptedAgentToken;
+  const claimArgs = { ...args, $owner: crypto.randomUUID() };
+  const releaseClaim = { sql: "DELETE FROM pool_creation_claims WHERE pool_id = $poolId AND owner = $owner", args: claimArgs };
+  let claimed = false;
+  let tokenPrepared = false;
   try {
+    if (verifyName) {
+      await store.runBatch([...poolAvailable, noClaim]);
+      await verifyName();
+    }
+    if (typeof prepareToken === "function") {
+      // The provider call happens outside the transaction. A shared store
+      // claim outlives the bounded save request and expires after a crash.
+      await store.runBatch([
+        ...poolAvailable, noClaim,
+        { sql: "DELETE FROM pool_creation_claims WHERE expires_at <= {{now}}" },
+        { sql: `INSERT INTO pool_creation_claims (pool_id, name_prefix, owner, expires_at)
+          VALUES ($poolId, $prefix, $owner, {{now}} + ${poolCreationClaimMs})`, args: { ...claimArgs, ...prefix } },
+      ]);
+      claimed = true;
+    }
+    const token = typeof prepareToken === "function" ? await prepareToken() : prepareToken;
+    tokenPrepared = claimed;
     await store.runBatch([
-      guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
-      guard("prefix-free", `NOT ${overlap}`, { $prefix: pool.namePrefix }),
+      ...poolAvailable,
+      claimed ? guard("pool-creation-claim-lost", `EXISTS (SELECT 1 FROM pool_creation_claims
+        WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`, claimArgs) : noClaim,
       {
         sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
             name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest)
@@ -631,7 +667,7 @@ export async function createPool(
         args: {
           ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
-          $pattern: pool.namePattern, $token: pool.encryptedAgentToken, $version: pool.desiredVersion,
+          $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
           $namespace: pool.image.namespace, $name: pool.image.name, $digest: pool.image.digest,
         },
       },
@@ -641,9 +677,19 @@ export async function createPool(
           VALUES ('pool', $poolId, 1, $ceiling, $ceiling, 'github', $actor, $now)`,
         args: { ...args, $ceiling: pool.adminCeiling, $actor: pool.actorId, $now: pool.now },
       },
+      ...(claimed ? [releaseClaim] : []),
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError) return error.guard === "prefix-free" ? "prefix-overlap" : "exists";
+    // The provider may have issued a token. Keep the shared claim until expiry.
+    if (error instanceof UnconfirmedPoolTokenWrite) throw error;
+    if (tokenPrepared) throw new UnconfirmedPoolTokenWrite();
+    // A definite no-write result can release the claim now. A failed release expires.
+    if (claimed) await store.runBatch([releaseClaim]).catch(() => {});
+    if (error instanceof GuardFailedError) {
+      if (error.guard === "pool-absent") return "exists";
+      if (error.guard === "prefix-free") return "prefix-overlap";
+      if (error.guard === "pool-creation-in-progress") return error.guard;
+    }
     throw error;
   }
   return "created";
@@ -669,7 +715,6 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   region?: string;
 }, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
   const args = { $poolId: change.poolId };
-  const prefix = "substr(name_pattern, 1, instr(name_pattern, '%') - 1)";
   const auditId = crypto.randomUUID();
   const eligible = [
     guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
@@ -678,9 +723,9 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
     guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
     guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
       AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
-    guard("prefix-overlap", `$namePrefix IS NULL OR NOT EXISTS (SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL
-      AND (substr($namePrefix, 1, length(${prefix})) = ${prefix} OR substr(${prefix}, 1, length($namePrefix)) = $namePrefix))`,
-      { ...args, $namePrefix: change.name?.prefix ?? null }),
+    guard("prefix-overlap", `$prefix IS NULL OR (NOT ${claimsPrefix} AND NOT EXISTS (
+      SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)}))`,
+      { ...args, $prefix: change.name?.prefix ?? null }),
   ];
   try {
     if (verifyName && change.name) {

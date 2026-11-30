@@ -53,9 +53,12 @@ references in the verified release assets. [Bunny image registries](https://bunn
    [Scoped-key observations](provider-capabilities.md#bunny-magic-containers)
 4. Create a Buildkite API access token for the chosen organization. Use
    `read_agents` for registration reads and GraphQL access for busy and paused
-   state. Agent pause and resume use `write_agents`. Queue changes also use
-   `read_clusters`. The manager API token is separate from the queue-scoped
-   agent token saved for each pool. [Buildkite API access tokens](https://buildkite.com/docs/apis/managing-api-tokens)
+   state. Agent pause and resume use `write_agents`. Enable `read_clusters`
+   for setup discovery and queue changes. Optional token generation needs
+   `write_clusters`, a Buildkite user allowed to manage agent tokens on the
+   cluster, and Buildkite queue restrictions enabled. Set `BUILDKITE_ORG` and
+   `BUILDKITE_API_TOKEN` on the manager at deployment. The dashboard uses that
+   organization and does not ask operators to enter its API access token. [Buildkite API access tokens](https://buildkite.com/docs/apis/managing-api-tokens)
 5. Generate two separate 32-byte keys encoded as unpadded base64url. Run
    `openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'` once for each key.
    Keep the same `SECRETS_KEY` when redeploying against the same database so the
@@ -151,10 +154,27 @@ check passes and raw request logging is off.
 1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
    Bunny application quota from the dashboard and a fleet ceiling. The quota
    includes other apps in the same account, including the manager.
-2. Under **Setup**, choose **Create pool**. Supply a pool ID, Buildkite cluster
-   and queue UUIDs and queue key, and the queue's scoped agent token. Enter the
-   Bunny region code and registry ID, the runner image namespace, name, version
-   tag and digest, a name pattern such as `managed-linux-%02d`, and the pool
+2. Under **Setup**, choose **Create pool**. Choose a Buildkite cluster and
+   self-hosted queue. The manager fills the queue UUID and key together. Choose
+   a Bunny region and registry and enter the Linux AMD64 runner image as
+   `namespace/name:tag`. If `BK_BUNNY_RELEASE_REGISTRY_ID` was set at deployment,
+   it is suggested for the published runner image. The manager looks up the
+   image digest through Bunny. For a custom image, check the platform yourself.
+   If a provider cannot supply choices or a digest, enter the queue details,
+   region code, registry ID or digest manually as needed. The deployer's Bunny
+   API key, database settings, GitHub credentials and manager keys stay in the
+   manager environment.
+
+   Paste a Buildkite agent token restricted to the selected queue, or opt in
+   to generating one as part of **Create pool** when provider writes are on.
+   The manager confirms the queue binding in Buildkite's creation response and
+   encrypts the new token with the pool. Pasted tokens are used at registration
+   to establish access. An unconfirmed result can leave a token labeled
+   `MagicKites pool <pool ID>` in Buildkite. Check Pools and the cluster's
+   **Agent Tokens** before retrying, and revoke any unused token. A refused
+   generation can be retried with a manually created queue-scoped token.
+
+   Supply a pool ID, a name pattern such as `managed-linux-%02d`, and the pool
    ceiling. The manager checks new patterns against existing Bunny apps.
 3. In **Pools**, open the pool and choose **Settings** to save a scaling policy.
    Start with a Fixed target of one runner for the pilot. Automatic scaling
