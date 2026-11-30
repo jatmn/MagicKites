@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHubGrants } from "../auth/grants.ts";
+import { poolOverview } from "../../web/fleet-model.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import type { BuildkiteAgentStatus } from "../../../packages/providers/buildkite.ts";
+import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { loadAssets } from "./app.ts";
@@ -71,7 +72,7 @@ async function fixture(options: {
     overview: async (_appId: string): Promise<ReturnType<typeof overview>> => overview(),
     agents: async (_queue: string) => [registration()],
     agent: async (_id: string): Promise<ReturnType<typeof registration>> => { throw new ProviderError("not-found"); },
-    status: async (): Promise<BuildkiteAgentStatus> => ({
+    status: async (_registration?: BuildkiteRegistration): Promise<BuildkiteAgentStatus> => ({
       connectionState: "connected", activity: { kind: "busy", jobId }, paused: false,
       pausedAt: null, pausedNote: "private note", pausedTimeoutInMinutes: null,
     }),
@@ -151,7 +152,7 @@ async function fixture(options: {
       getQueueKey: async () => "changed",
       listAgents: async (queue) => (calls.agents++, providers.agents(queue)),
       getAgent: async (id) => (calls.direct++, providers.agent(id)),
-      getAgentStatus: async () => (calls.status++, providers.status()),
+      getAgentStatus: async (registration) => (calls.status++, providers.status(registration)),
     },
     assets: await loadAssets(directory),
     // Never GitHub: no release is published in a test unless the test says so.
@@ -502,7 +503,7 @@ test("the startup loop reports incompatible migration history and releases the l
   expect(store.claimLease("replacement", 30_000)?.fence).toBe(2);
 });
 
-test("uses detailed agent connection state and reports failed status reads as unknown", async () => {
+test("uses detailed agent status and keeps the matched container identity during a status outage", async () => {
   const { send, lease, observe, providers, advance } = await fixture();
   await lease.step();
   seed(observe);
@@ -525,10 +526,72 @@ test("uses detailed agent connection state and reports failed status reads as un
   advance(10_000);
   providers.status = async () => { throw new ProviderError("unavailable"); };
   const unavailable = await fleet();
-  expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
+  const [pod] = unavailable.pools[0].runners[0].pods;
+  expect(pod).toMatchObject({ agentStatusUnavailable: true, agent: {
+    id: agentId, connection: "connected", activity: "unknown", paused: null, job: null,
+  } });
+  expect(poolOverview(unavailable.pools[0]).agentsWithoutContainer).toEqual([]);
   expect(unavailable.totals).toMatchObject({ connectedAgents: 1, busyAgents: null, idleAgents: null, pausedAgents: null });
   expect(unavailable.pools[0].queueAgents).toMatchObject([{ connection: "connected", activity: "unknown" }]);
   expect(await alertKinds()).not.toContain("unregistered-pod");
+});
+
+test("counts a missing list registration confirmed connected by a direct lookup", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect((await fleet()).totals.connectedAgents).toBe(1);
+
+  advance(10_000);
+  providers.agents = async () => [];
+  providers.agent = async (id) => registration({ id });
+  const recovered = await fleet();
+  expect(calls.direct).toBe(1);
+  expect(recovered.totals.connectedAgents).toBe(1);
+  expect(recovered.pools[0]).toMatchObject({
+    queueAgents: [{ id: agentId, managed: true }],
+    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+  });
+});
+
+test("shares queue and status reads across visible pools with separate ownership", async () => {
+  const { send, lease, observe, providers, calls } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  providers.agents = async () => {
+    if (calls.agents > 1) throw new ProviderError("unavailable");
+    return [registration()];
+  };
+  const session = await signIn(send);
+  const data = await (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect(data.totals.connectedAgents).toBe(1);
+  expect(data.pools.map(({ queueAgents }: { queueAgents: Array<{ managed: boolean }> | null }) =>
+    queueAgents?.map(({ managed }) => managed))).toEqual([[true], [false]]);
+  expect(calls).toMatchObject({ agents: 1, status: 1 });
+});
+
+test("applies settled queue status while a later lookup is pending", async () => {
+  const { send, lease, observe, providers } = await fixture();
+  await lease.step();
+  seed(observe);
+  const registrations = [registration(), ...Array.from({ length: 8 }, (_, index) =>
+    registration({ id: `extra-${index}`, bunnyAppId: null, bunnyPodId: null }))];
+  providers.agents = async () => registrations;
+  const healthy = await providers.status();
+  const slow = Promise.withResolvers<BuildkiteAgentStatus>();
+  cleanup.push(() => slow.resolve(healthy));
+  providers.status = async (agent) => {
+    if (agent?.id === "extra-7") return slow.promise;
+    if (agent?.id === agentId) return { ...healthy, connectionState: "disconnected", activity: { kind: "offline" } };
+    return healthy;
+  };
+  const session = await signIn(send);
+  const data = await (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect(data.pools[0].runners[0].pods[0].agent.connection).toBe("offline");
+  expect(data.totals.connectedAgents).toBe(8);
+  expect(data.pools[0].queueAgents).toHaveLength(8);
 });
 
 test("reports a runner's release from its registrations, not the pool's target", async () => {
@@ -709,7 +772,8 @@ test("a delayed detail read cannot restore a pool removed by a newer full listin
 
   release();
   expect((await older).status).toBe(404);
-  expect(calls.agents).toBe(2);
+  // The remaining pool reuses the same queue observation.
+  expect(calls.agents).toBe(1);
 });
 
 test("a delayed detail read cannot restore a pool omitted by a newer detail read", async () => {

@@ -22,7 +22,12 @@ interface PodAgentObservation {
 }
 
 interface QueueRead {
-  agents: PoolSnapshot["queueAgents"];
+  startedAt: number;
+  completedAt: number | null;
+  listed: Promise<BuildkiteRegistration[] | null>;
+  pending: Promise<void>;
+  agents: Map<string, { registration: BuildkiteRegistration; snapshot: ReturnType<typeof agentSnapshot> }> | null;
+  readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
 }
 
 interface PoolRefresh {
@@ -142,6 +147,8 @@ export function createFleetReader(sources: FleetSources) {
   const responseBudgetMs = sources.responseBudgetMs ?? 6_000;
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
   const observations = new Map<string, PoolObservation>();
+  const queueReads = new Map<string, QueueRead>();
+  const queueIdentity = (pool: PoolRecord) => JSON.stringify([pool.queueId, pool.queueKey]);
   const pendingStoreReads = new Set<number>();
   const scopedAbsences = new Map<string, number>();
   let nextStoreRead = 0;
@@ -169,7 +176,8 @@ export function createFleetReader(sources: FleetSources) {
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
     keep: Map<string, string>,
-    readStatus: (registration: BuildkiteRegistration) => Promise<BuildkiteAgentStatus | null>,
+    queue: QueueRead,
+    recover: (registration: BuildkiteRegistration) => void,
   ): Promise<PodAgentObservation> {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
@@ -184,8 +192,8 @@ export function createFleetReader(sources: FleetSources) {
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
-      const status = await readStatus(match);
-      return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease, statusUnavailable: status === null };
+      const status = await queue.readStatus(match);
+      return { agent: agentSnapshot(match, status), release: match.runnerRelease, statusUnavailable: status === null };
     }
 
     // The queue list holds only connected and stopping agents, so its silence
@@ -200,6 +208,7 @@ export function createFleetReader(sources: FleetSources) {
           registration.queue !== pool.queueKey) {
         return { agent: "unknown", release: null };
       }
+      recover(registration);
       return { agent: agentSnapshot(registration, null), release: registration.runnerRelease };
     } catch (error) {
       if (!(error instanceof ProviderError && error.kind === "not-found")) {
@@ -213,13 +222,13 @@ export function createFleetReader(sources: FleetSources) {
   async function observe(
     pool: PoolRecord,
     observation: PoolObservation,
-    queue: Promise<BuildkiteRegistration[] | null>,
-    readStatus: (registration: BuildkiteRegistration) => Promise<BuildkiteAgentStatus | null>,
+    queue: QueueRead,
+    recover: (registration: BuildkiteRegistration) => void,
   ) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
-      queue,
+      queue.listed,
       Promise.all(live.map((runner) => runner.appId === null ? null : sources.bunny.getOverview(runner.appId)
         // A missing app has no pods. Other failures leave the pool unobserved.
         .catch((error: unknown) => {
@@ -233,7 +242,7 @@ export function createFleetReader(sources: FleetSources) {
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep, readStatus) })))) : [];
+        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep, queue, recover) })))) : [];
       // Report a release only when every pod's registration states the same one.
       const releases = new Set(pods.map(({ release }) => release));
       const [release] = releases;
@@ -250,10 +259,11 @@ export function createFleetReader(sources: FleetSources) {
     return { runners, registrations: keep, agentsReadable: registrations !== null };
   }
 
-  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number): PoolRefresh {
-    const attempt = ++observation.attempt;
-    const queue: QueueRead = { agents: null };
-    const registrations = observeAgents(pool);
+  function readQueue(pool: PoolRecord, startedAt: number): QueueRead {
+    const key = queueIdentity(pool);
+    const cached = queueReads.get(key);
+    if (cached) return cached;
+
     const statuses = new Map<string, Promise<BuildkiteAgentStatus | null>>();
     function readStatus(registration: BuildkiteRegistration) {
       let status = statuses.get(registration.id);
@@ -261,33 +271,47 @@ export function createFleetReader(sources: FleetSources) {
         status = sources.buildkite.getAgentStatus(registration).catch((error: unknown) => {
           logReadFailure("fleet-buildkite-status-error", error);
           return null;
+        }).then((value) => {
+          const entry = queue.agents?.get(registration.id);
+          if (entry) entry.snapshot = agentSnapshot(entry.registration, value);
+          return value;
         });
         statuses.set(registration.id, status);
       }
       return status;
     }
 
-    const agents = registrations.then(async (listed) => {
-      if (!listed) return;
-      const appIds = new Set(pool.runners.map(({ appId }) => appId));
-      function snapshot(agent: BuildkiteRegistration, status: BuildkiteAgentStatus | null): QueueAgentSnapshot {
-        return {
-          ...agentSnapshot(agent, status), podId: agent.bunnyPodId, region: agent.bunnyRegion,
-          managed: agent.bunnyAppId !== null && appIds.has(agent.bunnyAppId),
-        };
+    const listed = observeAgents(pool).then((registrations) => {
+      if (registrations) {
+        // Start with REST evidence and apply each detailed read as it settles.
+        queue.agents = new Map(registrations.filter((agent) => connection(agent.connectionState) === "connected")
+          .map((registration) => [registration.id, { registration, snapshot: agentSnapshot(registration, null) }]));
       }
-      const candidates = listed.filter((agent) => connection(agent.connectionState) === "connected");
-      // Publish REST registrations even if the Bunny inventory or detailed job reads are slow.
-      queue.agents = candidates.map((agent) => snapshot(agent, null));
-      const detailed: QueueAgentSnapshot[] = [];
-      for (let index = 0; index < candidates.length; index += queueStatusBatchSize) {
-        if (observation.attempt !== attempt || observations.get(pool.poolId) !== observation) return;
-        const batch = candidates.slice(index, index + queueStatusBatchSize);
-        detailed.push(...await Promise.all(batch.map(async (agent) => snapshot(agent, await readStatus(agent)))));
-      }
-      queue.agents = detailed.filter((agent) => agent.connection === "connected");
+      return registrations;
     });
-    const runners = observe(pool, observation, registrations, readStatus).then(({ runners, registrations, agentsReadable }) => {
+    const pending = listed.then(async () => {
+      const candidates = [...(queue.agents?.values() ?? [])];
+      for (let index = 0; index < candidates.length; index += queueStatusBatchSize) {
+        if (queueReads.get(key) !== queue) return;
+        const batch = candidates.slice(index, index + queueStatusBatchSize);
+        await Promise.all(batch.map(({ registration }) => readStatus(registration)));
+      }
+    }).finally(() => { queue.completedAt = now(); });
+    const queue: QueueRead = { startedAt, completedAt: null, listed, pending, agents: null, readStatus };
+    queueReads.set(key, queue);
+    return queue;
+  }
+
+  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number): PoolRefresh {
+    const attempt = ++observation.attempt;
+    const queue = readQueue(pool, startedAt);
+    const runners = observe(pool, observation, queue, (registration) => {
+      const snapshot = agentSnapshot(registration, null);
+      if (snapshot.connection === "connected" && !queue.agents?.has(registration.id) &&
+          observations.get(pool.poolId) === observation && observation.attempt === attempt) {
+        queue.agents?.set(registration.id, { registration, snapshot });
+      }
+    }).then(({ runners, registrations, agentsReadable }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
@@ -300,7 +324,7 @@ export function createFleetReader(sources: FleetSources) {
         observation.result = { attempt, completedAt: now(), current: null, queue };
       }
     });
-    const pending = Promise.all([agents, runners]).then(() => {}).finally(() => {
+    const pending = Promise.all([queue.pending, runners]).then(() => {}).finally(() => {
       if (observation.attempt === attempt) observation.refresh = null;
     });
     return { startedAt, pending, queue };
@@ -363,7 +387,7 @@ export function createFleetReader(sources: FleetSources) {
     const time = now();
     const cached = observation.result;
     if (cached && time - cached.completedAt < maxAgeMs) {
-      return { current: cached.current, lastObservedAt: observation.lastObservedAt, queueAgents: cached.queue.agents };
+      return { current: cached.current, lastObservedAt: observation.lastObservedAt, queue: cached.queue };
     }
     if (!observation.refresh || time - observation.refresh.startedAt >= observationLifetimeMs) {
       observation.refresh = startRefresh(pool, observation, time);
@@ -384,7 +408,7 @@ export function createFleetReader(sources: FleetSources) {
     return {
       current: result?.current ?? null,
       lastObservedAt: observation.lastObservedAt,
-      queueAgents: (result?.queue ?? observation.refresh?.queue ?? refresh.queue).agents,
+      queue: result?.queue ?? observation.refresh?.queue ?? refresh.queue,
     };
   }
 
@@ -401,9 +425,33 @@ export function createFleetReader(sources: FleetSources) {
     } finally {
       finishStoreRead(storeRead);
     }
-    return Promise.all(entries.map(async (observation) => {
-      const { pool } = observation;
-      const { current: observed, lastObservedAt, queueAgents } = await current(observation, pool);
+    const time = now();
+    for (const [key, queue] of queueReads) {
+      const expired = queue.completedAt === null
+        ? time - queue.startedAt >= observationLifetimeMs
+        : time - queue.completedAt >= maxAgeMs;
+      if (expired) queueReads.delete(key);
+    }
+    const snapshots = await Promise.all(entries.map(async (observation) => ({
+      pool: observation.pool, ...await current(observation, observation.pool),
+    })));
+    // Cached pool observations can have different ages. Use the freshest available
+    // queue read for every visible pool on that queue, then project ownership per pool.
+    const availableQueues = new Map<string, QueueRead>();
+    for (const { pool, queue } of snapshots) {
+      const key = queueIdentity(pool);
+      const available = availableQueues.get(key);
+      if (queue.agents !== null && (!available || queue.startedAt > available.startedAt)) availableQueues.set(key, queue);
+    }
+    return snapshots.map(({ pool, current: observed, lastObservedAt }) => {
+      const agents = availableQueues.get(queueIdentity(pool))?.agents;
+      const appIds = new Set(pool.runners.map(({ appId }) => appId));
+      const queueAgents: QueueAgentSnapshot[] | null = agents ? [...agents.values()]
+        .filter(({ snapshot }) => snapshot.connection === "connected")
+        .map(({ registration, snapshot }) => ({
+          ...snapshot, podId: registration.bunnyPodId, region: registration.bunnyRegion,
+          managed: registration.bunnyAppId !== null && appIds.has(registration.bunnyAppId),
+        })) : null;
       return {
         id: pool.poolId,
         revision: pool.revision,
@@ -415,6 +463,6 @@ export function createFleetReader(sources: FleetSources) {
         queueAgents,
         current: observed,
       };
-    }));
+    });
   };
 }
