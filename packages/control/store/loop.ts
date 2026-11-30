@@ -46,6 +46,7 @@ export interface LoopPool {
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
   activeCapacityOperation: {
     id: string; kind: string; target: string; initiatorType: string; finished: boolean; unresolvedCreate: boolean;
+    step: string | null; rollbackDigest: string | null;
   } | null;
   shutdownRecovery: { idle: string | null; busy: string | null };
   runners: LoopRunner[];
@@ -84,6 +85,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
             ORDER BY revision DESC LIMIT 1), 0) AS reducedCapacity,
           active.id AS activeId, active.kind AS activeKind, active.target_json AS activeTarget,
           active.initiator_type AS activeInitiator, active.finished_at AS activeFinishedAt,
+          json_extract(active.progress_json, '$.step') AS activeStep,
+          json_extract(active.progress_json, '$.rollbackDigest') AS activeRollbackDigest,
           active.finished_at IS NOT NULL AND active.provider_effect_uncertain = 1
             AND json_extract(active.progress_json, '$.step') = 'create' AS unresolvedCreate,
           (SELECT recovery.id FROM runners AS candidate JOIN operations AS recovery USING (runner_id)
@@ -156,6 +159,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         ? {
           id: row.activeId, kind: String(row.activeKind), target: String(row.activeTarget),
           initiatorType: String(row.activeInitiator), finished: row.activeFinishedAt !== null,
+          step: optionalText(row.activeStep), rollbackDigest: optionalText(row.activeRollbackDigest),
           unresolvedCreate: Number(row.unresolvedCreate) === 1,
         }
         : null,

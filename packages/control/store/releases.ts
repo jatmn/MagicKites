@@ -3,6 +3,16 @@ import { occupyingStates } from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
+const replacementNeeded = `EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId
+  AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
+
+export async function releaseNeedsReplacement(store: BatchRunner, poolId: string, digest: string): Promise<boolean> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT ${replacementNeeded} AS needed`, args: { $poolId: poolId, $digest: digest },
+  }]);
+  return Number(rows![0]!.needed) === 1;
+}
+
 /**
  * Change a pool's release, if the editor saw the pool's current revision.
  * New runners are created from it, and the control loop replaces runners on
@@ -12,12 +22,15 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
  */
 export async function setPoolRelease(
   store: BatchRunner,
-  change: { poolId: string; expectedRevision: number; version: string; digest: string; reducedCapacity: boolean; actorId: string; now: number },
-): Promise<"saved" | "revision-conflict"> {
+  change: { poolId: string; expectedRevision: number; version: string; digest: string; reducedCapacity: boolean; actorId: string; now: number;
+    requireNoReplacement?: boolean },
+): Promise<"saved" | "revision-conflict" | "runner-inventory-changed"> {
   const args = { $poolId: change.poolId };
   try {
     await store.runBatch([
       guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $expected)", { ...args, $expected: change.expectedRevision }),
+      ...(change.requireNoReplacement ? [guard("runner-inventory-changed", `NOT ${replacementNeeded}`,
+        { ...args, $digest: change.digest })] : []),
       {
         sql: `INSERT INTO pool_releases (pool_id, revision, version, digest, previous_version, previous_digest, reduced_capacity, actor_id, changed_at)
           SELECT $poolId, coalesce((SELECT max(revision) FROM pool_releases WHERE pool_id = $poolId), 0) + 1, $version, $digest,
@@ -31,7 +44,7 @@ export async function setPoolRelease(
       },
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError) return "revision-conflict";
+    if (error instanceof GuardFailedError) return error.guard === "runner-inventory-changed" ? error.guard : "revision-conflict";
     throw error;
   }
   return "saved";
@@ -39,6 +52,7 @@ export async function setPoolRelease(
 
 export interface PoolRelease {
   poolId: string;
+  clusterId: string;
   revision: number;
   version: string;
   digest: string | null;
@@ -58,7 +72,7 @@ export interface PoolRelease {
 
 export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
   const [rows] = await store.runBatch([{
-    sql: `SELECT p.pool_id AS poolId, p.revision, p.desired_version AS version, p.image_digest AS digest,
+    sql: `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
         p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
         r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
         r.actor_id AS actor, r.changed_at AS changedAt,
@@ -73,7 +87,7 @@ export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readon
     args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
   }]);
   return rows!.map((row) => ({
-    poolId: String(row.poolId), revision: Number(row.revision), version: String(row.version),
+    poolId: String(row.poolId), clusterId: String(row.clusterId), revision: Number(row.revision), version: String(row.version),
     digest: row.digest === null ? null : String(row.digest),
     previous: typeof row.previousVersion === "string" && typeof row.previousDigest === "string"
       ? { version: row.previousVersion, digest: row.previousDigest } : null,
