@@ -14,11 +14,11 @@ type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
-interface PodAgentObservation {
-  agent: AgentSnapshot;
-  release: string | null;
-  ambiguous?: boolean;
-  statusUnavailable?: boolean;
+interface ObservedAgent {
+  registration: BuildkiteRegistration;
+  snapshot: ReturnType<typeof agentSnapshot>;
+  detailed?: boolean;
+  direct?: true;
 }
 
 interface QueueRead {
@@ -26,11 +26,7 @@ interface QueueRead {
   completedAt: number | null;
   listed: Promise<BuildkiteRegistration[] | null>;
   pending: Promise<void>;
-  agents: Map<string, {
-    registration: BuildkiteRegistration;
-    snapshot: ReturnType<typeof agentSnapshot>;
-    direct?: true;
-  }> | null;
+  agents: Map<string, ObservedAgent> | null;
   readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
 }
 
@@ -105,7 +101,7 @@ function agentSnapshot(
   };
 }
 
-function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambiguous, statusUnavailable }: PodAgentObservation) {
+function podSnapshot(pod: Pod, region: string, overview: Overview) {
   return {
     id: pod.name,
     region,
@@ -114,9 +110,7 @@ function podSnapshot(pod: Pod, region: string, overview: Overview, { agent, ambi
     containers: pod.containers.map(({ id, name, status, restarts, exitCode }) => ({
       id, name, ready: status.toLowerCase() === "running", restarts, exitCode,
     })),
-    agent,
-    ...(ambiguous ? { agentAmbiguous: true } : {}),
-    ...(statusUnavailable ? { agentStatusUnavailable: true } : {}),
+    agent: "unknown" as const,
     cpuCores: pod.cpuCores,
     cpuLimitCores: overview.limits.cpuCores,
     ramBytes: pod.ramBytes,
@@ -172,7 +166,7 @@ export function createFleetReader(sources: FleetSources) {
     }
   }
 
-  async function agentFor(
+  async function readPodRegistration(
     pool: PoolRecord,
     runner: RunnerRecord,
     pod: Pod,
@@ -181,8 +175,8 @@ export function createFleetReader(sources: FleetSources) {
     keep: Map<string, string>,
     queue: QueueRead,
     reconcileDirect: (id: string, registration: BuildkiteRegistration | null) => void,
-  ): Promise<PodAgentObservation> {
-    if (runner.appId === null) return { agent: "unknown", release: null };
+  ): Promise<void> {
+    if (runner.appId === null) return;
     const key = podKey(runner.appId, pod.name);
     const knownId = known.get(key);
     const matches = registrations?.filter((registration) =>
@@ -190,37 +184,35 @@ export function createFleetReader(sources: FleetSources) {
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
       if (knownId) keep.set(key, knownId);
-      return { agent: "unknown", release: null, ambiguous: (matches?.length ?? 0) > 1 };
+      return;
     }
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
-      const status = await queue.readStatus(match);
-      return { agent: agentSnapshot(match, status), release: match.runnerRelease, statusUnavailable: status === null };
+      await queue.readStatus(match);
+      return;
     }
 
     // The queue list holds only connected and stopping agents, so its silence
     // shows nothing about the pod. A known registration is read directly and
     // shown offline if Buildkite still returns it for this pod. A 404 shows
     // only that one registration is gone, so the pod stays unknown.
-    if (!knownId) return { agent: "unknown", release: null };
+    if (!knownId) return;
     try {
       const registration = await sources.buildkite.getAgent(knownId);
       keep.set(key, knownId);
       if (registration.bunnyAppId !== runner.appId || registration.bunnyPodId !== pod.name ||
           registration.queue !== pool.queueKey) {
         reconcileDirect(knownId, null);
-        return { agent: "unknown", release: null };
+        return;
       }
       reconcileDirect(knownId, registration);
-      return { agent: agentSnapshot(registration, null), release: registration.runnerRelease };
     } catch (error) {
       if (error instanceof ProviderError && error.kind === "not-found") reconcileDirect(knownId, null);
       else {
         logReadFailure("fleet-buildkite-registration-error", error);
         keep.set(key, knownId);
       }
-      return { agent: "unknown", release: null };
     }
   }
 
@@ -247,21 +239,21 @@ export function createFleetReader(sources: FleetSources) {
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep, queue, reconcileDirect) })))) : [];
-      // Report a release only when every pod's registration states the same one.
-      const releases = new Set(pods.map(({ release }) => release));
-      const [release] = releases;
+        pods.map(async (pod) => {
+          await readPodRegistration(pool, runner, pod, registrations, known, keep, queue, reconcileDirect);
+          return podSnapshot(pod, region, overview);
+        }))) : [];
       return {
         id: runner.runnerId,
         name: runner.plannedName,
         state: runner.state,
         ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
-        release: releases.size === 1 && release ? release : "",
+        release: "",
         digest: runner.releaseDigest,
-        pods: pods.map((observation) => podSnapshot(observation.pod, observation.region, overview!, observation)),
+        pods,
       };
     }));
-    return { runners, registrations: keep, agentsReadable: registrations !== null };
+    return { runners, registrations: keep };
   }
 
   function readQueue(pool: PoolRecord, startedAt: number): QueueRead {
@@ -278,7 +270,10 @@ export function createFleetReader(sources: FleetSources) {
           return null;
         }).then((value) => {
           const entry = queue.agents?.get(registration.id);
-          if (entry) entry.snapshot = agentSnapshot(entry.registration, value);
+          if (entry) {
+            entry.snapshot = agentSnapshot(entry.registration, value);
+            entry.detailed = value !== null;
+          }
           return value;
         });
         statuses.set(registration.id, status);
@@ -314,18 +309,14 @@ export function createFleetReader(sources: FleetSources) {
       const previous = queue.agents?.get(id);
       // A direct result only supersedes evidence from an earlier direct lookup.
       if (previous && !previous.direct) return;
-      const snapshot = registration && agentSnapshot(registration, null);
-      if (registration && snapshot?.connection === "connected") {
-        queue.agents?.set(id, { registration, snapshot, direct: true });
-      } else if (registration === null || snapshot?.connection === "offline") {
-        queue.agents?.delete(id);
-      }
-    }).then(({ runners, registrations, agentsReadable }) => {
+      if (registration) queue.agents?.set(id, { registration, snapshot: agentSnapshot(registration, null), direct: true });
+      else queue.agents?.delete(id);
+    }).then(({ runners, registrations }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      observation.result = { attempt, completedAt, current: { runners, agentsReadable } };
+      observation.result = { attempt, completedAt, current: { runners } };
       observation.lastObservedAt = completedAt;
       observation.registrations = registrations;
     }, () => {
@@ -389,6 +380,36 @@ export function createFleetReader(sources: FleetSources) {
     for (const [id, absence] of scopedAbsences) {
       if (absence <= oldestPending) scopedAbsences.delete(id);
     }
+  }
+
+  function projectContainers(pool: PoolRecord, observed: PoolSnapshot["current"], agents: QueueRead["agents"]): PoolSnapshot["current"] {
+    if (!observed) return null;
+    const matches = new Map<string, ObservedAgent | null>();
+    for (const entry of agents?.values() ?? []) {
+      const { bunnyAppId, bunnyPodId } = entry.registration;
+      if (bunnyAppId === null || bunnyPodId === null) continue;
+      const key = podKey(bunnyAppId, bunnyPodId);
+      matches.set(key, matches.has(key) ? null : entry);
+    }
+    const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
+    const runners = observed.runners.map((runner) => {
+      const appId = appIds.get(runner.id);
+      const releases = new Set<string | null>();
+      const pods = runner.pods.map((pod) => {
+        const entry = appId ? matches.get(podKey(appId, pod.id)) : undefined;
+        const agent: AgentSnapshot = entry?.snapshot ?? "unknown";
+        releases.add(entry?.registration.runnerRelease ?? null);
+        return {
+          ...pod,
+          agent,
+          ...(entry === null ? { agentAmbiguous: true } : {}),
+          ...(entry && !entry.direct && !entry.detailed ? { agentStatusUnavailable: true } : {}),
+        };
+      });
+      const [release] = releases;
+      return { ...runner, release: releases.size === 1 && release ? release : "", pods };
+    });
+    return { runners, agentsReadable: agents !== null };
   }
 
   async function waitForObservation(pending: Promise<unknown>): Promise<void> {
@@ -468,7 +489,7 @@ export function createFleetReader(sources: FleetSources) {
         desired: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         lastObservedAt,
         queueAgents,
-        current: observed,
+        current: projectContainers(pool, observed, agents),
       };
     });
   };

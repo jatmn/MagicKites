@@ -603,6 +603,35 @@ test("pool details use fresh shared queue data with cached Bunny observations", 
   expect(calls.agents).toBe(2);
 });
 
+test("refreshes managed pod status and job from the queue without rereading Bunny", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  const healthy = await providers.status();
+  providers.status = async () => ({ ...healthy, connectionState: "disconnected", activity: { kind: "offline" } });
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
+
+  advance(9_000);
+  const offline = (await get("/v1/pools/pool-a")).pool;
+  expect(offline.runners[0].pods[0].agent.connection).toBe("offline");
+
+  advance(1_000);
+  providers.status = async () => healthy;
+  const fresh = (await get("/v1/pools/pool-a")).pool;
+  expect(fresh).toMatchObject({
+    lastObservedAt: 1_800_000_009_000,
+    queueAgents: [{ id: agentId, activity: "busy", job: { id: jobId } }],
+    runners: [{ pods: [{ cpuCores: 0.5, agent: { id: agentId, connection: "connected", activity: "busy", job: { id: jobId } } }] }],
+  });
+  expect(poolOverview(fresh).agentsWithoutContainer).toEqual([]);
+  expect(calls).toMatchObject({ overview: 1, agents: 2, status: 2 });
+
+  const { alerts } = await get("/v1/alerts");
+  expect(alerts).not.toContainEqual(expect.objectContaining({ kind: "agent-disconnected", poolId: "pool-a" }));
+});
+
 test("applies settled queue status while a later lookup is pending", async () => {
   const { send, lease, observe, providers } = await fixture();
   await lease.step();
