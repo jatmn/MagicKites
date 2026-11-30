@@ -1,9 +1,66 @@
-# buildkite-magic-containers
+# MagicKites
 
-Self-hosted Buildkite agents on Bunny Magic Containers.
+MagicKites runs self-hosted Buildkite agents on Bunny Magic Containers. Buildkite
+dispatches jobs and records their results. You deploy the runner images in your
+own Bunny account and control their credentials, capacity, and update timing.
 
-- [Manual runner quickstart](docs/quickstart.md)
-- [Project plan](buildkite-magic-containers-plan.md)
+## Choose a deployment
+
+| Mode | What you deploy | When to use it |
+| --- | --- | --- |
+| **Manual** | One Linux AMD64 runner app per Buildkite agent. Each app has one replica in one region and connects outbound to Buildkite. | Run jobs on a self-hosted queue and manage capacity from the Bunny and Buildkite dashboards. [Deploy a manual runner](docs/quickstart.md). |
+| **Managed** | A separate manager app with an HTTPS endpoint and a dedicated Bunny Database. The manager creates and retires runner apps through the Bunny and Buildkite APIs. | Run a fleet with schedules, scaling, and a shared operator dashboard. [Deploy the manager](docs/managed-deployment.md). |
+
+The repository is preparing for private pilots. There is no published GitHub
+release yet. Use the source-build instructions in either guide to push a pinned
+Linux AMD64 image to a registry Bunny can pull from. Managed mode starts with
+provider writes off. Validate the relevant provider behavior on disposable
+resources before enabling writes on your installation.
+[Provider capability record](docs/provider-capabilities.md) · [GitHub releases](https://github.com/jatmn/MagicKites/releases)
+
+Use the runner for trusted shell workloads. Jobs share the agent's container
+and writable directories. Builds that require a local Docker daemon, Compose,
+or Testcontainers need a different queue or a remote service.
+
+## Implemented on `main`
+
+- The **runner** is a non-root Buildkite agent image with Git and Bash, queue-scoped
+  registration, Bunny app and pod tags, and a smoke pipeline for checkout,
+  artifacts, failure, cancellation, and parallel jobs.
+- **Capacity controls** include Fixed or job-activity scaling, time-zone
+  schedules, manual overrides, idle refresh, and pool and fleet limits.
+  Activity scaling uses a warm runner to observe work.
+- **Fleet operations** let you create pools, edit drained pool configuration,
+  archive empty pools when enabled, pause or resume an agent, retire or replace
+  a runner, and pause or drain the managed fleet. Operations persist across browser and
+  manager restarts.
+- The **dashboard** uses GitHub sign-in with scoped Read-only, Manager, and
+  Admin roles. It shows current jobs, logs, alerts, metrics, estimated runner
+  costs, budgets, and operation progress. The dashboard streams fleet and
+  activity updates and falls back to polling. Budget actions include warning,
+  blocking growth, and draining to a stop.
+- The **release tooling** prepares and validates installation assets for
+  digest-pinned images. The manager can discover published releases and replace
+  runners for upgrades or rollback. A targeted Buildkite smoke job verifies the
+  successor before an old runner retires in a create-first replacement.
+
+See the [roadmap](buildkite-magic-containers-plan.md) for remaining pilot,
+release, and feature work.
+
+## Development and reference
+
+Use Bun 1.4.4 and Bash. Run the package checks from the repository root. The
+image smoke checks also need Docker Buildx with Linux AMD64 support.
+
+```sh
+bash scripts/verify.sh packages
+bash scripts/verify.sh runner
+bash scripts/verify.sh manager
+```
+
+- [Runner source](runner/) and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
+- [Manager configuration and API](apps/manager/server/README.md) and [dashboard](apps/web/README.md)
+- [Release asset tooling](tools/README.md) and [deployment templates](templates/)
 
 ## License
 

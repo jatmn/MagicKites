@@ -1,6 +1,6 @@
 # Run a Buildkite agent on Bunny Magic Containers
 
-This walkthrough deploys one runner through the Bunny and Buildkite dashboards. Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
+This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools, see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
 
 ## Build and check the image
 
@@ -19,7 +19,7 @@ The root Bun checks cover the worker. Managed packages run their checks from the
 
 The version command succeeds without credentials. The last command exits nonzero and identifies the required token and queue variables by name.
 
-For the pilot, choose a new version tag and an image repository in your private registry. Log in to the registry using your operator credentials, then build and push the versioned image. Replace the example values with yours.
+There is no published MagicKites release yet. For the pilot, choose a new version tag and an image repository in your private registry. Log in to the registry using your operator credentials, then build and push the versioned image. Replace the example values with yours.
 
 ```sh
 pilot_version=0.1.0-pilot.1
@@ -32,15 +32,11 @@ docker image push "$pilot_image"
 
 Record the image digest printed by the push and keep the tag bound to that digest. Use a new tag for each new build. [Bunny image registry setup](https://bunny.net/docs/magic-containers/image-registries)
 
-To deploy a published release instead of your own build, read the image from the release's `release.json`. It names the runner image repository and the digest the release was verified with, so deploy by that digest rather than by tag:
+Once a [GitHub release](https://github.com/jatmn/MagicKites/releases) is available, download its assets and check them against the release's `SHA256SUMS`. The verified `release.json` gives the runner repository and the digest to deploy.
 
 ```sh
-version=0.1.0
-curl -fsSL -o release.json "https://github.com/jatmn/MagicKites/releases/download/v$version/release.json"
 jq -r '"\(.repository)@\(.digest)"' release.json
 ```
-
-Check the downloaded files against the release's `SHA256SUMS` before you use them.
 
 ## Set up Buildkite
 
@@ -68,7 +64,7 @@ checkout:
 
 ## Deploy one Bunny app
 
-1. In **Magic Containers → Image Registries**, connect the private registry with pull credentials. Create an app named `ci-linux-01` with one container using the versioned Linux AMD64 image. Leave the entrypoint and command at the image defaults. Leave endpoints and volumes empty, and choose one base region. [Deploy an app](https://bunny.net/docs/magic-containers/deploy)
+1. In **Magic Containers → Image Registries**, connect the private registry with pull credentials. Create an app named `ci-linux-01` with one container using the versioned Linux AMD64 image. Check the digest shown by Bunny against the one you recorded. Leave the entrypoint and command at the image defaults. Leave endpoints and volumes empty, choose one base region, and set the termination grace period to 30 seconds. [Deploy an app](https://bunny.net/docs/magic-containers/deploy)
 2. Set these variables on the container. Replace the token placeholder in the dashboard. The name is optional and defaults to `bunny-%random`. Use an exact name for the pilot so you can identify the agent after a restart.
 
    ```dotenv
