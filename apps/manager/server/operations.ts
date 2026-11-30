@@ -37,6 +37,7 @@ export interface OperationRoutesOptions {
   verified: ReadonlySet<PilotGate>;
   organization: string;
   listApps(): Promise<readonly { name: string }[]>;
+  poolSaveBudgetMs?: number;
   queueKey(clusterId: string, queueId: string): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
@@ -132,6 +133,8 @@ function parseAction(body: Record<string, unknown>): Action {
  */
 export function createOperationRoutes(options: OperationRoutesOptions) {
   const now = options.now ?? Date.now;
+  // The editor gives the request nine seconds. Leave time for the guarded save and response.
+  const poolSaveBudgetMs = options.poolSaveBudgetMs ?? 7_000;
 
   async function principal(request: Request): Promise<AuthenticatedPrincipal> {
     const found = await options.readPrincipal(request);
@@ -157,16 +160,30 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!options.grants.allows(user.githubUserId, capability, scope)) throw new RequestError(403, "forbidden");
   }
 
-  async function verifyNamePattern(pattern: string): Promise<void> {
-    const apps = await options.listApps().catch(() => {
-      throw new RequestError(503, "app-inventory-unavailable", "namePattern");
-    });
-    if (apps.some(({ name }) => matchesRunnerName(pattern, name))) {
+  async function verifyNamePattern(pattern: string, deadline: number, signal: AbortSignal): Promise<void> {
+    const unavailable = new RequestError(503, "app-inventory-unavailable", "namePattern");
+    const remaining = deadline - performance.now();
+    if (remaining <= 0 || signal.aborted) throw unavailable;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(unavailable), remaining); });
+    let collides: boolean;
+    try {
+      const apps = await Promise.race([options.listApps(), expired]);
+      collides = apps.some(({ name }) => matchesRunnerName(pattern, name));
+    } catch {
+      throw unavailable;
+    } finally {
+      clearTimeout(timer);
+    }
+    // If a provider read completes late, the transaction must never start.
+    if (performance.now() >= deadline || signal.aborted) throw unavailable;
+    if (collides) {
       throw new RequestError(409, "name-pattern-app-conflict", "namePattern");
     }
   }
 
   async function createPoolRoute(request: Request): Promise<Response> {
+    const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
     require(user, "create-pool");
     const body = await readJson(request);
@@ -196,7 +213,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       actorId: String(user.githubUserId),
       now: now(),
       namePrefix: namePrefix(namePattern),
-    }, () => verifyNamePattern(namePattern));
+    }, () => verifyNamePattern(namePattern, deadline, request.signal));
     switch (created) {
       case "created":
         return reply({ poolId, revision: 0 }, 201);
@@ -230,6 +247,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   }
 
   async function poolConfigurationRoute(request: Request, poolId: string): Promise<Response> {
+    const deadline = performance.now() + poolSaveBudgetMs;
     const user = await principal(request);
     if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     if (request.method === "GET") {
@@ -275,13 +293,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
       if (key !== queue.queueKey) throw new RequestError(422, "queue-identity-mismatch", "queueKey");
     }
-    if (change.name) {
-      const current = await readPoolConfiguration(options.store, poolId);
-      if (!current) throw new RequestError(404, "not-found");
-      if (Number(current.revision) !== revision) throw new RequestError(409, "revision-conflict");
-      if (change.name.pattern !== current.namePattern) await verifyNamePattern(change.name.pattern);
-    }
-    const result = await setEmptyPoolConfiguration(options.store, change);
+    const result = await setEmptyPoolConfiguration(options.store, change,
+      (pattern) => verifyNamePattern(pattern, deadline, request.signal));
     if (result === "saved") return reply({ configuration: await readPoolConfiguration(options.store, poolId) });
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }

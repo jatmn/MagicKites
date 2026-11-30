@@ -45,6 +45,8 @@ export interface ManagerParts {
   fleetResponseBudgetMs?: number;
   /** The whole fleet request's budget. Seven seconds by default. */
   fleetBudgetMs?: number;
+  /** Time allowed for a pool save to reach the persistence step. */
+  poolSaveBudgetMs?: number;
   streamIntervalMs?: number;
   /** Test seam for the release check; the project's GitHub releases otherwise. */
   releases?: ReleaseSource;
@@ -185,6 +187,7 @@ export function createManager(parts: ManagerParts) {
     verified: config.verified,
     organization: config.buildkiteOrg,
     listApps: listInventory,
+    poolSaveBudgetMs: parts.poolSaveBudgetMs,
     queueKey: (clusterId, queueId) => parts.buildkite.getQueueKey
       ? parts.buildkite.getQueueKey(clusterId, queueId) : Promise.reject(new Error("queue-verification-unavailable")),
     now,

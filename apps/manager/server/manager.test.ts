@@ -54,6 +54,7 @@ async function fixture(options: {
   verified?: PilotGate[];
   poolArchiveEnabled?: boolean;
   streamIntervalMs?: number;
+  poolSaveBudgetMs?: number;
   log?: ManagerParts["log"];
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
@@ -95,6 +96,7 @@ async function fixture(options: {
   };
   const parts: ManagerParts = {
     streamIntervalMs: options.streamIntervalMs,
+    poolSaveBudgetMs: options.poolSaveBudgetMs,
     log: options.log,
     config: {
       publicUrl,
@@ -1282,6 +1284,59 @@ test("pool configuration validates only changed patterns against Bunny app names
   expect(stale.status).toBe(409);
   expect(await stale.json()).toEqual({ error: "revision-conflict" });
   expect(persisted()).toEqual({ pattern: revised.namePattern, revision: 3 });
+});
+
+test.each(["create", "rename"] as const)("a late inventory response cannot commit an expired pool %s", async (action) => {
+  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 100 });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  if (action === "rename") expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  const inventoryStarted = Promise.withResolvers<void>();
+  const inventory = Promise.withResolvers<[]>();
+  f.parts.bunny.listApps = () => {
+    inventoryStarted.resolve();
+    return inventory.promise;
+  };
+  const request = action === "create"
+    ? f.send("/v1/pools", write(newPool))
+    : f.send("/v1/pools/pool-c/configuration", write({ revision: 0, namePattern: "worker-%d" }, "PUT"));
+  await inventoryStarted.promise;
+  const first = await Promise.race([request, Bun.sleep(200).then(() => null)]);
+  inventory.resolve([]);
+  const response = await request;
+  expect(response.status).toBe(503);
+  expect(first).toBe(response);
+  expect(await response.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
+  expect(f.observe.query("SELECT name_pattern AS pattern, revision FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual(action === "create" ? null : { pattern: newPool.namePattern, revision: 0 });
+});
+
+test("an ineligible pool rename reports its store conflict before requesting Bunny inventory", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  let reads = 0;
+  f.parts.bunny.listApps = async () => {
+    reads++;
+    throw new ProviderError("unavailable");
+  };
+  const edit = (poolId: string, namePattern: string) =>
+    f.send(`/v1/pools/${poolId}/configuration`, write({ revision: 0, namePattern }, "PUT"));
+  const occupied = await edit("pool-a", "worker-%d");
+  expect(occupied.status).toBe(409);
+  expect(await occupied.json()).toEqual({ error: "pool-not-empty" });
+  const overlap = await edit("pool-b", "ci-other-%d");
+  expect(overlap.status).toBe(409);
+  expect(await overlap.json()).toEqual({ error: "prefix-overlap" });
+  f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
+    affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline)
+    VALUES ('pending-rename', 'pool-b', 'pending-rename', 'h', 0, 'scale', 1, '{}',
+      'github', '1234', 'manual', 0, 'apply', 1, 2)`);
+  const active = await edit("pool-b", "worker-%d");
+  expect(active.status).toBe(409);
+  expect(await active.json()).toEqual({ error: "operation-active" });
+  expect(reads).toBe(0);
 });
 
 test("a fleet-capacity save kicks the control loop with the committed limits", async () => {
