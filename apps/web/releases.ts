@@ -20,13 +20,17 @@ export function createReleases(container: HTMLElement) {
   let request = 0;
   let loadedAt = 0;
   let changeRequest = 0;
-  const unconfirmedChanges = new Map<string, number>();
+  const releaseOutcomes = new Map<string, { attempt: number; unconfirmed: boolean }>();
   let changeStatus = "";
   let loadFailed = false;
 
   function renderStatus() {
-    const messages = [...unconfirmedChanges.keys()].map((id) =>
-      `The manager didn't confirm the release change for pool ${id}. Check its release before trying again.`);
+    const messages: string[] = [];
+    for (const [id, outcome] of releaseOutcomes) {
+      if (outcome.unconfirmed) {
+        messages.push(`The manager didn't confirm the release change for pool ${id}. Check its release before trying again.`);
+      }
+    }
     if (changeStatus) messages.push(changeStatus);
     if (loadFailed) messages.push(releasesUnavailable);
     const message = messages.join(" ");
@@ -42,10 +46,9 @@ export function createReleases(container: HTMLElement) {
       { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
     const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
     if (accessGeneration !== generation) return;
-    // An older completion cannot clear a newer unconfirmed change for this pool.
-    if ((unconfirmedChanges.get(pool.poolId) ?? 0) < attempt) {
-      if (!response) unconfirmedChanges.set(pool.poolId, attempt);
-      else if (response.ok) unconfirmedChanges.delete(pool.poolId);
+    if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {
+      // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
+      if (!response || response.ok) releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
       changeStatus = message;
       renderStatus();
     }
@@ -136,7 +139,7 @@ export function createReleases(container: HTMLElement) {
       accessGeneration++;
       request++;
       session = null;
-      unconfirmedChanges.clear();
+      releaseOutcomes.clear();
       changeStatus = "";
       loadFailed = false;
       container.hidden = true;
