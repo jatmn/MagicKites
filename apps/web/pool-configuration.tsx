@@ -15,8 +15,8 @@ interface Configuration {
 
 const heading = "pool-configuration-heading";
 
-function RunnerConfiguration({ dialog, poolId, session, onSaved, active }: {
-  dialog: HTMLDialogElement; poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean;
+function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
+  poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
 }) {
   const [current, setCurrent] = useState<Configuration>();
   const [status, setStatus] = useState("Loading configuration…");
@@ -68,7 +68,7 @@ function RunnerConfiguration({ dialog, poolId, session, onSaved, active }: {
       const response = await send(path, session, "PUT", { ...change, revision: current.revision });
       if (!active()) return;
       if (response.ok) {
-        dialog.close();
+        dismiss();
         onSaved();
         return;
       }
@@ -96,7 +96,7 @@ function RunnerConfiguration({ dialog, poolId, session, onSaved, active }: {
   }
 
   return <>
-    <DialogHeading id={heading} close={() => dialog.close()}>Runner configuration · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
     <p className="notice" role="status">{status}</p>
     {current && <form className="settings-form" onSubmit={(event) => void save(event)}>
       <p className="muted">Stop the pool and wait for all runners and operations to finish before saving.</p>
@@ -120,7 +120,7 @@ function RunnerConfiguration({ dialog, poolId, session, onSaved, active }: {
   </>;
 }
 
-export function openPoolConfiguration(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void) {
-  openDialog(dialog, heading, (active) =>
-    <RunnerConfiguration dialog={dialog} poolId={poolId} session={session} onSaved={onSaved} active={active} />);
+export function openPoolConfiguration(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void, onDismiss: () => void) {
+  return openDialog(dialog, heading, (active, dismiss) =>
+    <RunnerConfiguration poolId={poolId} session={session} onSaved={onSaved} active={active} dismiss={dismiss} />, onDismiss);
 }

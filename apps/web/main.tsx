@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { FleetTotals, PoolsPanel, RunnerTable, type PoolWithPower } from "./fleet-view.tsx";
+import { FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, type PoolWithPower, type RunnerTableState } from "./fleet-view.tsx";
+import { createRouteDialogs } from "./dialog-view.tsx";
 import { dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage } from "./dashboard-pages.tsx";
 import { read, resetQueries } from "./queries.ts";
@@ -59,11 +60,12 @@ const introRoot = createRoot(intro);
 let route = parseDashboardRoute(window.location.hash);
 const deletingPools = new Set<string>();
 const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
-const poolCreation = byId<HTMLDialogElement>("pool-create");
+const poolCreation = createRouteDialogs(byId<HTMLDialogElement>("pool-create"));
 const refresh = byId<HTMLButtonElement>("refresh");
 const poolActionStatus = new Map<string, string>();
 let fleetData: FleetResponse | null = null;
 let fleetAccessGeneration = 0;
+const runnerTableStates = new Map<string | undefined, RunnerTableState>();
 const detail = byId<HTMLDialogElement>("details");
 const detailHeading = byId("detail-heading");
 const detailContent = createRoot(byId("detail-content"));
@@ -80,13 +82,14 @@ let displayedAccess: FleetAccess | null = null;
 let currentSession: Session | null = null;
 let runnerActionGates: FleetResponse["runnerActions"];
 let capacityLoading = false;
-const settingsDialog = byId<HTMLDialogElement>("settings");
+const poolEditors = createRouteDialogs(byId<HTMLDialogElement>("settings"));
+const maintenanceDialog = byId<HTMLDialogElement>("fleet-maintenance-dialog");
 const fleetCapacity = createFleetCapacity(byId("fleet-capacity"));
 const history = createHistory(byId("history"));
 const usage = createUsage(byId("usage"));
 const alerts = createAlerts(byId("alerts"));
 const activity = createActivity(byId("activity"));
-const maintenance = createFleetMaintenance(byId("fleet-maintenance"), byId<HTMLDialogElement>("fleet-maintenance-dialog"), () => {
+const maintenance = createFleetMaintenance(byId("fleet-maintenance"), maintenanceDialog, () => {
   void poll(true);
   activity.refresh();
 });
@@ -170,6 +173,13 @@ function renderNotice(message = "", tone?: "warning") {
   else delete notice.dataset.tone;
 }
 
+function resetRouteViews() {
+  fleetAccessGeneration++;
+  runnerTableStates.clear();
+  poolEditors.clear();
+  poolCreation.clear();
+}
+
 /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
 function resetAccountViews() {
   currentSession = null;
@@ -177,13 +187,11 @@ function resetAccountViews() {
   deletingPools.clear();
   poolPowerChanges.clear();
   poolActionStatus.clear();
-  fleetAccessGeneration++;
+  resetRouteViews();
   resetQueries();
   closeFleetStream();
   runnerActions.reset();
   fleetCapacity.hide();
-  if (settingsDialog.open) settingsDialog.close();
-  if (poolCreation.open) poolCreation.close();
   history.hide();
   usage.hide();
   alerts.hide();
@@ -242,10 +250,12 @@ function renderPools() {
       gates: data.runnerActions,
     },
     settings: caps.pool.includes("view-policy")
-      ? (pool) => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); })
+      ? (pool) => poolEditors.open(pool.id, (dialog, onDismiss) =>
+        openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss))
       : undefined,
     configure: caps.pool.includes("set-runner-name-pattern")
-      ? (pool) => openPoolConfiguration(settingsDialog, pool.id, session, () => { void poll(true); })
+      ? (pool) => poolEditors.open(pool.id, (dialog, onDismiss) =>
+        openPoolConfiguration(dialog, pool.id, session, () => { void poll(true); }, onDismiss))
       : undefined,
     remove: data.poolArchiveEnabled && caps.pool.includes("delete-pool") ? (pool) => void removePool(pool, session) : undefined,
   }} />);
@@ -279,29 +289,43 @@ function renderPage(focus = false) {
   else if (section === "pools" && data && !pool) {
     lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} />;
   } else if (section === "setup" && session) {
-    const create = canCreate ? () => openPoolCreation(poolCreation, session, () => { void poll(true); }) : undefined;
+    const create = canCreate ? () => poolCreation.open("setup", (dialog, onDismiss) =>
+      openPoolCreation(dialog, session, () => { void poll(true); }, onDismiss)) : undefined;
     lead = <SetupPage create={create} />;
   } else if (section === "settings" && data && session?.capabilities.pool.includes("view-policy")) {
     lead = <PoolDirectory pools={data.pools} settings />;
   }
   intro.hidden = lead === null;
   introRoot.render(lead);
-  if (!canCreate && poolCreation.open) poolCreation.close();
   if (section === "settings" && session) loadFleetCapacity(session);
   renderPools();
 
-  const showRunners = data !== null && (section === "fleet" || pool !== undefined);
+  renderRunnerTable();
+  if (section !== "settings" && maintenanceDialog.open) maintenanceDialog.close();
+  poolCreation.show(section === "setup" && canCreate ? "setup" : undefined);
+  poolEditors.show(section === "pools" && (pool || !data) ? poolId : undefined);
+  if (focus && section && !document.querySelector("dialog[open]")) heading.focus();
+}
+
+function renderRunnerTable() {
+  const data = fleetData;
+  const pool = visiblePool();
+  const showRunners = data !== null && (route.section === "fleet" || pool !== undefined);
   fleet.hidden = !showRunners;
-  if (showRunners) {
-    const visibleRows = pool ? rows.filter((row) => row.pool.id === pool.id) : rows;
-    table.render(<RunnerTable key={JSON.stringify([fleetAccessGeneration, pool?.id ?? null])}
-      pools={pool ? [pool] : data.pools} rows={visibleRows}
-      completeCoverage={pool ? pool.status === "observed" : completeCoverage} open={openRunner} />);
-  } else if (!data) table.render(null);
-  if (focus) {
-    if (detail.open && (!showRunners || (pool && !rows.some((row) => row.key === detailKey && row.pool.id === pool.id)))) detail.close();
-    if (section && !document.querySelector("dialog[open]")) heading.focus();
+  if (!showRunners) {
+    table.render(null);
+    return;
   }
+  const poolId = pool?.id;
+  const generation = fleetAccessGeneration;
+  table.render(<RunnerTable key={JSON.stringify([generation, poolId ?? null])}
+    pools={pool ? [pool] : data.pools} rows={pool ? rows.filter((row) => row.pool.id === pool.id) : rows}
+    completeCoverage={pool ? pool.status === "observed" : completeCoverage} open={openRunner}
+    state={runnerTableStates.get(poolId) ?? initialRunnerTableState} onChange={(state) => {
+      if (generation !== fleetAccessGeneration) return;
+      runnerTableStates.set(poolId, state);
+      renderRunnerTable();
+    }} />);
 }
 
 function loadFleetCapacity(session: Session) {
@@ -387,6 +411,7 @@ function renderFleet(data: FleetResponse) {
   rows = containerRows(data.pools);
   if (currentSession) maintenance.update(currentSession, data.pools, rows);
   fleetData = data;
+  poolEditors.retain(new Set(data.pools.map(({ id }) => id)));
   totals.render(<FleetTotals values={data.totals} />);
   renderPage();
 
@@ -461,7 +486,7 @@ async function poll(force = false) {
     if (controller.signal.aborted) return;
     if (!sameAccess(session, data.access)) {
       displayedAccess = null;
-      fleetAccessGeneration++;
+      resetRouteViews();
       resetQueries();
       // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
       history.hide();
@@ -514,6 +539,7 @@ async function poll(force = false) {
 }
 
 detail.addEventListener("close", () => {
+  if (detail.open) return;
   detailContent.render(null);
   runnerActions.clear();
   if (!fleet.hidden && detailKey) restoreRowFocus(detailKey);
@@ -521,6 +547,10 @@ detail.addEventListener("close", () => {
 });
 window.addEventListener("hashchange", () => {
   route = parseDashboardRoute(window.location.hash);
+  if (detail.open) {
+    detailKey = null;
+    detail.close();
+  }
   renderPage(true);
 });
 refresh.addEventListener("click", () => {

@@ -182,8 +182,8 @@ function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save
   </Section>;
 }
 
-function PoolSettings({ dialog, poolId, session, onSaved, active }: {
-  dialog: HTMLDialogElement; poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean;
+function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
+  poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [status, setStatus] = useState("Loading settings…");
@@ -281,7 +281,7 @@ function PoolSettings({ dialog, poolId, session, onSaved, active }: {
   };
   const powerOff = (view as (SettingsView & { powerOff?: boolean }) | null)?.powerOff;
   return <>
-    <DialogHeading id={heading} close={() => dialog.close()}>Pool settings · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss}>Pool settings · {poolId}</DialogHeading>
     <p className="notice" role="status">{status}</p>
     {retry && !pending && <Button onClick={() => void reload()}>Reload settings</Button>}
     {view && <div inert={pending || retry} key={formKey}>
@@ -320,7 +320,7 @@ function PoolSettings({ dialog, poolId, session, onSaved, active }: {
   </>;
 }
 
-export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void) {
-  openDialog(dialog, heading, (active) => <PoolSettings dialog={dialog} poolId={poolId}
-    session={session} onSaved={onSaved} active={active} />);
+export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void, onDismiss: () => void) {
+  return openDialog(dialog, heading, (active, dismiss) => <PoolSettings poolId={poolId}
+    session={session} onSaved={onSaved} active={active} dismiss={dismiss} />, onDismiss);
 }
