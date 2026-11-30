@@ -167,19 +167,16 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   </li>;
 }
 
-export function PoolsPanel({ data, actions, create, status }: {
-  data: FleetResponse; actions: PoolActions; create?: () => void; status: string;
+export function PoolsPanel({ pool, actions, writesEnabled, status }: {
+  pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string;
 }) {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
-      <CardTitle id="pools-heading">Pools</CardTitle>
-      <p className="muted">{count(data.totals.observedPools)} of {count(data.totals.totalPools)} observed
-        {data.runnerActions?.writesEnabled === false ? " · Provider writes are off" : ""}</p>
-      {create && <Button onClick={create}>Create pool</Button>}
+      <CardTitle id="pools-heading">Pool overview</CardTitle>
+      {writesEnabled === false && <p className="muted">Provider writes are off</p>}
     </div>
-    {!data.pools.length && <p className="empty">No pools are available to this account.</p>}
     <p className="notice" role="status">{status}</p>
-    <ul className="pools">{data.pools.map((pool) => <PoolCard key={pool.id} pool={pool} actions={actions} />)}</ul>
+    <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} /></ul>
   </Card>;
 }
 
