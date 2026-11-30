@@ -232,7 +232,7 @@ export function createUsage(container: HTMLElement) {
       if (data.period.current) add("Forecast", describeForecast(estimate));
       add("Usage through", estimate.measured ? dateTime.format(estimate.through) : "Nothing measured yet");
       add("Measured", coverage === null ? "No runners this month" : `${coverage}% of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`);
-      add("Bunny monthlyCost", provider.monthlyCost === null ? "No samples" : `${number.format(provider.monthlyCost)} across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`);
+      add("Bunny monthly cost", provider.monthlyCost === null ? "No samples" : `${number.format(provider.monthlyCost)} across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`);
       add("Estimate", estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges");
 
       const table = el("table");
