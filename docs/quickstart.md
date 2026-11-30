@@ -131,12 +131,23 @@ Start each build at the commit with the smoke pipeline. For optional scenarios, 
 | Checkout and artifact | Start with `SMOKE_SCENARIO` unset. Confirm a successful checkout of the private repository, an `x86_64` architecture check and Git version output. Download `smoke-output/runner.txt` from the job's **Artifacts** tab. Match its commit and agent name to the job and its pod ID to the agent's `bunny-pod-id` tag. |
 | Intentional failure | Start a build with `SMOKE_SCENARIO=failure`. Confirm the failure step reports exit status 23 and the build fails. |
 | Cancellation | Start a build with `SMOKE_SCENARIO=cancellation`. When the cancellation job prints `Ready to cancel`, cancel the build in Buildkite. Confirm the job is canceled, the agent stays or returns connected, and a fresh normal build runs successfully. |
-| Restart | Record the Buildkite agent ID and its `bunny-pod-id` tag. Drain the agent using the maintenance procedure below, then restart the Bunny app. Confirm a connected agent with the same exact name and a new ID on the queue. Match its new `bunny-pod-id` tag to the running Bunny pod. Re-run the checkout and artifact job with the same pinned image. Confirm the job used the new agent ID and `runner.txt` reports the matching pod ID. |
+| Restart | Record the Buildkite agent ID and its `bunny-pod-id` tag. Drain the agent using the maintenance procedure below, then restart the Bunny app. Confirm a connected agent with the same exact name and a new ID on the queue. Match its new `bunny-pod-id` tag to the running Bunny pod. Re-run the checkout and artifact job with the same pinned image. Confirm the job used the new agent ID with the [job lookup below](#verify-the-smoke-jobs-agent). |
 | Two named runners | On an account that allows at least two apps, deploy a second app with the same digest and queue, `BUILDKITE_AGENT_NAME=ci-linux-02` and `BUILDKITE_AGENT_TAGS=pilot-runner=two`. Start a build with `SMOKE_SCENARIO=parallel`. Verify both labeled jobs ran, check their execution times overlap, and compare their logs with the expected agent names and each agent's Bunny app and pod tags. |
 
 A lookup by the previous Buildkite agent ID may still show a `stopped` registration with the same name and old pod tag. Check that the registration is absent from the connected agents on the queue and receives no new jobs. The restart check can pass while the old record is still visible. [Buildkite agent lookup](https://buildkite.com/docs/apis/rest-api/agents#get-an-agent)
 
 Record a redacted build URL or job ID for each check, along with the image digest, region, agent version and observed result. Each job gets a fresh `TMPDIR`. The runner clears the previous job's temporary directory before starting the next job. Measure disk use with a representative job because Bunny can evict a pod when ephemeral writes exceed 10 GiB. [Ephemeral storage limits](https://bunny.net/docs/magic-containers/ephemeral-storage)
+
+### Verify the smoke job's agent
+
+Find the smoke job ID in Buildkite. Fetch its build by build number with a
+token that has `read_builds` and include the jobs in the response. Find the
+job with the matching `jobs[].id` and compare its `agent.id` with the new
+connected agent's ID.
+[Buildkite Get a build](https://buildkite.com/docs/apis/rest-api/builds#get-a-build)
+
+For the checkout smoke job, compare the pod ID in `runner.txt` with the
+connected agent's `bunny-pod-id` tag.
 
 ## Maintain or remove a pilot runner
 
