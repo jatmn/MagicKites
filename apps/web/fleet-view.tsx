@@ -1,0 +1,334 @@
+import { Component, createRef, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type Row } from "@tanstack/react-table";
+import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
+import { describeInventoryFailure } from "./activity-model.ts";
+import {
+  bytes, compareContainers, containerStatusLabel, cores, count, filterContainers, poolOverview, safeJobUrl,
+  type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type RunnerState, type SortField,
+} from "./fleet-model.ts";
+import { Button } from "./ui/button.tsx";
+import { Card, CardTitle } from "./ui/card.tsx";
+
+export const stateStyles: Record<RunnerState, string> = {
+  Busy: "active", Idle: "good", Connected: "good", Paused: "attention",
+  Draining: "attention", Offline: "inactive", "Not registered": "attention", Unknown: "",
+};
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
+
+export function formatUsage(value: number | null, limit: number | null, format: (n: number | null) => string) {
+  const formatted = `${format(value)} / ${format(limit)}`;
+  return value !== null && limit !== null && limit > 0 ? `${formatted} (${percent.format(value / limit)})` : formatted;
+}
+
+export function Badge({ label, tone }: { label: string; tone?: string }) {
+  return <span className={tone ? `badge ${tone}` : "badge"}>{label}</span>;
+}
+
+export function LocalTime({ value }: { value: number | null }) {
+  if (value === null || !Number.isFinite(new Date(value).getTime())) return "Unknown";
+  return <time dateTime={new Date(value).toISOString()}>{dateTime.format(value)}</time>;
+}
+
+export function Stat({ label, children }: { label: string; children: ReactNode }) {
+  return <div><dt>{label}</dt><dd>{children}</dd></div>;
+}
+
+function TotalCard({ title, value, details }: { title: string; value: string; details: Record<string, string> }) {
+  return <article className="total">
+    <h2>{title}</h2>
+    <p className="total-value">{value}</p>
+    <dl>{Object.entries(details).map(([label, value]) => <Stat key={label} label={label}>{value}</Stat>)}</dl>
+  </article>;
+}
+
+export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
+  return <>
+    <TotalCard title="Ready managed pods" value={count(values.readyPods)} details={{
+      "Desired runners": count(values.desiredRunners),
+      "In-flight runners": count(values.inFlightRunners),
+      ...(values.desiredRunners !== null && values.desiredRunners !== values.inFlightRunners
+        ? { Capacity: values.inFlightRunners < values.desiredRunners ? "Below target" : "Above target" } : {}),
+      "Observed runners": count(values.observedRunners),
+      Draining: count(values.drainingRunners),
+    }} />
+    <TotalCard title="Connected agents" value={count(values.connectedAgents)} details={{
+      Busy: count(values.busyAgents), Idle: count(values.idleAgents), Paused: count(values.pausedAgents),
+      "Unregistered pods": count(values.unregisteredPods),
+    }} />
+    <TotalCard title="Managed CPU in use" value={cores(values.cpuCores)} details={{ "CPU limit": cores(values.cpuLimitCores) }} />
+    <TotalCard title="Managed RAM in use" value={bytes(values.ramBytes)} details={{ "RAM limit": bytes(values.ramLimitBytes) }} />
+  </>;
+}
+
+export function JobLink({ job }: { job: Job }) {
+  const href = safeJobUrl(job.webUrl);
+  return href
+    ? <a className="job-link" href={href} target="_blank" rel="noopener noreferrer">{job.label || "Open job in Buildkite"}</a>
+    : job.label || "Job label unavailable";
+}
+
+function JobContent({ agent }: { agent: Pick<NonNullable<ContainerRow["agent"]>, "job" | "activity"> | null }) {
+  if (agent?.job) return <JobLink job={agent.job} />;
+  if (agent?.activity === "busy") return "Job details unavailable";
+  if (agent?.activity === "idle") return "No current job";
+  return "Job status unavailable";
+}
+
+function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
+  return <section className="queue-agents">
+    <h4>Buildkite agents without a managed container</h4>
+    <ul>{agents.map((agent) => {
+      const state = agent.paused ? "Paused" : agent.activity === "busy" ? "Busy" : agent.activity === "idle" ? "Idle" : "Connected";
+      const location = [agent.podId && `Pod ${agent.podId}`, agent.region && `Region ${agent.region}`].filter(Boolean);
+      return <li key={agent.id}>
+        <strong>{agent.name}</strong><Badge label={state} tone={stateStyles[state]} />
+        <small className="muted">{location.length ? location.join(" · ") : "Pod and region unavailable"}</small>
+        <small className="muted">{agent.managed
+          ? "Matches a managed app. Its container could not be confirmed."
+          : "Unmanaged. Bunny CPU and RAM readings are unavailable."}</small>
+        <small>Current job: <JobContent agent={agent} /></small>
+      </li>;
+    })}</ul>
+  </section>;
+}
+
+type PoolPowerState = { off: boolean; remaining: number };
+
+export type PoolWithPower = Pool & { power?: PoolPowerState };
+export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: string }>;
+
+interface PowerControls {
+  changes: PowerChanges;
+  allowed: (off: boolean) => boolean;
+  change: (pool: PoolWithPower, off: boolean, revision: number) => void;
+  gates: FleetResponse["runnerActions"];
+}
+
+function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerControls }) {
+  const { power, revision } = pool;
+  if (!power) return null;
+  const { off, remaining } = power;
+  const pending = controls.changes.get(pool.id);
+  const blocked = !off || remaining <= 0 ? null : controls.gates?.writesEnabled === false
+    ? "The manager will drain runners when provider writes are enabled."
+    : controls.gates?.missingRetirementChecks.length ? "The manager needs verified retirement checks before it can drain this pool." : null;
+  return <div>
+    <p>{off
+      ? remaining === 0 ? "Pool off. No managed runners remain." : `Pool off. Draining ${remaining} managed ${remaining === 1 ? "runner" : "runners"}.`
+      : "Pool on."}</p>
+    {blocked && <p className="notice">{blocked}</p>}
+    {revision !== null && controls.allowed(off) && <>
+      <Button aria-label={`Turn pool ${pool.name} ${off ? "on" : "off"}`}
+        disabled={pending?.pending === true} onClick={() => controls.change(pool, off, revision)}>
+        {off ? "Turn pool on" : "Turn pool off"}
+      </Button>
+      <p className="muted" role="status">{pending?.message}</p>
+    </>}
+  </div>;
+}
+
+interface PoolActions {
+  settings?: (pool: Pool) => void;
+  configure?: (pool: Pool) => void;
+  remove?: (pool: Pool) => void;
+  deleting: ReadonlySet<string>;
+  power: PowerControls;
+}
+
+function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
+  const observed = pool.status === "observed";
+  const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Observed";
+  const overview = poolOverview(pool);
+  return <li className="pool-card">
+    <div className="pool-heading"><h3>{pool.name}</h3><Badge label={status} tone={!observed ? "attention" : pool.observed ? "good" : undefined} /></div>
+    <p className="muted">{pool.queue} · {pool.region}</p>
+    <dl className="pool-details">
+      <Stat label="Desired runners">{count(pool.desired)}</Stat>
+      <Stat label="In-flight runners">{count(pool.inFlight)}</Stat>
+      <Stat label="Observed runners">{count(pool.observed)}</Stat>
+      <Stat label="Connected agents">{count(pool.queueAgents?.length ?? null)}</Stat>
+      <Stat label="Managed CPU used / limit">{formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)}</Stat>
+      <Stat label="Managed RAM used / limit">{formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)}</Stat>
+      <Stat label="Last observed"><LocalTime value={pool.lastObservedAt} /></Stat>
+    </dl>
+    {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
+      ? "In-flight runner count is below the scaling target."
+      : "In-flight runner count is above the scaling target."}</p>}
+    {pool.queueAgents === null && <p className="muted">Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed.</p>}
+    {pool.control?.policyNotice && <p className="notice">{describePolicyIssues(pool.control.policyNotice.issues)}</p>}
+    {pool.control?.inventoryFailure && <p className="notice">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
+    <PoolPower pool={pool} controls={actions.power} />
+    {actions.settings && <Button onClick={() => actions.settings?.(pool)}>Settings</Button>}
+    {actions.configure && <Button onClick={() => actions.configure?.(pool)}>Runner configuration</Button>}
+    {actions.remove && pool.observed === 0 && pool.revision !== null &&
+      <Button disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
+    {overview.agentsWithoutContainer.length > 0 && <QueueAgents agents={overview.agentsWithoutContainer} />}
+  </li>;
+}
+
+export function PoolsPanel({ data, actions, create, status }: {
+  data: FleetResponse; actions: PoolActions; create?: () => void; status: string;
+}) {
+  return <Card aria-labelledby="pools-heading">
+    <div className="section-heading">
+      <CardTitle id="pools-heading">Pools</CardTitle>
+      <p className="muted">{count(data.totals.observedPools)} of {count(data.totals.totalPools)} observed
+        {data.runnerActions?.writesEnabled === false ? " · Provider writes are off" : ""}</p>
+      {create && <Button onClick={create}>Create pool</Button>}
+    </div>
+    {!data.pools.length && <p className="empty">No pools are available to this account.</p>}
+    <p className="notice" role="status">{status}</p>
+    <ul className="pools">{data.pools.map((pool) => <PoolCard key={pool.id} pool={pool} actions={actions} />)}</ul>
+  </Card>;
+}
+
+const emptyFilters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
+type Filter = Exclude<keyof Filters, "worker">;
+type Choice = readonly [string, string];
+
+function choices(entries: Iterable<Choice>): Choice[] {
+  return [...new Map(entries)].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+}
+
+function choiceNames(values: Iterable<string>): Choice[] {
+  return choices([...values].map((name) => [name, name]));
+}
+
+function AgentState({ row }: { row: ContainerRow }) {
+  const { pod, state, container } = row;
+  const warning = pod.agentStatusUnavailable ? "Buildkite status unavailable"
+    : pod.agentAmbiguous ? "Multiple registrations claim this pod"
+    : state === "Draining" && pod.agent === "unknown" ? "Agent registration unknown" : null;
+  return <>
+    <Badge label={state} tone={stateStyles[state]} />
+    {warning && <small>{warning}</small>}
+    <small>{containerStatusLabel(container)}</small>
+  </>;
+}
+
+type RunnerRowsProps = { rows: Row<ContainerRow>[]; search: RefObject<HTMLInputElement | null> };
+type RowFocus = { control: HTMLElement; rowKey: string };
+
+class RunnerRows extends Component<RunnerRowsProps> {
+  private readonly body = createRef<HTMLTableSectionElement>();
+
+  // Read focus immediately before React mutates the table.
+  getSnapshotBeforeUpdate(): RowFocus | null {
+    const control = document.activeElement;
+    if (!(control instanceof HTMLElement) || !this.body.current?.contains(control)) return null;
+    const rowKey = control.closest("tr")?.dataset.rowKey;
+    return rowKey === undefined ? null : { control, rowKey };
+  }
+
+  componentDidUpdate(_props: RunnerRowsProps, _state: unknown, focus: RowFocus | null) {
+    if (!focus || focus.control.isConnected || document.activeElement !== document.body) return;
+    const row = Array.from(this.body.current?.rows ?? []).find((entry) => entry.dataset.rowKey === focus.rowKey);
+    const control = row?.querySelector<HTMLButtonElement>(".worker-button") ?? this.props.search.current;
+    control?.focus({ preventScroll: true });
+  }
+
+  render() {
+    return <tbody id="containers" ref={this.body}>{this.props.rows.map((row) => <tr key={row.id} data-row-key={row.id}>
+      {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
+    </tr>)}</tbody>;
+  }
+}
+
+export function RunnerTable({ rows, pools, completeCoverage, open }: {
+  rows: ContainerRow[]; pools: readonly Pool[]; completeCoverage: boolean; open: (row: ContainerRow) => void;
+}) {
+  const [filter, setFilter] = useState(emptyFilters);
+  const search = useRef<HTMLInputElement>(null);
+  const [sort, setSort] = useState<{ id: SortField; desc: boolean }>({ id: "worker", desc: false });
+  const sorting = useMemo(() => [sort], [sort]);
+  const options = useMemo<Record<Filter, Choice[]>>(() => ({
+    pool: choices(pools.map((pool) => [pool.id, pool.name])),
+    region: choiceNames(rows.map((row) => row.pod.region)),
+    state: choiceNames(rows.map((row) => row.state)),
+    release: choiceNames(rows.map((row) => row.runner.release).filter(Boolean)),
+  }), [pools, rows]);
+  const activeFilter = useMemo(() => {
+    const current = { ...filter };
+    for (const key of Object.keys(options) as Filter[]) {
+      if (!options[key].some(([value]) => value === current[key])) current[key] = "";
+    }
+    return current;
+  }, [filter, options]);
+  useEffect(() => {
+    if ((Object.keys(filter) as Array<keyof Filters>).some((key) => filter[key] !== activeFilter[key])) setFilter(activeFilter);
+  }, [activeFilter, filter]);
+
+  const columns = useMemo(() => {
+    const definitions: ColumnDef<ContainerRow>[] = [
+      { id: "worker", accessorKey: "worker", header: "Worker", cell: ({ row: { original: row } }) => <>
+        <Button variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+        <small>{row.pool.name} · {row.pod.region}</small><small>{row.container.name}</small>
+      </> },
+      { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },
+      { id: "job", header: "Current job", enableSorting: false, cell: ({ row }) => <JobContent agent={row.original.agent} /> },
+      { id: "cpu", header: "CPU", cell: ({ row: { original: { pod } } }) =>
+        <>{cores(pod.cpuCores)}<small>Limit {cores(pod.cpuLimitCores)}</small></> },
+      { id: "ram", header: "RAM", cell: ({ row: { original: { pod } } }) =>
+        <>{bytes(pod.ramBytes)}<small>Limit {bytes(pod.ramLimitBytes)}</small></> },
+      { id: "release", header: "Release", cell: ({ row }) => row.original.runner.release || "Unknown" },
+    ];
+    return definitions.map<ColumnDef<ContainerRow>>((column) => ({
+      ...column,
+      accessorFn: column.id === "worker" ? undefined : (row: ContainerRow) => row.key,
+      enableGlobalFilter: column.id === "worker",
+      sortingFn: (a, b) => {
+        const comparison = compareContainers(a.original, b.original, sort.id, sort.desc ? "descending" : "ascending");
+        // The domain comparator keeps unknown metrics last and worker ties ascending in either direction.
+        return sort.desc ? -comparison : comparison;
+      },
+    }));
+  }, [open, sort]);
+  const table = useReactTable({
+    data: rows,
+    columns,
+    state: { globalFilter: activeFilter, sorting },
+    autoResetPageIndex: false,
+    globalFilterFn: (row, _id, value: Filters) => filterContainers(row.original, value),
+    getRowId: (row) => row.key,
+    getCoreRowModel: getCoreRowModel(),
+    getFilteredRowModel: getFilteredRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+  });
+  const visible = table.getRowModel().rows;
+  const labels: Record<Filter, string> = { pool: "Pool", region: "Region", state: "State", release: "Release" };
+  return <Card aria-labelledby="runners-heading">
+    <div className="section-heading">
+      <CardTitle id="runners-heading">Runner containers</CardTitle>
+      <p className="muted" role="status">{count(visible.length)} of {count(rows.length)} observed</p>
+    </div>
+    <div className="filters">
+      <label className="search">Worker name
+        <input id="worker-search" ref={search} type="search" placeholder="Search workers" autoComplete="off"
+          value={filter.worker} onChange={(event) => setFilter({ ...filter, worker: event.target.value })} />
+      </label>
+      {(Object.keys(labels) as Filter[]).map((key) => <label key={key}>{labels[key]}
+        <select value={activeFilter[key]} onChange={(event) => setFilter({ ...filter, [key]: event.target.value })}>
+          <option value="">All {`${key}s`}</option>
+          {options[key].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>)}
+    </div>
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="Runner containers table">
+      <table>
+        <thead>{table.getHeaderGroups().map(({ id, headers }) => <tr key={id}>{headers.map((header) =>
+          <th key={header.id} scope="col" aria-sort={header.column.id === sort.id ? sort.desc ? "descending" : "ascending" : undefined}>
+            {header.column.getCanSort()
+              ? <button type="button" onClick={() => setSort({ id: header.column.id as SortField, desc: sort.id === header.column.id && !sort.desc })}>
+                {flexRender(header.column.columnDef.header, header.getContext())}
+              </button>
+              : flexRender(header.column.columnDef.header, header.getContext())}
+          </th>)}</tr>)}</thead>
+        <RunnerRows rows={visible} search={search} />
+      </table>
+    </div>
+    {!visible.length && <p className="empty">{rows.length ? "No containers match these filters."
+      : completeCoverage ? "No managed runner containers have been observed."
+      : "Container observations are unavailable for some pools."}</p>}
+  </Card>;
+}

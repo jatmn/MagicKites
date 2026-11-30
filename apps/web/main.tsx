@@ -1,0 +1,469 @@
+import { createRoot } from "react-dom/client";
+import { FleetTotals, PoolsPanel, RunnerTable, type PoolWithPower } from "./fleet-view.tsx";
+import { read, resetQueries } from "./queries.ts";
+import {
+  containerRows, type ContainerRow, type FleetResponse, type Pool,
+} from "./fleet-model.ts";
+import { send } from "./settings.ts";
+import { openPoolSettings } from "./pool-settings.tsx";
+import { createFleetCapacity } from "./fleet-capacity.tsx";
+import { createHistory } from "./history.tsx";
+import { createUsage } from "./usage.tsx";
+import { createActivity, createAlerts } from "./activity.tsx";
+import { createReleases } from "./releases.tsx";
+import { openPoolConfiguration } from "./pool-configuration.tsx";
+import { createFleetMaintenance } from "./fleet-maintenance.tsx";
+import type { ActivityView } from "./activity-model.ts";
+import { createRunnerActions } from "./runner-actions.tsx";
+import { RunnerDetail } from "./runner-detail.tsx";
+import { openPoolCreation } from "./pool-create.tsx";
+
+type FleetAccess = FleetResponse["access"];
+type Session = FleetAccess & {
+  login: string;
+  role: "read-only" | "manager" | "admin";
+  csrfToken: string;
+  capabilities: { pool: string[]; installation: string[] };
+};
+const roleLabels: Record<Session["role"], string> = {
+  "read-only": "Read-only", manager: "Manager", admin: "Admin",
+};
+const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+
+function byId<T extends HTMLElement = HTMLElement>(id: string): T {
+  const element = document.getElementById(id);
+  if (!element) throw new Error(`Missing dashboard element ${id}`);
+  return element as T;
+}
+
+const identity = byId("identity");
+const accountName = byId("account-name");
+const accountRole = byId("account-role");
+const update = byId("fleet-update");
+const notice = byId("notice");
+const signIn = byId("sign-in");
+const fleet = byId("fleet");
+const totals = createRoot(byId("totals"));
+const pools = createRoot(byId("pools-panel"));
+const table = createRoot(byId("runner-table"));
+const deletingPools = new Set<string>();
+const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
+const poolCreation = byId<HTMLDialogElement>("pool-create");
+const refresh = byId<HTMLButtonElement>("refresh");
+let poolActionStatus = "";
+let fleetData: FleetResponse | null = null;
+let fleetAccessGeneration = 0;
+const detail = byId<HTMLDialogElement>("details");
+const detailHeading = byId("detail-heading");
+const detailContent = createRoot(byId("detail-content"));
+const runnerActions = createRunnerActions(byId("runner-actions"), () => { void poll(true); activity.refresh(); });
+
+let completeCoverage = false;
+let rows: ContainerRow[] = [];
+let detailKey: string | null = null;
+let inFlight: AbortController | null = null;
+let forceNextPoll = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let signedOut = false;
+let displayedAccess: FleetAccess | null = null;
+let currentSession: Session | null = null;
+let runnerActionGates: FleetResponse["runnerActions"];
+let capacityLoading = false;
+const settingsDialog = byId<HTMLDialogElement>("settings");
+const fleetCapacity = createFleetCapacity(byId("fleet-capacity"));
+const history = createHistory(byId("history"));
+const usage = createUsage(byId("usage"));
+const alerts = createAlerts(byId("alerts"));
+const activity = createActivity(byId("activity"));
+const maintenance = createFleetMaintenance(byId("fleet-maintenance"), byId<HTMLDialogElement>("fleet-maintenance-dialog"), () => {
+  void poll(true);
+  activity.refresh();
+});
+const releases = createReleases(byId("releases"));
+let historyPools = "";
+let fleetStream: EventSource | null = null;
+let streamTimeout: ReturnType<typeof setTimeout> | undefined;
+let nextStreamAttempt = 0;
+let streamedFleet: { data: FleetResponse; at: number } | null = null;
+
+function sameAccess(first: FleetAccess | null, second: FleetAccess): boolean {
+  if (!first || first.githubUserId !== second.githubUserId) return false;
+  if (first.pools === "*" || second.pools === "*") return first.pools === second.pools;
+  const firstPools = new Set(first.pools);
+  const secondPools = new Set(second.pools);
+  return firstPools.size === secondPools.size && [...secondPools].every((id) => firstPools.has(id));
+}
+
+function sameCapabilities(first: readonly string[], second: readonly string[]) {
+  return first.length === second.length && first.every((capability) => second.includes(capability));
+}
+
+function closeFleetStream(retryDelay = 0) {
+  clearTimeout(streamTimeout);
+  fleetStream?.close();
+  fleetStream = null;
+  streamedFleet = null;
+  nextStreamAttempt = Date.now() + retryDelay;
+}
+
+function openFleetStream(session: Session) {
+  if (fleetStream || typeof EventSource === "undefined" || Date.now() < nextStreamAttempt) return;
+  const source = new EventSource("/v1/stream");
+  fleetStream = source;
+  const fallback = () => {
+    if (fleetStream !== source) return;
+    closeFleetStream(60_000);
+    activity.refresh();
+    void poll(true);
+  };
+  const watch = () => {
+    clearTimeout(streamTimeout);
+    streamTimeout = setTimeout(fallback, 22_000);
+  };
+  source.addEventListener("fleet", (event: MessageEvent<string>) => {
+    if (fleetStream !== source) return;
+    try {
+      const data = JSON.parse(event.data) as FleetResponse;
+      if (!sameAccess(session, data.access) || !sameAccess(currentSession, data.access)) return fallback();
+      streamedFleet = { data, at: Date.now() };
+      watch();
+    } catch {
+      fallback();
+    }
+  });
+  source.addEventListener("activity", (event: MessageEvent<string>) => {
+    if (fleetStream !== source) return;
+    try {
+      const update = JSON.parse(event.data) as { access: FleetAccess; activity: ActivityView[] };
+      if (sameAccess(session, update.access) && sameAccess(currentSession, update.access)) activity.receive(update);
+    } catch {
+      activity.refresh();
+    }
+  });
+  source.addEventListener("activity-unavailable", () => {
+    if (fleetStream === source) activity.unavailable("Live Activity updates are unavailable right now.");
+  });
+  source.addEventListener("end", fallback);
+  source.addEventListener("error", fallback);
+  source.addEventListener("rollover", () => {
+    if (fleetStream !== source || document.hidden || !sameAccess(currentSession, session)) return;
+    closeFleetStream();
+    openFleetStream(session);
+  });
+  watch();
+}
+
+function renderNotice(message = "", tone?: "warning") {
+  if (notice.textContent !== message) notice.textContent = message;
+  if (tone) notice.dataset.tone = tone;
+  else delete notice.dataset.tone;
+}
+
+/** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
+function resetAccountViews() {
+  currentSession = null;
+  maintenance.clear();
+  deletingPools.clear();
+  poolPowerChanges.clear();
+  poolActionStatus = "";
+  fleetAccessGeneration++;
+  resetQueries();
+  closeFleetStream();
+  runnerActions.reset();
+  fleetCapacity.hide();
+  if (settingsDialog.open) settingsDialog.close();
+  if (poolCreation.open) poolCreation.close();
+  history.hide();
+  usage.hide();
+  alerts.hide();
+  activity.hide();
+  releases.hide();
+  historyPools = "";
+}
+
+/** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
+function clearFleet() {
+  maintenance.clear();
+  identity.hidden = true;
+  accountName.replaceChildren();
+  accountRole.replaceChildren();
+  if (detail.open) detail.close();
+  detailKey = null;
+  runnerActions.clear();
+  detailHeading.textContent = "Runner container";
+  detailContent.render(null);
+  completeCoverage = false;
+  rows = [];
+  fleet.hidden = true;
+  update.hidden = true;
+  fleetData = null;
+  totals.render(null);
+  pools.render(null);
+  table.render(<RunnerTable key={fleetAccessGeneration} rows={rows} pools={[]} completeCoverage={false} open={openRunner} />);
+  update.replaceChildren();
+}
+
+function showSignedOut() {
+  resetAccountViews();
+  displayedAccess = null;
+  signedOut = true;
+  clearFleet();
+  refresh.hidden = true;
+  signIn.hidden = false;
+  renderNotice();
+}
+
+function renderPools() {
+  const session = currentSession;
+  const data = fleetData;
+  if (!session || !data) return;
+  const caps = session.capabilities;
+  const create = caps.installation.includes("create-pool")
+    ? () => openPoolCreation(poolCreation, session, () => { void poll(true); })
+    : undefined;
+  if (!create && poolCreation.open) poolCreation.close();
+  pools.render(<PoolsPanel data={data} create={create} status={poolActionStatus} actions={{
+    deleting: deletingPools,
+    power: {
+      changes: poolPowerChanges,
+      allowed: (off) => caps.pool.includes(off ? "start-pool" : "stop-pool"),
+      change: (pool, off, revision) => void changePower(pool, off, revision, session),
+      gates: data.runnerActions,
+    },
+    settings: caps.pool.includes("view-policy")
+      ? (pool) => openPoolSettings(settingsDialog, pool.id, session, () => { void poll(); })
+      : undefined,
+    configure: caps.pool.includes("set-runner-name-pattern")
+      ? (pool) => openPoolConfiguration(settingsDialog, pool.id, session, () => { void poll(true); })
+      : undefined,
+    remove: data.poolArchiveEnabled && caps.pool.includes("delete-pool") ? (pool) => void removePool(pool, session) : undefined,
+  }} />);
+}
+
+async function changePower(pool: PoolWithPower, off: boolean, revision: number, session: Session) {
+  if (!sameAccess(currentSession, session) || poolPowerChanges.get(pool.id)?.pending) return;
+  if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return;
+  const change = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
+  poolPowerChanges.set(pool.id, change);
+  renderPools();
+  try {
+    const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
+    change.message = response.ok
+      ? off ? "Pool turned on. Saved settings apply." : "Pool turned off. Follow its drain progress here."
+      : response.status === 409 ? "The pool changed. Review its latest state before trying again." : "The manager could not change pool power.";
+  } catch {
+    change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";
+  } finally {
+    if (poolPowerChanges.get(pool.id) === change) {
+      change.pending = false;
+      renderPools();
+      void poll(true);
+      activity.refresh();
+    }
+  }
+}
+
+async function removePool(pool: Pool, session: Session) {
+  if (!sameAccess(currentSession, session) || deletingPools.has(pool.id) ||
+      !window.confirm(`Remove empty pool ${pool.name} from management? Its history is kept.`)) return;
+  deletingPools.add(pool.id);
+  poolActionStatus = "Deleting pool…";
+  renderPools();
+  try {
+    const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}`, session, "DELETE", { revision: pool.revision });
+    if (!sameAccess(currentSession, session)) return;
+    if (response.status === 204) {
+      poolActionStatus = `Pool ${pool.name} was deleted.`;
+      renderPools();
+      await poll(true);
+      return;
+    }
+    poolActionStatus = response.status === 409
+      ? "The pool changed or still has work in progress. Review it before trying again."
+      : "The pool could not be deleted.";
+  } catch {
+    if (sameAccess(currentSession, session)) poolActionStatus = "The manager did not answer. Refresh before trying again.";
+  } finally {
+    if (sameAccess(currentSession, session)) {
+      deletingPools.delete(pool.id);
+      renderPools();
+    }
+  }
+}
+
+function openRunner(row: ContainerRow) {
+  detailKey = row.key;
+  renderDetail(row);
+  detail.showModal();
+}
+
+function restoreRowFocus(key: string) {
+  const row = [...document.querySelectorAll<HTMLTableRowElement>("#containers tr[data-row-key]")]
+    .find((element) => element.dataset.rowKey === key);
+  const control = row?.querySelector<HTMLElement>(".worker-button");
+  if (control) control.focus({ preventScroll: true });
+  else document.getElementById("worker-search")?.focus({ preventScroll: true });
+}
+
+function renderDetail(row: ContainerRow) {
+  runnerActions.update(row, currentSession, runnerActionGates);
+  detailHeading.textContent = row.worker;
+  detailContent.render(<RunnerDetail key={row.key} row={row} viewLogs={currentSession?.capabilities.pool.includes("view-logs") === true} />);
+}
+
+function renderFleet(data: FleetResponse) {
+  runnerActionGates = data.runnerActions;
+  completeCoverage = data.totals.observedPools === data.totals.totalPools;
+  rows = containerRows(data.pools);
+  if (currentSession) maintenance.update(currentSession, data.pools, rows);
+  fleet.hidden = false;
+  fleetData = data;
+  totals.render(<FleetTotals values={data.totals} />);
+  renderPools();
+  table.render(<RunnerTable key={fleetAccessGeneration} pools={data.pools} rows={rows}
+    completeCoverage={completeCoverage} open={openRunner} />);
+
+  if (detail.open && detailKey) {
+    const row = rows.find((container) => container.key === detailKey);
+    if (row) renderDetail(row);
+    else {
+      detail.close();
+      detailContent.render(null);
+      detailHeading.textContent = "Runner container";
+    }
+  }
+  update.textContent = `Last fetched ${timeShort.format(new Date())}`;
+  update.hidden = false;
+}
+
+function schedule(delay: number) {
+  clearTimeout(timer);
+  timer = setTimeout(() => { void poll(); }, delay);
+}
+
+async function poll(force = false) {
+  if (force) forceNextPoll = true;
+  if (document.hidden || inFlight || signedOut) return;
+  const forceFleet = forceNextPoll;
+  forceNextPoll = false;
+  clearTimeout(timer);
+  const controller = new AbortController();
+  inFlight = controller;
+  refresh.setAttribute("aria-disabled", "true");
+  let accountLoaded = false;
+
+  try {
+    // Each read gets its own deadline, even when the session check uses most of its time.
+    const sessionResponse = await read("/v1/session", controller.signal);
+    if (sessionResponse.status === 401 || sessionResponse.status === 403) {
+      showSignedOut();
+      return;
+    }
+    if (!sessionResponse.ok) throw new Error("session-unavailable");
+    const session = await sessionResponse.json() as Session;
+    if (controller.signal.aborted) return;
+    signIn.hidden = true;
+    accountLoaded = true;
+    const previous = currentSession;
+    const scopeChanged = !sameAccess(displayedAccess, session);
+    const grantsChanged = previous !== null && (previous.role !== session.role ||
+      !sameCapabilities(previous.capabilities.pool, session.capabilities.pool) ||
+      !sameCapabilities(previous.capabilities.installation, session.capabilities.installation));
+    if (scopeChanged || grantsChanged) {
+      resetAccountViews();
+      clearFleet();
+      renderNotice("Loading fleet observations…");
+    }
+    // Set after any reset, so the first render's pool cards offer Settings.
+    currentSession = session;
+
+    let data: FleetResponse;
+    if (!forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000) {
+      data = streamedFleet.data;
+    } else {
+      const response = await read("/v1/fleet", controller.signal);
+      if (response.status === 401 || response.status === 403) {
+        showSignedOut();
+        return;
+      }
+      if (!response.ok) throw new Error("fleet-unavailable");
+      data = await response.json() as FleetResponse;
+      // The direct response supersedes any stream snapshot received while this request ran.
+      streamedFleet = null;
+    }
+    if (controller.signal.aborted) return;
+    if (!sameAccess(session, data.access)) {
+      fleetAccessGeneration++;
+      resetQueries();
+      // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
+      history.hide();
+      usage.hide();
+      alerts.hide();
+      activity.hide();
+      releases.hide();
+      historyPools = "";
+      throw new Error("fleet-access-changed");
+    }
+    renderFleet(data);
+    displayedAccess = data.access;
+    // Refresh the history chart only when the set of visible pools changes.
+    const historyChoices = [...data.pools.map(({ id, name }) => ({ id, name })),
+      ...(data.archivedPools ?? []).filter((id) => !data.pools.some((pool) => pool.id === id))
+        .map((id) => ({ id, name: `${id} (archived)` }))];
+    const poolKey = JSON.stringify(historyChoices);
+    if (poolKey !== historyPools) {
+      historyPools = poolKey;
+      history.setPools(historyChoices);
+      usage.show(session, historyChoices);
+      alerts.show();
+      activity.show();
+      releases.show(session);
+    } else releases.poll();
+    openFleetStream(session);
+    if (!capacityLoading) {
+      capacityLoading = true;
+      void fleetCapacity.update(session).finally(() => { capacityLoading = false; });
+    }
+    accountName.textContent = session.login;
+    accountRole.textContent = roleLabels[session.role];
+    identity.hidden = false;
+    if (data.totals.observedPools < data.totals.totalPools) {
+      renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
+    } else renderNotice();
+  } catch {
+    if (controller.signal.aborted) return;
+    if (fleetStream) closeFleetStream(60_000);
+    clearFleet();
+    renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable." : "The session is temporarily unavailable.", "warning");
+  } finally {
+    inFlight = null;
+    refresh.hidden = signedOut;
+    refresh.removeAttribute("aria-disabled");
+    const refreshNow = forceNextPoll || controller.signal.aborted;
+    if (!document.hidden && !signedOut) schedule(refreshNow ? 0 : 10_000);
+  }
+}
+
+detail.addEventListener("close", () => {
+  detailContent.render(null);
+  runnerActions.clear();
+  if (!fleet.hidden && detailKey) restoreRowFocus(detailKey);
+  detailKey = null;
+});
+refresh.addEventListener("click", () => {
+  void poll(true);
+  usage.refresh();
+  alerts.refresh();
+  activity.refresh();
+  releases.refresh();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    closeFleetStream();
+    clearTimeout(timer);
+    inFlight?.abort();
+  } else {
+    void poll();
+  }
+});
+void poll();
