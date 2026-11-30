@@ -9,6 +9,7 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import type { BuildkiteAgentStatus, BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
+import { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { loadAssets } from "./app.ts";
@@ -1309,6 +1310,63 @@ test.each(["create", "rename"] as const)("a late inventory response cannot commi
   expect(await response.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
   expect(f.observe.query("SELECT name_pattern AS pattern, revision FROM pools WHERE pool_id = 'pool-c'").get())
     .toEqual(action === "create" ? null : { pattern: newPool.namePattern, revision: 0 });
+});
+
+test("an expired pool save cancels Bunny inventory retries", async () => {
+  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 100 });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  // Use the production pagination and retry client. Only the provider transport is faked.
+  const attempts: AbortSignal[] = [];
+  const bunny = new BunnyClient({
+    accessKey: "fixture-only",
+    async fetch(_url, init) {
+      attempts.push(init.signal!);
+      if (attempts.length === 1) return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+      return Response.json({ items: [], cursor: null, meta: { totalItems: 0 } });
+    },
+  });
+  f.parts.bunny.listApps = bunny.listApps.bind(bunny);
+  const response = await f.send("/v1/pools", write(newPool));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
+  await Bun.sleep(1_100);
+  expect(attempts).toHaveLength(1);
+  expect(attempts[0]!.aborted).toBe(true);
+  expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'").get()).toBeNull();
+});
+
+test("cancelling a pool rename aborts the active inventory fetch", async () => {
+  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 150 });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  const started = Promise.withResolvers<AbortSignal>();
+  const finish = Promise.withResolvers<Response>();
+  const bunny = new BunnyClient({
+    accessKey: "fixture-only",
+    fetch(_url, init) {
+      const signal = init.signal!;
+      started.resolve(signal);
+      return new Promise<Response>((resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        void finish.promise.then(resolve);
+      });
+    },
+  });
+  f.parts.bunny.listApps = bunny.listApps.bind(bunny);
+  const client = new AbortController();
+  const pending = f.send("/v1/pools/pool-c/configuration", {
+    ...write({ revision: 0, namePattern: "worker-%d" }, "PUT"), signal: client.signal,
+  });
+  const fetching = await started.promise;
+  client.abort();
+  const response = await pending;
+  finish.resolve(Response.json({ items: [], cursor: null, meta: { totalItems: 0 } }));
+  expect(response.status).toBe(503);
+  expect(fetching.aborted).toBe(true);
+  expect(f.observe.query("SELECT name_pattern AS pattern, revision FROM pools WHERE pool_id = 'pool-c'").get())
+    .toEqual({ pattern: newPool.namePattern, revision: 0 });
 });
 
 test("an ineligible pool rename reports its store conflict before requesting Bunny inventory", async () => {

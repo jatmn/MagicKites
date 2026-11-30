@@ -248,12 +248,13 @@ export class BunnyClient {
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 
-  async #read(path: string, query?: URLSearchParams) {
+  async #read(path: string, query?: URLSearchParams, signal?: AbortSignal) {
     const url = new URL(path, apiRoot);
     if (query) url.search = query.toString();
     return readProviderJson({
       url,
       fetch: this.#fetch,
+      signal,
       headers: { AccessKey: this.#accessKey },
       ...(path === "apps" ? {
         errorCode: {
@@ -265,14 +266,14 @@ export class BunnyClient {
     });
   }
 
-  async listApps() {
+  async listApps(signal?: AbortSignal) {
     const apps: ReturnType<typeof parseAppItem>[] = [];
     const ids = new Set<string>();
     const cursors = new Set<string>();
     const query = new URLSearchParams({ limit: String(pageSize) });
     let expectedTotal: number | null = null;
     for (let page = 0; page < maxAppPages; page++) {
-      const result = record(await this.#read("apps", query));
+      const result = record(await this.#read("apps", query, signal));
       const pageTotal = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
       expectedTotal ??= pageTotal;
       if (pageTotal !== null && pageTotal !== expectedTotal) throw new ProviderError("invalid-response");

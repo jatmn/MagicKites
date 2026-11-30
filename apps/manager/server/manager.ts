@@ -129,8 +129,8 @@ export function createManager(parts: ManagerParts) {
   const secrets = new SecretBox(config.secretsKey);
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
-  async function listInventory() {
-    const apps = await parts.bunny.listApps();
+  async function listInventory(signal?: AbortSignal) {
+    const apps = await parts.bunny.listApps(signal);
     inventorySuccesses++;
     inventoryStartupFailure = null;
     return apps;

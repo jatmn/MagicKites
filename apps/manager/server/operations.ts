@@ -36,7 +36,7 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
-  listApps(): Promise<readonly { name: string }[]>;
+  listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
   queueKey(clusterId: string, queueId: string): Promise<string>;
   now?: () => number;
@@ -164,16 +164,21 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const unavailable = new RequestError(503, "app-inventory-unavailable", "namePattern");
     const remaining = deadline - performance.now();
     if (remaining <= 0 || signal.aborted) throw unavailable;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(unavailable), remaining); });
+    const timeout = new AbortController();
+    const readSignal = AbortSignal.any([signal, timeout.signal]);
+    const cancelled = Promise.withResolvers<never>();
+    const onAbort = () => cancelled.reject(unavailable);
+    readSignal.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => timeout.abort(), remaining);
     let collides: boolean;
     try {
-      const apps = await Promise.race([options.listApps(), expired]);
+      const apps = await Promise.race([options.listApps(readSignal), cancelled.promise]);
       collides = apps.some(({ name }) => matchesRunnerName(pattern, name));
     } catch {
       throw unavailable;
     } finally {
       clearTimeout(timer);
+      readSignal.removeEventListener("abort", onAbort);
     }
     // If a provider read completes late, the transaction must never start.
     if (performance.now() >= deadline || signal.aborted) throw unavailable;
