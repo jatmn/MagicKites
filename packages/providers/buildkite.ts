@@ -275,14 +275,86 @@ export class BuildkiteReadClient {
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
   }
 
-  async getQueueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string> {
+  async #getQueue(clusterId: string, queueId: string, signal?: AbortSignal) {
     if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`, restOrigin);
     const queue = object(await readProviderJson({
       url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs, signal,
     }));
     if (text(queue.id).toLowerCase() !== queueId.toLowerCase()) throw new ProviderError("invalid-response");
+    return queue;
+  }
+
+  async getQueueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string> {
+    const queue = await this.#getQueue(clusterId, queueId, signal);
     return text(queue.key);
+  }
+
+  async getQueueSetup(clusterId: string, queueId: string, signal?: AbortSignal) {
+    const queue = await this.#getQueue(clusterId, queueId, signal);
+    const id = text(queue.graphql_id);
+    const envelope = object(await readProviderJson({
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, signal,
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      body: {
+        query: `query QueueSetup($id: ID!) {
+          node(id: $id) { ... on ClusterQueue { id uuid key hosted dispatchPaused useGithubAppToken } }
+        }`,
+        variables: { id },
+      },
+    }));
+    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+    const node = object(object(envelope.data).node);
+    if (node.id !== id || uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() || node.key !== queue.key ||
+        typeof node.hosted !== "boolean" || typeof node.dispatchPaused !== "boolean" || typeof node.useGithubAppToken !== "boolean") {
+      throw new ProviderError("invalid-response");
+    }
+    return { key: text(node.key), hosted: node.hosted, dispatchPaused: node.dispatchPaused, useGithubAppToken: node.useGithubAppToken };
+  }
+
+  async getAccessTokenScopes(signal?: AbortSignal): Promise<string[]> {
+    const token = object(await readProviderJson({
+      url: new URL("/v2/access-token", restOrigin), headers: this.#headers, fetch: this.#fetch, signal,
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+    }));
+    if (!Array.isArray(token.scopes)) throw new ProviderError("invalid-response");
+    return token.scopes.map(text);
+  }
+
+  async checkGitHubCodeAccess(repository: string, signal?: AbortSignal):
+    Promise<"available" | "missing-provider" | "missing-repository" | "unverified"> {
+    if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository)) throw new ProviderError("invalid-request");
+    const collection = `/v2/organizations/${this.#organization}/repository_connections`;
+    const read = (url: URL) => readProviderJson({
+      url, headers: this.#headers, fetch: this.#fetch, signal, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+    });
+    const response = await read(new URL(collection, restOrigin));
+    if (!Array.isArray(response)) throw new ProviderError("invalid-response");
+    const connections = response.map((entry) => {
+      const connection = object(entry);
+      return { id: uuid(connection.id), type: text(connection.type) };
+    });
+    const eligible = connections.filter(({ type }) => type === "github_code_access_app");
+    // The REST schema lists a legacy GitHub App type without a code-access guarantee.
+    let unverified = connections.some(({ type }) => type === "github_app");
+    for (const { id } of eligible) {
+      const url = new URL(`${collection}/${id}/repositories`, restOrigin);
+      url.searchParams.set("repository", repository);
+      let repositories: unknown;
+      try {
+        repositories = await read(url);
+      } catch (error) {
+        if (!(error instanceof ProviderError) || error.status !== 422) throw error;
+        unverified = true;
+        continue;
+      }
+      if (!Array.isArray(repositories)) throw new ProviderError("invalid-response");
+      if (repositories.some((entry) => text(object(entry).full_name).toLowerCase() === repository.toLowerCase())) {
+        return "available";
+      }
+    }
+    if (unverified) return "unverified";
+    return eligible.length ? "missing-repository" : "missing-provider";
   }
 
   async listClusters(signal?: AbortSignal): Promise<BuildkiteClusterChoice[]> {

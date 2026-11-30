@@ -119,6 +119,10 @@ export class GitHubGrants {
     }
   }
 
+  hasInstallationAdmin(): boolean {
+    return this.#accounts.values().some(({ role, allPools }) => role === "admin" && allPools);
+  }
+
   roleFor(accountId: number): Role | null {
     return this.#accounts.get(accountId)?.role ?? null;
   }

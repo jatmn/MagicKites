@@ -112,6 +112,13 @@ async function immediate<T extends readonly Statement<unknown>[]>(
   }
 }
 
+/** Check the configured database transport without bootstrapping or applying migrations. */
+export async function checkBunnyDatabase(config: Config): Promise<void> {
+  const result = await new Database({ ...config, timeout: config.timeout ?? 5_000 })
+    .prepare<{ ready: number }>("SELECT 1 AS ready").first("ready");
+  if (result !== 1) throw new BunnyControlStoreError("database");
+}
+
 export class BunnyControlStore implements SessionStore, BatchRunner {
   private constructor(
     private readonly database: Database,
