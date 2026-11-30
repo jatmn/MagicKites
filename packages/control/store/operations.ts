@@ -592,6 +592,7 @@ export interface NewPool {
 export async function createPool(
   store: BatchRunner,
   pool: NewPool & { namePrefix: string },
+  verifyName?: () => Promise<void>,
 ): Promise<"created" | "exists" | "prefix-overlap"> {
   const args = { $poolId: pool.poolId };
   // A pool's prefix is the name pattern up to its % placeholder.
@@ -604,6 +605,7 @@ export async function createPool(
   ]);
   if (existing!.length) return "exists";
   if (overlapping!.length) return "prefix-overlap";
+  await verifyName?.();
   try {
     await store.runBatch([
       guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),

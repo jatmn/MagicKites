@@ -1212,6 +1212,78 @@ const newPool = {
   image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
 };
 
+test("pool creation refuses a pattern that would allocate an existing Bunny app name", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  f.parts.bunny.listApps = async () => [{ id: "manual-app", name: "ci-linux-01", status: "active" }];
+  const response = await f.send("/v1/pools", write(newPool));
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: "name-pattern-app-conflict", field: "namePattern" });
+  expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'").get()).toBeNull();
+
+  f.parts.bunny.listApps = async () => { throw new ProviderError("unavailable"); };
+  const unavailable = await f.send("/v1/pools", write(newPool));
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
+  expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'").get()).toBeNull();
+
+  f.parts.bunny.listApps = async () => [
+    { id: "unrelated-1", name: "ci-linux-1", status: "active" },
+    { id: "unrelated-2", name: "ci-linux-001", status: "active" },
+    { id: "unrelated-3", name: "ci-linux-00", status: "active" },
+  ];
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  f.parts.bunny.listApps = async () => { throw new ProviderError("unavailable"); };
+  const duplicate = await f.send("/v1/pools", write(newPool));
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toEqual({ error: "pool-exists" });
+});
+
+test("pool configuration validates only changed patterns against Bunny app names", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+  const edit = (body: object) => f.send("/v1/pools/pool-c/configuration", write(body, "PUT"));
+  const revised = { revision: 0, namePattern: "worker-%02d-test" };
+  const persisted = () => f.observe.query("SELECT name_pattern AS pattern, revision FROM pools WHERE pool_id = 'pool-c'").get();
+  f.parts.bunny.listApps = async () => [{ id: "other-app", name: "worker-105-test", status: "stopped" }];
+  const collision = await edit(revised);
+  expect(collision.status).toBe(409);
+  expect(await collision.json()).toEqual({ error: "name-pattern-app-conflict", field: "namePattern" });
+  expect(persisted()).toEqual({ pattern: newPool.namePattern, revision: 0 });
+
+  f.parts.bunny.listApps = async () => { throw new ProviderError("unavailable"); };
+  const unavailable = await edit(revised);
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
+  expect(persisted()).toEqual({ pattern: newPool.namePattern, revision: 0 });
+  expect((await edit({ revision: 0, region: "UK", namePattern: newPool.namePattern })).status).toBe(200);
+
+  f.parts.bunny.listApps = async () => [{ id: "other-app", name: "worker-05-other", status: "active" }];
+  expect((await edit({ ...revised, revision: 1 })).status).toBe(200);
+  expect(persisted()).toEqual({ pattern: revised.namePattern, revision: 2 });
+
+  const reading = Promise.withResolvers<void>();
+  const inventory = Promise.withResolvers<[]>();
+  f.parts.bunny.listApps = () => {
+    reading.resolve();
+    return inventory.promise;
+  };
+  const pending = edit({ revision: 2, namePattern: "another-%d" });
+  try {
+    await reading.promise;
+    expect((await edit({ revision: 2, region: "DE" })).status).toBe(200);
+  } finally {
+    inventory.resolve([]);
+  }
+  const stale = await pending;
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toEqual({ error: "revision-conflict" });
+  expect(persisted()).toEqual({ pattern: revised.namePattern, revision: 3 });
+});
+
 test("a fleet-capacity save kicks the control loop with the committed limits", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.lease.step();

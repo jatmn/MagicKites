@@ -2,7 +2,7 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
-import { namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
+import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -36,6 +36,7 @@ export interface OperationRoutesOptions {
   /** Pilot checks recorded in BK_BUNNY_VERIFIED. Retirement needs the retirement checks. */
   verified: ReadonlySet<PilotGate>;
   organization: string;
+  listApps(): Promise<readonly { name: string }[]>;
   queueKey(clusterId: string, queueId: string): Promise<string>;
   now?: () => number;
   /** Called after an operation is accepted, so the engine can start at once. */
@@ -156,6 +157,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!options.grants.allows(user.githubUserId, capability, scope)) throw new RequestError(403, "forbidden");
   }
 
+  async function verifyNamePattern(pattern: string): Promise<void> {
+    const apps = await options.listApps().catch(() => {
+      throw new RequestError(503, "app-inventory-unavailable", "namePattern");
+    });
+    if (apps.some(({ name }) => matchesRunnerName(pattern, name))) {
+      throw new RequestError(409, "name-pattern-app-conflict", "namePattern");
+    }
+  }
+
   async function createPoolRoute(request: Request): Promise<Response> {
     const user = await principal(request);
     require(user, "create-pool");
@@ -186,7 +196,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       actorId: String(user.githubUserId),
       now: now(),
       namePrefix: namePrefix(namePattern),
-    });
+    }, () => verifyNamePattern(namePattern));
     switch (created) {
       case "created":
         return reply({ poolId, revision: 0 }, 201);
@@ -264,6 +274,12 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw new RequestError(503, "queue-verification-unavailable");
       }
       if (key !== queue.queueKey) throw new RequestError(422, "queue-identity-mismatch", "queueKey");
+    }
+    if (change.name) {
+      const current = await readPoolConfiguration(options.store, poolId);
+      if (!current) throw new RequestError(404, "not-found");
+      if (Number(current.revision) !== revision) throw new RequestError(409, "revision-conflict");
+      if (change.name.pattern !== current.namePattern) await verifyNamePattern(change.name.pattern);
     }
     const result = await setEmptyPoolConfiguration(options.store, change);
     if (result === "saved") return reply({ configuration: await readPoolConfiguration(options.store, poolId) });
