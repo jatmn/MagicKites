@@ -305,6 +305,14 @@ class Stepper {
   }
 }
 
+/** A connected registration proves readiness for an ordinary runner on its expected release. */
+export function matchesRunnerRegistration(
+  registration: BuildkiteRegistration, appId: string | null, queueKey: string, release: string,
+): boolean {
+  return appId !== null && registration.bunnyAppId === appId && registration.queue === queueKey &&
+    registration.runnerRelease === release && registration.connectionState === "connected";
+}
+
 function occupying(runner: EngineRunner): boolean {
   return (occupyingStates as readonly string[]).includes(runner.state);
 }
@@ -419,10 +427,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     } catch (error) {
       return retry(`registration-unknown-${errorKind(error)}`);
     }
-    const matches = registrations.filter((registration) =>
-      registration.bunnyAppId === runner.appId && registration.queue === pool.queueKey &&
-      // Verified against the release it was created with: a release change since then doesn't strand it.
-      registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion) && registration.connectionState === "connected");
+    // Verify against the release the runner was created with, even if the pool changed pins.
+    const release = runner.releaseVersion ?? pool.desiredVersion;
+    const matches = registrations.filter((registration) => matchesRunnerRegistration(registration, runner.appId, pool.queueKey, release));
     const registered = matches[0];
     if (registered) {
       if (isReleaseUpgrade(state.operation)) {
@@ -1147,7 +1154,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
   const runnerId = (state.operation.target as { runnerId?: unknown }).runnerId;
   const runner = state.runners.find((candidate) => candidate.runnerId === runnerId);
-  if (!runner || !runner.appId || runner.state !== "ready") return step.finish("deferred", "runner-not-ready");
+  // An operator can drain a failed upgrade successor without promoting it past the smoke gate.
+  const retireTimedOutUpgrade = state.operation.kind === "retire-runner" && state.operation.initiatorType === "github" &&
+    runner?.state === "starting" && runner.registrationTimeout === "upgrade";
+  if (!runner?.appId || (runner.state !== "ready" && !retireTimedOutUpgrade)) return step.finish("deferred", "runner-not-ready");
   const missing = missingPilotGates(step.deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");

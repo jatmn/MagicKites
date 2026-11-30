@@ -60,7 +60,8 @@ function sameRunnerInputs(before: readonly RunnerRecord[], after: readonly Runne
   return before.length === after.length && before.every((runner, index) => {
     const next = after[index]!;
     return runner.runnerId === next.runnerId && runner.appId === next.appId &&
-      runner.plannedName === next.plannedName && runner.releaseDigest === next.releaseDigest && runner.state === next.state;
+      runner.plannedName === next.plannedName && runner.releaseDigest === next.releaseDigest && runner.state === next.state &&
+      runner.upgradeRegistrationTimedOut === next.upgradeRegistrationTimedOut;
   });
 }
 
@@ -210,6 +211,7 @@ export function createFleetReader(sources: FleetSources) {
         id: runner.runnerId,
         name: runner.plannedName,
         state: runner.state,
+        ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
         release: releases.size === 1 && release ? release : "",
         digest: runner.releaseDigest,
         pods: pods.map((observation) => podSnapshot(observation.pod, observation.region, overview!, observation)),

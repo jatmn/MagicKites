@@ -517,8 +517,17 @@ test("registration records Buildkite read errors and retains the timed-out runne
   expect(await run(f, reduce, false)).toEqual(["registration-timeout"]);
   expect(f.calls.remove).toEqual([]);
 
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify({
+    mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null,
+  }));
+  const loop = { ...f.deps, store: f.store };
+  expect((await runPass(loop))[0]).toMatchObject({ outcome: "registration-timeout", target: 1 });
+  f.advanceTime(60_000);
+  expect((await runPass(loop))[0]).toMatchObject({ outcome: "registration-timeout", target: 1 });
+  expect(f.calls.remove).toEqual([]);
+
   f.register("app-1");
-  await runPass({ ...f.deps, store: f.store });
+  await runPass(loop);
   expect(f.runners().map(({ state }) => state)).toEqual(["ready", "ready"]);
   expect((await readAlertFacts(f.store, ["pool-a"], f.now)).registration).toEqual([]);
 });
@@ -547,7 +556,9 @@ test("a scale at the existing ceiling does not extend a previously timed-out ver
   await runPass(deps);
   expect(f.runners()[0]!.state).toBe("starting");
   f.registrations.pop();
+  f.register("app-1", { connectionState: "stopping" });
   f.register("app-1");
+  deps.buildkite.listAgents = async () => f.registrations;
   expect((await runPass(deps))[0]).toMatchObject({ outcome: "steady", target: 1 });
   expect(f.runners()[0]!.state).toBe("ready");
   expect(f.calls.create).toHaveLength(1);
@@ -1131,6 +1142,15 @@ test("a registration after an upgrade timeout does not replace its missing smoke
   expect(await run(f, scale, false)).toEqual(["registration-timeout"]);
   expect(f.runners().map(({ state }) => state)).toEqual(["ready", "starting"]);
   expect(f.calls.remove).toEqual([]);
+  expect(smokeStarts).toBe(0);
+
+  expect(f.store.listPools(["pool-a"])[0]!.runners).toContainEqual(expect.objectContaining({
+    runnerId: successor.id, upgradeRegistrationTimedOut: true,
+  }));
+  const retire = await f.submit("pool-a", "retire-runner", { runnerId: successor.id }, successor.id);
+  expect((await run(f, retire, false, 60)).at(-1)).toBe("done");
+  expect(f.calls.remove).toEqual([successor.appId!]);
+  expect(f.runners().map(({ state }) => state)).toEqual(["ready", "deleted"]);
   expect(smokeStarts).toBe(0);
 });
 

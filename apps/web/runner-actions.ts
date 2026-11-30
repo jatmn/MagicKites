@@ -81,8 +81,10 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
           : action === "resume-agent" ? row.agent?.paused === true
           : row.agent?.paused === false && row.agent.activity === "idle" && retirementChecks.length === 0;
+        const runnerReady = row.runner.state === "ready" ||
+          (action === "retire-runner" && row.runner.upgradeRegistrationTimedOut === true);
         button.disabled = state.submitting || state.pending !== null || state.operationId !== null ||
-          !gates?.writesEnabled || row.pool.revision === null || row.runner.state !== "ready" || !connected || !agentReady;
+          !gates?.writesEnabled || row.pool.revision === null || !runnerReady || !connected || !agentReady;
       }
       if (!gates?.writesEnabled) hint.textContent = "Provider writes are disabled or unavailable.";
       else if (retirementChecks.length) hint.textContent = "Replacement and retirement require verified provider checks.";

@@ -37,7 +37,7 @@ import {
   type OperationSubmissionResult,
   type PoolRecord,
   type PoolSelection,
-  type RunnerRecord,
+  type RunnerRecordRow,
   type SessionRecord,
   type SessionRow,
   type SessionStore,
@@ -273,7 +273,7 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
     const [pools, runners] = await immediate(
       this.database,
       this.database.prepare<Omit<PoolRecord, "runners">>(listPoolsSql).bind(args),
-      this.database.prepare<RunnerRecord & { poolId: string }>(listRunnersSql).bind(args),
+      this.database.prepare<RunnerRecordRow>(listRunnersSql).bind(args),
     );
     return assemblePools(pools.rows, runners.rows);
   }

@@ -2,7 +2,7 @@ import {
   clampCapacity, observePool, parseScalingPolicy, poolDemand, shutdownQuietDeadline,
   type PoolActivity, type PoolDemand, type ScalingPolicy,
 } from "../activity/policy.ts";
-import { missingPilotGates, type PilotGate } from "../engine/engine.ts";
+import { matchesRunnerRegistration, missingPilotGates, type PilotGate } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
@@ -95,18 +95,20 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
       complete = false;
       continue;
     }
+    // Verification and ordinary recovery use the same readiness evidence.
+    // A timed-out release upgrade still requires its separate smoke proof.
+    if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
+        registrations?.some((registration) => matchesRunnerRegistration(
+          registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion,
+        ))) {
+      recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
+    }
     const matches = registrations?.filter(({ bunnyAppId }) => bunnyAppId === runner.appId) ?? [];
     const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
     if (!registration) {
       // A runner still starting, or one without a single connected registration, leaves the evidence incomplete.
       complete = false;
       continue;
-    }
-    // Ready still requires the expected release, and a failed release upgrade still needs
-    // its smoke proof. The same queue read can recover ordinary runners at a steady target.
-    if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
-        registration.runnerRelease === (runner.releaseVersion ?? pool.desiredVersion)) {
-      recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
     }
     const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
     if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
@@ -315,6 +317,11 @@ async function passPool(
     } else if (target < occupied && missing.length) {
       // The engine would only defer it, so don't submit a reduction it can't carry out.
       result = { poolId: pool.poolId, outcome: "retirement-not-verified", demand, target };
+    } else if (target < occupied && !budget.shutdown && !fleetStop &&
+        pool.runners.some((runner) => runner.state === "starting" && runner.registrationTimeout)) {
+      // Alert facts already report the unresolved timeout. Avoid repeatedly taking
+      // the operation slot for a reduction that could remove the healthy runner.
+      result = { poolId: pool.poolId, outcome: "registration-timeout", demand, target };
     } else if (target !== occupied) {
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
