@@ -2,6 +2,7 @@ import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
+import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { readArchivedPools } from "../../../packages/control/store/operations.ts";
 import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -75,7 +76,18 @@ export function createManager(parts: ManagerParts) {
       observePools(scope),
       readPoolControlFacts(parts.store, "allPools" in scope ? "*" : scope.poolIds),
     ]);
-    return pools.map((pool) => ({ ...pool, control: facts.get(pool.id) }));
+    const time = now();
+    return pools.map((pool) => {
+      const { capacityTarget, ...control } = facts.get(pool.id) ?? {};
+      // A changed setting or a late control pass must not show a target for older inputs.
+      const currentTarget = capacityTarget && capacityTarget.revision === pool.revision &&
+        capacityTarget.observedAt <= time && time - capacityTarget.observedAt <= poolObservationFreshnessMs;
+      return {
+        ...pool,
+        ...(currentTarget ? { desired: capacityTarget.count } : {}),
+        ...(Object.keys(control).length ? { control } : {}),
+      };
+    });
   };
   const fleetRoutes = createFleetRoutes({
     reported: (podId) => telemetry.latest(podId),

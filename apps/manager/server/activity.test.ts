@@ -17,7 +17,7 @@ function pod(overrides: Record<string, unknown> = {}) {
 
 function pool(pods: unknown[], overrides: Partial<PoolSnapshot> = {}, state = "ready"): PoolSnapshot {
   return {
-    id: "pool-a", name: "Linux", queue: "ci", region: "DE", desired: 1, lastObservedAt: now,
+    id: "pool-a", name: "Linux", queue: "ci", region: "DE", desired: 1, inFlight: 1, lastObservedAt: now,
     queueAgents: null, current: { runners: [{ id: "runner-a", name: "ci-01", state, release: "0.1.0", digest: null, pods: pods as never }] },
     ...overrides,
   };

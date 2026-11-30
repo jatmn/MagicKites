@@ -87,7 +87,9 @@ export interface PoolSnapshot {
   readonly name: string;
   readonly queue: string;
   readonly region: string;
-  readonly desired: number;
+  /** The current control-loop target, when there is a decision for this pool. */
+  readonly desired?: number;
+  readonly inFlight: number;
   readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
   /** Null means the queue list was unavailable, including when no managed runners exist. */
@@ -180,7 +182,8 @@ function projectPool(pool: PoolSnapshot, reported?: FleetRoutesOptions["reported
     name: pool.name,
     queue: pool.queue,
     region: pool.region,
-    desired: pool.desired,
+    desired: pool.desired ?? null,
+    inFlight: pool.inFlight,
     ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
@@ -220,7 +223,8 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], reported
   return {
     access,
     totals: {
-      desiredRunners: pools.reduce((total, pool) => total + pool.desired, 0),
+      desiredRunners: sumKnown(pools.map((pool) => pool.desired ?? null)),
+      inFlightRunners: pools.reduce((total, pool) => total + pool.inFlight, 0),
       observedRunners: complete ? runners.length : null,
       observedPools: pools.filter((pool) => pool.current !== null).length,
       totalPools: pools.length,

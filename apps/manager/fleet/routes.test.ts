@@ -26,14 +26,15 @@ const runner = {
   pods: [pod], environment: { BUILDKITE_AGENT_TOKEN: "fixture-private-token" },
 };
 const allowedPool: PoolSnapshot = {
-  id: "pool-a", name: "CI", queue: "linux", region: "DE", desired: 2,
+  id: "pool-a", name: "CI", queue: "linux", region: "DE", desired: 2, inFlight: 1,
   lastObservedAt: now, queueAgents: [queueAgent], current: { runners: [runner] },
 };
 const privatePool: PoolSnapshot = {
-  ...allowedPool, id: "pool-b", name: "Hidden pool", desired: 99, queueAgents: [], current: { runners: [] },
+  ...allowedPool, id: "pool-b", name: "Hidden pool", desired: 99, inFlight: 0, queueAgents: [], current: { runners: [] },
 };
 const unavailable: PoolSnapshot = {
-  ...allowedPool, id: "pool-c", name: "Unavailable pool", desired: 1, lastObservedAt: now - 1_000, queueAgents: null, current: null,
+  id: "pool-c", name: "Unavailable pool", queue: "linux", region: "DE", inFlight: 1,
+  lastObservedAt: now - 1_000, queueAgents: null, current: null,
 };
 
 type Scope = Parameters<Parameters<typeof createFleetRoutes>[0]["readPools"]>[0];
@@ -87,7 +88,7 @@ test("includes only server-scoped pools in the fleet totals and strips private f
   const data = JSON.parse(text);
   expect(data.access).toEqual({ githubUserId, pools: ["pool-a"] });
   expect(data.totals).toMatchObject({
-    desiredRunners: 2, observedRunners: 1, observedPools: 1, totalPools: 1,
+    desiredRunners: 2, inFlightRunners: 1, observedRunners: 1, observedPools: 1, totalPools: 1,
     readyPods: 1, connectedAgents: 1, busyAgents: 1, idleAgents: 0, pausedAgents: 0,
     drainingRunners: 0, unregisteredPods: 0, cpuCores: 1, cpuLimitCores: 2,
     ramBytes: 0, ramLimitBytes: 1_024,
@@ -107,12 +108,12 @@ test("keeps missing pool observations distinct from measured zero across the fle
   const data = await response.json();
   expect(data.access).toEqual({ githubUserId, pools: "*" });
   expect(data.totals).toMatchObject({
-    desiredRunners: 102, observedRunners: null, observedPools: 2, totalPools: 3,
+    desiredRunners: null, inFlightRunners: 2, observedRunners: null, observedPools: 2, totalPools: 3,
     readyPods: null, busyAgents: null, ramBytes: null,
   });
   expect(data.pools).toContainEqual(expect.objectContaining({ id: "pool-b", observed: 0, runners: [] }));
   expect(data.pools).toContainEqual(expect.objectContaining({
-    id: "pool-c", status: "unknown", observed: null, runners: null, lastObservedAt: now - 1_000,
+    id: "pool-c", desired: null, inFlight: 1, status: "unknown", observed: null, runners: null, lastObservedAt: now - 1_000,
   }));
   expect(queries).toEqual([{ allPools: true }]);
 });

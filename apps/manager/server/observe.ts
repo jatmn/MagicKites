@@ -72,8 +72,7 @@ export interface FleetSources {
   responseReserveMs?: number;
 }
 
-// Runners that exist or are being created count toward the pool's desired size
-// until the capacity policy records its own target.
+// Admitted runners occupy capacity until retirement finishes.
 const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
 // A refresh can outlive an HTTP response and span several provider requests.
@@ -588,7 +587,7 @@ export function createFleetReader(sources: FleetSources) {
         name: pool.poolId,
         queue: pool.queueKey,
         region: pool.region,
-        desired: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
+        inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         lastObservedAt,
         queueAgents,
         current: projectContainers(pool, observed, queue),
