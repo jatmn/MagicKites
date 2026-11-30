@@ -3,7 +3,7 @@ import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, us
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
-  bytes, compareContainers, containerStatusLabel, cores, count, filterContainers, poolOverview, safeJobUrl,
+  bytes, compareContainers, containerStatusLabel, cores, count, filterContainers, metricFraction, poolOverview, safeJobUrl,
   type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -34,10 +34,23 @@ export function Stat({ label, children }: { label: string; children: ReactNode }
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-function TotalCard({ title, value, details }: { title: string; value: string; details: Record<string, string> }) {
+function MetricTrack({ metric, label, value, limit, format }: {
+  metric: "cpu" | "ram" | "jobs"; label: string; value: number | null; limit: number | null;
+  format: (n: number | null) => string;
+}) {
+  const fraction = metricFraction(value, limit);
+  return fraction === null ? <span className="metric-track metric-track-unknown" aria-hidden="true" />
+    : <meter className="metric-track" data-metric={metric} min={0} max={1} value={fraction}
+      aria-label={label} aria-valuetext={`${format(value)} of ${format(limit)}`} />;
+}
+
+function TotalCard({ title, value, details, chart }: {
+  title: string; value: string; details: Record<string, string>; chart?: ReactNode;
+}) {
   return <article className="total">
     <h2>{title}</h2>
     <p className="total-value">{value}</p>
+    {chart}
     <dl>{Object.entries(details).map(([label, value]) => <Stat key={label} label={label}>{value}</Stat>)}</dl>
   </article>;
 }
@@ -52,12 +65,18 @@ export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
       "Observed runners": count(values.observedRunners),
       Draining: count(values.drainingRunners),
     }} />
-    <TotalCard title="Connected agents" value={count(values.connectedAgents)} details={{
+    <TotalCard title="Connected agents" value={count(values.connectedAgents)}
+      chart={<MetricTrack metric="jobs" label="Busy share of connected agents" value={values.busyAgents}
+        limit={values.connectedAgents} format={count} />} details={{
       Busy: count(values.busyAgents), Idle: count(values.idleAgents), Paused: count(values.pausedAgents),
       "Unregistered pods": count(values.unregisteredPods),
     }} />
-    <TotalCard title="Managed CPU in use" value={cores(values.cpuCores)} details={{ "CPU limit": cores(values.cpuLimitCores) }} />
-    <TotalCard title="Managed RAM in use" value={bytes(values.ramBytes)} details={{ "RAM limit": bytes(values.ramLimitBytes) }} />
+    <TotalCard title="Managed CPU in use" value={cores(values.cpuCores)}
+      chart={<MetricTrack metric="cpu" label="Fleet CPU utilization" value={values.cpuCores} limit={values.cpuLimitCores} format={cores} />}
+      details={{ "CPU limit": cores(values.cpuLimitCores) }} />
+    <TotalCard title="Managed RAM in use" value={bytes(values.ramBytes)}
+      chart={<MetricTrack metric="ram" label="Fleet memory utilization" value={values.ramBytes} limit={values.ramLimitBytes} format={bytes} />}
+      details={{ "RAM limit": bytes(values.ramLimitBytes) }} />
   </>;
 }
 
@@ -83,10 +102,11 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
       const location = [agent.podId && `Pod ${agent.podId}`, agent.region && `Region ${agent.region}`].filter(Boolean);
       return <li key={agent.id}>
         <strong>{agent.name}</strong><Badge label={state} tone={stateStyles[state]} />
+        {!agent.managed && <Badge label="Unmanaged" />}
         <small className="muted">{location.length ? location.join(" · ") : "Pod and region unavailable"}</small>
         <small className="muted">{agent.managed
           ? "Matches a managed app. Its container could not be confirmed."
-          : "Unmanaged. Bunny CPU and RAM readings are unavailable."}</small>
+          : "Bunny CPU and RAM readings are unavailable."}</small>
         <small>Current job: <JobContent agent={agent} /></small>
       </li>;
     })}</ul>
@@ -113,11 +133,11 @@ function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerCon
   const blocked = !off || remaining <= 0 ? null : controls.gates?.writesEnabled === false
     ? "The manager will drain runners when provider writes are enabled."
     : controls.gates?.missingRetirementChecks.length ? "The manager needs verified retirement checks before it can drain this pool." : null;
-  return <div>
+  return <div className="pool-power">
     <p>{off
       ? remaining === 0 ? "Pool off. No managed runners remain." : `Pool off. Draining ${remaining} managed ${remaining === 1 ? "runner" : "runners"}.`
       : "Pool on."}</p>
-    {blocked && <p className="notice">{blocked}</p>}
+    {blocked && <p className="notice" data-tone="warning">{blocked}</p>}
     {revision !== null && controls.allowed(off) && <>
       <Button aria-label={`Turn pool ${pool.name} ${off ? "on" : "off"}`}
         disabled={pending?.pending === true} onClick={() => controls.change(pool, off, revision)}>
@@ -136,33 +156,58 @@ interface PoolActions {
   power: PowerControls;
 }
 
-function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
+export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolWithPower; includeWarnings?: boolean }) {
   const observed = pool.status === "observed";
-  const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Observed";
+  const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Containers observed";
+  return <span className="pool-badges">
+    {pool.power?.off && <Badge tone={pool.power.remaining > 0 ? "attention" : "inactive"}
+      label={pool.power.remaining > 0 ? "Draining" : "Off"} />}
+    <Badge label={status} tone={observed ? undefined : "attention"} />
+    {includeWarnings && pool.control?.policyNotice && <Badge tone="attention" label="Scaling configuration needs attention" />}
+    {includeWarnings && pool.control?.inventoryFailure && <Badge tone="critical" label="Bunny inventory read failed" />}
+  </span>;
+}
+
+function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const overview = poolOverview(pool);
+  const agents = pool.queueAgents;
+  const connected = agents?.length ?? null;
+  const busy = agents && agents.every(({ activity }) => activity !== "unknown")
+    ? agents.filter(({ activity }) => activity === "busy").length : null;
   return <li className="pool-card">
-    <div className="pool-heading"><h3>{pool.name}</h3><Badge label={status} tone={!observed ? "attention" : pool.observed ? "good" : undefined} /></div>
+    <div className="pool-heading"><h3>{pool.name}</h3><PoolObservation pool={pool} /></div>
     <p className="muted">{pool.queue} · {pool.region}</p>
     <dl className="pool-details">
       <Stat label="Desired runners">{count(pool.desired)}</Stat>
       <Stat label="In-flight runners">{count(pool.inFlight)}</Stat>
       <Stat label="Observed runners">{count(pool.observed)}</Stat>
-      <Stat label="Connected agents">{count(pool.queueAgents?.length ?? null)}</Stat>
-      <Stat label="Managed CPU used / limit">{formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)}</Stat>
-      <Stat label="Managed RAM used / limit">{formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)}</Stat>
+      <Stat label="Queue agents busy / connected"><div className="pool-metric">
+        {count(busy)} / {count(connected)}
+        <MetricTrack metric="jobs" label="Busy share of this queue’s connected agents" value={busy} limit={connected} format={count} />
+      </div></Stat>
+      <Stat label="Managed CPU used / limit"><div className="pool-metric">
+        {formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)}
+        <MetricTrack metric="cpu" label="Pool CPU utilization" value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
+      </div></Stat>
+      <Stat label="Managed RAM used / limit"><div className="pool-metric">
+        {formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)}
+        <MetricTrack metric="ram" label="Pool memory utilization" value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
+      </div></Stat>
       <Stat label="Last observed"><LocalTime value={pool.lastObservedAt} /></Stat>
     </dl>
     {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
       ? "In-flight runner count is below the scaling target."
       : "In-flight runner count is above the scaling target."}</p>}
-    {pool.queueAgents === null && <p className="muted">Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed.</p>}
-    {pool.control?.policyNotice && <p className="notice">{describePolicyIssues(pool.control.policyNotice.issues)}</p>}
-    {pool.control?.inventoryFailure && <p className="notice">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
+    {pool.queueAgents === null && <p className="notice" data-tone="warning">Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed.</p>}
+    {pool.control?.policyNotice && <p className="notice" data-tone="warning">{describePolicyIssues(pool.control.policyNotice.issues)}</p>}
+    {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
     <PoolPower pool={pool} controls={actions.power} />
-    {actions.settings && <Button onClick={() => actions.settings?.(pool)}>Settings</Button>}
-    {actions.configure && <Button onClick={() => actions.configure?.(pool)}>Runner configuration</Button>}
-    {actions.remove && pool.observed === 0 && pool.revision !== null &&
-      <Button disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
+    <div className="pool-actions">
+      {actions.settings && <Button onClick={() => actions.settings?.(pool)}>Settings</Button>}
+      {actions.configure && <Button onClick={() => actions.configure?.(pool)}>Runner configuration</Button>}
+      {actions.remove && pool.observed === 0 && pool.revision !== null &&
+        <Button disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
+    </div>
     {overview.agentsWithoutContainer.length > 0 && <QueueAgents agents={overview.agentsWithoutContainer} />}
   </li>;
 }
@@ -270,9 +315,13 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
       { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },
       { id: "job", header: "Current job", enableSorting: false, cell: ({ row }) => <JobContent agent={row.original.agent} /> },
       { id: "cpu", header: "CPU", cell: ({ row: { original: { pod } } }) =>
-        <>{cores(pod.cpuCores)}<small>Limit {cores(pod.cpuLimitCores)}</small></> },
+        <div className="runner-metric">{cores(pod.cpuCores)}<small>Limit {cores(pod.cpuLimitCores)}</small>
+          <MetricTrack metric="cpu" label="Runner CPU utilization" value={pod.cpuCores} limit={pod.cpuLimitCores} format={cores} />
+        </div> },
       { id: "ram", header: "RAM", cell: ({ row: { original: { pod } } }) =>
-        <>{bytes(pod.ramBytes)}<small>Limit {bytes(pod.ramLimitBytes)}</small></> },
+        <div className="runner-metric">{bytes(pod.ramBytes)}<small>Limit {bytes(pod.ramLimitBytes)}</small>
+          <MetricTrack metric="ram" label="Runner memory utilization" value={pod.ramBytes} limit={pod.ramLimitBytes} format={bytes} />
+        </div> },
       { id: "release", header: "Release", cell: ({ row }) => row.original.runner.release || "Unknown" },
     ];
     return definitions.map<ColumnDef<ContainerRow>>((column) => ({
@@ -299,10 +348,11 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
   });
   const visible = table.getRowModel().rows;
   const labels: Record<Filter, string> = { pool: "Pool", region: "Region", state: "State", release: "Release" };
-  return <Card aria-labelledby="runners-heading">
+  return <Card className="runner-table" aria-labelledby="runners-heading">
     <div className="section-heading">
       <CardTitle id="runners-heading">Runner containers</CardTitle>
-      <p className="muted" role="status">{count(visible.length)} of {count(rows.length)} observed</p>
+      <p className="muted" role="status">{rows.length > 0 || completeCoverage
+        ? `${count(visible.length)} of ${count(rows.length)} observed` : "Observations unavailable"}</p>
     </div>
     <div className="filters">
       <label className="search">Worker name
@@ -316,7 +366,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
         </select>
       </label>)}
     </div>
-    <div className="table-wrap" tabIndex={0} role="region" aria-label="Runner containers table">
+    <div className="table-wrap" hidden={rows.length === 0} tabIndex={0} role="region" aria-label="Runner containers table">
       <table>
         <thead>{table.getHeaderGroups().map(({ id, headers }) => <tr key={id}>{headers.map((header) =>
           <th key={header.id} scope="col" aria-sort={header.column.id === sort.id ? sort.desc ? "descending" : "ascending" : undefined}>
@@ -329,8 +379,15 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
         <RunnerRows rows={visible} search={search} />
       </table>
     </div>
-    {!visible.length && <p className="empty">{rows.length ? "No containers match these filters."
-      : completeCoverage ? "No managed runner containers have been observed."
-      : "Container observations are unavailable for some pools."}</p>}
+    {!visible.length && <div className="empty" role="status">
+      <strong>{rows.length ? "No containers match these filters."
+        : completeCoverage ? "No managed runner containers have been observed."
+        : "Container observations are unavailable for some pools."}</strong>
+      {rows.length > 0 ? <Button onClick={() => {
+        search.current?.focus();
+        setFilter(emptyFilters);
+      }}>Clear filters</Button>
+        : <p>{completeCoverage ? "Containers appear once a managed runner starts." : "Use Refresh to retry observations."}</p>}
+    </div>}
   </Card>;
 }

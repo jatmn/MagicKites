@@ -2,7 +2,10 @@ import { useSyncExternalStore } from "react";
 import type { AlertView } from "./activity-model.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
+import { Badge, PoolObservation } from "./fleet-view.tsx";
 import { queries } from "./queries.ts";
+import { Button } from "./ui/button.tsx";
+import { Card, CardTitle } from "./ui/card.tsx";
 
 export function DashboardNav({ route, canCreate }: { route: DashboardRoute; canCreate: boolean }) {
   return <nav className="dashboard-navigation" aria-label="Dashboard sections">
@@ -24,63 +27,76 @@ const getAlertState = () => queries.getQueryState<{ alerts: AlertView[] }>(alert
 export function FleetAttention({ data, canCreate }: { data: FleetResponse; canCreate: boolean }) {
   const state = useSyncExternalStore(subscribeToAlerts, getAlertState);
   const alerts = state?.data?.alerts;
+  const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
   const alertSummary = alerts
-    ? `${alerts.length} open ${alerts.length === 1 ? "alert" : "alerts"}${state?.status === "error" ? " when last checked" : ""}`
+    ? `${alerts.length} open ${alerts.length === 1 ? "alert" : "alerts"}${critical ? ` · ${critical} critical` : ""}${state?.status === "error" ? " when last checked" : ""}`
     : state?.status === "error" ? "Open alerts are unavailable" : "Checking open alerts…";
   const unavailable = data.totals.totalPools - data.totals.observedPools;
 
-  return <section className="panel fleet-attention" aria-labelledby="fleet-attention-heading">
-    <h2 id="fleet-attention-heading">Needs attention</h2>
-    <a href={dashboardHref({ section: "activity" })}>{alertSummary}</a>
-    {unavailable > 0 && <p>{unavailable === 1 ? "One pool has" : `${unavailable} pools have`} unavailable observations.</p>}
-    {data.runnerActions?.writesEnabled === false && <p>Provider writes are off.</p>}
-    {!data.pools.length && <p>No pools are available to this account.{canCreate && <>
-      {" "}<a href={dashboardHref({ section: "setup" })}>Open setup</a>
-    </>}</p>}
-  </section>;
+  const alertTone = critical ? "critical" : state?.status === "error" || alerts?.length ? "attention" : alerts ? "good" : undefined;
+  return <Card className="fleet-attention" aria-labelledby="fleet-attention-heading">
+    <CardTitle id="fleet-attention-heading">Fleet health</CardTitle>
+    <div className="attention-summary">
+      <a href={dashboardHref({ section: "activity" })}><Badge tone={alertTone} label={alertSummary} /></a>
+      {unavailable > 0 && <Badge tone="attention" label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} with unavailable observations`} />}
+      {data.runnerActions?.writesEnabled === false && <Badge tone="attention" label="Provider writes are off" />}
+      {!data.pools.length && <p>No pools are available to this account.{canCreate && <>
+        {" "}<a href={dashboardHref({ section: "setup" })}>Open setup</a>
+      </>}</p>}
+    </div>
+  </Card>;
 }
 
 export function PoolDirectory({ pools, settings = false }: { pools: readonly Pool[]; settings?: boolean }) {
-  return <section className="panel" aria-labelledby="pool-directory-heading">
-    <h2 id="pool-directory-heading">{settings ? "Pool settings" : "Available pools"}</h2>
+  return <Card className="pool-directory" aria-labelledby="pool-directory-heading">
+    <CardTitle id="pool-directory-heading">{settings ? "Pool settings" : "Available pools"}</CardTitle>
     {settings && pools.length > 0 && <p className="muted">Open a pool to view its scaling and runner settings.</p>}
     {pools.length > 0 ? <ul className="dashboard-pool-directory">
-      {pools.map(({ id, name, queue, region }) => <li key={id}>
-        <a href={dashboardHref({ section: "pools", poolId: id })}>{name}</a>
-        <span className="muted">{queue} · {region}</span>
+      {pools.map((pool) => <li key={pool.id}>
+        <div>
+          <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
+          <p className="muted">{pool.queue} · {pool.region}</p>
+        </div>
+        <PoolObservation pool={pool} includeWarnings />
       </li>)}
     </ul> : <p className="muted">No pools are available to this account.</p>}
-  </section>;
+  </Card>;
 }
 
 export function PoolUnavailable({ status }: { status: string }) {
-  return <section className="panel" aria-label="Pool unavailable">
+  return <Card className="pool-directory" aria-label="Pool unavailable">
     {status && <p className="notice" role="status">{status}</p>}
     <p>This pool is unavailable to your account.</p>
     <a href={dashboardHref({ section: "pools" })}>Back to pools</a>
-  </section>;
+  </Card>;
 }
 
 export function SetupPage({ create }: { create?: () => void }) {
-  return <section className="panel" aria-labelledby="setup-action-heading">
-    <h2 id="setup-action-heading">Create a pool</h2>
+  return <Card className="setup-page" aria-labelledby="setup-action-heading">
+    <CardTitle id="setup-action-heading">Create a pool</CardTitle>
     {create ? <>
-      <p>Choose a Buildkite queue for the new pool. Then open its settings to save a scaling policy.</p>
+      <ol className="setup-steps">
+        <li>Choose a Buildkite queue and its queue-scoped agent token.</li>
+        <li>Provide the Bunny registry and Linux AMD64 runner image.</li>
+        <li>After creation, save a scaling policy in the pool’s settings.</li>
+      </ol>
       <div className="dashboard-page-actions">
-        <button type="button" className="button primary" onClick={create}>Create pool</button>
+        <Button variant="default" onClick={create}>Create pool</Button>
         <a href={dashboardHref({ section: "pools" })}>View pools</a>
       </div>
     </> : <p>Only an installation admin can create pools.</p>}
-  </section>;
+  </Card>;
 }
 
 /** Stable hosts keep the existing panel and editor lifetimes independent of section navigation. */
 export function DashboardPageSlots() {
   return <>
     <div id="dashboard-navigation" hidden />
-    <div id="dashboard-page-intro" hidden />
-    <div data-dashboard-section="fleet" hidden>
-      <section id="totals" aria-label="Fleet totals" className="totals"></section>
+    <div className="dashboard-overview">
+      <div data-dashboard-section="fleet" hidden>
+        <section id="totals" aria-label="Fleet totals" className="totals"></section>
+      </div>
+      <div id="dashboard-page-intro" hidden />
     </div>
     <div data-dashboard-section="pools" hidden>
       <div id="pools-panel"></div>

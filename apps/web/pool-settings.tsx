@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { read } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
@@ -22,13 +22,17 @@ export function wholeNumber(text: string, min = 0): number | null {
   return text.trim() && Number.isSafeInteger(value) && value >= min ? value : null;
 }
 
-export function NumberField({ label, hint, min = 0, required = true, ...input }: ComponentProps<"input"> & {
+export function NumberField({ label, hint, id, min = 0, required = true, ...input }: ComponentProps<"input"> & {
   label: string; hint?: string;
 }) {
-  return <label className="field">{label}
-    <input type="number" min={min} step={1} required={required} {...input} />
-    {hint && <span className="muted field-hint">{hint}</span>}
-  </label>;
+  const generatedId = useId();
+  const controlId = id ?? generatedId;
+  const hintId = hint ? `${controlId}-hint` : undefined;
+  return <div className="field">
+    <label htmlFor={controlId}>{label}</label>
+    <input id={controlId} type="number" min={min} step={1} required={required} aria-describedby={hintId} {...input} />
+    {hintId && <p className="muted field-hint" id={hintId}>{hint}</p>}
+  </div>;
 }
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -127,6 +131,11 @@ function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save
 }) {
   const defaults = scalingFields(current.scaling);
   const values = { ...defaults, ...draft };
+  const advancedFields = useRef<HTMLDetailsElement>(null);
+  const advancedDraft = draft.shutdownQuietMinutes !== undefined || draft.runnerRefreshMinutes !== undefined;
+  useEffect(() => {
+    if (advancedDraft && advancedFields.current) advancedFields.current.open = true;
+  }, [advancedDraft]);
   function edit(name: keyof Draft, value: string) {
     const edits = { ...draft };
     if (value === defaults[name]) delete edits[name];
@@ -149,26 +158,35 @@ function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save
       const result = policyFromFields(values);
       if ("error" in result) message(result.error);
       else void save("scaling-policy", { policy: result.value }, { revision: current.policyRevision });
+    }} onInvalid={({ target }) => {
+      if (target instanceof HTMLInputElement && advancedFields.current?.contains(target)) advancedFields.current.open = true;
     }}>
-      <label className="field">Mode<select name="mode" value={values.mode} disabled={!enabled}
-        onChange={(event) => edit("mode", event.target.value)}>
-        <option value="fixed">Fixed</option><option value="activity">Scale on job activity</option>
-      </select></label>
-      {number("fixedCount", "Runners (Fixed)")}
-      {number("idleMin", "Minimum running while idle")}
-      {number("busyTarget", "Target while jobs are running")}
-      {number("poolIdleMinutes", "Scale down after the pool is idle (minutes)")}
-      {number("shutdownQuietMinutes", "Quiet time before shutdown (minutes)", 0)}
-      {number("runnerRefreshMinutes", "Refresh a runner after idle (minutes)", 1, false, "Leave blank to keep warm caches.")}
+      <div className="form-grid">
+        <label className="field">Mode<select name="mode" value={values.mode} disabled={!enabled}
+          onChange={(event) => edit("mode", event.target.value)}>
+          <option value="fixed">Fixed</option><option value="activity">Scale on job activity</option>
+        </select></label>
+        {number("fixedCount", "Runners (Fixed)")}
+        {number("idleMin", "Minimum running while idle")}
+        {number("busyTarget", "Target while jobs are running")}
+        {number("poolIdleMinutes", "Scale down after the pool is idle (minutes)")}
+      </div>
+      <details className="advanced-settings" ref={advancedFields}>
+        <summary>Advanced scaling</summary>
+        <div className="form-grid">
+          {number("shutdownQuietMinutes", "Quiet time before shutdown (minutes)", 0)}
+          {number("runnerRefreshMinutes", "Refresh a runner after idle (minutes)", 1, false, "Leave blank to keep warm caches.")}
+        </div>
+      </details>
       {current.effectiveScaling && JSON.stringify(current.effectiveScaling) !== JSON.stringify(current.scaling) &&
         <p className="muted">Some saved values are above today's limits and apply clamped.</p>}
       {enabled && <>
         {conflicting && <div>
-          <p className="notice">The saved scaling policy changed. Review the current values before reapplying your edits.</p>
+          <p className="notice" data-tone="warning">The saved scaling policy changed. Review the current values before reapplying your edits.</p>
           <Button onClick={reapply}>Reapply my scaling edits</Button>
         </div>}
         {incompatible.length > 0 && <div>
-          <p className="notice">The selected mode can’t save some of your edits. Switch modes to keep them, or discard the edits for the other mode.</p>
+          <p className="notice" data-tone="warning">The selected mode can’t save some of your edits. Switch modes to keep them, or discard the edits for the other mode.</p>
           <Button onClick={() => {
             const edits = { ...draft };
             for (const name of incompatible) delete edits[name];
@@ -282,7 +300,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
   const powerOff = (view as (SettingsView & { powerOff?: boolean }) | null)?.powerOff;
   return <>
     <DialogHeading id={heading} close={dismiss}>Pool settings · {poolId}</DialogHeading>
-    <p className="notice" role="status">{status}</p>
+    <p className="notice" role="status" data-tone={retry ? "error" : pending || !view ? "loading" : undefined}>{status}</p>
     {retry && !pending && <Button onClick={() => void reload()}>Reload settings</Button>}
     {view && <div inert={pending || retry} key={formKey}>
       {powerOff && <p className="notice">This pool is off. Saved settings apply when it is turned on.</p>}

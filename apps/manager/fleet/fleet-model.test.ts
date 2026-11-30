@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  bytes, containerRows, containerStatusLabel, cores, count, poolOverview, safeJobUrl, selectRows,
+  bytes, containerRows, containerStatusLabel, cores, count, metricFraction, poolOverview, safeJobUrl, selectRows,
   type Filters, type Pool,
 } from "../../web/fleet-model.ts";
 
@@ -94,6 +94,17 @@ test("sorts actual zero values numerically and keeps missing values last in both
   const zero = new Intl.NumberFormat().format(0);
   expect([count(0), cores(0), bytes(0)]).toEqual([zero, `${zero} cores`, `${zero} B`]);
   expect([count(null), cores(null), bytes(null)]).toEqual(["Unknown", "Unknown", "Unknown"]);
+});
+
+test("uses observed zero and bounds over-limit usage, leaving missing or invalid ratios unmeasured", () => {
+  expect(metricFraction(0, 4)).toBe(0);
+  expect(metricFraction(1, 4)).toBe(0.25);
+  expect(metricFraction(5, 4)).toBe(1);
+  expect(metricFraction(null, 4)).toBeNull();
+  expect(metricFraction(1, null)).toBeNull();
+  expect(metricFraction(0, 0)).toBeNull();
+  expect(metricFraction(-1, 4)).toBeNull();
+  expect(metricFraction(1, Infinity)).toBeNull();
 });
 
 test("shows unknown registration while retaining the runner name and pod measurements", () => {

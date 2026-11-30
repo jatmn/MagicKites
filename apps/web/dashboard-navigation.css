@@ -18,31 +18,66 @@
   text-decoration: none;
 }
 
-.dashboard-navigation a:hover { background: var(--paper); }
-.dashboard-navigation a[aria-current] { color: var(--accent); background: #e4f0ed; }
+.dashboard-navigation a:hover { background: var(--surface); }
+.dashboard-navigation a[aria-current] { color: var(--accent); background: var(--accent-soft); }
+
+.fleet-attention,
+.pool-directory,
+.setup-page,
+[data-dashboard-section] > .panel {
+  padding: var(--panel-space);
+}
 
 .fleet-attention {
   display: grid;
   justify-items: start;
-  gap: .4rem;
+  gap: .65rem;
+}
+
+.attention-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .75rem;
+}
+
+.attention-summary p { flex-basis: 100%; }
+.attention-summary > a { border-radius: var(--radius); }
+.attention-summary > a:hover { text-decoration-thickness: .12em; }
+
+.pool-directory,
+.setup-page {
+  display: grid;
+  gap: .75rem;
+}
+
+.setup-steps {
+  margin: 0;
+  padding-inline-start: 1.5rem;
+}
+
+.setup-steps li + li {
+  margin-top: .45rem;
 }
 
 .dashboard-pool-directory {
   list-style: none;
   padding: 0;
-  margin-top: .75rem;
+  margin: 0;
 }
 
 .dashboard-pool-directory li {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: .25rem 1rem;
+  align-items: center;
+  gap: .45rem 1rem;
   padding: .8rem 0;
   border-top: 1px solid var(--border);
 }
 
 .dashboard-pool-directory a { font-weight: 650; }
+.dashboard-pool-directory li > div { min-width: 0; overflow-wrap: anywhere; }
 
 .dashboard-page-actions {
   display: flex;

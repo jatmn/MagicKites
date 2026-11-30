@@ -43,18 +43,18 @@ function HistoryChart({ data, label, lines }: {
       animation: false,
       grid: { left: 60, right: 22, top: 42, bottom: 60 },
       legend: { top: 4 },
-      tooltip: { trigger: "axis", renderMode: "richText" },
+      tooltip: { trigger: "axis", renderMode: "richText", backgroundColor: "var(--paper)", borderColor: "var(--field-border)" },
       xAxis: { type: "time", min: data.from, max: data.to },
       yAxis: { type: "value", name: data.unit, min: 0 },
       dataZoom: [{ type: "inside", filterMode: "none" }, { type: "slider", filterMode: "none" }],
       series: [
         {
           name: "Average", type: "line", data: lines.average, connectNulls: false,
-          symbolSize: 4, color: "#1d6f8f",
+          symbolSize: 4, color: "var(--history-average)",
         },
         {
           name: "Highest 1-minute average", type: "line", data: lines.peak, connectNulls: false,
-          symbolSize: 4, color: "#c27a1a", lineStyle: { type: "dashed" },
+          symbolSize: 4, color: "var(--history-peak)", lineStyle: { type: "dashed" },
         },
       ],
     };

@@ -99,23 +99,32 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
     <p className="notice" role="status">{status}</p>
     {current && <form className="settings-form" onSubmit={(event) => void save(event)}>
-      <p className="muted">Stop the pool and wait for all runners and operations to finish before saving.</p>
-      {input("Runner name pattern", "namePattern", can("set-runner-name-pattern"))}
-      {input("Bunny region code", "region", can("set-pool-region"))}
-      {input("Buildkite cluster UUID", "clusterId", can("change-pool-queue"), true)}
-      {input("Buildkite queue UUID", "queueId", can("change-pool-queue"), true)}
-      {input("Buildkite queue key", "queueKey", can("change-pool-queue"), true)}
-      {can("change-agent-token") && <>
-        <label className="field">New queue-scoped agent token
-          <input name="agentToken" type="password" autoComplete="new-password" maxLength={512}
-            onInput={() => setConfirmed(false)} />
-          <span className="muted field-hint">Leave blank to keep the current token. Required when changing the queue.</span>
-        </label>
-        <label className="field">I confirmed that the new token can register on this queue.
+      <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
+      <fieldset className="form-group">
+        <legend>Runner placement</legend>
+        <div className="form-grid">
+          {input("Runner name pattern", "namePattern", can("set-runner-name-pattern"))}
+          {input("Bunny region code", "region", can("set-pool-region"))}
+        </div>
+      </fieldset>
+      <fieldset className="form-group">
+        <legend>Buildkite queue</legend>
+        <div className="form-grid">
+          {input("Buildkite cluster UUID", "clusterId", can("change-pool-queue"), true)}
+          {input("Buildkite queue UUID", "queueId", can("change-pool-queue"), true)}
+          {input("Buildkite queue key", "queueKey", can("change-pool-queue"), true)}
+          {can("change-agent-token") && <label className="field">New queue-scoped agent token
+            <input name="agentToken" type="password" autoComplete="new-password" maxLength={512}
+              aria-describedby="runner-configuration-token-hint" onInput={() => setConfirmed(false)} />
+            <span className="muted field-hint" id="runner-configuration-token-hint">Leave blank to keep the current token. Required when changing the queue.</span>
+          </label>}
+        </div>
+        {can("change-agent-token") && <label className="field-check">
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-        </label>
-      </>}
-      <Button type="submit" variant="default" disabled={pending}>Save configuration</Button>
+          I confirmed that the new token can register on this queue.
+        </label>}
+      </fieldset>
+      <div className="form-footer"><Button type="submit" variant="default" disabled={pending}>Save configuration</Button></div>
     </form>}
   </>;
 }
