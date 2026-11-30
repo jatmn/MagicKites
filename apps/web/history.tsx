@@ -43,7 +43,7 @@ function HistoryChart({ data, label, lines }: {
       animation: false,
       grid: { left: 60, right: 22, top: 42, bottom: 60 },
       legend: { top: 4 },
-      tooltip: { trigger: "axis", renderMode: "richText" },
+      tooltip: { trigger: "axis", renderMode: "richText", backgroundColor: "var(--paper)", borderColor: "var(--field-border)" },
       xAxis: { type: "time", min: data.from, max: data.to },
       yAxis: { type: "value", name: data.unit, min: 0 },
       dataZoom: [{ type: "inside", filterMode: "none" }, { type: "slider", filterMode: "none" }],
