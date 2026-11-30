@@ -1331,8 +1331,10 @@ async function startRetirement(
   const bound = await bindRetirement(step, runner);
   if (bound === "invalid") return step.finish("needs_attention", "retirement-identity-invalid");
   if (bound === "unknown") {
-    // Until the identity can be read, wait; at the deadline, give up without having touched anything.
-    return now >= state.operation.deadline
+    // Cleanup of an already timed-out upgrade must give the capacity operation
+    // slot back immediately when the app cannot be bound to a safe drain.
+    const timedOutUpgrade = runner.state === "starting" && runner.registrationTimeout === "upgrade";
+    return timedOutUpgrade || now >= state.operation.deadline
       ? step.finish("deferred", "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }

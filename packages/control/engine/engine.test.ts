@@ -1154,6 +1154,29 @@ test("a registration after an upgrade timeout does not replace its missing smoke
   expect(smokeStarts).toBe(0);
 });
 
+test("an unbound timed-out upgrade retirement leaves spare capacity available immediately", async () => {
+  const f = await fixture({ poolCeiling: 3 });
+  const [original] = await poolOf(f, 1);
+  f.deps.upgradeSmoke = { matchesCluster: async () => true, start: async () => {}, read: async () => "passed" };
+  const upgrade = await store_submit_system(f, original!.id, { upgrade: true });
+  expect((await advance(f.deps, upgrade)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, upgrade)).outcome).toBe("created");
+  f.advanceTime(15 * 60_000);
+  expect((await advance(f.deps, upgrade)).outcome).toBe("registration-timeout");
+
+  const successor = f.runners().find(({ id }) => id !== original!.id)!;
+  f.register(successor.appId!, { runnerRelease: null });
+  const retire = await f.submit("pool-a", "retire-runner", { runnerId: successor.id }, successor.id);
+  expect(await advance(f.deps, retire)).toEqual({ nextAt: null, outcome: "retirement-identity-unknown" });
+  expect(await f.view(retire)).toMatchObject({ phase: "deferred", uncertain: false });
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+
+  const growth = await f.submit("pool-a", "scale", { runners: 3 });
+  expect((await advance(f.deps, growth)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(3);
+});
+
 test("rolling back a create-first upgrade retires the extra runner in a full manual pool", async () => {
   for (const smoke of ["pending", "failed", "passed"] as const) {
     const f = await fixture({ poolCeiling: 2 });

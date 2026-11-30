@@ -76,20 +76,23 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
     function render() {
       const connected = row.agent?.connection === "connected";
       const retirementChecks = gates?.missingRetirementChecks ?? [];
+      const missingRetirementRelease = row.runner.upgradeRegistrationTimedOut === true && !row.runner.release;
       for (const [action, button] of buttons) {
         button.hidden = !session.capabilities.pool.includes(action);
         const agentReady = action === "pause-agent" ? row.agent?.paused === false
           : action === "resume-agent" ? row.agent?.paused === true
           : row.agent?.paused === false && row.agent.activity === "idle" && retirementChecks.length === 0;
         const runnerReady = row.runner.state === "ready" ||
-          (action === "retire-runner" && row.runner.upgradeRegistrationTimedOut === true);
+          (action === "retire-runner" && row.runner.upgradeRegistrationTimedOut === true && !missingRetirementRelease);
         button.disabled = state.submitting || state.pending !== null || state.operationId !== null ||
           !gates?.writesEnabled || row.pool.revision === null || !runnerReady || !connected || !agentReady;
       }
       if (!gates?.writesEnabled) hint.textContent = "Provider writes are disabled or unavailable.";
       else if (retirementChecks.length) hint.textContent = "Replacement and retirement require verified provider checks.";
       else if (!connected) hint.textContent = "A connected agent is required.";
-      else hint.textContent = "";
+      else if (missingRetirementRelease && session.capabilities.pool.includes("retire-runner")) {
+        hint.textContent = "Retirement needs a Buildkite registration with a runner release tag.";
+      } else hint.textContent = "";
       retry.hidden = state.pending === null || state.submitting;
       if (status.textContent !== state.message) status.textContent = state.message;
     }
