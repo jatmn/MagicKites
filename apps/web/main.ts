@@ -1,5 +1,5 @@
 import {
-  bytes, containerRows, cores, count, safeJobUrl, selectRows,
+  bytes, containerRows, cores, count, poolOverview, safeJobUrl, selectRows,
   type ContainerRow, type FleetResponse, type Job, type Pool, type RunnerState,
   type SortDirection, type SortField,
 } from "./fleet-model.ts";
@@ -267,7 +267,7 @@ function totalCard(title: string, value: string, values: Record<string, string>)
 
 function renderTotals(values: FleetResponse["totals"]) {
   totals.replaceChildren(
-    totalCard("Ready pods", count(values.readyPods), {
+    totalCard("Ready managed pods", count(values.readyPods), {
       "Desired runners": count(values.desiredRunners),
       "Observed runners": count(values.observedRunners),
       Draining: count(values.drainingRunners),
@@ -276,25 +276,51 @@ function renderTotals(values: FleetResponse["totals"]) {
       Busy: count(values.busyAgents), Idle: count(values.idleAgents), Paused: count(values.pausedAgents),
       "Unregistered pods": count(values.unregisteredPods),
     }),
-    totalCard("CPU in use", cores(values.cpuCores), { "CPU limit": cores(values.cpuLimitCores) }),
-    totalCard("RAM in use", bytes(values.ramBytes), { "RAM limit": bytes(values.ramLimitBytes) }),
+    totalCard("Managed CPU in use", cores(values.cpuCores), { "CPU limit": cores(values.cpuLimitCores) }),
+    totalCard("Managed RAM in use", bytes(values.ramBytes), { "RAM limit": bytes(values.ramLimitBytes) }),
   );
+}
+
+function renderQueueAgents(agents: NonNullable<Pool["queueAgents"]>) {
+  const section = node("section", "queue-agents");
+  const list = node("ul");
+  for (const agent of agents) {
+    const item = node("li");
+    const state = agent.paused ? "Paused" : agent.activity === "busy" ? "Busy" : agent.activity === "idle" ? "Idle" : "Connected";
+    item.append(node("strong", undefined, agent.name), badge(state, stateStyles[state]));
+    const location = [agent.podId && "Pod " + agent.podId, agent.region && "Region " + agent.region].filter(Boolean);
+    item.append(node("small", "muted", location.length ? location.join(" · ") : "Pod and region unavailable"));
+    item.append(node("small", "muted", agent.managed
+      ? "Matches a managed app. Its container could not be confirmed."
+      : "Unmanaged. Bunny CPU and RAM readings are unavailable."));
+    const job = node("small");
+    job.append("Current job: ", jobContent(agent));
+    item.append(job);
+    list.append(item);
+  }
+  section.append(node("h4", undefined, "Buildkite agents without a managed container"), list);
+  return section;
 }
 
 function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
   const panel = node("li", "pool-card");
   const head = node("div", "pool-heading");
   const observed = pool.status === "observed";
-  head.append(node("h3", undefined, pool.name), badge(observed ? "Observed" : "Unknown", observed ? "good" : "attention"));
+  const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Observed";
+  head.append(node("h3", undefined, pool.name), badge(status, !observed ? "attention" : pool.observed ? "good" : undefined));
   const information = node("dl", "pool-details");
+  const overview = poolOverview(pool);
   information.append(
     stat("Desired runners", count(pool.desired)),
     stat("Observed runners", count(pool.observed)),
+    stat("Connected agents", count(pool.queueAgents?.length ?? null)),
+    stat("Managed CPU used / limit", formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)),
+    stat("Managed RAM used / limit", formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)),
     stat("Last observed", localTime(pool.lastObservedAt)),
   );
   panel.append(head, node("p", "muted", `${pool.queue} · ${pool.region}`), information);
-  if (pool.agentsReadable === false) {
-    panel.append(node("p", "muted", "Buildkite could not be read. Agent state, current jobs and releases are unavailable."));
+  if (pool.queueAgents === null) {
+    panel.append(node("p", "muted", "Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed."));
   }
   const session = currentSession;
   if (session?.capabilities.pool.includes("view-policy")) {
@@ -342,6 +368,7 @@ function renderPool(pool: Pool, poolArchiveEnabled: boolean) {
     });
     panel.append(remove);
   }
+  if (overview.agentsWithoutContainer.length > 0) panel.append(renderQueueAgents(overview.agentsWithoutContainer));
   return panel;
 }
 
@@ -379,15 +406,16 @@ function jobLabel(job: Job): Node {
   return link;
 }
 
+function jobContent(agent: ContainerRow["agent"]): string | Node {
+  if (agent?.job) return jobLabel(agent.job);
+  if (agent?.activity === "busy") return "Job details unavailable";
+  if (agent?.activity === "idle") return "No current job";
+  return "Job status unavailable";
+}
+
 function jobInTable(row: ContainerRow): HTMLTableCellElement {
   const cell = node("td");
-  const { agent } = row;
-  if (agent?.job) {
-    cell.append(jobLabel(agent.job));
-  } else {
-    cell.textContent = agent?.activity === "busy" ? "Job details unavailable" :
-      agent?.activity === "idle" ? "No current job" : "Unknown";
-  }
+  cell.append(jobContent(row.agent));
   return cell;
 }
 
@@ -407,7 +435,11 @@ function renderRow(row: ContainerRow): HTMLTableRowElement {
 
   const state = node("td");
   state.append(badge(row.state, stateStyles[row.state]));
-  if (row.state === "Draining" && row.pod.agent === "unknown") {
+  if (row.pod.agentStatusUnavailable) {
+    state.append(node("small", undefined, "Buildkite status unavailable"));
+  } else if (row.pod.agentAmbiguous) {
+    state.append(node("small", undefined, "Multiple registrations claim this pod"));
+  } else if (row.state === "Draining" && row.pod.agent === "unknown") {
     state.append(node("small", undefined, "Agent registration unknown"));
   }
   state.append(node("small", undefined, row.container.ready ? "Container ready" : "Container unready"));
@@ -445,7 +477,7 @@ function renderRows() {
   rowEmpty.hidden = filtered.length !== 0;
   if (!rowEmpty.hidden) {
     rowEmpty.textContent = rows.length ? "No containers match these filters." :
-      completeCoverage ? "No runner containers have been observed." :
+      completeCoverage ? "No managed runner containers have been observed." :
         "Container observations are unavailable for some pools.";
   }
 }
@@ -533,7 +565,8 @@ function renderFleet(data: FleetResponse) {
   poolsList.replaceChildren(...data.pools.map((pool) => renderPool(pool, data.poolArchiveEnabled === true)));
   createPoolButton.hidden = !currentSession?.capabilities.installation.includes("create-pool");
   if (createPoolButton.hidden && poolCreation.open) poolCreation.close();
-  poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed`;
+  poolCoverage.textContent = `${count(data.totals.observedPools)} of ${count(data.totals.totalPools)} observed` +
+    (data.runnerActions?.writesEnabled === false ? " · Provider writes are off" : "");
   poolEmpty.hidden = data.pools.length !== 0;
   poolEmpty.textContent = "No pools are available to this account.";
 

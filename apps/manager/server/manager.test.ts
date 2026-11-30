@@ -288,6 +288,33 @@ test("signs in through the forwarded origin and shows only granted pools with pr
   expect(calls.overview).toBe(2);
 });
 
+test("shows hand-deployed agents on the pool queue when provider writes are off", async () => {
+  const { send, lease, observe, providers, calls } = await fixture();
+  await lease.step();
+  seed(observe);
+  observe.run("DELETE FROM runners");
+  const secondId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  providers.agents = async () => [
+    registration({ name: "manual-runner" }),
+    registration({ id: secondId, name: "another-runner", bunnyAppId: null, bunnyPodId: null, bunnyRegion: null }),
+    registration({ id: "3a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", name: "out-of-scope", queue: "other-queue" }),
+  ];
+  const session = await signIn(send);
+  const response = await send("/v1/fleet", { headers: { Cookie: session } });
+  expect(response.status).toBe(200);
+  const data = await response.text();
+  const fleet = JSON.parse(data);
+  expect(fleet.runnerActions.writesEnabled).toBe(false);
+  expect(fleet.totals).toMatchObject({ connectedAgents: 2, busyAgents: 2, observedRunners: 0 });
+  expect(fleet.pools).toMatchObject([{ runners: [], queueAgents: [
+    { name: "manual-runner", connection: "connected", activity: "busy", job: { id: jobId }, managed: false, podId: "pod-1", region: "DE" },
+    { name: "another-runner", connection: "connected", managed: false, podId: null, region: null },
+  ] }]);
+  expect(data).not.toContain("out-of-scope");
+  expect(data).not.toContain("private note");
+  expect(calls.overview).toBe(0);
+});
+
 test("keeps provider gaps distinct from confirmed absence", async () => {
   const { send, lease, observe, providers, advance, calls } = await fixture();
   await lease.step();
@@ -296,7 +323,7 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   const pool = async () => (await (await send("/v1/pools/pool-a", { headers: { Cookie: session } })).json()).pool;
 
   providers.agents = async () => { throw new ProviderError("unavailable"); };
-  expect((await pool()).runners[0].pods[0].agent).toBe("unknown");
+  expect(await pool()).toMatchObject({ queueAgents: null, runners: [{ pods: [{ agent: "unknown" }] }] });
 
   // The queue list's silence alone confirms nothing.
   advance(10_000);
@@ -359,7 +386,10 @@ test("keeps provider gaps distinct from confirmed absence", async () => {
   const observedAt = (await pool()).lastObservedAt;
   advance(10_000);
   providers.overview = async () => { throw new ProviderError("unauthorized"); };
-  expect(await pool()).toMatchObject({ status: "unknown", lastObservedAt: observedAt, observed: null, runners: null });
+  expect(await pool()).toMatchObject({
+    status: "unknown", lastObservedAt: observedAt, observed: null, runners: null,
+    queueAgents: [{ name: "ci-01", connection: "connected", managed: true }],
+  });
 });
 
 test("rate-limits sign-in starts and repeated denials per client address", async () => {
@@ -496,7 +526,8 @@ test("uses detailed agent connection state and reports failed status reads as un
   providers.status = async () => { throw new ProviderError("unavailable"); };
   const unavailable = await fleet();
   expect(unavailable.pools[0].runners[0].pods[0].agent).toBe("unknown");
-  expect(unavailable.totals.connectedAgents).toBeNull();
+  expect(unavailable.totals).toMatchObject({ connectedAgents: 1, busyAgents: null, idleAgents: null, pausedAgents: null });
+  expect(unavailable.pools[0].queueAgents).toMatchObject([{ connection: "connected", activity: "unknown" }]);
   expect(await alertKinds()).not.toContain("unregistered-pod");
 });
 
@@ -523,7 +554,9 @@ test("answers within its budget and reuses a late observation with its completio
   const started = performance.now();
   const response = await send("/v1/pools/pool-a", { headers: { Cookie: session } });
   expect(performance.now() - started).toBeLessThan(2_000);
-  expect((await response.json()).pool).toMatchObject({ status: "unknown", lastObservedAt: null });
+  expect((await response.json()).pool).toMatchObject({
+    status: "unknown", lastObservedAt: null, queueAgents: [{ name: "ci-01", connection: "connected" }],
+  });
 
   advance(12_000);
   slow.resolve(overview());
@@ -549,14 +582,18 @@ test("replaces a stalled observation and ignores its late registration updates",
   const newId = "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
   providers.agents = async () => [registration({ id: newId })];
   providers.status = async () => healthyStatus;
-  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId });
+  expect(await pool()).toMatchObject({
+    queueAgents: [{ id: newId }], runners: [{ pods: [{ agent: { id: newId } }] }],
+  });
 
   oldStatus.resolve(healthyStatus);
   await Bun.sleep(0);
   advance(10_000);
   providers.agents = async () => [];
   providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
-  expect((await pool()).runners[0].pods[0].agent).toMatchObject({ id: newId, connection: "offline" });
+  expect(await pool()).toMatchObject({
+    queueAgents: [], runners: [{ pods: [{ agent: { id: newId, connection: "offline" } }] }],
+  });
 });
 
 test("publishes repeated slow refreshes while their replacements are pending", async () => {

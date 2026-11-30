@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  bytes, containerRows, cores, count, safeJobUrl, selectRows,
+  bytes, containerRows, cores, count, poolOverview, safeJobUrl, selectRows,
   type Filters, type Pool,
 } from "../../web/fleet-model.ts";
 
@@ -26,7 +26,7 @@ function samplePools(): Pool[] {
   const pools: Pool[] = [
     {
       id: "linux", revision: 0, name: "Linux", queue: "ci-linux", region: "LA", desired: 3, lastObservedAt: null, status: "observed",
-      observed: 3, agentsReadable: true,
+      observed: 3, agentsReadable: true, queueAgents: [],
       runners: [
         { id: "r1", name: "ci-1", state: "running", release: "0.1.0", digest: null, pods: [pod] },
         {
@@ -44,7 +44,7 @@ function samplePools(): Pool[] {
     },
     {
       id: "mac", revision: null, name: "Mac", queue: "ci-mac", region: "NY", desired: 2, lastObservedAt: 0, status: "unknown",
-      observed: null, runners: null, agentsReadable: null,
+      observed: null, runners: null, agentsReadable: null, queueAgents: null,
     },
   ];
   return pools;
@@ -59,6 +59,22 @@ test("lists only observed containers and combines the worker, pool, region, stat
     worker: " build agent ", pool: "linux", region: "LA", state: "Idle", release: "0.2.0",
   }, "worker", "ascending").map(({ worker }) => worker)).toEqual(["Build Agent 2"]);
   expect(selectRows(rows, { ...filters, pool: "mac" }, "worker", "ascending")).toEqual([]);
+});
+
+test("retains unmanaged queue agents and reports only readings from observed managed pods", () => {
+  const [pool] = samplePools();
+  const runner = pool.runners![1]!;
+  const managed = {
+    id: "agent-2", name: "Build Agent 2", connection: "connected", activity: "idle", paused: false,
+    job: null, managed: true, podId: "pod-2", region: "LA",
+  } as const;
+  const unmanaged = { ...managed, id: "manual-agent", name: "Manual runner", managed: false, podId: null };
+  expect(poolOverview({ ...pool, runners: [runner], queueAgents: [managed, unmanaged] })).toEqual({
+    agentsWithoutContainer: [unmanaged], cpuCores: 0, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: 1024,
+  });
+  expect(poolOverview({ ...pool, runners: null, queueAgents: [managed, unmanaged] })).toEqual({
+    agentsWithoutContainer: [managed, unmanaged], cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
+  });
 });
 
 test("sorts actual zero values numerically and keeps missing values last in both directions", () => {

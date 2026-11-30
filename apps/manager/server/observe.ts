@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { PoolSnapshot } from "../fleet/routes.ts";
+import type { PoolSnapshot, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
@@ -21,12 +21,22 @@ interface PodAgentObservation {
   statusUnavailable?: boolean;
 }
 
+interface QueueRead {
+  agents: PoolSnapshot["queueAgents"];
+}
+
+interface PoolRefresh {
+  startedAt: number;
+  pending: Promise<void>;
+  queue: QueueRead;
+}
+
 interface PoolObservation {
   pool: PoolRecord;
   storeRead: number;
   attempt: number;
-  refresh: { startedAt: number; pending: Promise<void> } | null;
-  result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
+  refresh: PoolRefresh | null;
+  result: { attempt: number; completedAt: number; current: PoolSnapshot["current"]; queue: QueueRead } | null;
   lastObservedAt: number | null;
   registrations: ReadonlyMap<string, string>;
 }
@@ -36,6 +46,7 @@ export interface FleetSources {
   bunny: Pick<BunnyClient, "getOverview">;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
   now?: () => number;
+  log?: (event: string, detail: { error: string }) => void;
   /** Viewers share one finished provider observation per pool for this long. */
   maxAgeMs?: number;
   /** How long a request waits for an observation before reporting the pool unobserved. */
@@ -50,6 +61,7 @@ const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
 // A refresh can outlive an HTTP response and span several provider requests.
 const observationLifetimeMs = 60_000;
+const queueStatusBatchSize = 8;
 
 function connection(state: BuildkiteRegistration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
@@ -69,12 +81,15 @@ function agentSnapshot(
   registration: BuildkiteRegistration,
   status: BuildkiteAgentStatus | null,
 ): Exclude<AgentSnapshot, "unknown" | null> {
-  const activity = status?.activity.kind;
-  const jobId = status?.activity.kind === "busy" ? status.activity.jobId : null;
+  const detailedConnection = status ? connection(status.connectionState) : "unknown";
+  const connected = detailedConnection === "unknown" ? connection(registration.connectionState) : detailedConnection;
+  const restJob = connected === "connected" ? registration.jobId : null;
+  const activity = status?.activity.kind ?? (restJob ? "busy" : "unknown");
+  const jobId = status?.activity.kind === "busy" ? status.activity.jobId ?? restJob : status ? null : restJob;
   return {
     id: registration.id,
     name: registration.name,
-    connection: connection(status?.connectionState ?? registration.connectionState),
+    connection: connected,
     activity: activity === "busy" ? "busy" : activity === "idle" ? "idle" : "unknown",
     paused: status?.paused ?? null,
     // The read adapters supply only the job ID. Its label and link come later.
@@ -133,11 +148,16 @@ export function createFleetReader(sources: FleetSources) {
   let latestFullRead = 0;
   const podKey = (appId: string, podId: string) => `${appId}/${podId}`;
 
+  function logReadFailure(event: string, error: unknown): void {
+    sources.log?.(event, { error: error instanceof ProviderError ? error.kind : "unknown" });
+  }
+
   async function observeAgents(pool: PoolRecord) {
     try {
       const registrations = await sources.buildkite.listAgents(pool.queueId);
       return registrations.filter((registration) => registration.queue === pool.queueKey);
-    } catch {
+    } catch (error) {
+      logReadFailure("fleet-buildkite-queue-error", error);
       return null;
     }
   }
@@ -149,6 +169,7 @@ export function createFleetReader(sources: FleetSources) {
     registrations: readonly BuildkiteRegistration[] | null,
     known: ReadonlyMap<string, string>,
     keep: Map<string, string>,
+    readStatus: (registration: BuildkiteRegistration) => Promise<BuildkiteAgentStatus | null>,
   ): Promise<PodAgentObservation> {
     if (runner.appId === null) return { agent: "unknown", release: null };
     const key = podKey(runner.appId, pod.name);
@@ -163,7 +184,7 @@ export function createFleetReader(sources: FleetSources) {
     const [match] = matches;
     if (match) {
       keep.set(key, match.id);
-      const status = await sources.buildkite.getAgentStatus(match).catch(() => null);
+      const status = await readStatus(match);
       return { agent: status ? agentSnapshot(match, status) : "unknown", release: match.runnerRelease, statusUnavailable: status === null };
     }
 
@@ -181,20 +202,29 @@ export function createFleetReader(sources: FleetSources) {
       }
       return { agent: agentSnapshot(registration, null), release: registration.runnerRelease };
     } catch (error) {
-      if (!(error instanceof ProviderError && error.kind === "not-found")) keep.set(key, knownId);
+      if (!(error instanceof ProviderError && error.kind === "not-found")) {
+        logReadFailure("fleet-buildkite-registration-error", error);
+        keep.set(key, knownId);
+      }
       return { agent: "unknown", release: null };
     }
   }
 
-  async function observe(pool: PoolRecord, observation: PoolObservation) {
+  async function observe(
+    pool: PoolRecord,
+    observation: PoolObservation,
+    queue: Promise<BuildkiteRegistration[] | null>,
+    readStatus: (registration: BuildkiteRegistration) => Promise<BuildkiteAgentStatus | null>,
+  ) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
     const [registrations, overviews] = await Promise.all([
-      observeAgents(pool),
+      queue,
       Promise.all(live.map((runner) => runner.appId === null ? null : sources.bunny.getOverview(runner.appId)
         // A missing app has no pods. Other failures leave the pool unobserved.
         .catch((error: unknown) => {
           if (error instanceof ProviderError && error.kind === "not-found") return null;
+          logReadFailure("fleet-bunny-overview-error", error);
           throw error;
         }))),
     ]);
@@ -203,7 +233,7 @@ export function createFleetReader(sources: FleetSources) {
     const runners = await Promise.all(live.map(async (runner, index) => {
       const overview = overviews[index];
       const pods = overview ? await Promise.all(overview.regions.flatMap(({ region, pods }) =>
-        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep) })))) : [];
+        pods.map(async (pod) => ({ pod, region, ...await agentFor(pool, runner, pod, registrations, known, keep, readStatus) })))) : [];
       // Report a release only when every pod's registration states the same one.
       const releases = new Set(pods.map(({ release }) => release));
       const [release] = releases;
@@ -220,24 +250,60 @@ export function createFleetReader(sources: FleetSources) {
     return { runners, registrations: keep, agentsReadable: registrations !== null };
   }
 
-  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number) {
+  function startRefresh(pool: PoolRecord, observation: PoolObservation, startedAt: number): PoolRefresh {
     const attempt = ++observation.attempt;
-    const pending = observe(pool, observation).then(({ runners, registrations, agentsReadable }) => {
+    const queue: QueueRead = { agents: null };
+    const registrations = observeAgents(pool);
+    const statuses = new Map<string, Promise<BuildkiteAgentStatus | null>>();
+    function readStatus(registration: BuildkiteRegistration) {
+      let status = statuses.get(registration.id);
+      if (!status) {
+        status = sources.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+          logReadFailure("fleet-buildkite-status-error", error);
+          return null;
+        });
+        statuses.set(registration.id, status);
+      }
+      return status;
+    }
+
+    const agents = registrations.then(async (listed) => {
+      if (!listed) return;
+      const appIds = new Set(pool.runners.map(({ appId }) => appId));
+      function snapshot(agent: BuildkiteRegistration, status: BuildkiteAgentStatus | null): QueueAgentSnapshot {
+        return {
+          ...agentSnapshot(agent, status), podId: agent.bunnyPodId, region: agent.bunnyRegion,
+          managed: agent.bunnyAppId !== null && appIds.has(agent.bunnyAppId),
+        };
+      }
+      const candidates = listed.filter((agent) => connection(agent.connectionState) === "connected");
+      // Publish REST registrations even if the Bunny inventory or detailed job reads are slow.
+      queue.agents = candidates.map((agent) => snapshot(agent, null));
+      const detailed: QueueAgentSnapshot[] = [];
+      for (let index = 0; index < candidates.length; index += queueStatusBatchSize) {
+        if (observation.attempt !== attempt || observations.get(pool.poolId) !== observation) return;
+        const batch = candidates.slice(index, index + queueStatusBatchSize);
+        detailed.push(...await Promise.all(batch.map(async (agent) => snapshot(agent, await readStatus(agent)))));
+      }
+      queue.agents = detailed.filter((agent) => agent.connection === "connected");
+    });
+    const runners = observe(pool, observation, registrations, readStatus).then(({ runners, registrations, agentsReadable }) => {
       // A replacement can still be pending when an older read finishes.
       // Publish the finished result unless a newer one already took its place.
       if (observations.get(pool.poolId) !== observation || (observation.result?.attempt ?? 0) > attempt) return;
       const completedAt = now();
-      observation.result = { attempt, completedAt, current: { runners, agentsReadable } };
+      observation.result = { attempt, completedAt, current: { runners, agentsReadable }, queue };
       observation.lastObservedAt = completedAt;
       observation.registrations = registrations;
     }, () => {
       if (observation.attempt === attempt) {
-        observation.result = { attempt, completedAt: now(), current: null };
+        observation.result = { attempt, completedAt: now(), current: null, queue };
       }
-    }).finally(() => {
+    });
+    const pending = Promise.all([agents, runners]).then(() => {}).finally(() => {
       if (observation.attempt === attempt) observation.refresh = null;
     });
-    return { startedAt, pending };
+    return { startedAt, pending, queue };
   }
 
   function recordPool(pool: PoolRecord, storeRead: number): PoolObservation | undefined {
@@ -297,25 +363,28 @@ export function createFleetReader(sources: FleetSources) {
     const time = now();
     const cached = observation.result;
     if (cached && time - cached.completedAt < maxAgeMs) {
-      return { current: cached.current, lastObservedAt: observation.lastObservedAt };
+      return { current: cached.current, lastObservedAt: observation.lastObservedAt, queueAgents: cached.queue.agents };
     }
     if (!observation.refresh || time - observation.refresh.startedAt >= observationLifetimeMs) {
       observation.refresh = startRefresh(pool, observation, time);
     }
 
+    const refresh = observation.refresh;
     const deadline = requestDeadline.getStore();
     // Stop waiting a little before the request deadline, so the route can
     // still build and send a partial response with the healthy pools.
     const wait = Math.max(0, Math.min(responseBudgetMs, deadline === undefined ? Infinity : deadline - now() - responseReserveMs));
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      observation.refresh.pending,
+      refresh.pending,
       new Promise<void>((resolve) => { timer = setTimeout(resolve, wait); }),
     ]);
     clearTimeout(timer);
+    const result = observation.result !== cached ? observation.result : null;
     return {
-      current: observation.result !== cached ? observation.result?.current ?? null : null,
+      current: result?.current ?? null,
       lastObservedAt: observation.lastObservedAt,
+      queueAgents: (result?.queue ?? observation.refresh?.queue ?? refresh.queue).agents,
     };
   }
 
@@ -334,7 +403,7 @@ export function createFleetReader(sources: FleetSources) {
     }
     return Promise.all(entries.map(async (observation) => {
       const { pool } = observation;
-      const { current: observed, lastObservedAt } = await current(observation, pool);
+      const { current: observed, lastObservedAt, queueAgents } = await current(observation, pool);
       return {
         id: pool.poolId,
         revision: pool.revision,
@@ -343,6 +412,7 @@ export function createFleetReader(sources: FleetSources) {
         region: pool.region,
         desired: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         lastObservedAt,
+        queueAgents,
         current: observed,
       };
     }));
