@@ -291,6 +291,41 @@ test("signs in through the forwarded origin and shows only granted pools with pr
   expect(calls.overview).toBe(2);
 });
 
+test("fleet container readiness follows Bunny status even when the agent and metrics are available", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const headers = { Cookie: session };
+  for (const [status, ready] of [
+    ["rEaDy", true], ["ACTIVE", true], ["Running", true],
+    ["Pending", false], ["Unknown", false], ["Failed", false],
+  ] as const) {
+    providers.overview = async () => {
+      const result = overview();
+      const container = result.regions[0]!.pods[0]!.containers[0]!;
+      container.status = status;
+      container.restarts = 1;
+      return result;
+    };
+    advance(10_000);
+    const response = await send("/v1/fleet", { headers });
+    expect(response.status).toBe(200);
+    const fleet = await response.json();
+    const [pod] = fleet.pools[0].runners[0].pods;
+    expect(pod.containers[0].ready).toBe(ready);
+    expect(pod).toMatchObject({
+      cpuCores: 0.5, ramBytes: 0, agent: { connection: "connected" },
+      containers: [{ status, ready }],
+    });
+    expect(fleet.totals.readyPods).toBe(ready ? 1 : 0);
+    if (ready || status === "Failed") {
+      const { alerts } = await (await send("/v1/alerts", { headers })).json();
+      expect(alerts.some(({ kind }: { kind: string }) => kind === "container-restarts")).toBe(!ready);
+    }
+  }
+});
+
 test("shows hand-deployed agents on the pool queue when provider writes are off", async () => {
   const { send, lease, observe, providers, calls } = await fixture();
   await lease.step();

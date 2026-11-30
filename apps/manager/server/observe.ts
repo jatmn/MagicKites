@@ -74,6 +74,7 @@ export interface FleetSources {
 
 // Admitted runners occupy capacity until retirement finishes.
 const liveStates = new Set(["creating", "starting", "ready", "draining"]);
+const readyContainerStatuses = new Set(["running", "ready", "active"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
 // A refresh can outlive an HTTP response and span several provider requests.
 const observationLifetimeMs = 60_000;
@@ -120,7 +121,7 @@ function podSnapshot(pod: Pod, region: string, overview: Overview) {
     firstSeenAt: null,
     status: pod.status,
     containers: pod.containers.map(({ id, name, status, restarts, exitCode }) => ({
-      id, name, ready: status.toLowerCase() === "running", restarts, exitCode,
+      id, name, status, ready: readyContainerStatuses.has(status.toLowerCase()), restarts, exitCode,
     })),
     agent: "unknown" as const,
     cpuCores: pod.cpuCores,
