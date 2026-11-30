@@ -2,7 +2,6 @@ import { el, failure, send, type EditorSession } from "./settings.ts";
 import { checkProblem, describePoolRelease, managerNotice, registryNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-const unconfirmedReleaseChange = "The manager didn't confirm the release change. Check the pool's release before trying again.";
 const releasesUnavailable = "Releases are unavailable right now.";
 
 /**
@@ -17,20 +16,39 @@ export function createReleases(container: HTMLElement) {
   const body = el("div");
   container.replaceChildren(heading, status, body);
   let session: EditorSession | null = null;
+  let accessGeneration = 0;
   let request = 0;
   let loadedAt = 0;
-  let changeUnconfirmed = false;
+  let changeRequest = 0;
+  const unconfirmedChanges = new Map<string, number>();
+  let changeStatus = "";
+  let loadFailed = false;
+
+  function renderStatus() {
+    const messages = [...unconfirmedChanges.keys()].map((id) =>
+      `The manager didn't confirm the release change for pool ${id}. Check its release before trying again.`);
+    if (changeStatus) messages.push(changeStatus);
+    if (loadFailed) messages.push(releasesUnavailable);
+    const message = messages.join(" ");
+    if (status.textContent !== message) status.textContent = message;
+  }
 
   async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
     const editor = session;
     if (!editor || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
+    const generation = accessGeneration;
+    const attempt = ++changeRequest;
     const response = await send(`/v1/pools/${encodeURIComponent(pool.poolId)}/release`, editor, "PUT",
       { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
-    const message = !response ? unconfirmedReleaseChange
-      : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
-    if (session !== editor) return;
-    changeUnconfirmed = response === null;
-    status.textContent = message;
+    const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
+    if (accessGeneration !== generation) return;
+    // An older completion cannot clear a newer unconfirmed change for this pool.
+    if ((unconfirmedChanges.get(pool.poolId) ?? 0) < attempt) {
+      if (!response) unconfirmedChanges.set(pool.poolId, attempt);
+      else if (response.ok) unconfirmedChanges.delete(pool.poolId);
+      changeStatus = message;
+      renderStatus();
+    }
     await load();
   }
 
@@ -97,30 +115,33 @@ export function createReleases(container: HTMLElement) {
       const fresh = el("div");
       render(view, fresh);
       body.replaceChildren(...fresh.childNodes);
-      if (changeUnconfirmed) status.textContent = unconfirmedReleaseChange;
-      else if (status.textContent === releasesUnavailable) status.textContent = "";
+      loadFailed = false;
+      renderStatus();
     } catch {
       if (current === request) {
-        status.textContent = changeUnconfirmed ? `${unconfirmedReleaseChange} ${releasesUnavailable}` : releasesUnavailable;
+        loadFailed = true;
+        renderStatus();
       }
     }
   }
 
   return {
     show(next: EditorSession) {
+      // Fleet polling can replace the session within the same access. hide() resets that access.
       session = next;
-      changeUnconfirmed = false;
       container.hidden = false;
-      status.textContent = "";
       void load();
     },
     hide() {
+      accessGeneration++;
       request++;
       session = null;
-      changeUnconfirmed = false;
+      unconfirmedChanges.clear();
+      changeStatus = "";
+      loadFailed = false;
       container.hidden = true;
       body.replaceChildren();
-      status.textContent = "";
+      renderStatus();
     },
     refresh: () => { if (!container.hidden) void load(); },
     /** Called on each fleet poll: reload once a minute, so runner counts and a newly found release show up. */
