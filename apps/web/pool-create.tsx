@@ -28,6 +28,7 @@ interface SetupOptions {
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
 const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
+const tagLookupLimit = 100;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const reviewStatus = "Review the pinned digest below before creating the pool.";
 
@@ -260,6 +261,12 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     }
     if (kind === "digest" && !tag.trim()) {
       showFieldError("tag", "Choose a tag before resolving its digest.");
+      return;
+    }
+    if (kind === "digest" && tag.trim().length > tagLookupLimit) {
+      setDigestOpen(true);
+      setFocusField("digest");
+      setStatus(`Bunny can look up tags up to ${tagLookupLimit} characters. Enter the Linux AMD64 digest for this tag.`);
       return;
     }
 
@@ -524,7 +531,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           </> : field("repository", { maxLength: 201, value: repository, placeholder: "owner/runner",
             onChange: (event) => changeRepository(event.target.value),
             hint: "Enter namespace/name, or find a repository in the selected registry." })}
-          {field("tag", { maxLength: 100, value: tag, onChange: (event) => {
+          {field("tag", { maxLength: 128, value: tag, onChange: (event) => {
             setTag(event.target.value);
             clearPin();
           } })}
