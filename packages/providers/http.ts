@@ -55,6 +55,7 @@ interface ReadOptions {
   fetch: ProviderFetch;
   headers: HeadersInit;
   signal?: AbortSignal;
+  successStatus?: number;
   getRateLimitDelayMs?: (headers: Headers) => number | undefined;
   /** Low-priority reads may leave retries to the caller's collection schedule. */
   retry?: boolean;
@@ -117,7 +118,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         body,
         signal,
       });
-      if (response.ok) {
+      if (options.successStatus === undefined ? response.ok : response.status === options.successStatus) {
         const data: unknown = await response.json();
         if (options.signal?.aborted) break;
         return { data, headers: response.headers };

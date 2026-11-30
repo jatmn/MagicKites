@@ -1,10 +1,14 @@
 import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
+const agentOrigin = restOrigin.replace("https://api.", "https://agent.");
 const graphQLEndpoint = "https://graphql.buildkite.com/v1";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxListPages = 100;
 const pageSize = 100;
+const tokenReadTimeoutMs = 2_000;
+const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
 
 // A slug scopes the lookup to the configured organization. The returned IDs
 // must also agree with the registration observed through the REST API.
@@ -255,6 +259,43 @@ export interface BuildkiteQueueChoice {
   key: string;
 }
 
+export interface BuildkitePoolQueue {
+  clusterId: string;
+  queueId: string;
+  queueKey: string;
+}
+
+export interface AgentTokenPreflight {
+  status: "verified" | "unverified";
+  warnings: string[];
+}
+
+type AgentTokenRejection = {
+  status: "rejected";
+  code: string;
+  field: "agentToken" | "queueId" | "queueKey";
+  message: string;
+};
+
+function tokenRejection(code: string, message: string, field: AgentTokenRejection["field"] = "agentToken"): AgentTokenRejection {
+  return { status: "rejected", code, field, message };
+}
+
+const registrationWarning = "Agent token is unverified. The first runner registration is the real check. Wait for one runner to register before scaling out. A 401 can mean the queue denied access or the token is bad. A “failed to connect” error can mean the queue is missing. For IP restriction errors, check the runner container’s egress against the token’s allow list.";
+
+function identityField(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === "string" && pattern.test(value) ? value : undefined;
+}
+
+function tokenTimestamp(value: unknown): number | null | undefined {
+  if (value == null) return null;
+  const parsed = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+const unclusteredTokenTypes = /^(?:unclustered|legacy|organization)(?:_agent)?(?:_token)?$/;
+const clusterTokenTypes = /^(?:(?:scoped_)?cluster(?:ed)?|scoped|(?:organization_)?queue)(?:_agent)?(?:_token)?$/;
+
 export class BuildkiteReadClient {
   readonly #organization: string;
   readonly #agentsUrl: URL;
@@ -264,7 +305,7 @@ export class BuildkiteReadClient {
 
   constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
     if (
-      typeof organization !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
+      typeof organization !== "string" || !organizationPattern.test(organization) ||
       typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
     ) {
       throw new ProviderError("invalid-request");
@@ -367,17 +408,127 @@ export class BuildkiteReadClient {
     }, signal);
   }
 
-  async listQueues(clusterId: string, signal?: AbortSignal): Promise<BuildkiteQueueChoice[]> {
+  async #listQueues(clusterId: string, signal?: AbortSignal) {
     if (!uuidPattern.test(clusterId)) throw new ProviderError("invalid-request");
     const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues`, restOrigin);
-    const queues = await this.#list(url, (entry) => {
+    return this.#list(url, (entry) => {
       const queue = object(entry);
-      const id = text(queue.id);
-      if (!uuidPattern.test(id)) throw new ProviderError("invalid-response");
-      return { id, key: text(queue.key), hosted: queue.hosted === true };
+      return {
+        id: uuid(queue.id), key: text(queue.key),
+        hosted: queue.hosted, hostedAgents: queue.hosted_agents, dispatchPaused: queue.dispatch_paused,
+      };
     }, signal);
-    return queues.filter(({ key, hosted }) => !hosted && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(key))
+  }
+
+  async listQueues(clusterId: string, signal?: AbortSignal): Promise<BuildkiteQueueChoice[]> {
+    const queues = await this.#listQueues(clusterId, signal);
+    return queues.filter(({ key, hosted }) => hosted !== true && queueKeyPattern.test(key))
       .map(({ id, key }) => ({ id, key }));
+  }
+
+  /** Check a pasted agent token without registering an agent or using the manager's credentials on the Agent API. */
+  async preflightAgentToken(
+    agentToken: string, { clusterId, queueId, queueKey }: BuildkitePoolQueue, signal: AbortSignal, now = Date.now,
+  ): Promise<AgentTokenPreflight | AgentTokenRejection> {
+    const identityRead = readProviderJson({
+      url: new URL("/v3/token", agentOrigin),
+      headers: { Authorization: `Token ${agentToken}` },
+      fetch: this.#fetch,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(tokenReadTimeoutMs)]),
+      retry: false,
+      successStatus: 200,
+    }).then(object).catch((error: unknown) => error instanceof ProviderError ? error : null);
+    const queueRead = this.#listQueues(clusterId, signal)
+      .catch((error: unknown) => error instanceof ProviderError && error.kind === "not-found" ? [] : null);
+    const [identityResult, queues] = await Promise.all([identityRead, queueRead]);
+
+    if (identityResult instanceof ProviderError && (identityResult.status === 401 || identityResult.status === 403)) {
+      return tokenRejection(`agent-token-auth-${identityResult.status}`,
+        `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`);
+    }
+    const identity = identityResult instanceof ProviderError ? null : identityResult;
+    const tokenType = typeof identity?.token_type === "string" ? identity.token_type.toLowerCase() : "";
+    if (unclusteredTokenTypes.test(tokenType)) {
+      return tokenRejection("agent-token-unclustered", "Buildkite identified a legacy or unclustered agent token. Use a token for the selected cluster.");
+    }
+    const organization = identityField(identity?.organization_slug, organizationPattern);
+    const cluster = identityField(identity?.cluster_uuid, uuidPattern);
+    const tokenQueue = identityField(identity?.organization_queue_key, queueKeyPattern);
+    if (organization && organization.toLowerCase() !== this.#organization.toLowerCase()) {
+      return tokenRejection("agent-token-organization-mismatch", "The agent token belongs to a different Buildkite organization.");
+    }
+    if (cluster && cluster.toLowerCase() !== clusterId.toLowerCase()) {
+      return tokenRejection("agent-token-cluster-mismatch", "The agent token belongs to a different Buildkite cluster.");
+    }
+    if (tokenQueue && tokenQueue !== queueKey) {
+      return tokenRejection("agent-token-queue-mismatch", "The agent token belongs to a different Buildkite queue.");
+    }
+    if (!queues) {
+      return tokenRejection("agent-token-queue-unavailable", "The manager could not verify the Buildkite queue. Check the manager’s API access to the cluster and try again.", "queueId");
+    }
+    const queue = queues.find(({ id }) => id.toLowerCase() === queueId.toLowerCase());
+    if (!queue) return tokenRejection("agent-token-queue-missing", "The selected Buildkite queue was not found in the cluster.", "queueId");
+    if (queue.key !== queueKey) {
+      return tokenRejection("agent-token-queue-key-mismatch", "The selected Buildkite queue key does not match that queue.", "queueKey");
+    }
+    if (queue.hosted === true || queue.hostedAgents != null) {
+      return tokenRejection("agent-token-queue-hosted", "The selected queue is Buildkite-hosted. Choose a self-hosted queue.", "queueId");
+    }
+    // The list API can omit hosted for a self-hosted queue.
+    if (queue.hosted !== false && queue.hosted !== undefined) {
+      return tokenRejection("agent-token-queue-unavailable", "The manager could not verify that the selected Buildkite queue is self-hosted.", "queueId");
+    }
+
+    const warnings: string[] = [];
+    if (queue.dispatchPaused === true) warnings.push("Job dispatch is paused for the selected Buildkite queue.");
+    const id = identityField(identity?.uuid, uuidPattern);
+    const identityVerified = !!(id && organization && cluster && clusterTokenTypes.test(tokenType) &&
+      (identity?.organization_queue_key == null || identity.organization_queue_key === "" || tokenQueue));
+    if (!identityVerified) warnings.push("The manager could not verify the agent token’s identity with Buildkite.");
+
+    let scopeVerified = false;
+    if (id) {
+      const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens/${id}`, restOrigin);
+      // Buildkite otherwise returns 404 for revoked tokens.
+      url.searchParams.set("include_revoked", "true");
+      // Buildkite can hide token details without the relevant cluster permissions.
+      const scope = await readProviderJson({
+        url, headers: this.#headers, fetch: this.#fetch,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(tokenReadTimeoutMs)]),
+        retry: false, successStatus: 200,
+      }).then(object).catch(() => null);
+      if (scope && identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()) {
+        const revokedAt = tokenTimestamp(scope.revoked_at);
+        const accessRevokedAt = tokenTimestamp(scope.agent_access_revoked_at);
+        if (typeof revokedAt === "number" || typeof accessRevokedAt === "number") {
+          return tokenRejection("agent-token-revoked", "The Buildkite agent token has been revoked.");
+        }
+        const expiresAt = tokenTimestamp(scope.expires_at);
+        if (typeof expiresAt === "number" && expiresAt <= now()) {
+          return tokenRejection("agent-token-expired", "The Buildkite agent token has expired.");
+        }
+        const allowedQueues = scope.allow_all_queues === false && Array.isArray(scope.allowed_queue_ids) &&
+          scope.allowed_queue_ids.every((id) => typeof id === "string" && uuidPattern.test(id))
+          ? scope.allowed_queue_ids : null;
+        if (allowedQueues && !allowedQueues.some((id) => id.toLowerCase() === queue.id.toLowerCase())) {
+          return tokenRejection("agent-token-queue-denied", "The Buildkite agent token does not allow the selected queue.");
+        }
+        const permissions = Array.isArray(scope.permissions) && scope.permissions.every((value) => typeof value === "string")
+          ? scope.permissions : null;
+        if (permissions && !permissions.includes("run_jobs")) {
+          warnings.push("The Buildkite agent token lacks the run_jobs permission.");
+        }
+        if (typeof scope.allowed_ip_addresses === "string" && scope.allowed_ip_addresses.trim()) {
+          warnings.push("The runner container’s egress must be inside the Buildkite agent token’s IP allow list.");
+        }
+        scopeVerified = (scope.allow_all_queues === true || allowedQueues !== null) && permissions !== null &&
+          revokedAt !== undefined && accessRevokedAt !== undefined && expiresAt !== undefined &&
+          (scope.allowed_ip_addresses == null || typeof scope.allowed_ip_addresses === "string");
+      }
+    }
+    if (!scopeVerified) warnings.push("The manager could not verify the agent token’s restrictions with Buildkite.");
+    if (identityVerified && scopeVerified) return { status: "verified", warnings };
+    return { status: "unverified", warnings: [registrationWarning, ...warnings] };
   }
 
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
