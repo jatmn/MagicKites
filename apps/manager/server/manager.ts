@@ -175,6 +175,7 @@ export function createManager(parts: ManagerParts) {
       ? parts.buildkite.getQueueKey(clusterId, queueId) : Promise.reject(new Error("queue-verification-unavailable")),
     now,
     onSubmitted: () => pump.kick(),
+    onFleetCapacityChanged: () => loop.kick(),
     onFleetStopped: () => loop.kick(),
   });
   const policies = createPolicyRoutes({

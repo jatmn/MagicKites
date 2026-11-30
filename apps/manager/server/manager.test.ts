@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,7 +167,7 @@ async function fixture(options: {
       : Response.json({ id: 1234, login: "octo" }),
   };
   const manager = createManager(parts);
-  cleanup.push(() => manager.lease.stop());
+  cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
   // The CDN connects over HTTP and forwards the public Host header.
   const send = (path: string, init: RequestInit & { host?: string; peer?: string } = {}) => {
     const headers = new Headers(init.headers);
@@ -1169,6 +1169,41 @@ const newPool = {
   agentToken: "fixture-private-agent-token", adminCeiling: 3,
   image: { namespace: "jatmn", name: "runner", tag: "0.2.0", digest: `sha256:${"c".repeat(64)}` },
 };
+
+test("a fleet-capacity save kicks the control loop with the committed limits", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const kick = spyOn(f.loop, "kick");
+  cleanup.push(() => kick.mockRestore());
+
+  const observed = Promise.withResolvers<unknown>();
+  f.providers.agents = async () => {
+    observed.resolve(f.observe.query(`
+      SELECT revision, application_quota AS applicationQuota, admin_ceiling AS fleetCeiling
+      FROM capacity_policy WHERE scope_kind = 'fleet' ORDER BY revision DESC LIMIT 1
+    `).get());
+    return [];
+  };
+  expect((await f.send("/v1/policies/fleet", { headers: write(null).headers })).status).toBe(200);
+  expect(kick).not.toHaveBeenCalled();
+
+  const saved = await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toEqual({ revision: 1 });
+  expect(kick).toHaveBeenCalledTimes(1);
+  expect(await observed.promise).toEqual({ revision: 1, applicationQuota: 10, fleetCeiling: 4 });
+
+  const stale = await f.send("/v1/policies/fleet", write({ applicationQuota: 9, fleetCeiling: 2, revision: 0 }, "PUT"));
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({
+    error: "revision-conflict", revision: 1, applicationQuota: 10, fleetCeiling: 4,
+  });
+  const invalid = await f.send("/v1/policies/fleet", write({ applicationQuota: -1, fleetCeiling: 4, revision: 1 }, "PUT"));
+  expect(invalid.status).toBe(400);
+  expect(kick).toHaveBeenCalledTimes(1);
+});
 
 test("an Admin creates a pool, sets the fleet capacity and scales it through the engine", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
