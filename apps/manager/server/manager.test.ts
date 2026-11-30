@@ -735,12 +735,18 @@ test.each([true, false])("isolates a direct lookup after its queue snapshot is r
   expect(calls.direct).toBe(2);
 });
 
-test("remembers a new pod registration when its Bunny read finishes after queue replacement", async () => {
+test.each([false, true])("remembers the latest list match after Bunny and queue refreshes overlap (known ID: %s)", async (hasKnownId) => {
   const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
   await lease.step();
   seed(observe);
   const session = await signIn(send);
   const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+  const latestId = hasKnownId ? "1a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" : agentId;
+  if (hasKnownId) {
+    expect((await get("/v1/pools/pool-a")).pool.queueAgents).toMatchObject([{ id: agentId }]);
+    advance(10_000);
+    providers.agents = async () => [registration({ id: latestId })];
+  }
   const hardware = Promise.withResolvers<ReturnType<typeof overview>>();
   const started = Promise.withResolvers<void>();
   cleanup.push(() => hardware.resolve(overview()));
@@ -755,15 +761,20 @@ test("remembers a new pod registration when its Bunny read finishes after queue 
   providers.agents = async () => [];
   expect((await get("/v1/pools/pool-b")).pool.queueAgents).toEqual([]);
   hardware.resolve(overview());
-  expect((await oldPool).pool.queueAgents).toMatchObject([{ id: agentId }]);
+  expect((await oldPool).pool.queueAgents).toMatchObject([{ id: latestId }]);
 
-  providers.agent = async (id) => registration({ id });
+  const queried: string[] = [];
+  providers.agent = async (id) => {
+    queried.push(id);
+    return registration({ id, connectionState: id === latestId ? "connected" : "disconnected" });
+  };
   const updated = (await get("/v1/pools/pool-a")).pool;
+  expect(queried).toEqual([latestId]);
   expect(updated).toMatchObject({
-    queueAgents: [{ id: agentId, connection: "connected" }],
-    runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
+    queueAgents: [{ id: latestId, connection: "connected" }],
+    runners: [{ pods: [{ agent: { id: latestId, connection: "connected" } }] }],
   });
-  expect(calls).toMatchObject({ overview: 1, agents: 2, direct: 1 });
+  expect(calls).toMatchObject({ overview: hasKnownId ? 2 : 1, agents: hasKnownId ? 3 : 2, direct: 1 });
 });
 
 test.each(["disconnected", "not-found", "unavailable"])("orders overlapping direct evidence when the newer lookup is %s", async (newerOutcome) => {

@@ -382,9 +382,9 @@ export function createFleetReader(sources: FleetSources) {
         observation.registrations = registrations;
         observation.registrationRead = { queue, result, pending: Promise.resolve() };
       } else if (observation.registrations === knownAtStart && listedMatches.size) {
-        // Retain newly discovered IDs as lookup candidates, leaving the newer
-        // queue's connectivity and any existing remembered identities alone.
-        observation.registrations = new Map([...listedMatches, ...knownAtStart]);
+        // This result can update remembered IDs that came before it. They are
+        // only lookup candidates; the newer queue still supplies connectivity.
+        observation.registrations = new Map([...knownAtStart, ...listedMatches]);
       }
     }, () => {
       if (observation.attempt === attempt) {
