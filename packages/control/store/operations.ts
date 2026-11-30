@@ -1,9 +1,11 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
+import { fleetStopPredicate } from "./policy.ts";
 
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
 export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
+const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
   OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
 
@@ -335,6 +337,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id AND pools.image_digest = $digest
+      AND (json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1 OR NOT (${fleetStopPredicate}))
       AND NOT EXISTS (SELECT 1 FROM budget_state
         WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
           AND json_extract(hold_json, '$.mode') = 'shutdown')
@@ -355,6 +358,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND (SELECT count(*) FROM runners WHERE state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
         < ${latestPolicy("application_quota", "fleet", "'*'")}
+      AND NOT ${stoppedPool}
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash)
@@ -501,6 +505,16 @@ export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdent
   const row = rows![0]!;
   const result = { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
   return rollbackDigest === undefined ? result : { ...result, pinMatches: Number(row.pinMatches) === 1 };
+}
+
+export async function leaseAndFleetStop(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
+      AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold`,
+    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId },
+  }]);
+  const row = rows![0]!;
+  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
 }
 
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */
