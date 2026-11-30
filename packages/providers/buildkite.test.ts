@@ -388,3 +388,176 @@ test("reserves low GraphQL quota for status reads and stops retrying analytics",
     await expect(client.getAgentJobs(registration)).rejects.toMatchObject({ kind: "rate-limited" });
   });
 });
+
+const preflightQueue = { clusterId: firstId, queueId, queueKey: "fixture-queue" };
+const preflightIdentity = {
+  uuid: secondId, token_type: "cluster", organization_slug: organization,
+  cluster_uuid: preflightQueue.clusterId, organization_queue_key: preflightQueue.queueKey,
+};
+const preflightQueueEntry = { id: queueId, key: preflightQueue.queueKey, hosted: false, dispatch_paused: false };
+const preflightScope = {
+  id: secondId, allow_all_queues: false, allowed_queue_ids: [queueId],
+  permissions: ["run_jobs"], revoked_at: null, expires_at: null,
+};
+const preflightQueuePath = `/v2/organizations/${organization}/clusters/${preflightQueue.clusterId}/queues/${queueId}`;
+const preflightScopePath = `/v2/organizations/${organization}/clusters/${preflightQueue.clusterId}/tokens/${secondId}`;
+
+function preflightFixture({
+  identity = () => Response.json(preflightIdentity),
+  queue = () => Response.json(preflightQueueEntry),
+  scope = () => Response.json(preflightScope),
+}: {
+  identity?: (signal: AbortSignal) => Promise<Response> | Response;
+  queue?: () => Response;
+  scope?: () => Response;
+} = {}) {
+  const reads: string[] = [];
+  const agentToken = "fake-agent-credential";
+  const client = new BuildkiteReadClient({
+    organization, token,
+    async fetch(url, init) {
+      reads.push(url.pathname);
+      expect(init.method).toBe("GET");
+      expect(init.redirect).toBe("error");
+      const authorization = new Headers(init.headers).get("Authorization");
+      if (url.pathname === "/v3/token") {
+        expect(url.origin).toBe(restOrigin.replace("api.", "agent."));
+        expect(authorization).toBe(`Token ${agentToken}`);
+        return identity(init.signal!);
+      }
+      expect(url.origin).toBe(restOrigin);
+      expect(authorization).toBe(`Bearer ${token}`);
+      if (url.pathname === preflightQueuePath) return queue();
+      expect(url.pathname).toBe(preflightScopePath);
+      expect(url.searchParams.get("include_revoked")).toBe("true");
+      return scope();
+    },
+  });
+  return { reads, run: () => client.preflightAgentToken(agentToken, preflightQueue, new AbortController().signal, () => Date.UTC(2030, 0, 1)) };
+}
+
+test("preflights a token through read-only identity, queue and token scope requests", async () => {
+  const { reads, run } = preflightFixture();
+  expect(await run()).toEqual({ status: "verified", warnings: [] });
+  expect(reads.sort()).toEqual(["/v3/token", preflightQueuePath, preflightScopePath].sort());
+});
+
+test.each([
+  ["wrong organization", { organization_slug: "other-fixture-org" }, "agent-token-organization-mismatch"],
+  ["wrong cluster", { cluster_uuid: jobId }, "agent-token-cluster-mismatch"],
+  ["wrong identity queue key", { organization_queue_key: "other-fixture-queue" }, "agent-token-queue-mismatch"],
+  ["unclustered token", { token_type: "unclustered", cluster_uuid: "" }, "agent-token-unclustered"],
+  ["legacy token", { token_type: "legacy", cluster_uuid: "" }, "agent-token-unclustered"],
+] as const)("rejects %s before the token scope read", async (_case, fields, code) => {
+  const { reads, run } = preflightFixture({ identity: () => Response.json({ ...preflightIdentity, ...fields }) });
+  expect(await run()).toMatchObject({ status: "rejected", code });
+  expect(reads).not.toContain(preflightScopePath);
+});
+
+test("rejects a mismatched identity queue UUID even when scope is forbidden and the key is absent", async () => {
+  const { reads, run } = preflightFixture({
+    identity: () => Response.json({ ...preflightIdentity, organization_queue_key: "", organization_queue_uuid: jobId }),
+    scope: () => new Response(null, { status: 403 }),
+  });
+  expect(await run()).toMatchObject({ status: "rejected", code: "agent-token-queue-mismatch" });
+  expect(reads).not.toContain(preflightScopePath);
+});
+
+test("marks a malformed identity queue UUID as unverified", async () => {
+  const { reads, run } = preflightFixture({
+    identity: () => Response.json({ ...preflightIdentity, organization_queue_uuid: "malformed-queue-uuid" }),
+  });
+  expect(await run()).toMatchObject({ status: "unverified" });
+  expect(reads).toContain(preflightScopePath);
+});
+
+test.each([
+  ["absent queue", () => new Response(null, { status: 404 }), "agent-token-queue-missing"],
+  ["hosted queue", () => Response.json({ ...preflightQueueEntry, hosted: true }), "agent-token-queue-hosted"],
+  ["queue key changed", () => Response.json({ ...preflightQueueEntry, key: "changed" }), "agent-token-queue-key-mismatch"],
+  ["wrong queue record", () => Response.json({ ...preflightQueueEntry, id: jobId }), "agent-token-queue-unavailable"],
+] as const)("rejects %s despite an unavailable identity endpoint", async (_case, queue, code) => {
+  const { run } = preflightFixture({ identity: () => new Response(null, { status: 503 }), queue });
+  expect(await run()).toMatchObject({ status: "rejected", code });
+});
+
+test.each([
+  ["revoked token", { revoked_at: "2029-01-01T00:00:00Z" }, "agent-token-revoked"],
+  ["revoked agent access", { agent_access_revoked_at: "2029-01-01T00:00:00Z" }, "agent-token-revoked"],
+  ["expired token", { expires_at: "2030-01-01T00:00:00Z" }, "agent-token-expired"],
+  ["queue denied", { allowed_queue_ids: [jobId] }, "agent-token-queue-denied"],
+  ["empty queue scope", { allowed_queue_ids: [] }, "agent-token-queue-denied"],
+] as const)("rejects %s from token restrictions", async (_case, fields, code) => {
+  const { run } = preflightFixture({ scope: () => Response.json({ ...preflightScope, ...fields }) });
+  expect(await run()).toMatchObject({ status: "rejected", code });
+});
+
+test("allows all-queue access and warns about paused dispatch, job permissions and egress", async () => {
+  const { run } = preflightFixture({
+    identity: () => Response.json({ ...preflightIdentity, organization_queue_key: "" }),
+    queue: () => Response.json({ ...preflightQueueEntry, dispatch_paused: true }),
+    scope: () => Response.json({
+      ...preflightScope, allow_all_queues: true, allowed_queue_ids: [], permissions: [], allowed_ip_addresses: "fake-allow-list",
+    }),
+  });
+  expect(await run()).toEqual({ status: "verified", warnings: [
+    expect.stringContaining("dispatch is paused"),
+    expect.stringContaining("run_jobs"),
+    expect.stringContaining("egress"),
+  ] });
+});
+
+test.each(["0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])("omits the egress warning for unrestricted IPv4 (%s)", async (allowed) => {
+  const { run } = preflightFixture({
+    scope: () => Response.json({ ...preflightScope, allowed_ip_addresses: allowed }),
+  });
+  expect(await run()).toEqual({ status: "verified", warnings: [] });
+});
+
+test.each([401, 403])("distinguishes identity HTTP %i from unavailable verification", async (status) => {
+  const { run } = preflightFixture({ identity: () => new Response(null, { status }) });
+  expect(await run()).toMatchObject({ status: "rejected", code: `agent-token-auth-${status}` });
+});
+
+test.each([201, 404, 503])("allows unverified saves after identity HTTP %i and still checks the queue", async (status) => {
+  const { reads, run } = preflightFixture({ identity: () => Response.json(preflightIdentity, { status }) });
+  expect(await run()).toMatchObject({
+    status: "unverified",
+    warnings: expect.arrayContaining([expect.stringContaining("first runner registration")]),
+  });
+  expect(reads).toContain(preflightQueuePath);
+  expect(reads).not.toContain(preflightScopePath);
+});
+
+test("lets the identity read time out without cancelling the queue check", async () => {
+  const { reads, run } = preflightFixture({
+    identity: (signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }),
+  });
+  expect(await run()).toMatchObject({ status: "unverified" });
+  expect(reads).toContain(preflightQueuePath);
+});
+
+test("treats identity transport and schema failures as unverified", async () => {
+  const networkFailure = preflightFixture({ identity: () => { throw new Error("fixture network error"); } });
+  expect(await networkFailure.run()).toMatchObject({ status: "unverified" });
+
+  const partial = preflightFixture({
+    identity: () => Response.json({ ...preflightIdentity, organization_slug: undefined, organization_queue_key: {} }),
+  });
+  expect(await partial.run()).toMatchObject({ status: "unverified" });
+  expect(partial.reads).toContain(preflightScopePath);
+
+  const unknownType = preflightFixture({ identity: () => Response.json({ ...preflightIdentity, token_type: "unknown" }) });
+  expect(await unknownType.run()).toMatchObject({ status: "unverified" });
+  expect(unknownType.reads).toContain(preflightScopePath);
+});
+
+test.each([403, 404])("marks token scope HTTP %i as not verifiable", async (status) => {
+  const { run } = preflightFixture({ scope: () => new Response(null, { status }) });
+  expect(await run()).toMatchObject({
+    status: "unverified",
+    warnings: expect.arrayContaining([expect.stringContaining("could not verify the agent token’s restrictions")]),
+  });
+});

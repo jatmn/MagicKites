@@ -34,6 +34,7 @@ export interface ManagerParts {
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
+    Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "preflightAgentToken"> &
     Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"] &
@@ -197,6 +198,7 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     listApps: listInventory,
     poolSaveBudgetMs: parts.poolSaveBudgetMs,
+    preflightAgentToken: parts.buildkite.preflightAgentToken.bind(parts.buildkite),
     queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey
       ? parts.buildkite.getQueueKey(clusterId, queueId, signal) : Promise.reject(new Error("queue-verification-unavailable")),
     setup: {
