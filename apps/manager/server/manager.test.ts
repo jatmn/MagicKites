@@ -554,6 +554,15 @@ test("counts a missing list registration confirmed connected by a direct lookup"
     queueAgents: [{ id: agentId, managed: true }],
     runners: [{ pods: [{ agent: { id: agentId, connection: "connected" } }] }],
   });
+
+  observe.run("UPDATE runners SET state = 'draining' WHERE runner_id = 'runner-a'");
+  providers.agent = async (id) => registration({ id, connectionState: "disconnected" });
+  const disconnected = await fleet();
+  expect(calls.direct).toBe(2);
+  expect(disconnected.totals.connectedAgents).toBe(0);
+  expect(disconnected.pools[0]).toMatchObject({
+    queueAgents: [], runners: [{ pods: [{ agent: { id: agentId, connection: "offline" } }] }],
+  });
 });
 
 test("shares queue and status reads across visible pools with separate ownership", async () => {
@@ -570,6 +579,28 @@ test("shares queue and status reads across visible pools with separate ownership
   expect(data.pools.map(({ queueAgents }: { queueAgents: Array<{ managed: boolean }> | null }) =>
     queueAgents?.map(({ managed }) => managed))).toEqual([[true], [false]]);
   expect(calls).toMatchObject({ agents: 1, status: 1 });
+});
+
+test("pool details use fresh shared queue data with cached Bunny observations", async () => {
+  const { send, lease, observe, providers, calls, advance } = await fixture({ grants: "1234:read-only:*" });
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const get = async (url: string) => (await send(url, { headers: { Cookie: session } })).json();
+
+  expect((await get("/v1/pools/pool-a")).pool.queueAgents).toHaveLength(1);
+  advance(9_000);
+  expect((await get("/v1/pools/pool-b")).pool.queueAgents).toHaveLength(1);
+  expect(calls.agents).toBe(1);
+
+  advance(1_000);
+  providers.agents = async () => [];
+  const details = await get("/v1/pools/pool-b");
+  expect(details.pool).toMatchObject({ queueAgents: [], lastObservedAt: 1_800_000_009_000 });
+  const fleet = await get("/v1/fleet");
+  expect(fleet.totals.connectedAgents).toBe(0);
+  expect(fleet.pools.every(({ queueAgents }: { queueAgents: unknown[] }) => queueAgents.length === 0)).toBe(true);
+  expect(calls.agents).toBe(2);
 });
 
 test("applies settled queue status while a later lookup is pending", async () => {
