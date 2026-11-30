@@ -32,7 +32,7 @@ export interface ManagerParts {
     Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
-    Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "resolveImageDigest">>;
+    Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
     Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
@@ -205,6 +205,8 @@ export function createManager(parts: ManagerParts) {
       listQueues: parts.buildkite.listQueues?.bind(parts.buildkite),
       listRegistries: parts.bunny.listRegistries?.bind(parts.bunny),
       listRegions: parts.bunny.listRegions?.bind(parts.bunny),
+      listImageRepositories: parts.bunny.listImageRepositories?.bind(parts.bunny),
+      listImageTags: parts.bunny.listImageTags?.bind(parts.bunny),
       resolveImageDigest: parts.bunny.resolveImageDigest?.bind(parts.bunny),
       createQueueAgentToken: parts.buildkiteWrite.createQueueAgentToken?.bind(parts.buildkiteWrite),
     },
