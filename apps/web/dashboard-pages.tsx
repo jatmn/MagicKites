@@ -47,7 +47,7 @@ export function FleetAttention({ data, canCreate }: { data: FleetResponse; canCr
   </Card>;
 }
 
-export function PoolDirectory({ pools, settings = false }: { pools: readonly Pool[]; settings?: boolean }) {
+export function PoolDirectory({ pools, settings = false, canCreate = false }: { pools: readonly Pool[]; settings?: boolean; canCreate?: boolean }) {
   return <Card className="pool-directory" aria-labelledby="pool-directory-heading">
     <CardTitle id="pool-directory-heading">{settings ? "Pool settings" : "Available pools"}</CardTitle>
     {settings && pools.length > 0 && <p className="muted">Open a pool to view its scaling and runner settings.</p>}
@@ -59,7 +59,9 @@ export function PoolDirectory({ pools, settings = false }: { pools: readonly Poo
         </div>
         <PoolObservation pool={pool} includeWarnings />
       </li>)}
-    </ul> : <p className="muted">No pools are available to this account.</p>}
+    </ul> : <p className="muted">No pools are available to this account.{canCreate
+      ? <>{" "}<a href={dashboardHref({ section: "setup" })}>Create a pool in Setup</a>.</>
+      : " Ask an installation Admin to create one or grant you access."}</p>}
   </Card>;
 }
 

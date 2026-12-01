@@ -17,21 +17,21 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
 }) {
   const draft = drafts?.get(pool.poolId);
   const [reduced, setReduced] = useState(false);
-  return <li>
-    {describePoolRelease(pool)}
-    {latest && pool.upgradeAvailable && capabilities.includes("upgrade") && <>{" "}
-      <Button onClick={() => change(pool, latest.version, latest.digest, reduced, "Upgrade")}>Upgrade to {latest.version}</Button>{" "}
-      <label className="inline">
-        <input type="checkbox" checked={reduced} onChange={(event) => setReduced(event.target.checked)} />
-        {" Allow one fewer runner while replacing, if the pool is full"}
-      </label>
-    </>}
-    {pool.previous && capabilities.includes("rollback") && <>{" "}
-      <Button onClick={() => {
-        const { version, digest } = pool.previous!;
-        change(pool, version, digest, pool.reducedCapacity, "Move");
-      }}>Go back to {pool.previous.version}</Button>
-    </>}
+  const upgrade = latest && pool.upgradeAvailable && capabilities.includes("upgrade") ? latest : null;
+  const previous = capabilities.includes("rollback") ? pool.previous : null;
+  return <li className="release-pool">
+    <p><strong>{describePoolRelease(pool)}</strong></p>
+    {(upgrade || previous) && <div className="settings-actions">
+      {upgrade && <>
+        <Button variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Upgrade")}>Upgrade to {upgrade.version}</Button>
+        <label className="field-check">
+          <input type="checkbox" checked={reduced} onChange={(event) => setReduced(event.target.checked)} />
+          Allow one fewer runner while replacing, if the pool is full
+        </label>
+      </>}
+      {previous && <Button onClick={() => change(pool, previous.version, previous.digest, pool.reducedCapacity, "Move")}>
+        Go back to {previous.version}</Button>}
+    </div>}
     {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") && (pool.digest === null
       ? <p className="muted">Pool {pool.poolId} needs a pinned runner image before its release can be changed.</p>
       : <form className="settings-form release-pin" aria-label={`Set the release for pool ${pool.poolId}`} onInput={(event) => {
@@ -42,13 +42,18 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
         const fields = new FormData(event.currentTarget);
         change(pool, String(fields.get("version") ?? "").trim(), String(fields.get("digest") ?? "").trim(), false, "Move");
       }}>
-        <label className="field">Version
-          <input name="version" required maxLength={128} defaultValue={draft?.version ?? pool.version} />
-        </label>
-        <label className="field">Linux AMD64 image digest
-          <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={draft?.digest ?? pool.digest} />
-        </label>
-        <Button type="submit">Set release</Button>
+        <div className="form-grid">
+          <label className="field">Version
+            <input name="version" required maxLength={128} defaultValue={draft?.version ?? pool.version} />
+          </label>
+          <label className="field">Linux AMD64 image digest
+            <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={draft?.digest ?? pool.digest} />
+          </label>
+        </div>
+        <div className="form-footer">
+          <Button type="submit">Set release</Button>
+          <span className="muted field-hint">Any version and digest, such as an unpublished pilot build.</span>
+        </div>
       </form>)}
   </li>;
 }
@@ -62,21 +67,26 @@ export function ReleaseDetails({ view, capabilities, change, drafts }: {
   const { latest } = view;
   return <>
     {notice && <p className="notice" data-tone="warning">{notice}</p>}
-    {problem && <p className="muted">{problem}</p>}
-    {registry && <p className="muted">{registry}</p>}
-    {latest && <>
-      <p>Latest release: {latest.version}{latest.prerelease ? " (prerelease)" : ""}
-        {latest.publishedAt ? `, published ${dateTime.format(Date.parse(latest.publishedAt))}` : ""}.{" "}
+    <dl className="price-list">
+      <div><dt>This manager runs</dt><dd>{view.manager.version}</dd></div>
+      <div><dt>Latest published release</dt><dd>{latest ? <>
+        {latest.version}{latest.prerelease ? " (prerelease)" : ""}{" "}
         {latest.url.startsWith("https://github.com/") &&
           <a href={latest.url} rel="noopener noreferrer" target="_blank">Release page</a>}
-      </p>
-      {latest.notes && <details><summary>Release notes</summary><pre className="release-notes">{latest.notes}</pre></details>}
-    </>}
-    <p className="muted">This manager runs {view.manager.version}.{view.checkedAt ? ` Checked ${dateTime.format(view.checkedAt)}.` : ""}</p>
-    {view.pools.length > 0 && <ul className="releases">
-      {view.pools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
-        latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
-    </ul>}
+      </> : "None found"}</dd></div>
+      <div><dt>Published</dt><dd>{latest?.publishedAt ? dateTime.format(Date.parse(latest.publishedAt)) : "Unknown"}</dd></div>
+      <div><dt>Last checked</dt><dd>{view.checkedAt ? dateTime.format(view.checkedAt) : "Not yet"}</dd></div>
+    </dl>
+    {problem && <p className="muted">{problem}</p>}
+    {registry && <p className="muted">{registry}</p>}
+    {latest?.notes && <details><summary>Release notes</summary><pre className="release-notes">{latest.notes}</pre></details>}
+    {view.pools.length > 0 ? <section className="panel-section" aria-labelledby="pool-releases-heading">
+      <h3 id="pool-releases-heading">Pool releases</h3>
+      <ul className="releases">
+        {view.pools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
+          latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
+      </ul>
+    </section> : <p className="muted">No pools are available to this account.</p>}
   </>;
 }
 

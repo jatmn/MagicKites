@@ -151,7 +151,7 @@ function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerCon
       : "Pool on."}</p>
     {blocked && <p className="notice" data-tone="warning">{blocked}</p>}
     {revision !== null && controls.allowed(off) && <>
-      <Button aria-label={`Turn pool ${pool.name} ${off ? "on" : "off"}`}
+      <Button variant={off ? "outline" : "destructive"} aria-label={`Turn pool ${pool.name} ${off ? "on" : "off"}`}
         disabled={pending?.pending === true} onClick={() => controls.change(pool, off, revision)}>
         {off ? "Turn pool on" : "Turn pool off"}
       </Button>
@@ -270,7 +270,7 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
       {actions.settings && <Button onClick={() => actions.settings?.(pool)}>Settings</Button>}
       {actions.configure && <Button onClick={() => actions.configure?.(pool)}>Runner configuration</Button>}
       {actions.remove && pool.observed === 0 && pool.revision !== null &&
-        <Button disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
+        <Button variant="destructive" disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
     </div>
     {overview.agentsWithoutContainer.length > 0 && <QueueAgents agents={overview.agentsWithoutContainer} />}
   </li>;
