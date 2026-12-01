@@ -114,19 +114,18 @@ export function createReleases(container: HTMLElement) {
 
   async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
     const editor = session;
-    if (editor && version === pool.version && digest === pool.digest) {
-      changeStatus = `Pool ${pool.poolId} already runs ${version} with that digest.`;
-      render();
-      return;
-    }
     if (!editor || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
     const generation = accessGeneration;
     const attempt = ++changeRequest;
+    // Edits typed while this write is pending replace the draft and outlive its success.
+    const submitted = drafts.get(pool.poolId);
     const response = await send(`/v1/pools/${encodeURIComponent(pool.poolId)}/release`, editor, "PUT",
       { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
-    const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
+    const refusal = response?.status === 409 ? await response.clone().json().catch(() => null) as { error?: string } | null : null;
+    const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.`
+      : refusal?.error === "unchanged" ? `Pool ${pool.poolId} already runs ${version} with that digest.` : await failure(response);
     if (accessGeneration !== generation) return;
-    if (response?.ok) drafts.delete(pool.poolId);
+    if (response?.ok && drafts.get(pool.poolId) === submitted) drafts.delete(pool.poolId);
     if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {
       // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
       if (!response || response.ok) releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
