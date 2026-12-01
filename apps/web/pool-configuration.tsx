@@ -19,6 +19,7 @@ interface Configuration {
 }
 
 const heading = "pool-configuration-heading";
+const reviewFields = "Review the highlighted fields.";
 const fieldLabels: Record<string, string> = {
   namePattern: "runner name pattern", region: "Bunny region code", clusterId: "Buildkite cluster UUID",
   queueId: "Buildkite queue UUID", queueKey: "Buildkite queue key", agentToken: "agent token",
@@ -169,11 +170,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!(target instanceof HTMLInputElement)) return;
       const { name, validationMessage } = target;
       setErrors((previous) => ({ ...previous, [name]: validationMessage }));
-      setStatus("Review the highlighted fields.");
+      setStatus(reviewFields);
     }} onInput={({ target }) => {
       if (!(target instanceof HTMLInputElement) || !errors[target.name]) return;
       const { name, validity, validationMessage } = target;
-      setErrors((previous) => ({ ...previous, [name]: validity.valid ? undefined : validationMessage }));
+      const next = { ...errors, [name]: validity.valid ? undefined : validationMessage };
+      setErrors(next);
+      // The prompt only points at highlighted fields, so it goes with the last of them.
+      if (!Object.values(next).some(Boolean)) setStatus((shown) => shown === reviewFields ? "" : shown);
     }}>
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
       <fieldset className="form-group">
