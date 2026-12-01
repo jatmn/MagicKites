@@ -38,11 +38,14 @@ const monthName = new Intl.DateTimeFormat(undefined, { month: "long", year: "num
 /** Where a save's result shows once the page has reloaded. */
 type Section = "budgets" | "rate-card";
 type Notice = { section: Section; text: string };
-type Reload = (message?: string, section?: Section) => void;
+/** Reload after a write. `unread` replaces the message when the page can't be read back. */
+type Reload = (message?: string, section?: Section, unread?: string) => void;
 interface Editor {
   session: EditorSession;
   reload: Reload;
   active: () => boolean;
+  /** A closed dialog discards its edits, so background refreshes can resume. */
+  discard: () => void;
 }
 type RateCardView = UsageResponse["rateCards"][number];
 type Errors = Partial<Record<string, string>>;
@@ -227,7 +230,7 @@ function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: E
     if (sent?.ok) return editor.reload("Hold released. The next pass resumes the schedule.", "budgets");
     const error = sent ? (await sent.clone().json().catch(() => ({})) as { error?: string }).error : undefined;
     if (!editor.active()) return;
-    if (error === "conflict") return editor.reload(reasons.conflict, "budgets");
+    if (error === "conflict") return editor.reload(reasons.conflict, "budgets", "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
     setHoldStatus((error && reasons[error]) ?? (sent ? await failure(sent) : "The manager didn't answer."));
   }
 
@@ -255,7 +258,8 @@ function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: E
     }).catch(() => null);
     if (!editor.active()) return;
     if (saved?.ok) return editor.reload("Budget saved. The control loop evaluates it now.", "budgets");
-    if (saved?.status === 409) return editor.reload("Someone else changed this budget; it has been reloaded.", "budgets");
+    if (saved?.status === 409) return editor.reload("Someone else changed this budget; it has been reloaded.", "budgets",
+      "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
     setStatus(saved ? await failure(saved) : "The manager didn't answer.");
   }
 
@@ -346,7 +350,10 @@ function Budgets({ budgets, pool, editor, notice }: { budgets: BudgetView[] | nu
     </div>
       : <p className="muted">No budgets you can see.</p>
       : <p className="muted">Budgets are unavailable right now.</p>}
-    {open && <BudgetDialog budget={open} editor={editor} close={() => setEditing(null)} />}
+    {open && <BudgetDialog budget={open} editor={editor} close={() => {
+      setEditing(null);
+      editor.discard();
+    }} />}
   </section>;
 }
 
@@ -454,7 +461,10 @@ function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
     <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
       <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
     </details>
-    {addingRates && <UsageDialog title="Add rate card" close={() => setAddingRates(false)}>
+    {addingRates && <UsageDialog title="Add rate card" close={() => {
+      setAddingRates(false);
+      editor.discard();
+    }}>
       <RateCardForm periodStart={data.period.start} editor={editor} />
     </UsageDialog>}
   </div>;
@@ -486,7 +496,8 @@ export function createUsage(container: HTMLElement) {
     const lifetime = accessGeneration;
     const editor: Editor = {
       session, active: () => accessGeneration === lifetime,
-      reload: (message, section) => { if (accessGeneration === lifetime) void load(message, false, section); },
+      reload: (message, section, unread) => { if (accessGeneration === lifetime) void load(message, false, section, unread); },
+      discard: () => { if (accessGeneration === lifetime) dirty = false; },
     };
     root.render(<>
       <CardTitle>Usage</CardTitle>
@@ -508,7 +519,7 @@ export function createUsage(container: HTMLElement) {
     </>);
   }
 
-  async function load(message = "", background = false, section?: Section) {
+  async function load(message = "", background = false, section?: Section, unread?: string) {
     if (background && foreground) return;
     const current = ++request;
     const scope = pool;
@@ -540,7 +551,7 @@ export function createUsage(container: HTMLElement) {
       if (current !== request || (background && editing())) return;
       if (section && message) {
         // The write succeeded: close its editor and keep its result beside the stale figures.
-        notice = { section, text: `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.` };
+        notice = { section, text: unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.` };
         renderKey++;
         dirty = false;
       }
