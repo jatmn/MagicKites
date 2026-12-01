@@ -1,8 +1,9 @@
 import { cpuPercentToCores, rollupMinuteSeries, type MetricScope, type PodMinute } from "../../metrics/rollup.ts";
-import type { BatchRunner } from "../store/batch.ts";
+import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
 import { loadLoopState } from "../store/loop.ts";
 import {
+  missingAppRevision,
   oldestMinute,
   pruneMetrics,
   readPodMinutes,
@@ -133,6 +134,7 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
   const lease = deps.lease();
   if (!lease) return 0;
   const now = deps.now();
+  const removalRevision = await readWatermark(deps.store, missingAppRevision) ?? 0;
   let written = 0;
   for (const tier of Object.keys(tierWidths) as BucketTier[]) {
     const width = tierWidths[tier];
@@ -179,7 +181,13 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
           });
         }
       }
-      await recordBuckets(deps.store, lease, rows, { name, position: start + width }, { tier, start });
+      try {
+        await recordBuckets(deps.store, lease, rows, { name, position: start + width }, { tier, start }, removalRevision);
+      } catch (error) {
+        // The next pass starts from the rewind rather than advancing it past stale coverage.
+        if (error instanceof GuardFailedError && error.guard === "metric-app-removal") return written;
+        throw error;
+      }
       written += rows.length;
     }
   }

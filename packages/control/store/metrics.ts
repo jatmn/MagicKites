@@ -1,4 +1,4 @@
-import { leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
+import { guard, leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 
 export type StoredMetric = "cpuCores" | "ramBytes" | "ephemeralStorageBytes" | "outboundBytes";
@@ -46,6 +46,19 @@ export const ramBlockBytes = 64 * 1024 * 1024;
 export const minuteRetentionMs = 48 * 60 * minute;
 
 export const tierWidths: Record<BucketTier, number> = { "five-minute": 5 * minute, hourly: 60 * minute, daily: 24 * 60 * minute };
+
+/** Changes when a reconciled runner disappears while a roll-up is reading its pods. */
+export const missingAppRevision = "runner-app-removal-revision";
+
+/** Invalidate affected roll-ups only where the full bucket can still be rebuilt. */
+export function rewindPodRollups(through: number, ended: string, args: BatchStatement["args"]): BatchStatement[] {
+  return Object.entries(tierWidths).map(([tier, width]) => ({
+    sql: `UPDATE metric_watermarks SET position = min(position, max($rebuildable, (
+        SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended})))
+      WHERE name = $name AND EXISTS (SELECT 1 ${ended})`,
+    args: { ...args, $width: width, $name: `rollup:${tier}`, $rebuildable: Math.ceil((through - minuteRetentionMs) / width) * width },
+  }));
+}
 
 /**
  * Store provider minutes and the pods they belong to under the lease fence,
@@ -110,19 +123,9 @@ export async function recordPodMinutes(
     const ended = `FROM pods WHERE app_id = $appId
       AND last_seen_at + $confirm >= coalesce((SELECT position FROM metric_watermarks WHERE name = $collected), 0)
       AND last_seen_at + $confirm < $through`;
-    for (const [tier, width] of Object.entries(tierWidths)) {
-      // Never further back than the minutes can rebuild.
-      const rebuildable = Math.ceil((collected.through - minuteRetentionMs) / width) * width;
-      statements.push({
-        sql: `UPDATE metric_watermarks SET position = min(position, max($rebuildable, (
-            SELECT min(last_seen_at + 60000) - min(last_seen_at + 60000) % $width ${ended})))
-          WHERE name = $name AND EXISTS (SELECT 1 ${ended})`,
-        args: {
-          $width: width, $name: `rollup:${tier}`, $appId: collected.appId, $confirm: confirmAfterMs,
-          $collected: `collected:${collected.appId}`, $through: collected.through, $rebuildable: rebuildable,
-        },
-      });
-    }
+    statements.push(...rewindPodRollups(collected.through, ended, {
+      $appId: collected.appId, $confirm: confirmAfterMs, $collected: `collected:${collected.appId}`, $through: collected.through,
+    }));
     statements.push({
       sql: `INSERT INTO metric_watermarks (name, position) VALUES ($name, $position)
         ON CONFLICT (name) DO UPDATE SET position = max(position, excluded.position)`,
@@ -224,9 +227,12 @@ export async function recordBuckets(
   rows: readonly BucketRow[],
   watermark: { name: string; position: number },
   bucket: { tier: BucketTier; start: number },
+  removalRevision: number,
 ): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
+    guard("metric-app-removal", `coalesce((SELECT position FROM metric_watermarks WHERE name = $name), 0) = $revision`,
+      { $name: missingAppRevision, $revision: removalRevision }),
     // A recomputed bucket replaces every row it had, so a pod no longer expected leaves no stale row.
     { sql: "DELETE FROM metric_buckets WHERE tier = $tier AND bucket_start = $start", args: { $tier: bucket.tier, $start: bucket.start } },
     ...rows.map((row) => ({

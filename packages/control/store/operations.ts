@@ -2,6 +2,7 @@ import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, t
 import type { LeaseIdentity } from "./contracts";
 import type { PoolRunnerResources, RunnerResourceLimits } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
+import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
 
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
@@ -12,16 +13,38 @@ const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND 
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
   OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
 
+/** Called before changing a runner's state, in the same fenced transaction. */
+function invalidateMissingRunnerMetrics(
+  now: number, runnerPredicate: string, args: NonNullable<BatchStatement["args"]>,
+): BatchStatement[] {
+  const runner = `SELECT runner_id FROM runners WHERE ${runnerPredicate}`;
+  return [
+    ...rewindPodRollups(now, `FROM pods WHERE runner_id IN (${runner})
+      AND last_seen_at + $confirm >= coalesce((
+        SELECT position FROM metric_watermarks WHERE name = 'collected:' || app_id
+      ), 0)`, { ...args, $confirm: confirmAfterMs }),
+    {
+      sql: `INSERT INTO metric_watermarks (name, position)
+        SELECT $revision, 1 WHERE EXISTS (${runner})
+        ON CONFLICT (name) DO UPDATE SET position = position + 1`,
+      args: { ...args, $revision: missingAppRevision },
+    },
+  ];
+}
+
 /** Record a confirmed absence if the same app is still available for reconciliation. */
 export async function markRunnerAppMissing(
   store: BatchRunner, lease: LeaseIdentity, runnerId: string, appId: string, now: number,
 ): Promise<void> {
+  const runner = "runner_id = $runnerId AND app_id = $appId AND state IN ('creating', 'starting', 'ready')";
+  const args = { $runnerId: runnerId, $appId: appId };
   await store.runBatch([
     leaseGuard(lease),
+    ...invalidateMissingRunnerMetrics(now, runner, args),
     {
       sql: `UPDATE runners SET state = 'deleted', deleted_at = $now, app_missing = 1, registration_timeout = NULL
-        WHERE runner_id = $runnerId AND app_id = $appId AND state IN ('creating', 'starting', 'ready')`,
-      args: { $runnerId: runnerId, $appId: appId, $now: now },
+        WHERE ${runner}`,
+      args: { ...args, $now: now },
     },
   ]);
 }
@@ -102,6 +125,8 @@ export interface EngineState {
   pool: EnginePool;
   runners: EngineRunner[];
   limits: CapacityLimits;
+  /** The explicit retirement target or create-first upgrade original was reconciled as missing. */
+  operationRunnerAppMissing: boolean;
 }
 
 function integer(value: unknown): number {
@@ -166,6 +191,11 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     {
       sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
+          EXISTS (
+            SELECT 1 FROM runners WHERE pool_id = pools.pool_id AND app_missing = 1
+              AND runner_id = CASE WHEN operations.kind = 'retire-runner' THEN json_extract(operations.target_json, '$.runnerId')
+                ELSE json_extract(operations.progress_json, '$.thenRetire') END
+          ) AS operationRunnerAppMissing,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
@@ -200,6 +230,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
   const imageParts = [pool.imageNamespace, pool.imageName, pool.imageDigest];
   return {
     operation: readOperation(operation),
+    operationRunnerAppMissing: pool.operationRunnerAppMissing === 1,
     pool: {
       poolId: text(pool.poolId),
       revision: integer(pool.revision),
@@ -418,6 +449,10 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     if (change.appId) {
       statements.push(guard("app-unclaimed", "NOT EXISTS (SELECT 1 FROM runners WHERE app_id = $appId AND runner_id != $runnerId)",
         { $appId: change.appId, $runnerId: change.runnerId }));
+    }
+    if (change.appMissing) {
+      statements.push(...invalidateMissingRunnerMetrics(change.deletedAt ?? step.now,
+        "runner_id = $runnerId AND app_missing = 0", { $runnerId: change.runnerId }));
     }
     // A stale step cannot revive a runner removed by background collection.
     statements.push({

@@ -797,7 +797,18 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
   if (!pinned) {
     const rollback = reverseUpgrade(step, runner, original, progress);
     if (rollback) return rollback;
-    if (progress.triggerPending) return step.later(now + reconcileMs, "upgrade-smoke-pin-changed");
+    if (progress.triggerPending) {
+      if (progress.thenRetire && state.operationRunnerAppMissing) {
+        // No original remains to fall back to. Release the operation without letting scaling
+        // promote this successor from its registration alone.
+        const unverified = runner.state === "starting" ? {
+          runnerId: runner.runnerId, state: "starting", expectedState: "starting", registrationTimeout: "upgrade" as const,
+        } : undefined;
+        return finished ? step.reconciled(false, "upgrade-smoke-superseded", { updateRunner: unverified })
+          : step.finish("deferred", "upgrade-smoke-superseded", { updateRunner: unverified });
+      }
+      return step.later(now + reconcileMs, "upgrade-smoke-pin-changed");
+    }
   }
   if (progress.triggerPending) return startUpgradeSmoke(step, progress, runner.releaseDigest);
   let unavailable = deps.upgradeSmoke ? null : "upgrade-smoke-not-configured";
@@ -1237,6 +1248,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     // A create-first replacement grows the pool by one; a retire-first one grows it back.
     return scale(step, progress.restoreTo);
   }
+  if (state.operation.kind === "retire-runner" && state.operationRunnerAppMissing) return step.finish("done", null);
   if (state.pool.powerOff && state.operation.kind === "replace-runner") return step.finish("deferred", "pool-off");
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
   const runnerId = (state.operation.target as { runnerId?: unknown }).runnerId;
