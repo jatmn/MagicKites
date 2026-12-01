@@ -93,6 +93,7 @@ export function createReleases(container: HTMLElement) {
   const releaseOutcomes = new Map<string, { attempt: number; unconfirmed: boolean }>();
   const drafts: Drafts = new Map();
   let changeStatus = "";
+  let unchanged: { poolId: string; version: string; digest: string; message: string } | null = null;
   let loadFailed = false;
 
   function render() {
@@ -130,15 +131,10 @@ export function createReleases(container: HTMLElement) {
       // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
       if (!response || response.ok) releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
       changeStatus = message;
+      unchanged = refusal?.error === "unchanged" ? { poolId: pool.poolId, version, digest, message } : null;
       render();
     }
     await load();
-    // An overlapping write may have committed after the manager answered `unchanged`; trust the readback.
-    const shown = view?.pools.find(({ poolId }) => poolId === pool.poolId);
-    if (refusal?.error === "unchanged" && changeStatus === message && shown && (shown.version !== version || shown.digest !== digest)) {
-      changeStatus = "";
-      render();
-    }
   }
 
   async function load() {
@@ -153,6 +149,10 @@ export function createReleases(container: HTMLElement) {
       if (current !== request) return;
       view = latest;
       renderKey++;
+      // An overlapping write may have committed after the manager answered `unchanged`; any later read wins.
+      const pin = unchanged;
+      const shown = pin && changeStatus === pin.message ? latest.pools.find(({ poolId }) => poolId === pin.poolId) : undefined;
+      if (pin && shown && (shown.version !== pin.version || shown.digest !== pin.digest)) changeStatus = "";
       loadFailed = false;
     } catch {
       if (current !== request) return;
@@ -175,6 +175,7 @@ export function createReleases(container: HTMLElement) {
       view = null;
       releaseOutcomes.clear();
       drafts.clear();
+      unchanged = null;
       changeStatus = "";
       loadFailed = false;
       container.hidden = true;
