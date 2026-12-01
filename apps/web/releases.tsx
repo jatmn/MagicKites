@@ -29,10 +29,24 @@ function PoolRelease({ pool, latest, capabilities, change }: {
         change(pool, version, digest, pool.reducedCapacity, "Move");
       }}>Go back to {pool.previous.version}</Button>
     </>}
+    {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") &&
+      <form className="settings-form release-pin" aria-label={`Set the release for pool ${pool.poolId}`} onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        change(pool, String(fields.get("version") ?? "").trim(), String(fields.get("digest") ?? "").trim(), false, "Move");
+      }}>
+        <label className="field">Version
+          <input name="version" required maxLength={128} defaultValue={pool.version} />
+        </label>
+        <label className="field">Linux AMD64 image digest
+          <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={pool.digest ?? ""} />
+        </label>
+        <Button type="submit">Set release</Button>
+      </form>}
   </li>;
 }
 
-function ReleaseDetails({ view, capabilities, change }: {
+export function ReleaseDetails({ view, capabilities, change }: {
   view: ReleasesView; capabilities: string[]; change: Change;
 }) {
   const notice = managerNotice(view);
@@ -92,6 +106,11 @@ export function createReleases(container: HTMLElement) {
 
   async function change(pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) {
     const editor = session;
+    if (editor && version === pool.version && digest === pool.digest) {
+      changeStatus = `Pool ${pool.poolId} already runs ${version} with that digest.`;
+      render();
+      return;
+    }
     if (!editor || !window.confirm(`${verb} pool ${pool.poolId} to ${version}? Its runners are replaced one at a time.`)) return;
     const generation = accessGeneration;
     const attempt = ++changeRequest;
@@ -149,7 +168,8 @@ export function createReleases(container: HTMLElement) {
     },
     refresh: () => { if (!container.hidden) void load(); },
     poll: () => {
-      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null;
+      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null ||
+        [...container.querySelectorAll<HTMLInputElement>(".release-pin input")].some((input) => input.value !== input.defaultValue);
       if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000) void load();
     },
   };
