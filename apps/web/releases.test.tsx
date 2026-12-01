@@ -25,3 +25,16 @@ test("an Admin can pin an unpublished release by version and digest, and go back
   expect(manager).not.toContain("<form");
   expect(manager).not.toContain("Go back to");
 });
+
+test("a reload keeps the typed release, and a pool without a pinned image gets no form", () => {
+  const admin = ["view-policy", "change-pool-release", "upgrade", "rollback"];
+  const drafts = new Map([["pool-a", { version: "0.1.0-pilot.2", digest: digest("c") }]]);
+  const reloaded = renderToStaticMarkup(<ReleaseDetails view={view} change={() => {}} capabilities={admin} drafts={drafts} />);
+  expect(reloaded).toContain('name="version" value="0.1.0-pilot.2"');
+  expect(reloaded).toContain(`name="digest" value="${digest("c")}"`);
+
+  const unpinned = renderToStaticMarkup(<ReleaseDetails view={{ ...view, pools: [{ ...view.pools[0]!, digest: null, previous: null }] }}
+    change={() => {}} capabilities={admin} />);
+  expect(unpinned).not.toContain("<form");
+  expect(unpinned).toContain("Pool pool-a needs a pinned runner image before its release can be changed.");
+});

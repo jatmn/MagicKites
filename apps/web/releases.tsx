@@ -9,10 +9,13 @@ import { CardTitle } from "./ui/card.tsx";
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const releasesUnavailable = "Releases are unavailable right now.";
 type Change = (pool: PoolReleaseView, version: string, digest: string, reducedCapacity: boolean, verb: string) => void;
+/** Typed release pins by pool, kept across reloads until a change for that pool is accepted. */
+type Drafts = Map<string, { version: string; digest: string }>;
 
-function PoolRelease({ pool, latest, capabilities, change }: {
-  pool: PoolReleaseView; latest: ReleasesView["latest"]; capabilities: string[]; change: Change;
+function PoolRelease({ pool, latest, capabilities, change, drafts }: {
+  pool: PoolReleaseView; latest: ReleasesView["latest"]; capabilities: string[]; change: Change; drafts?: Drafts;
 }) {
+  const draft = drafts?.get(pool.poolId);
   const [reduced, setReduced] = useState(false);
   return <li>
     {describePoolRelease(pool)}
@@ -29,25 +32,29 @@ function PoolRelease({ pool, latest, capabilities, change }: {
         change(pool, version, digest, pool.reducedCapacity, "Move");
       }}>Go back to {pool.previous.version}</Button>
     </>}
-    {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") &&
-      <form className="settings-form release-pin" aria-label={`Set the release for pool ${pool.poolId}`} onSubmit={(event) => {
+    {capabilities.includes("change-pool-release") && capabilities.includes("upgrade") && (pool.digest === null
+      ? <p className="muted">Pool {pool.poolId} needs a pinned runner image before its release can be changed.</p>
+      : <form className="settings-form release-pin" aria-label={`Set the release for pool ${pool.poolId}`} onInput={(event) => {
+        const fields = new FormData(event.currentTarget);
+        drafts?.set(pool.poolId, { version: String(fields.get("version") ?? ""), digest: String(fields.get("digest") ?? "") });
+      }} onSubmit={(event) => {
         event.preventDefault();
         const fields = new FormData(event.currentTarget);
         change(pool, String(fields.get("version") ?? "").trim(), String(fields.get("digest") ?? "").trim(), false, "Move");
       }}>
         <label className="field">Version
-          <input name="version" required maxLength={128} defaultValue={pool.version} />
+          <input name="version" required maxLength={128} defaultValue={draft?.version ?? pool.version} />
         </label>
         <label className="field">Linux AMD64 image digest
-          <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={pool.digest ?? ""} />
+          <input name="digest" required maxLength={71} pattern="sha256:[0-9a-f]{64}" defaultValue={draft?.digest ?? pool.digest} />
         </label>
         <Button type="submit">Set release</Button>
-      </form>}
+      </form>)}
   </li>;
 }
 
-export function ReleaseDetails({ view, capabilities, change }: {
-  view: ReleasesView; capabilities: string[]; change: Change;
+export function ReleaseDetails({ view, capabilities, change, drafts }: {
+  view: ReleasesView; capabilities: string[]; change: Change; drafts?: Drafts;
 }) {
   const notice = managerNotice(view);
   const problem = checkProblem(view);
@@ -68,7 +75,7 @@ export function ReleaseDetails({ view, capabilities, change }: {
     <p className="muted">This manager runs {view.manager.version}.{view.checkedAt ? ` Checked ${dateTime.format(view.checkedAt)}.` : ""}</p>
     {view.pools.length > 0 && <ul className="releases">
       {view.pools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
-        latest={latest} capabilities={capabilities} change={change} />)}
+        latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
     </ul>}
   </>;
 }
@@ -84,6 +91,7 @@ export function createReleases(container: HTMLElement) {
   let view: ReleasesView | null = null;
   let changeRequest = 0;
   const releaseOutcomes = new Map<string, { attempt: number; unconfirmed: boolean }>();
+  const drafts: Drafts = new Map();
   let changeStatus = "";
   let loadFailed = false;
 
@@ -100,7 +108,7 @@ export function createReleases(container: HTMLElement) {
       <CardTitle>Releases</CardTitle>
       <p className="muted" role="status">{messages.join(" ")}</p>
       {view && <ReleaseDetails key={renderKey} view={view} capabilities={session?.capabilities.pool ?? []}
-        change={(...args) => void change(...args)} />}
+        change={(...args) => void change(...args)} drafts={drafts} />}
     </>);
   }
 
@@ -118,6 +126,7 @@ export function createReleases(container: HTMLElement) {
       { revision: pool.revision, version, digest, reducedCapacity }).catch(() => null);
     const message = !response ? "" : response.ok ? `Pool ${pool.poolId} is moving to ${version}.` : await failure(response);
     if (accessGeneration !== generation) return;
+    if (response?.ok) drafts.delete(pool.poolId);
     if ((releaseOutcomes.get(pool.poolId)?.attempt ?? 0) < attempt) {
       // A refusal doesn't resolve an earlier write. Keep both successes and timeouts in order.
       if (!response || response.ok) releaseOutcomes.set(pool.poolId, { attempt, unconfirmed: !response });
@@ -160,6 +169,7 @@ export function createReleases(container: HTMLElement) {
       session = null;
       view = null;
       releaseOutcomes.clear();
+      drafts.clear();
       changeStatus = "";
       loadFailed = false;
       container.hidden = true;
@@ -168,8 +178,7 @@ export function createReleases(container: HTMLElement) {
     },
     refresh: () => { if (!container.hidden) void load(); },
     poll: () => {
-      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null ||
-        [...container.querySelectorAll<HTMLInputElement>(".release-pin input")].some((input) => input.value !== input.defaultValue);
+      const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null;
       if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000) void load();
     },
   };
