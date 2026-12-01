@@ -556,7 +556,7 @@ export function createUsage(container: HTMLElement) {
     } catch {
       if (current !== request || (background && editing())) return;
       if (section && message) {
-        // The write succeeded: close its editor and keep its result beside the stale figures.
+        // The write was answered: close its editor and keep its outcome beside the stale figures.
         notice = { section, text: unconfirmed(message, unread) };
         renderKey++;
         dirty = false;
