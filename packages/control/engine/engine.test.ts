@@ -1464,10 +1464,11 @@ test.each(["reselected", "superseded"] as const)(
       mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null,
     }));
     const smokeCalls: string[] = [];
+    let smokeJobAgentId: string;
     f.deps.upgradeSmoke = {
       matchesCluster: async () => true,
-      start: async () => { smokeCalls.push("start"); },
-      read: async () => "passed",
+      start: async (target) => { smokeCalls.push(target.agentId); },
+      read: async (target) => target.agentId === smokeJobAgentId ? "passed" : "failed",
     };
     const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
     await advance(f.deps, upgrade);
@@ -1498,8 +1499,15 @@ test.each(["reselected", "superseded"] as const)(
       expect((await advance(f.deps, upgrade)).outcome).toBe("guard-resume-upgrade");
       expect(smokeCalls).toEqual([]);
       expect((await advance(f.deps, scale)).outcome).toBe("registration-timeout");
+      const oldRegistration = f.registrations.find(({ bunnyAppId }) => bunnyAppId === successor.appId)!;
+      f.register(successor.appId!);
+      smokeJobAgentId = f.registrations.at(-1)!.id;
+      expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pod-unknown");
+      expect(smokeCalls).toEqual([]);
+      expect(await f.view(upgrade)).toMatchObject({ phase: "deferred", uncertain: false });
+      oldRegistration.connectionState = "disconnected";
       expect(await run(f, upgrade)).toEqual(["upgrade-smoke-intent", "upgrade-smoke-passed", "done"]);
-      expect(smokeCalls).toEqual(["start"]);
+      expect(smokeCalls).toEqual([smokeJobAgentId]);
       expect(f.calls.remove).toEqual([]);
       expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("ready");
     } else {

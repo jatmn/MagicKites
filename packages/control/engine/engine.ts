@@ -488,7 +488,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         if (runner.releaseDigest !== pool.image?.digest) {
           return step.wait("verify", { ...smoke, triggerPending: true }, now, "upgrade-smoke-pin-changed");
         }
-        return startUpgradeSmoke(step, smoke, runner.releaseDigest);
+        return startUpgradeSmoke(step, smoke, runner);
       }
       if (pool.powerOff) {
         return step.finish("deferred", "pool-off", {
@@ -711,7 +711,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   return { nextAt: now + pollMs, outcome: "created" };
 }
 
-async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, digest: string): Promise<AdvanceResult> {
+async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner: EngineRunner): Promise<AdvanceResult> {
   const { deps, state, operation, now } = step;
   if (!deps.upgradeSmoke || !deps.writesEnabled || !deps.authorized(operation)) {
     if (operation.finishedAt !== null || progress.triggerPending) {
@@ -719,12 +719,28 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, digest:
     }
     return step.wait("verify", { ...progress, triggerPending: true }, now + pollMs, "upgrade-smoke-trigger-withheld");
   }
+  let target = progress.target;
+  if (progress.triggerPending) {
+    // Only an unsent trigger can use a fresh registration. A sent build is read back against its committed target.
+    let registrations: BuildkiteRegistration[];
+    try {
+      registrations = await deps.buildkite.listAgents(state.pool.queueId);
+    } catch (error) {
+      return step.later(now + reconcileMs, `upgrade-smoke-agent-read-${errorKind(error)}`);
+    }
+    const release = runner.releaseVersion ?? state.pool.desiredVersion;
+    const matches = registrations.filter((agent) => matchesRunnerRegistration(agent, target.appId, state.pool.queueKey, release));
+    const registered = matches[0];
+    if (matches.length !== 1 || !registered?.bunnyPodId) return step.later(now + reconcileMs, "upgrade-smoke-pod-unknown");
+    target = { ...target, agentId: registered.id, podId: registered.bunnyPodId };
+  }
+  const digest = runner.releaseDigest;
   const intentAt = deps.now();
   const resumed = operation.finishedAt !== null || (progress.triggerPending && intentAt >= operation.deadline);
   const deadline = resumed ? intentAt + registrationTimeoutMs : operation.deadline;
   if (intentAt >= deadline) return step.finish("needs_attention", "upgrade-smoke-trigger-deadline");
   const intended: SmokeProgress = {
-    ...progress, triggerPending: undefined, pausedForShutdown: undefined, parkedForPinChange: undefined,
+    ...progress, target, triggerPending: undefined, pausedForShutdown: undefined, parkedForPinChange: undefined,
   };
   const nextAt = intentAt + pollMs;
   await step.commit({
@@ -738,7 +754,7 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, digest:
     return step.wait("verify", { ...intended, triggerPending: true }, nextAt, "upgrade-smoke-trigger-withheld");
   }
   try {
-    await deps.upgradeSmoke.start(progress.target);
+    await deps.upgradeSmoke.start(intended.target);
   } catch (error) {
     if (error instanceof ProviderWriteError && !error.details.uncertain) {
       return step.finish("needs_attention", `upgrade-smoke-${error.kind}`, { progress: intended, uncertain: true });
@@ -813,7 +829,7 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       return step.later(now + reconcileMs, "upgrade-smoke-pin-changed");
     }
   }
-  if (progress.triggerPending) return startUpgradeSmoke(step, progress, runner.releaseDigest);
+  if (progress.triggerPending) return startUpgradeSmoke(step, progress, runner);
   let unavailable = deps.upgradeSmoke ? null : "upgrade-smoke-not-configured";
   const result = await deps.upgradeSmoke?.read(progress.target).catch((error: unknown) => {
     unavailable = `upgrade-smoke-read-${errorKind(error)}`;
