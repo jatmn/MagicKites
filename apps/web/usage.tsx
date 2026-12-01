@@ -519,6 +519,10 @@ export function createUsage(container: HTMLElement) {
     </>);
   }
 
+  /** A write's result when the page couldn't read back what it changed. */
+  const unconfirmed = (message: string, unread?: string) =>
+    unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
+
   async function load(message = "", background = false, section?: Section, unread?: string) {
     if (background && foreground) return;
     const current = ++request;
@@ -543,7 +547,9 @@ export function createUsage(container: HTMLElement) {
       report = result;
       renderKey++;
       dirty = false;
-      notice = section && message ? { section, text: message } : null;
+      // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
+      const readBack = section !== "budgets" || result.budgets !== null;
+      notice = section && message ? { section, text: readBack ? message : unconfirmed(message, unread) } : null;
       status = (!section && message) || (result.data.estimate.lastCollectedAt
         ? `Last collected ${dateTime.format(result.data.estimate.lastCollectedAt)}` : "");
       render();
@@ -551,7 +557,7 @@ export function createUsage(container: HTMLElement) {
       if (current !== request || (background && editing())) return;
       if (section && message) {
         // The write succeeded: close its editor and keep its result beside the stale figures.
-        notice = { section, text: unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.` };
+        notice = { section, text: unconfirmed(message, unread) };
         renderKey++;
         dirty = false;
       }
