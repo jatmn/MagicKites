@@ -549,13 +549,10 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    policy and add `checkout.ssh_secret` to the upload and smoke steps.
    [Manager setup reference](../apps/manager/server/README.md)
 4. Sign in as a pool Admin. The dashboard offers discovered releases for
-   upgrades. For an unpublished image, read the pool's current `revision`
-   from `GET /v1/releases`, then send `PUT /v1/pools/{id}/release` with the
-   second image's `version`, `digest`, and that `revision` as JSON. Set
-   `Content-Type: application/json` and send the signed-in session cookie,
-   the exact manager origin in `Origin`, and the `csrfToken` from
-   `GET /v1/session` in `X-CSRF-Token`. Omit
-   `reducedCapacity` to keep the create-first path.
+   upgrades. For an unpublished image, open **Releases**, enter the second
+   image's version and Linux AMD64 digest in the pool's release form, and
+   choose **Set release**. The form starts with the pool's current release
+   and keeps the create-first path.
 5. Follow the operation in Activity. Confirm that the new runner registers
    and passes the smoke job before the old one retires. Use the
    [Buildkite job lookup](quickstart.md#verify-the-smoke-jobs-agent) to compare
@@ -563,9 +560,8 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
    connected agent's `bunny-pod-id` tag to the successor pod in Bunny.
    After retirement, the old registration may remain visible as `stopped`. It
    should be absent from the connected agents on the queue and receive no
-   new jobs. To test rollback from the new runner, read `GET /v1/releases`
-   again and send the same request with the exact version and digest from
-   `previous` and the current pool revision. Verify the restored version with
+   new jobs. To test rollback from the new runner, choose **Go back to**
+   the first version on the pool in **Releases**. Verify the restored version with
    a smoke job and a representative workload.
 
 For published release discovery, configure the release registry as described
