@@ -472,11 +472,12 @@ The manager applies these limits only when it creates a runner.
 Before changing the limits on a populated pool, make sure provider writes are
 enabled (`BK_BUNNY_WRITES=on`) and the
 [retirement checks](#validate-retirement-after-the-first-smoke-build) are
-verified so the pool can drain. Choose **Turn pool off** and wait until the pool
-is empty and **Activity** shows no operations for that pool marked
-**in progress** or **still being confirmed**. Save the new limits in
+verified so the pool can drain. Choose **Turn pool off** and wait for the pool
+to empty. Saving requires all operations for the pool to finish and any
+pending effects on Bunny or Buildkite to be confirmed. Save the new limits in
 **Runner configuration**, then choose **Turn pool on** to return to the saved
-scaling policy.
+scaling policy. If the save is blocked, check **Activity** for recent pool
+operations marked **in progress** or **still being confirmed**.
 
 An override applies to the numeric slot in the runner name and carries forward
 when that slot is reused. Each blank override field inherits the pool default.
