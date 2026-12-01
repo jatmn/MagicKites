@@ -8,13 +8,16 @@ import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { policyFromFields } from "./settings-model.ts";
 
 const heading = "pool-create-heading";
 const fieldLabels = {
   id: "Pool ID", namePattern: "Runner name pattern", region: "Bunny region", adminCeiling: "Pool runner ceiling",
   clusterId: "Buildkite cluster UUID", queueId: "Buildkite queue UUID", queueKey: "Buildkite queue key", agentToken: "Queue-scoped agent token",
   registryId: "Bunny registry", repository: "Image repository", namespace: "Image namespace", imageName: "Image name",
-  tag: "Image tag", digest: "Image digest",
+  tag: "Image tag", digest: "Image digest", mode: "Scaling mode", fixedCount: "Runners (Fixed)",
+  idleMin: "Minimum running while idle", busyTarget: "Target while jobs are running",
+  poolIdleMinutes: "Scale down after the pool is idle (minutes)",
 } as const;
 type FieldName = keyof typeof fieldLabels;
 type Choice = { value: string; label: string };
@@ -35,6 +38,8 @@ const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const tagLookupLimit = 100;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const reviewStatus = "Review the pinned digest below before creating the pool.";
+const unconfirmedPolicy = "The manager did not confirm the scaling policy. Open the pool's Settings and save one; no runners start without it.";
+const scalingModes = [{ value: "fixed", label: "Fixed" }, { value: "activity", label: "Scale on job activity" }];
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await read(path, signal);
@@ -134,6 +139,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
+  const [initialPolicy, setInitialPolicy] = useState(false);
+  const [scalingMode, setScalingMode] = useState("fixed");
   const manualRepository = { namespace: manualImageParts.namespace.trim(), name: manualImageParts.name.trim() };
   const badManualField = !imagePartPattern.test(manualRepository.namespace) ? "namespace"
     : !imagePartPattern.test(manualRepository.name) ? "imageName" : null;
@@ -356,6 +363,18 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       setStatus((error as Error).message);
       return;
     }
+    let scalingPolicy: Record<string, unknown> | undefined;
+    if (initialPolicy) {
+      const policy = policyFromFields({
+        mode: scalingMode, fixedCount: value("fixedCount"), idleMin: value("idleMin"), busyTarget: value("busyTarget"),
+        poolIdleMinutes: value("poolIdleMinutes"), shutdownQuietMinutes: "10", runnerRefreshMinutes: "",
+      });
+      if ("error" in policy) {
+        showFieldError(policy.field, policy.error);
+        return;
+      }
+      scalingPolicy = policy.value;
+    }
     const mint = generateToken && !generationUnconfirmed;
     saving.current = true;
     setPending(true);
@@ -374,13 +393,20 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         image: { ...imageRepository, tag: tag.trim(), digest: pinnedDigest },
         adminCeiling: Number(value("adminCeiling")),
         ...(Object.keys(limits).length ? { runnerResources: { limits, overrides: [] } } : {}),
+        ...(scalingPolicy ? { scalingPolicy } : {}),
       });
       if (!active()) return;
       if (response.status === 201) {
-        const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
+        const result = await response.json().catch(() => null) as {
+          agentTokenPreflight?: AgentTokenPreflight; scalingPolicy?: unknown;
+        } | null;
         if (!active()) return;
-        const warnings = result?.agentTokenPreflight?.warnings;
-        if (warnings?.length) setSavedWarnings(warnings);
+        const warnings = [
+          ...result?.agentTokenPreflight?.warnings ?? [],
+          // A manager that didn't save the policy says so, or doesn't know the field.
+          ...scalingPolicy && result?.scalingPolicy !== "saved" ? [unconfirmedPolicy] : [],
+        ];
+        if (warnings.length) setSavedWarnings(warnings);
         else dismiss();
         refresh();
         return;
@@ -389,6 +415,11 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       if (!active()) return;
       if (mint && generationRefusals.get(problem?.error ?? "") !== response.status) {
         showUnconfirmedGeneration();
+        return;
+      }
+      const scalingField = problem?.field?.startsWith("scalingPolicy.") ? problem.field.slice("scalingPolicy.".length) : undefined;
+      if (scalingField && Object.hasOwn(fieldLabels, scalingField)) {
+        showFieldError(scalingField, problem?.message ?? `Enter a valid ${fieldLabels[scalingField as FieldName].toLowerCase()}.`);
         return;
       }
       if (problem?.message) {
@@ -472,6 +503,27 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           </label>}
           {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 1, hint: "Maximum runners the pool can start." })}
         </div>
+      </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>Scaling policy</legend>
+        <label>
+          <input type="checkbox" checked={initialPolicy} onChange={(event) => setInitialPolicy(event.target.checked)} />
+          Save a scaling policy with the pool
+        </label>
+        {initialPolicy ? <>
+          <p className="muted">New pools are on, so runners start once provider writes are enabled. Runner counts can be at most the pool runner ceiling.</p>
+          <div className="form-grid">
+            {field("mode", { value: scalingMode, onChange: (event) => setScalingMode(event.target.value), choices: scalingModes })}
+            {scalingMode === "fixed"
+              ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
+              : <>
+                {field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
+                {/* The defaults fit the smallest pool runner ceiling. */}
+                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
+                {field("poolIdleMinutes", { type: "number", min: 1, step: 1, defaultValue: 60 })}
+              </>}
+          </div>
+        </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>

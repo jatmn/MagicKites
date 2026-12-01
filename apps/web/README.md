@@ -2,7 +2,7 @@
 
 The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Setup**, **Usage / Billing**, **Activity**, **History**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
-An installation Admin can create a pool from **Setup**, including on a new installation with no pools. Creation saves the pool's configuration and ceiling. Open the pool's details and choose **Settings** to set its scaling policy and start it when provider writes are enabled.
+An installation Admin can create a pool from **Setup**, including on a new installation with no pools. Creation saves the pool's configuration and ceiling, and a scaling policy if one is chosen. Without one, no runners start: open the pool's details and choose **Settings** to save it, or use **Open Settings** on the pool's scaling warning. The pool card also warns, with the same action, when its operating maximum holds it below what its scaling policy asks for. Each settings section shows its save result next to its Save button.
 
 The container dialog offers authorized users pause, resume, replacement and retirement for the selected runner. The panel shows provider-write and retirement gates and tracks the operation after submission. The Activity panel also shows operations after the container dialog closes.
 

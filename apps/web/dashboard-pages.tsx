@@ -78,7 +78,7 @@ export function SetupPage({ create }: { create?: () => void }) {
       <ol className="setup-steps">
         <li>Choose a Buildkite queue, then provide or generate its agent token.</li>
         <li>Provide the Bunny registry and Linux AMD64 runner image.</li>
-        <li>After creation, save a scaling policy in the pool’s settings.</li>
+        <li>Save a scaling policy with the pool, or later in its settings. No runners start without one.</li>
       </ol>
       <div className="dashboard-page-actions">
         <Button variant="default" onClick={create}>Create pool</Button>

@@ -116,6 +116,17 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
 
 type PoolPowerState = { off: boolean; remaining: number };
 
+/** The result of a pool power change. Turning on reports the scaling policy stored with the change. */
+export async function powerChangeMessage(response: Response, turningOn: boolean): Promise<string> {
+  if (response.status === 409) return "The pool changed. Review its latest state before trying again.";
+  if (!response.ok) return "The manager could not change pool power.";
+  if (!turningOn) return "Pool turned off. Follow its drain progress here.";
+  const { scalingPolicy } = await response.json().catch(() => ({})) as { scalingPolicy?: unknown };
+  if (scalingPolicy === "missing") return "Pool turned on. No scaling policy is saved, so no runners will start.";
+  if (scalingPolicy === "invalid") return "Pool turned on. The saved scaling policy is invalid, so no runners will start.";
+  return scalingPolicy === "saved" ? "Pool turned on. Saved settings apply." : "Pool turned on.";
+}
+
 export type PoolWithPower = Pool & { power?: PoolPowerState };
 export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: string }>;
 
@@ -201,8 +212,17 @@ function RunnerResourceReading({ row, metric }: { row: ContainerRow; metric: "cp
   </div>;
 }
 
+function SettingsNotice({ open, children }: { open?: () => void; children: ReactNode }) {
+  return <div className="notice policy-notice" data-tone="warning">
+    <p>{children}</p>
+    {open && <Button onClick={open}>Open Settings</Button>}
+  </div>;
+}
+
 function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const overview = poolOverview(pool);
+  const { settings } = actions;
+  const openSettings = settings && (() => settings(pool));
   const agents = pool.queueAgents;
   const connected = agents?.length ?? null;
   const busy = agents && agents.every(({ activity }) => activity !== "unknown")
@@ -236,7 +256,14 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
       ? "In-flight runner count is below the scaling target."
       : "In-flight runner count is above the scaling target."}</p>}
     {pool.queueAgents === null && <p className="notice" data-tone="warning">Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed.</p>}
-    {pool.control?.policyNotice && <p className="notice" data-tone="warning">{describePolicyIssues(pool.control.policyNotice.issues)}</p>}
+    {pool.control?.policyNotice && <SettingsNotice
+      // Only the fleet ceiling is set outside the pool's settings.
+      open={pool.control.policyNotice.issues.some((issue) => issue !== "missing-fleet-ceiling") ? openSettings : undefined}>
+      {describePolicyIssues(pool.control.policyNotice.issues)}
+    </SettingsNotice>}
+    {pool.capped && <SettingsNotice open={openSettings}>
+      Scaling asks for {count(pool.capped.requested)} runners, but the pool’s operating maximum is {count(pool.capped.maximum)}.
+    </SettingsNotice>}
     {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
     <PoolPower pool={pool} controls={actions.power} />
     <div className="pool-actions">

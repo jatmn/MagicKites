@@ -57,8 +57,14 @@ export interface PoolControlFacts {
 }
 
 interface ObservedPoolControlFacts extends PoolControlFacts {
-  capacityTarget?: { count: number; revision: number; observedAt: number };
+  capacityTarget?: {
+    count: number; revision: number; observedAt: number;
+    /** Set when the pool's ceiling or operating maximum holds it below what scaling asks for. */
+    capped?: { requested: number; maximum: number };
+  };
 }
+
+const runnerCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 /** The latest control-loop target and reasons a pool may have trouble reaching it. */
 export async function readPoolControlFacts(
@@ -70,6 +76,8 @@ export async function readPoolControlFacts(
       sql: `SELECT a.pool_id AS poolId, ${policyNotice} AS notice, a.observed_at AS observedAt,
           CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.count') END AS targetCount,
           CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.revision') END AS targetRevision,
+          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.capped.requested') END AS cappedRequested,
+          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.capped.maximum') END AS cappedMaximum,
           CASE WHEN json_valid(a.snapshot_json) THEN
             json_extract(a.snapshot_json, '$.capacityTarget.budgets.fleet') = ${targetBudgetState("fleet", "'*'")}
             AND json_extract(a.snapshot_json, '$.capacityTarget.budgets.pool') = ${targetBudgetState("pool", "a.pool_id")}
@@ -91,7 +99,11 @@ export async function readPoolControlFacts(
     const { targetCount, targetRevision, observedAt } = row;
     if (row.targetBudgetsCurrent === 1 && typeof targetCount === "number" && Number.isSafeInteger(targetCount) && targetCount >= 0 &&
         typeof targetRevision === "number" && Number.isSafeInteger(targetRevision) && typeof observedAt === "number") {
-      current.capacityTarget = { count: targetCount, revision: targetRevision, observedAt };
+      const { cappedRequested: requested, cappedMaximum: maximum } = row;
+      current.capacityTarget = {
+        count: targetCount, revision: targetRevision, observedAt,
+        ...(runnerCount(requested) && runnerCount(maximum) ? { capped: { requested, maximum } } : {}),
+      };
     }
     if (current.policyNotice || current.capacityTarget) facts.set(String(row.poolId), current);
   }

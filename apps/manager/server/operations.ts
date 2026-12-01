@@ -1,6 +1,7 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
+import { parseScalingPolicy, parseStoredScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -81,6 +82,16 @@ class RequestError extends Error {
 
 function reply(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function scalingPolicyState(json: string | null): "saved" | "missing" | "invalid" {
+  if (json === null) return "missing";
+  try {
+    parseStoredScalingPolicy(json);
+    return "saved";
+  } catch {
+    return "invalid";
+  }
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -220,9 +231,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     try {
       const result = await setPoolPower(options.store, poolId, revision, body.off, String(user.githubUserId), now());
-      if (result !== "saved") return reply({ error: result }, result === "not-found" ? 404 : 409);
+      if (typeof result === "string") return reply({ error: result }, result === "not-found" ? 404 : 409);
       options.onPoolPowerChanged?.();
-      return reply({ off: body.off }, 202);
+      // The fleet's controller facts can lag a policy save, so report the policy stored with the change.
+      return reply({ off: body.off, scalingPolicy: scalingPolicyState(result.scalingJson) }, 202);
     } catch (error) {
       options.log?.("pool-power-save-failed", { poolId, error: error instanceof Error ? error.name : "unknown" });
       throw error;
@@ -366,6 +378,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     // The drain decisions bind to the queue key, so it takes the same identifier form.
     const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
     const runnerResources = Object.hasOwn(body, "runnerResources") ? parseRunnerResources(body.runnerResources, await readPodCeiling()) : undefined;
+    const adminCeiling = count(body, "adminCeiling", 1, 1_000);
+    let scalingJson: string | undefined;
+    if (Object.hasOwn(body, "scalingPolicy")) {
+      // A new pool's operating maximum starts at its ceiling.
+      try {
+        scalingJson = JSON.stringify(parseScalingPolicy(body.scalingPolicy, adminCeiling));
+      } catch (error) {
+        if (error instanceof PolicyFieldError) throw new RequestError(400, "invalid-field", `scalingPolicy.${error.field}`, error.message);
+        throw error;
+      }
+    }
     const agentToken = generate ? undefined : textField(body, "agentToken", printable, 512);
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     const encryptedAgentToken = agentToken === undefined ? async () => {
@@ -403,8 +426,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           name: textField(image, "name", imagePart),
           digest: textField(image, "digest", imageDigestPattern, 71),
         },
-        adminCeiling: count(body, "adminCeiling", 1, 1_000),
+        adminCeiling,
         runnerResources,
+        scalingJson,
         actorId: String(user.githubUserId),
         now: now(),
         namePrefix: namePrefix(namePattern),
@@ -421,7 +445,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     switch (created) {
       case "created":
-        return reply({ poolId, revision: 0, agentTokenPreflight }, 201);
+        return reply({ poolId, revision: 0, scalingPolicy: scalingJson === undefined ? "missing" : "saved", agentTokenPreflight }, 201);
       case "exists":
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":

@@ -599,6 +599,8 @@ export interface NewPool {
   image: { namespace: string; name: string; digest: string };
   adminCeiling: number;
   runnerResources?: PoolRunnerResources;
+  /** An initial scaling policy, already validated against the ceiling. */
+  scalingJson?: string;
   actorId: string;
   now: number;
 }
@@ -680,9 +682,9 @@ export async function createPool(
       },
       {
         sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
-            actor_type, actor_id, changed_at)
-          VALUES ('pool', $poolId, 1, $ceiling, $ceiling, 'github', $actor, $now)`,
-        args: { ...args, $ceiling: pool.adminCeiling, $actor: pool.actorId, $now: pool.now },
+            scaling_json, actor_type, actor_id, changed_at)
+          VALUES ('pool', $poolId, 1, $ceiling, $ceiling, $scaling, 'github', $actor, $now)`,
+        args: { ...args, $ceiling: pool.adminCeiling, $scaling: pool.scalingJson ?? null, $actor: pool.actorId, $now: pool.now },
       },
       ...(claimed ? [releaseClaim] : []),
     ]);

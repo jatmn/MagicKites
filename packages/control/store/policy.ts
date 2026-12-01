@@ -122,13 +122,16 @@ export async function setPoolAvailability(
   return true;
 }
 
-/** Change the hold and shorten superseded actions without discarding provider readback. */
+/**
+ * Change the hold and shorten superseded actions without discarding provider readback.
+ * A saved change also returns the scaling policy stored when it committed.
+ */
 export async function setPoolPower(
   store: BatchRunner, poolId: string, revision: number, off: boolean, actorId: string, now: number,
-): Promise<"saved" | "not-found" | "revision-conflict"> {
+): Promise<{ outcome: "saved"; scalingJson: string | null } | "not-found" | "revision-conflict"> {
   const args = { $poolId: poolId, $revision: revision, $off: Number(off), $now: now };
   try {
-    await store.runBatch([
+    const results = await store.runBatch([
       guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", { $poolId: poolId }),
       guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
         { $poolId: poolId, $revision: revision }),
@@ -150,8 +153,14 @@ export async function setPoolPower(
             AND json_extract(target_json, '$.shutdown') IS NOT 1`,
         args: { $poolId: args.$poolId, $off: args.$off, $now: args.$now },
       },
+      {
+        sql: `SELECT scaling_json AS scalingJson FROM capacity_policy
+          WHERE scope_kind = 'pool' AND scope_id = $poolId ORDER BY revision DESC LIMIT 1`,
+        args: { $poolId: poolId },
+      },
     ]);
-    return "saved";
+    const scalingJson = results.at(-1)?.[0]?.scalingJson;
+    return { outcome: "saved", scalingJson: typeof scalingJson === "string" ? scalingJson : null };
   } catch (error) {
     if (error instanceof GuardFailedError && (error.guard === "revision-conflict" || error.guard === "not-found")) return error.guard;
     throw error;

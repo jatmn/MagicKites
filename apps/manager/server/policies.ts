@@ -40,7 +40,7 @@ function record(value: unknown, field?: string): Record<string, unknown> {
 function count(input: Record<string, unknown>, field: string, min: number, max: number): number {
   const value = input[field];
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new RequestError(400, "invalid-field", field);
+    throw new RequestError(400, "invalid-field", field, `Enter a whole number between ${min} and ${max}.`);
   }
   return value;
 }
@@ -198,7 +198,10 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
         } else {
           try {
             const schedule = parseSchedule(body.schedule);
-            if (schedule.openingTarget > operatingMaximum) throw new RequestError(422, "exceeds-operating-maximum", "openingTarget");
+            if (schedule.openingTarget > operatingMaximum) {
+              throw new RequestError(422, "exceeds-operating-maximum", "openingTarget",
+                `Enter at most ${operatingMaximum}, the pool's operating maximum.`);
+            }
             scheduleJson = JSON.stringify(schedule);
             // A persistent stop remains in force until explicitly changed.
             if (override && !policy.fleetStop) {
