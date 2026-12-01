@@ -111,11 +111,11 @@ test("turning a pool off holds its target at zero and turning it on reuses its s
   const before = await runPass(f.deps);
   expect(before[0]).toMatchObject({ target: 2, outcome: "submitted" });
   const revision = f.store.listPools("*")[0]!.revision;
-  expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   expect(f.observe.query("SELECT deadline, reason FROM operations").get()).toEqual({ deadline: f.now, reason: "superseded" });
   f.finishAll("deferred");
   expect((await runPass(f.deps))[0]).toMatchObject({ target: 0, outcome: "steady" });
-  expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toMatchObject({ outcome: "saved" });
   expect((await runPass(f.deps))[0]).toMatchObject({ target: 2, outcome: "submitted" });
   expect(f.observe.query("SELECT operating_maximum, scaling_json FROM capacity_policy WHERE scope_id = 'pool-a' AND revision = 2").get())
     .toEqual({ operating_maximum: 3, scaling_json: JSON.stringify(policy) });

@@ -15,7 +15,7 @@ import {
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
-import { readPoolPolicy, setPoolPower } from "../../../packages/control/store/policy.ts";
+import { setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
   archivePool,
   createPool,
@@ -231,11 +231,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const revision = count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     try {
       const result = await setPoolPower(options.store, poolId, revision, body.off, String(user.githubUserId), now());
-      if (result !== "saved") return reply({ error: result }, result === "not-found" ? 404 : 409);
+      if (typeof result === "string") return reply({ error: result }, result === "not-found" ? 404 : 409);
       options.onPoolPowerChanged?.();
-      // The fleet's controller facts can lag a policy save, so report the saved policy with the change.
-      const policy = await readPoolPolicy(options.store, poolId).catch(() => null);
-      return reply({ off: body.off, ...(policy ? { scalingPolicy: scalingPolicyState(policy.scalingJson) } : {}) }, 202);
+      // The fleet's controller facts can lag a policy save, so report the policy stored with the change.
+      return reply({ off: body.off, scalingPolicy: scalingPolicyState(result.scalingJson) }, 202);
     } catch (error) {
       options.log?.("pool-power-save-failed", { poolId, error: error instanceof Error ? error.name : "unknown" });
       throw error;
@@ -446,7 +445,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     switch (created) {
       case "created":
-        return reply({ poolId, revision: 0, agentTokenPreflight }, 201);
+        return reply({ poolId, revision: 0, scalingPolicy: scalingJson === undefined ? "missing" : "saved", agentTokenPreflight }, 201);
       case "exists":
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":

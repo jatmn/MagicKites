@@ -1458,7 +1458,7 @@ test("only explicit authorized pool creation generates a verified queue token an
   expect(attempts).toBe(0);
   const created = await f.send("/v1/pools", write(generate));
   expect(created.status).toBe(201);
-  expect(await created.json()).toEqual({ poolId: "pool-c", revision: 0 });
+  expect(await created.json()).toEqual({ poolId: "pool-c", revision: 0, scalingPolicy: "missing" });
   const saved = f.store.listPools("*")[0]!;
   expect(saved.queueId).toBe(queueId);
   const { sealed } = f.observe.query<{ sealed: Uint8Array }, []>(
@@ -1836,7 +1836,7 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
   const created = await f.send("/v1/pools", write(newPool));
   expect(created.status).toBe(201);
   expect(await created.json()).toEqual({
-    poolId: "pool-c", revision: 0, agentTokenPreflight: { status: "verified", warnings: [] },
+    poolId: "pool-c", revision: 0, scalingPolicy: "missing", agentTokenPreflight: { status: "verified", warnings: [] },
   });
   expect((await f.send("/v1/pools", write(newPool))).status).toBe(409);
   const stored = f.observe.query("SELECT encrypted_agent_token AS token FROM pools WHERE pool_id = 'pool-c'").get() as { token: Uint8Array };
@@ -2277,7 +2277,9 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
   });
   expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = ?").get(newPool.id)).toBeNull();
 
-  expect((await f.send("/v1/pools", write({ ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } }))).status).toBe(201);
+  const created = await f.send("/v1/pools", write({ ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } }));
+  expect(created.status).toBe(201);
+  expect(await created.json()).toMatchObject({ poolId: "pool-c", scalingPolicy: "saved" });
   const settings = await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } });
   expect((await settings.json()).settings).toMatchObject({ policyRevision: 1, scaling: { mode: "fixed", fixedCount: 1 } });
   await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
@@ -2286,6 +2288,28 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
     .toEqual([{ kind: "scale", initiator: "system" }]);
   await f.loop.stop();
   await f.pump.stop();
+});
+
+test("the fleet says when the operating maximum holds a pool below its scaling policy", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const policy = { mode: "fixed", fixedCount: 3, shutdownQuietMinutes: 10, runnerRefreshMinutes: null };
+  try {
+    expect((await f.send("/v1/pools", write({ ...newPool, scalingPolicy: policy }))).status).toBe(201);
+    expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+    await f.loop.pass();
+    expect((await (await f.send("/v1/fleet", { headers })).json()).pools[0]).not.toHaveProperty("capped");
+
+    expect((await f.send("/v1/pools/pool-c/operating-limit", write({ revision: 1, operatingMaximum: 2 }, "PUT"))).status).toBe(200);
+    await f.loop.pass();
+    expect((await (await f.send("/v1/fleet", { headers })).json()).pools[0])
+      .toMatchObject({ desired: 2, capped: { requested: 3, maximum: 2 } });
+  } finally {
+    await f.pump.stop();
+  }
 });
 
 test("turning a pool on reports its saved scaling policy, not the controller's last observation", async () => {

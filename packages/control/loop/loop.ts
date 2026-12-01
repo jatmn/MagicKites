@@ -175,6 +175,13 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics };
 }
 
+/** The runners the scaling policy asks for, before the pool's limits and any runners it keeps. */
+function intendedRunners(policy: ScalingPolicy, demand: PoolDemand): number {
+  if (policy.mode === "activity" && demand.reason === "busy") return policy.busyTarget;
+  if (policy.mode === "activity" && (demand.reason === "cooldown" || demand.reason === "unknown")) return policy.idleMin;
+  return demand.count;
+}
+
 function scheduleState(pool: LoopPool, now: number): ScheduleState | null {
   if (!pool.scheduleJson) return null;
   return evaluateSchedule(parseSchedule(JSON.parse(pool.scheduleJson)), now);
@@ -391,8 +398,12 @@ async function passPool(
   const { submittedRevision, ...pass } = result;
   // A shutdown can work toward zero even when there is no policy or a recovery operation is active.
   const target = pass.target ?? (!budget.unavailable && (budget.shutdown || pool.fleetStop) ? 0 : null);
+  // Say when the pool's own ceiling or operating maximum holds it below what scaling asks for.
+  const poolMaximum = pool.poolCeiling === null ? null : Math.min(pool.poolCeiling, pool.operatingMaximum ?? pool.poolCeiling);
+  const requested = policy && pass.demand ? intendedRunners(policy, pass.demand) : null;
+  const capped = requested !== null && poolMaximum !== null && requested > poolMaximum ? { requested, maximum: poolMaximum } : undefined;
   const capacityTarget = target === null || !budget.targetBudgets ? undefined : {
-    count: target, revision: submittedRevision ?? pool.revision, budgets: budget.targetBudgets,
+    count: target, revision: submittedRevision ?? pool.revision, budgets: budget.targetBudgets, ...(capped ? { capped } : {}),
   };
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,

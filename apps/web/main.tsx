@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, poweredOnMessage, type PoolWithPower, type RunnerTableState,
+  FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage, type PoolWithPower, type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs } from "./dialog-view.tsx";
 import { dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
@@ -352,10 +352,7 @@ async function changePower(pool: PoolWithPower, off: boolean, revision: number, 
   renderPools();
   try {
     const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
-    const result = response.ok ? await response.json().catch(() => null) as { scalingPolicy?: unknown } | null : null;
-    change.message = response.ok
-      ? off ? poweredOnMessage(result?.scalingPolicy) : "Pool turned off. Follow its drain progress here."
-      : response.status === 409 ? "The pool changed. Review its latest state before trying again." : "The manager could not change pool power.";
+    change.message = await powerChangeMessage(response, off);
   } catch {
     change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";
   } finally {

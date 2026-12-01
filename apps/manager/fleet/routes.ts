@@ -93,6 +93,8 @@ export interface PoolSnapshot {
   readonly resourceLimits?: RunnerResourceLimits;
   /** The current control-loop target, when there is a decision for this pool. */
   readonly desired?: number;
+  /** With a current target, when the pool's ceiling or operating maximum holds it below what scaling asks for. */
+  readonly capped?: { readonly requested: number; readonly maximum: number };
   readonly inFlight: number;
   /** Stored runner rows still awaiting confirmed removal. */
   readonly power?: { readonly off: boolean; readonly remaining: number };
@@ -196,6 +198,7 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     desired: pool.desired ?? null,
+    ...(pool.capped ? { capped: pool.capped } : {}),
     inFlight: pool.inFlight,
     ...(pool.power ? { power: pool.power } : {}),
     ...(pool.control ? { control: pool.control } : {}),

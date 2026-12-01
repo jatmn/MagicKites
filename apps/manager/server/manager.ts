@@ -126,7 +126,9 @@ export function createManager(parts: ManagerParts) {
         capacityTarget.observedAt <= time && time - capacityTarget.observedAt <= poolObservationFreshnessMs;
       return {
         ...pool,
-        ...(pool.power?.off ? { desired: 0 } : currentTarget ? { desired: capacityTarget.count } : {}),
+        ...(pool.power?.off ? { desired: 0 } : currentTarget ? {
+          desired: capacityTarget.count, ...(capacityTarget.capped ? { capped: capacityTarget.capped } : {}),
+        } : {}),
         ...(Object.keys(control).length ? { control } : {}),
       };
     });

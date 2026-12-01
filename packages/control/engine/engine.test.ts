@@ -2320,7 +2320,7 @@ test("a policy-less pool turned off drains its running job and reaches zero", as
   const [runner] = await poolOf(f, 1);
   const agent = f.agentState(f.registrations[0]!.id);
   agent.busy = true;
-  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   const [drain] = await runPass({ ...f.deps, store: f.store });
   expect(drain).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 0 });
   let waitedForJob = false;
@@ -2349,8 +2349,8 @@ test.each([true, false])("turning a pool off at create dispatch fences an unsent
       const rows = await runBatch(statements);
       if (statements.some(({ args }) => args?.$outcome === "create-dispatch")) {
         const revision = f.store.listPools("*")[0]!.revision;
-        expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toBe("saved");
-        if (!leaveOff) expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toBe("saved");
+        expect(await setPoolPower(f.store, "pool-a", revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
+        if (!leaveOff) expect(await setPoolPower(f.store, "pool-a", revision + 1, false, "1234", f.now)).toMatchObject({ outcome: "saved" });
       }
       return rows;
     },
@@ -2372,7 +2372,7 @@ test("turning a pool off drains known runners while an already-dispatched create
   };
   const create = await f.submit("pool-a", "scale", { runners: 2 });
   expect((await advance(f.deps, create)).outcome).toBe("create-uncertain-unavailable");
-  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   f.advanceTime(120_000);
   expect((await advance(f.deps, create)).outcome).toBe("create-unconfirmed");
   const [firstDrain] = await runPass({ ...f.deps, store: f.store });
@@ -2399,9 +2399,9 @@ test("a policy-less pool keeps verifying a recorded create across Off and On", a
   const [runner] = f.runners();
   expect(runner).toMatchObject({ appId: "app-1", state: "starting" });
   const power = (off: boolean) => setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, off, "1234", f.now);
-  expect(await power(true)).toBe("saved");
+  expect(await power(true)).toMatchObject({ outcome: "saved" });
   await advance(f.deps, operation);
-  expect(await power(false)).toBe("saved");
+  expect(await power(false)).toMatchObject({ outcome: "saved" });
   f.register(runner!.appId!);
   await run(f, operation, false);
   await runPass({ ...f.deps, store: f.store });
@@ -2415,7 +2415,7 @@ test("a powered-off pool drains other runners while an app is registering", asyn
   const [ready] = await poolOf(f, 1);
   const operation = await f.submit("pool-a", "scale", { runners: 2 });
   expect((await advance(f.deps, operation)).outcome).toBe("created");
-  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   expect((await advance(f.deps, operation)).outcome).toBe("registration-pending");
   const [drain] = await runPass({ ...f.deps, store: f.store });
   expect(drain).toMatchObject({ outcome: "submitted" });
@@ -2433,7 +2433,7 @@ test("an off pool drains a newly ready idle runner while the busy recovery waits
   busyAgent.busy = true;
   const operation = await f.submit("pool-a", "scale", { runners: 2 });
   expect((await advance(f.deps, operation)).outcome).toBe("created");
-  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   const [busyDrain] = await runPass({ ...f.deps, store: f.store });
   expect(busyDrain).toMatchObject({ outcome: "submitted" });
   const busyId = busyDrain!.operationId!;
@@ -2469,7 +2469,7 @@ test("turning a pool on during a busy drain releases the pause without deleting 
   const agent = f.agentState(registration.id);
   agent.busy = true;
   const power = (off: boolean) => setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, off, "1234", f.now);
-  expect(await power(true)).toBe("saved");
+  expect(await power(true)).toMatchObject({ outcome: "saved" });
   const [drain] = await runPass({ ...f.deps, store: f.store });
   const id = drain!.operationId!;
   let paused = false;
@@ -2483,7 +2483,7 @@ test("turning a pool on during a busy drain releases the pause without deleting 
     if (result.nextAt! > f.now) f.advanceTime(result.nextAt! - f.now);
   }
   expect(paused).toBe(true);
-  expect(await power(false)).toBe("saved");
+  expect(await power(false)).toMatchObject({ outcome: "saved" });
   await run(f, id, false);
   expect(agent).toMatchObject({ busy: true, paused: false });
   expect(f.calls.resume).toEqual([registration.id]);
@@ -2500,7 +2500,7 @@ test("an off drain cools down a refused runner and removes another idle runner",
     if (id === refusedAgent.id) throw new ProviderWriteError("forbidden", 403, { uncertain: false });
     return pause(id, request);
   };
-  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toBe("saved");
+  expect(await setPoolPower(f.store, "pool-a", f.store.listPools("*")[0]!.revision, true, "1234", f.now)).toMatchObject({ outcome: "saved" });
   const [drain] = await runPass({ ...f.deps, store: f.store });
   expect(await run(f, drain!.operationId!, false)).toContain("pause-agent-refused-forbidden-http-403");
   expect(await f.view(drain!.operationId!)).toMatchObject({ phase: "deferred", errorCode: "pause-agent-refused-forbidden-http-403" });

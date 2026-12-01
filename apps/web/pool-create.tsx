@@ -38,6 +38,7 @@ const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const tagLookupLimit = 100;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const reviewStatus = "Review the pinned digest below before creating the pool.";
+const unconfirmedPolicy = "The manager did not confirm the scaling policy. Open the pool's Settings and save one; no runners start without it.";
 const scalingModes = [{ value: "fixed", label: "Fixed" }, { value: "activity", label: "Scale on job activity" }];
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -396,10 +397,16 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       });
       if (!active()) return;
       if (response.status === 201) {
-        const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
+        const result = await response.json().catch(() => null) as {
+          agentTokenPreflight?: AgentTokenPreflight; scalingPolicy?: unknown;
+        } | null;
         if (!active()) return;
-        const warnings = result?.agentTokenPreflight?.warnings;
-        if (warnings?.length) setSavedWarnings(warnings);
+        const warnings = [
+          ...result?.agentTokenPreflight?.warnings ?? [],
+          // A manager that didn't save the policy says so, or doesn't know the field.
+          ...scalingPolicy && result?.scalingPolicy !== "saved" ? [unconfirmedPolicy] : [],
+        ];
+        if (warnings.length) setSavedWarnings(warnings);
         else dismiss();
         refresh();
         return;
@@ -511,7 +518,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
               ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
               : <>
                 {field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 2 })}
+                {/* The defaults fit the smallest pool runner ceiling. */}
+                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
                 {field("poolIdleMinutes", { type: "number", min: 1, step: 1, defaultValue: 60 })}
               </>}
           </div>
