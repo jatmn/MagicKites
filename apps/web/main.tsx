@@ -352,8 +352,9 @@ async function changePower(pool: PoolWithPower, off: boolean, revision: number, 
   renderPools();
   try {
     const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
+    const result = response.ok ? await response.json().catch(() => null) as { scalingPolicy?: unknown } | null : null;
     change.message = response.ok
-      ? off ? poweredOnMessage(pool) : "Pool turned off. Follow its drain progress here."
+      ? off ? poweredOnMessage(result?.scalingPolicy) : "Pool turned off. Follow its drain progress here."
       : response.status === 409 ? "The pool changed. Review its latest state before trying again." : "The manager could not change pool power.";
   } catch {
     change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";

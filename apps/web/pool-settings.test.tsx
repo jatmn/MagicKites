@@ -10,7 +10,7 @@ import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import type { FleetResponse } from "./fleet-model.ts";
 import { PoolsPanel, poweredOnMessage } from "./fleet-view.tsx";
-import { refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
+import { Override, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
 import type { SettingsView } from "./settings-model.ts";
 
 const cleanup: Array<() => void> = [];
@@ -73,12 +73,25 @@ test("a pool with no scaling policy says so when turned on and offers its settin
     }],
   });
   const { pools: [pool] } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
-  expect(poweredOnMessage(pool!)).toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
-  expect(poweredOnMessage({ ...pool!, control: {} })).toBe("Pool turned on. Saved settings apply.");
+  expect(poweredOnMessage("missing")).toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
+  expect(poweredOnMessage("saved")).toBe("Pool turned on. Saved settings apply.");
+  expect(poweredOnMessage(undefined)).toBe("Pool turned on.");
 
   const power = { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} };
   const card = (settings?: () => void) => renderToStaticMarkup(<PoolsPanel pool={pool!} status=""
     actions={{ deleting: new Set(), power, settings }} />);
   expect(card(() => {})).toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*>Open Settings</);
   expect(card()).not.toContain("Open Settings");
+});
+
+test("clearing a stop on a pool without a scaling policy keeps its result in place", async () => {
+  const send = await policyRoutes(2);
+  const { settings } = await (await send("settings")).json() as { settings: SettingsView };
+  const cleared = { ...settings, scaling: null, override: null };
+  const saved = <SaveStatus feedback={{ text: "Saved.", section: "override" }} section="override" pending={false} target={{ current: null }} />;
+  const props = { current: cleared, save: async () => {}, message: () => {}, status: saved };
+  const shown = renderToStaticMarkup(<Override {...props} reporting />);
+  expect(shown).toContain(">Saved.</p>");
+  expect(shown).not.toContain("Clear stop override");
+  expect(renderToStaticMarkup(<Override {...props} reporting={false} />)).toBe("");
 });

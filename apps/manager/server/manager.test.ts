@@ -2009,7 +2009,9 @@ test("pool power is scoped and revision-checked, including for a pool without a 
   const fleet = await (await f.send("/v1/fleet", { headers })).json();
   expect(fleet.pools).toMatchObject([{ id: "pool-a", revision: 1, desired: 0, power: { off: true, remaining: 1 } }]);
   expect((await power(false, 0)).status).toBe(409);
-  expect((await power(false, 1)).status).toBe(202);
+  const on = await power(false, 1);
+  expect(on.status).toBe(202);
+  expect(await on.json()).toEqual({ off: false, scalingPolicy: "missing" });
   expect(f.observe.query("SELECT pool_id, power_off, schedule_json, override_kind FROM pools ORDER BY pool_id").all()).toEqual([
     { pool_id: "pool-a", power_off: 0, schedule_json: null, override_kind: null },
     { pool_id: "pool-b", power_off: 0, schedule_json: null, override_kind: null },
@@ -2284,6 +2286,30 @@ test("Create pool can save an initial scaling policy, checked against the ceilin
     .toEqual([{ kind: "scale", initiator: "system" }]);
   await f.loop.stop();
   await f.pump.stop();
+});
+
+test("turning a pool on reports its saved scaling policy, not the controller's last observation", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const power = (off: boolean, revision: number) => f.send("/v1/pools/pool-c/power", write({ off, revision }, "PUT"));
+  try {
+    expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
+    await f.loop.pass();
+    expect((await power(true, 0)).status).toBe(202);
+    expect((await f.send("/v1/pools/pool-c/scaling-policy", write({
+      revision: 1, policy: { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null },
+    }, "PUT"))).status).toBe(200);
+    const [pool] = (await (await f.send("/v1/fleet", { headers })).json()).pools;
+    expect(pool.control.policyNotice.issues).toContain("missing-scaling-policy");
+    const on = await power(false, pool.revision);
+    expect(on.status).toBe(202);
+    expect(await on.json()).toEqual({ off: false, scalingPolicy: "saved" });
+  } finally {
+    await f.pump.stop();
+  }
 });
 
 test("fleet desired follows saved policy while an admitted runner is still starting", async () => {

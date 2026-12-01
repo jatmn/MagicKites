@@ -104,14 +104,16 @@ function Schedule({ current, enabled, save, message, status }: {
   </Section>;
 }
 
-function Override({ current, save, message, status }: {
-  current: SettingsView; save: Save; message: Message; status: ReactNode;
+export function Override({ current, save, message, status, reporting }: {
+  current: SettingsView; save: Save; message: Message; status: ReactNode; reporting: boolean;
 }) {
   const [count, setCount] = useState(String(current.override?.count ?? ""));
   const set = (override: Record<string, unknown> | null) => void save("override", { override }, { settingsVersion: current.settingsVersion });
-  if (!current.scaling) return current.override?.kind === "stop"
+  const stopped = current.override?.kind === "stop";
+  // Clearing a stop without a scaling policy removes the button, but its result still shows here.
+  if (!current.scaling) return stopped || reporting
     ? <Section title="Start or stop"><div className="settings-actions">
-      <Button onClick={() => set(null)}>Clear stop override</Button>{status}
+      {stopped && <Button onClick={() => set(null)}>Clear stop override</Button>}{status}
     </div></Section>
     : null;
   return <Section title="Start or stop">
@@ -360,7 +362,8 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
         : "No scaling policy is saved. Save one before the control loop can start runners."}</p>}
       <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
         message={notify("schedule")} status={statusFor("schedule")} />
-      {can("set-manual-override") && <Override current={view} save={save} message={notify("override")} status={statusFor("override")} />}
+      {can("set-manual-override") && <Override current={view} save={save} message={notify("override")}
+        status={statusFor("override")} reporting={status.section === "override"} />}
       <Section title="Capacity">
         <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
           value={view.operatingMaximum} enabled={can("set-operating-limit")}

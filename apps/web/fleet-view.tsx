@@ -116,11 +116,11 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
 
 type PoolPowerState = { off: boolean; remaining: number };
 
-/** The result of turning a pool on, warning when the control loop last found it can't scale. */
-export function poweredOnMessage(pool: Pool): string {
-  const issues = pool.control?.policyNotice?.issues ?? [];
-  if (issues.includes("missing-scaling-policy")) return "Pool turned on. No scaling policy is saved, so no runners will start.";
-  return issues.length ? `Pool turned on. ${describePolicyIssues(issues)}` : "Pool turned on. Saved settings apply.";
+/** The result of turning a pool on, from the scaling policy state the power change reported. */
+export function poweredOnMessage(scalingPolicy: unknown): string {
+  if (scalingPolicy === "missing") return "Pool turned on. No scaling policy is saved, so no runners will start.";
+  if (scalingPolicy === "invalid") return "Pool turned on. The saved scaling policy is invalid, so no runners will start.";
+  return scalingPolicy === "saved" ? "Pool turned on. Saved settings apply." : "Pool turned on.";
 }
 
 export type PoolWithPower = Pool & { power?: PoolPowerState };

@@ -1,7 +1,7 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
-import { parseScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
+import { parseScalingPolicy, parseStoredScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -15,7 +15,7 @@ import {
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
-import { setPoolPower } from "../../../packages/control/store/policy.ts";
+import { readPoolPolicy, setPoolPower } from "../../../packages/control/store/policy.ts";
 import {
   archivePool,
   createPool,
@@ -82,6 +82,16 @@ class RequestError extends Error {
 
 function reply(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function scalingPolicyState(json: string | null): "saved" | "missing" | "invalid" {
+  if (json === null) return "missing";
+  try {
+    parseStoredScalingPolicy(json);
+    return "saved";
+  } catch {
+    return "invalid";
+  }
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -223,7 +233,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       const result = await setPoolPower(options.store, poolId, revision, body.off, String(user.githubUserId), now());
       if (result !== "saved") return reply({ error: result }, result === "not-found" ? 404 : 409);
       options.onPoolPowerChanged?.();
-      return reply({ off: body.off }, 202);
+      // The fleet's controller facts can lag a policy save, so report the saved policy with the change.
+      const policy = await readPoolPolicy(options.store, poolId).catch(() => null);
+      return reply({ off: body.off, ...(policy ? { scalingPolicy: scalingPolicyState(policy.scalingJson) } : {}) }, 202);
     } catch (error) {
       options.log?.("pool-power-save-failed", { poolId, error: error instanceof Error ? error.name : "unknown" });
       throw error;
