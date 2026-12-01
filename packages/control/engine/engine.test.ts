@@ -1453,33 +1453,67 @@ test.each(["before dispatch", "during rollback retirement"] as const)(
   },
 );
 
-test("an unsent smoke check is settled when the original disappeared and the upgrade pin changed", async () => {
-  const f = await fixture({ poolCeiling: 2 });
-  const [original] = await poolOf(f, 1);
-  const upgraded = `sha256:${"c".repeat(64)}`;
-  const pin = (selection: string) => f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [selection]);
-  pin(upgraded);
-  const smokeCalls: string[] = [];
-  f.deps.upgradeSmoke = {
-    matchesCluster: async () => true,
-    start: async () => { smokeCalls.push("start"); },
-    read: async () => { smokeCalls.push("read"); return "pending"; },
-  };
-  const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
-  await advance(f.deps, upgrade);
-  await advance(f.deps, upgrade);
-  const successor = f.runners().find(({ id }) => id !== original!.id)!;
-  f.register(successor.appId!);
-  await markRunnerAppMissing(f.store, f.deps.lease()!, original!.id, original!.appId!, f.now);
-  pin(digest);
-  expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pin-changed");
-  expect(await advance(f.deps, upgrade)).toEqual({ nextAt: null, outcome: "upgrade-smoke-superseded" });
-  expect(await f.view(upgrade)).toMatchObject({ phase: "deferred", uncertain: false });
-  expect(smokeCalls).toEqual([]);
-  expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
-  const scale = await f.submit("pool-a", "scale", { runners: 1 });
-  expect((await advance(f.deps, scale)).outcome).toBe("registration-timeout");
-});
+test.each(["reselected", "superseded"] as const)(
+  "a Fixed pool recovers an unverified successor when its pin is %s after losing the original", async (selection) => {
+    const f = await fixture({ poolCeiling: 2 });
+    const [original] = await poolOf(f, 1);
+    const upgraded = `sha256:${"c".repeat(64)}`;
+    const pin = (value: string) => f.observe.run("UPDATE pools SET image_digest = ? WHERE pool_id = 'pool-a'", [value]);
+    pin(upgraded);
+    f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify({
+      mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null,
+    }));
+    const smokeCalls: string[] = [];
+    f.deps.upgradeSmoke = {
+      matchesCluster: async () => true,
+      start: async () => { smokeCalls.push("start"); },
+      read: async () => "passed",
+    };
+    const upgrade = await store_submit_system(f, original!.id, { upgrade: true, digest: upgraded, steady: 1 });
+    await advance(f.deps, upgrade);
+    await advance(f.deps, upgrade);
+    const successor = f.runners().find(({ id }) => id !== original!.id)!;
+    const getApp = f.deps.bunny.getApp;
+    f.deps.bunny.getApp = async (appId) => {
+      const app = await getApp(appId);
+      return appId === successor.appId
+        ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: upgraded })) }
+        : app;
+    };
+    f.register(successor.appId!);
+    f.apps.splice(f.apps.findIndex(({ id }) => id === original!.appId), 1);
+    await markRunnerAppMissing(f.store, f.deps.lease()!, original!.id, original!.appId!, f.now);
+    pin(digest);
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-pin-changed");
+    expect((await advance(f.deps, upgrade)).outcome).toBe("upgrade-smoke-superseded");
+    expect(await f.view(upgrade)).toMatchObject({ phase: "deferred", uncertain: false });
+    expect(smokeCalls).toEqual([]);
+    expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("starting");
+
+    f.advanceTime(61_000);
+    expect(await listDueOperations(f.store, f.now, 10)).toContain(upgrade);
+    if (selection === "reselected") {
+      const scale = await f.submit("pool-a", "scale", { runners: 1 });
+      pin(upgraded);
+      expect((await advance(f.deps, upgrade)).outcome).toBe("guard-resume-upgrade");
+      expect(smokeCalls).toEqual([]);
+      expect((await advance(f.deps, scale)).outcome).toBe("registration-timeout");
+      expect(await run(f, upgrade)).toEqual(["upgrade-smoke-intent", "upgrade-smoke-passed", "done"]);
+      expect(smokeCalls).toEqual(["start"]);
+      expect(f.calls.remove).toEqual([]);
+      expect(f.runners().find(({ id }) => id === successor.id)?.state).toBe("ready");
+    } else {
+      expect((await run(f, upgrade, false, 60)).at(-1)).toBe("done");
+      expect(smokeCalls).toEqual([]);
+      expect(f.calls.remove).toEqual([successor.appId!]);
+      const [replacement] = await runPass({ ...f.deps, store: f.store });
+      expect(replacement).toMatchObject({ outcome: "submitted", target: 1 });
+      expect((await run(f, replacement!.operationId!)).at(-1)).toBe("done");
+      expect(f.observe.query("SELECT release_digest AS digest FROM runners WHERE state = 'ready'").all()).toEqual([{ digest }]);
+    }
+    expect((await runPass({ ...f.deps, store: f.store }))[0]).toMatchObject({ outcome: "steady", target: 1 });
+  },
+);
 
 test("a third pin cleans up an unverified successor while retaining the original runner", async () => {
   const f = await fixture({ poolCeiling: 2 });

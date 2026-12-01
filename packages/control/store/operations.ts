@@ -11,7 +11,8 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
-  OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
+  OR json_extract(progress_json, '$.pausedForShutdown') = 1
+  OR json_extract(progress_json, '$.parkedForPinChange') = 1)`;
 
 /** Called before changing a runner's state, in the same fenced transaction. */
 function invalidateMissingRunnerMetrics(
@@ -274,7 +275,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
 
 /**
  * Operations whose next step is due, oldest first. Finished operations can
- * still need provider readback or smoke verification after a shutdown.
+ * still need provider readback or parked smoke verification.
  */
 export async function listDueOperations(store: BatchRunner, now: number, limit: number): Promise<string[]> {
   const [rows] = await store.runBatch([{
@@ -406,7 +407,8 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id AND pools.image_digest = $digest
-      AND (json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1 OR NOT (${fleetStopPredicate}))
+      AND ((json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1
+        AND json_extract(original.progress_json, '$.parkedForPinChange') IS NOT 1) OR NOT (${fleetStopPredicate}))
       AND pools.power_off = 0
       AND NOT EXISTS (SELECT 1 FROM budget_state
         WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = original.pool_id))
