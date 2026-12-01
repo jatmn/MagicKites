@@ -116,6 +116,13 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
 
 type PoolPowerState = { off: boolean; remaining: number };
 
+/** The result of turning a pool on, warning when the control loop last found it can't scale. */
+export function poweredOnMessage(pool: Pool): string {
+  const issues = pool.control?.policyNotice?.issues ?? [];
+  if (issues.includes("missing-scaling-policy")) return "Pool turned on. No scaling policy is saved, so no runners will start.";
+  return issues.length ? `Pool turned on. ${describePolicyIssues(issues)}` : "Pool turned on. Saved settings apply.";
+}
+
 export type PoolWithPower = Pool & { power?: PoolPowerState };
 export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: string }>;
 
@@ -236,7 +243,12 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
       ? "In-flight runner count is below the scaling target."
       : "In-flight runner count is above the scaling target."}</p>}
     {pool.queueAgents === null && <p className="notice" data-tone="warning">Buildkite queue data is unavailable. Agent state, current jobs, and runner releases could not be confirmed.</p>}
-    {pool.control?.policyNotice && <p className="notice" data-tone="warning">{describePolicyIssues(pool.control.policyNotice.issues)}</p>}
+    {pool.control?.policyNotice && <div className="notice policy-notice" data-tone="warning">
+      <p>{describePolicyIssues(pool.control.policyNotice.issues)}</p>
+      {/* Only the fleet ceiling is set outside the pool's settings. */}
+      {actions.settings && pool.control.policyNotice.issues.some((issue) => issue !== "missing-fleet-ceiling") &&
+        <Button onClick={() => actions.settings?.(pool)}>Open Settings</Button>}
+    </div>}
     {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
     <PoolPower pool={pool} controls={actions.power} />
     <div className="pool-actions">

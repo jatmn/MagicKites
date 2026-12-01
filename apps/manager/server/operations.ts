@@ -1,6 +1,7 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants } from "../auth/grants.ts";
 import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
+import { parseScalingPolicy, PolicyFieldError } from "../../../packages/control/activity/policy.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packages/control/engine/names.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -366,6 +367,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     // The drain decisions bind to the queue key, so it takes the same identifier form.
     const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
     const runnerResources = Object.hasOwn(body, "runnerResources") ? parseRunnerResources(body.runnerResources, await readPodCeiling()) : undefined;
+    const adminCeiling = count(body, "adminCeiling", 1, 1_000);
+    let scalingJson: string | undefined;
+    if (Object.hasOwn(body, "scalingPolicy")) {
+      // A new pool's operating maximum starts at its ceiling.
+      try {
+        scalingJson = JSON.stringify(parseScalingPolicy(body.scalingPolicy, adminCeiling));
+      } catch (error) {
+        if (error instanceof PolicyFieldError) throw new RequestError(400, "invalid-field", `scalingPolicy.${error.field}`, error.message);
+        throw error;
+      }
+    }
     const agentToken = generate ? undefined : textField(body, "agentToken", printable, 512);
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     const encryptedAgentToken = agentToken === undefined ? async () => {
@@ -403,8 +415,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           name: textField(image, "name", imagePart),
           digest: textField(image, "digest", imageDigestPattern, 71),
         },
-        adminCeiling: count(body, "adminCeiling", 1, 1_000),
+        adminCeiling,
         runnerResources,
+        scalingJson,
         actorId: String(user.githubUserId),
         now: now(),
         namePrefix: namePrefix(namePattern),

@@ -2263,6 +2263,29 @@ test("the control loop turns a stored scaling policy into a system operation the
   await f.pump.stop();
 });
 
+test("Create pool can save an initial scaling policy, checked against the ceiling", async () => {
+  const f = await fixture({ grants: "1234:admin:*", writes: true });
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const policy = { mode: "fixed", fixedCount: 4, shutdownQuietMinutes: 10, runnerRefreshMinutes: null };
+  const refused = await f.send("/v1/pools", write({ ...newPool, scalingPolicy: policy }));
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({
+    error: "invalid-field", field: "scalingPolicy.fixedCount", message: "Enter a whole number between 1 and 3.",
+  });
+  expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = ?").get(newPool.id)).toBeNull();
+
+  expect((await f.send("/v1/pools", write({ ...newPool, scalingPolicy: { ...policy, fixedCount: 1 } }))).status).toBe(201);
+  const settings = await f.send("/v1/pools/pool-c/settings", { headers: { Cookie: write(null).headers.Cookie } });
+  expect((await settings.json()).settings).toMatchObject({ policyRevision: 1, scaling: { mode: "fixed", fixedCount: 1 } });
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  await f.loop.pass();
+  expect(f.observe.query("SELECT kind, initiator_type AS initiator FROM operations").all())
+    .toEqual([{ kind: "scale", initiator: "system" }]);
+  await f.loop.stop();
+  await f.pump.stop();
+});
+
 test("fleet desired follows saved policy while an admitted runner is still starting", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   // Drive the actual passes directly so each request sees a known point in the loop.

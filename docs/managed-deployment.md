@@ -434,8 +434,9 @@ resuming sign-in. Keep the restriction in place if the check failed.
    Set the pool ceiling and choose a runner name pattern distinct from your
    manually deployed runners. The manager checks the pattern against existing
    Bunny apps.
-3. In **Pools**, open the pool and choose **Settings** to save a scaling policy.
-   Start with a Fixed target of one runner for the pilot. Automatic scaling
+3. Save a scaling policy, either with **Save a scaling policy with the pool**
+   in **Create pool** or afterwards: in **Pools**, open the pool and choose
+   **Settings**. Start with a Fixed target of one runner for the pilot. Automatic scaling
    requires a saved policy, a pool ceiling, and a fleet ceiling. Provider
    writes must be enabled for the manager to launch runners.
    [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
