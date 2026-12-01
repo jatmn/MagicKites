@@ -91,19 +91,34 @@ verify_runner() {
         test ! -w "$BUILDKITE_AGENT_CONFIG"
         test ! -w /etc/buildkite-agent/hooks
         test ! -w /usr/local/bin/bunny-buildkite-entrypoint
-        # Runner telemetry: the reporter, its mark script and the hooks are installed read-only, and the
-        # tools the reporter uses are in the image.
-        for file in /usr/local/bin/bunny-telemetry-reporter /usr/local/bin/bunny-telemetry-mark \
+        # Runner helpers and telemetry hooks are installed read-only.
+        for file in /usr/local/bin/bunny-supervise-bootstrap \
+            /usr/local/bin/bunny-telemetry-reporter /usr/local/bin/bunny-telemetry-mark \
             /etc/buildkite-agent/hooks/environment /etc/buildkite-agent/hooks/pre-exit; do
             test -x "$file"
             test ! -w "$file"
         done
         sh -n /usr/local/bin/bunny-telemetry-reporter
-        for tool in curl nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
+        for tool in python3 curl nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
         # With telemetry unset the reporter exits at once.
         env -u BK_BUNNY_TELEMETRY_URL /usr/local/bin/bunny-telemetry-reporter
     '
     "${run[@]}" --entrypoint cat "$image" /usr/share/doc/magickites/LICENSE.md | cmp - LICENSE.md
+
+    local cgroup_memory
+    cgroup_memory=$(docker info --format '{{.CgroupVersion}} {{.MemoryLimit}}')
+    if [[ $cgroup_memory == '2 true' ]]; then
+        status=0
+        "${run[@]}" --user 0 --memory=256m --memory-swap=256m --cgroupns=private \
+            --cap-add=SYS_ADMIN --security-opt apparmor=unconfined \
+            --env BUILDKITE_AGENT_TOKEN=fixture-token --env BUILDKITE_AGENT_QUEUE=fixture-queue \
+            --env BK_BUNNY_JOB_MEMORY_MIB=64 \
+            --mount "type=bind,source=$PWD/scripts/verify-runner-oom.sh,target=/usr/local/bin/buildkite-agent,readonly" \
+            --entrypoint /usr/local/bin/buildkite-agent "$image" setup || status=$?
+        [[ $status == 0 || $status == 77 ]]
+    else
+        printf '%s\n' 'Skipping delegated memory OOM smoke test (Docker cgroup v2 memory controller unavailable).'
+    fi
 }
 
 verify_manager() {

@@ -69,10 +69,13 @@ async function writeFailure(promise: Promise<unknown>): Promise<ProviderWriteErr
   throw new Error("Expected the write to fail");
 }
 
-test("creates one single-replica runner app with only the requested settings", async () => {
+test("creates one single-replica runner app with resource limits only in its environment", async () => {
   const { seen, fetch } = fixture(() => Response.json({ id: "app-123" }, { status: 201 }));
   const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
-  expect(await client.createRunnerApp(runner)).toEqual({ id: "app-123" });
+  expect(await client.createRunnerApp({
+    ...runner,
+    environment: { ...runner.environment, BK_BUNNY_JOB_CPU_MILLIS: "1500", BK_BUNNY_JOB_MEMORY_MIB: "512" },
+  })).toEqual({ id: "app-123" });
   expect(seen).toHaveLength(1);
   const [request] = seen;
   expect(request!.method).toBe("POST");
@@ -97,6 +100,8 @@ test("creates one single-replica runner app with only the requested settings", a
         { name: "BUILDKITE_AGENT_TOKEN", value: "fixture-private-agent-token" },
         { name: "BUILDKITE_AGENT_QUEUE", value: "ci-linux" },
         { name: "BUILDKITE_AGENT_NAME", value: "ci-linux-03" },
+        { name: "BK_BUNNY_JOB_CPU_MILLIS", value: "1500" },
+        { name: "BK_BUNNY_JOB_MEMORY_MIB", value: "512" },
       ],
       endpoints: [],
       volumeMounts: [],

@@ -1,6 +1,7 @@
 import { AnalyticsLive } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
+import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
@@ -32,7 +33,7 @@ export interface ManagerParts {
     Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
-    Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest">>;
+    Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
     Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "preflightAgentToken"> &
     Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues">>;
@@ -70,12 +71,45 @@ export function createManager(parts: ManagerParts) {
     now: parts.now,
   });
   const now = parts.now ?? Date.now;
+  type BunnyPodLimits = Awaited<ReturnType<NonNullable<ManagerParts["bunny"]["getPodLimits"]>>>;
+  let accountLimits: { expiresAt: number; result: Promise<void> } | undefined;
+  const verifiedAccount: Partial<PodResourceCeiling> = {};
+  const observedApp: Partial<PodResourceCeiling> = {};
+  const podLimitAgeMs = 30_000;
+
+  function rememberPodLimits(target: Partial<PodResourceCeiling>, values: BunnyPodLimits) {
+    for (const key of ["cpuMillis", "memoryBytes"] as const) {
+      const value = values[key];
+      if (value !== null && Number.isSafeInteger(value) && value > 0) target[key] = value;
+    }
+  }
+
+  async function readPodCeiling(fallback = defaultPodResourceCeiling): Promise<PodResourceCeiling> {
+    if (parts.bunny.getPodLimits && (!accountLimits || accountLimits.expiresAt <= now())) {
+      accountLimits = {
+        expiresAt: now() + podLimitAgeMs,
+        result: parts.bunny.getPodLimits(AbortSignal.timeout(1_500))
+          .then((limits) => rememberPodLimits(verifiedAccount, limits), () => {}),
+      };
+    }
+    await accountLimits?.result;
+    return {
+      cpuMillis: verifiedAccount.cpuMillis ?? observedApp.cpuMillis ?? fallback.cpuMillis,
+      memoryBytes: verifiedAccount.memoryBytes ?? observedApp.memoryBytes ?? fallback.memoryBytes,
+    };
+  }
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
   const analyticsLive = new AnalyticsLive();
   // One fleet reader, so the dashboard and the alerts share provider observations.
   const observePools = createFleetReader({
-    store: parts.store, bunny: parts.bunny, buildkite: parts.buildkite, now: parts.now,
+    store: parts.store, buildkite: parts.buildkite, now: parts.now,
+    bunny: { async getOverview(appId) {
+      const overview = await parts.bunny.getOverview(appId);
+      const { cpuCores, ramBytes } = overview.limits;
+      rememberPodLimits(observedApp, { cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
+      return overview;
+    } },
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
   const readPools: typeof observePools = async (scope) => {
@@ -98,6 +132,7 @@ export function createManager(parts: ManagerParts) {
     });
   };
   const fleetRoutes = createFleetRoutes({
+    readPodCeiling,
     reported: (podId) => telemetry.latest(podId),
     archived: (scope) => readArchivedPools(parts.store, scope),
     poolArchiveEnabled: config.poolArchiveEnabled,
@@ -197,6 +232,7 @@ export function createManager(parts: ManagerParts) {
     verified: config.verified,
     organization: config.buildkiteOrg,
     listApps: listInventory,
+    readPodCeiling: () => readPodCeiling(minimumPodResourceCeiling),
     poolSaveBudgetMs: parts.poolSaveBudgetMs,
     preflightAgentToken: parts.buildkite.preflightAgentToken.bind(parts.buildkite),
     queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey

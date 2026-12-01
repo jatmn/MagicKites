@@ -1,3 +1,4 @@
+import { bytesPerMiB } from "../../packages/control/store/runner-resources.ts";
 import { Component, createRef, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
 import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type Row } from "@tanstack/react-table";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
@@ -73,10 +74,10 @@ export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
     }} />
     <TotalCard title="Managed CPU in use" value={cores(values.cpuCores)}
       chart={<MetricTrack metric="cpu" label="Fleet CPU utilization" value={values.cpuCores} limit={values.cpuLimitCores} format={cores} />}
-      details={{ "CPU limit": cores(values.cpuLimitCores) }} />
+      details={{ "Bunny CPU allocation": cores(values.cpuLimitCores) }} />
     <TotalCard title="Managed RAM in use" value={bytes(values.ramBytes)}
       chart={<MetricTrack metric="ram" label="Fleet memory utilization" value={values.ramBytes} limit={values.ramLimitBytes} format={bytes} />}
-      details={{ "RAM limit": bytes(values.ramLimitBytes) }} />
+      details={{ "Bunny RAM allocation": bytes(values.ramLimitBytes) }} />
   </>;
 }
 
@@ -168,6 +169,38 @@ export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolW
   </span>;
 }
 
+const cpuPrecision = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+
+function configuredCpu(millis: number | undefined) {
+  if (millis === undefined) return "Unset";
+  const value = millis / 1_000;
+  return `${cpuPrecision.format(value)} ${value === 1 ? "core" : "cores"}`;
+}
+
+function configuredMemory(mib: number | undefined) {
+  return mib === undefined ? "Unset" : bytes(mib * bytesPerMiB);
+}
+
+export function runnerResourceReadings({ pool, runner, pod }: ContainerRow) {
+  const ceilingCpu = pod.cpuLimitCores ?? pool.podCeiling.cpuMillis / 1_000;
+  const ceilingMemory = pod.ramLimitBytes ?? pool.podCeiling.memoryBytes;
+  return {
+    cpu: { used: pod.cpuCores, ceiling: ceilingCpu, configured: configuredCpu(runner.resourceLimits?.cpuMillis) },
+    ram: { used: pod.ramBytes, ceiling: ceilingMemory, configured: configuredMemory(runner.resourceLimits?.memoryMiB) },
+  };
+}
+
+function RunnerResourceReading({ row, metric }: { row: ContainerRow; metric: "cpu" | "ram" }) {
+  const { used, ceiling, configured } = runnerResourceReadings(row)[metric];
+  const format = metric === "cpu" ? cores : bytes;
+  return <div className="runner-metric">{format(used)}
+    <small>Configured {configured}</small>
+    <small>Bunny per pod {format(ceiling)}</small>
+    <MetricTrack metric={metric} label={metric === "cpu" ? "Runner CPU utilization" : "Runner memory utilization"}
+      value={used} limit={ceiling} format={format} />
+  </div>;
+}
+
 function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const overview = poolOverview(pool);
   const agents = pool.queueAgents;
@@ -185,12 +218,16 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
         {count(busy)} / {count(connected)}
         <MetricTrack metric="jobs" label="Busy share of this queue’s connected agents" value={busy} limit={connected} format={count} />
       </div></Stat>
-      <Stat label="Managed CPU used / limit"><div className="pool-metric">
+      <Stat label="Managed CPU used / Bunny allocation"><div className="pool-metric">
         {formatUsage(overview.cpuCores, overview.cpuLimitCores, cores)}
+        <small>Pool default {configuredCpu(pool.resourceLimits?.cpuMillis)}</small>
+        <small>Bunny per pod {cores(pool.podCeiling.cpuMillis / 1_000)}</small>
         <MetricTrack metric="cpu" label="Pool CPU utilization" value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
       </div></Stat>
-      <Stat label="Managed RAM used / limit"><div className="pool-metric">
+      <Stat label="Managed RAM used / Bunny allocation"><div className="pool-metric">
         {formatUsage(overview.ramBytes, overview.ramLimitBytes, bytes)}
+        <small>Pool default {configuredMemory(pool.resourceLimits?.memoryMiB)}</small>
+        <small>Bunny per pod {bytes(pool.podCeiling.memoryBytes)}</small>
         <MetricTrack metric="ram" label="Pool memory utilization" value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
       </div></Stat>
       <Stat label="Last observed"><LocalTime value={pool.lastObservedAt} /></Stat>
@@ -314,14 +351,8 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
       </> },
       { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },
       { id: "job", header: "Current job", enableSorting: false, cell: ({ row }) => <JobContent agent={row.original.agent} /> },
-      { id: "cpu", header: "CPU", cell: ({ row: { original: { pod } } }) =>
-        <div className="runner-metric">{cores(pod.cpuCores)}<small>Limit {cores(pod.cpuLimitCores)}</small>
-          <MetricTrack metric="cpu" label="Runner CPU utilization" value={pod.cpuCores} limit={pod.cpuLimitCores} format={cores} />
-        </div> },
-      { id: "ram", header: "RAM", cell: ({ row: { original: { pod } } }) =>
-        <div className="runner-metric">{bytes(pod.ramBytes)}<small>Limit {bytes(pod.ramLimitBytes)}</small>
-          <MetricTrack metric="ram" label="Runner memory utilization" value={pod.ramBytes} limit={pod.ramLimitBytes} format={bytes} />
-        </div> },
+      { id: "cpu", header: "CPU", cell: ({ row }) => <RunnerResourceReading row={row.original} metric="cpu" /> },
+      { id: "ram", header: "RAM", cell: ({ row }) => <RunnerResourceReading row={row.original} metric="ram" /> },
       { id: "release", header: "Release", cell: ({ row }) => row.original.runner.release || "Unknown" },
     ];
     return definitions.map<ColumnDef<ContainerRow>>((column) => ({

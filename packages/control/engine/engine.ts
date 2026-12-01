@@ -31,6 +31,7 @@ import {
   type FinalUsageReceipt,
   type RetirementState,
 } from "../drain/retirement.ts";
+import { resolveRunnerLimits } from "../store/runner-resources.ts";
 import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
 const second = 1_000;
@@ -564,6 +565,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // Every runner not yet deleted, orphaned ones included, still holds its slot.
   const slot = freeSlot(state.runners.map(({ slot: used }) => used));
   const plannedName = runnerName(pool.namePattern, slot);
+  const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
@@ -604,6 +606,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
         createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
         target, accountApps: apps.length, telemetryTokenHash: telemetry?.hash,
+        resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
       },
     });
   } catch (error) {
@@ -667,6 +670,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         BUILDKITE_AGENT_TOKEN: agentToken,
         BUILDKITE_AGENT_QUEUE: pool.queueKey,
         BUILDKITE_AGENT_NAME: plannedName,
+        ...(resourceLimits.cpuMillis === undefined ? {} : { BK_BUNNY_JOB_CPU_MILLIS: String(resourceLimits.cpuMillis) }),
+        ...(resourceLimits.memoryMiB === undefined ? {} : { BK_BUNNY_JOB_MEMORY_MIB: String(resourceLimits.memoryMiB) }),
         ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,

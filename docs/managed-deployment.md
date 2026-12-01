@@ -462,6 +462,42 @@ resuming sign-in. Keep the restriction in place if the check failed.
    Record the build URL or job ID, runner image digest, `agentVersion`
    captured above, and observed result in the pilot record.
 
+### Runner CPU and memory limits
+
+Set optional CPU and memory limits when creating a pool. CPU uses cores in
+increments of 0.001 and memory uses whole MiB. Both must be positive when set.
+To change the defaults or override a runner, turn the pool off, wait for it to
+empty, then open **Runner configuration**. An override applies to the numeric
+slot in the runner name and carries forward when that slot is reused. Each
+blank override field inherits the pool default. A blank pool default leaves
+that resource governed by Bunny's ceiling.
+
+Bunny provides a fixed ceiling per pod. It is normally **8 cores and 32 GiB**
+and is **1 core and 4 GiB** on trial accounts. For each resource, the manager
+keeps the last verified account ceiling through read failures and uses an
+observed app allocation only until it verifies the account ceiling. Without
+either value, the trial allowance is the validation ceiling. New and edited
+limits must fit that ceiling. A save can keep an existing value for the
+same resource at the same pool or runner slot. Fleet shows observed pod
+usage, the settings resolved at runner launch, and the Bunny ceiling. Pod
+readings use the app overview's allocation when available, and Fleet uses
+the standard account allowance as its display fallback. A configured value
+describes what the runner was asked to apply. Check the runner logs for
+enforcement warnings.
+
+Use a runner image that supports these settings. The manager passes them as
+container environment variables. The image bounds spawn to whole CPU cores
+with a minimum of one and retains a maximum of one agent per pod for reliable
+registration and drain. The bundled native bootstrap joins a Linux cgroup v2
+with the configured CPU bandwidth and memory limits before starting checkout,
+hooks, or job commands. The agent and reporter run in a separate cgroup under
+the pod's own ceiling. Telemetry reads throttling from the job cgroup once
+the latest job reports attachment to its CPU quota and uses the pod counter
+otherwise. If the bootstrap or writable controllers are unavailable, the
+runner warns and continues under Bunny's ceiling. External services need
+their own limits. Job code shares the agent's user, so the limits are for
+trusted workloads.
+
 ## Validate retirement after the first smoke build
 
 With the pilot runner and successful smoke build in place, run the applicable

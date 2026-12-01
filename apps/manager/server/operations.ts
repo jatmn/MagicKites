@@ -7,6 +7,10 @@ import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { ProviderError, ProviderWriteError } from "../../../packages/providers/http.ts";
 import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
+import {
+  minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
+  type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits,
+} from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { OperationSubmission, OperationSubmissionResult, PoolRecord } from "../../../packages/control/store/contracts.ts";
 import { applyFleetMaintenance } from "../../../packages/control/store/fleet-maintenance.ts";
@@ -43,6 +47,7 @@ export interface OperationRoutesOptions {
   setup?: Partial<Pick<BuildkiteReadClient, "listClusters" | "listQueues"> &
     Pick<BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest"> &
     Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
+  readPodCeiling?(): Promise<PodResourceCeiling>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
   preflightAgentToken: BuildkiteReadClient["preflightAgentToken"];
@@ -97,6 +102,42 @@ function count(input: Record<string, unknown>, field: string, min: number, max: 
   return value;
 }
 
+function parseRunnerResources(input: unknown, ceiling: PodResourceCeiling, saved?: PoolRunnerResources): PoolRunnerResources {
+  function limits(input: Record<string, unknown>, prefix: string, savedLimits?: RunnerResourceLimits): RunnerResourceLimits {
+    const result: RunnerResourceLimits = {};
+    for (const field of ["cpuMillis", "memoryMiB"] as const) {
+      if (!Object.hasOwn(input, field)) continue;
+      const value = input[field];
+      if (typeof value !== "number") throw new RequestError(400, "invalid-field", `${prefix}.${field}`);
+      result[field] = value;
+    }
+    const invalid = invalidRunnerLimit(result, ceiling, savedLimits);
+    if (invalid) throw new RequestError(400, "invalid-field", `${prefix}.${invalid}`);
+    return result;
+  }
+
+  const field = "runnerResources";
+  const config = object(input);
+  const defaults = limits(object(config.limits), `${field}.limits`, saved?.limits);
+  if (!Array.isArray(config.overrides) || config.overrides.length > maxRunnerSlot) {
+    throw new RequestError(400, "invalid-field", `${field}.overrides`);
+  }
+  const slots = new Set<number>();
+  const savedSlots = new Map(saved?.overrides.map((override) => [override.slot, override]));
+  const overrides = config.overrides.map((raw: unknown) => {
+    const override = object(raw);
+    const slot = override.slot;
+    if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
+      throw new RequestError(400, "invalid-field", `${field}.overrides.slot`);
+    }
+    slots.add(slot);
+    const values = limits(override, `${field}.overrides`, savedSlots.get(slot));
+    if (Object.keys(values).length === 0) throw new RequestError(400, "invalid-field", `${field}.overrides`);
+    return { slot, ...values };
+  });
+  return { limits: defaults, overrides: overrides.sort((a, b) => a.slot - b.slot) };
+}
+
 async function readJson(request: Request): Promise<Record<string, unknown>> {
   if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
     throw new RequestError(415, "json-required");
@@ -146,6 +187,7 @@ function parseAction(body: Record<string, unknown>): Action {
  */
 export function createOperationRoutes(options: OperationRoutesOptions) {
   const now = options.now ?? Date.now;
+  const readPodCeiling = options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
   // The editor gives the request nine seconds. Leave time for the guarded save and response.
   const poolSaveBudgetMs = options.poolSaveBudgetMs ?? 7_000;
 
@@ -250,15 +292,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(poolSaveBudgetMs)]);
     switch (url.pathname) {
       case "/v1/setup/pool-options": {
-        const [clusters, registries, regions] = await Promise.all([
+        const [clusters, registries, regions, podCeiling] = await Promise.all([
           setup?.listClusters?.(signal).catch(() => null) ?? null,
           setup?.listRegistries?.(signal).catch(() => null) ?? null,
           setup?.listRegions?.(signal).catch(() => null) ?? null,
+          readPodCeiling(),
         ]);
         return reply({
           clusters,
           registries,
           regions,
+          podCeiling,
           releaseRegistryId: setup?.releaseRegistryId ?? null,
           canGenerateAgentToken: options.writesEnabled && setup?.createQueueAgentToken !== undefined,
         });
@@ -321,6 +365,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const queueId = textField(body, "queueId", uuid);
     // The drain decisions bind to the queue key, so it takes the same identifier form.
     const queueKey = textField(body, "queueKey", queueKeyPattern, 100);
+    const runnerResources = Object.hasOwn(body, "runnerResources") ? parseRunnerResources(body.runnerResources, await readPodCeiling()) : undefined;
     const agentToken = generate ? undefined : textField(body, "agentToken", printable, 512);
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     const encryptedAgentToken = agentToken === undefined ? async () => {
@@ -359,6 +404,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           digest: textField(image, "digest", imageDigestPattern, 71),
         },
         adminCeiling: count(body, "adminCeiling", 1, 1_000),
+        runnerResources,
         actorId: String(user.githubUserId),
         now: now(),
         namePrefix: namePrefix(namePattern),
@@ -413,7 +459,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     if (request.method === "GET") {
       const configuration = await readPoolConfiguration(options.store, poolId);
-      return configuration ? reply({ configuration }) : reply({ error: "not-found" }, 404);
+      return configuration ? reply({ configuration, podCeiling: await readPodCeiling() }) : reply({ error: "not-found" }, 404);
     }
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
     const body = await readJson(request);
@@ -437,6 +483,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         queueKey: textField(queue, "queueKey", queueKeyPattern, 100),
       };
     }
+    if (Object.hasOwn(body, "runnerResources")) {
+      require(user, "set-runner-resources", poolId);
+      const saved = await readPoolConfiguration(options.store, poolId);
+      if (!saved) throw new RequestError(404, "not-found");
+      if (saved.revision !== revision) throw new RequestError(409, "revision-conflict");
+      // The store checks this revision again when committing the edit.
+      change.runnerResources = parseRunnerResources(body.runnerResources, await readPodCeiling(), saved.runnerResources);
+    }
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     if (change.queue || Object.hasOwn(body, "agentToken")) {
       require(user, "change-agent-token", poolId);
@@ -456,10 +510,15 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         throw new RequestError(503, "agent-token-preflight-timeout", "agentToken", message);
       }
     }
-    if (!change.name && !change.region && !change.token) throw new RequestError(400, "empty-configuration-change");
+    if (!change.name && !change.region && !change.token && !change.runnerResources) {
+      throw new RequestError(400, "empty-configuration-change");
+    }
     const result = await setEmptyPoolConfiguration(options.store, change,
       (pattern) => verifyNamePattern(pattern, deadline, request.signal));
-    if (result === "saved") return reply({ configuration: await readPoolConfiguration(options.store, poolId), agentTokenPreflight });
+    if (result === "saved") {
+      const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
+      return reply({ configuration, podCeiling, agentTokenPreflight });
+    }
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }
 

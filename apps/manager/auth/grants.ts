@@ -30,6 +30,7 @@ const capabilityPolicy = {
   "set-operating-limit": ["manager", "pool"],
   scale: ["manager", "pool"],
   "set-runner-name-pattern": ["manager", "pool"],
+  "set-runner-resources": ["manager", "pool"],
 
   "create-pool": ["admin", "installation"],
   "pause-fleet": ["manager", "installation"],

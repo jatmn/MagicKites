@@ -6,7 +6,7 @@
 # take is dropped, except finished-job records, which are kept until the
 # manager accepts or refuses them.
 #
-# The agent's hooks (telemetry-mark.sh) keep one file per job under jobs/,
+# The hooks and bootstrap supervisor keep one file per job under jobs/,
 # named by job ID, and the current job's ID in `current`. A finished job's
 # file gains a `finished=` line and wakes the reporter, so back-to-back and
 # last jobs aren't missed.
@@ -20,6 +20,7 @@ token=${BK_BUNNY_TELEMETRY_TOKEN-}
 pod=${BUNNYNET_MC_PODID-}
 state=${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}
 cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
+job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP:-$cgroup}
 proc=${BK_BUNNY_TELEMETRY_PROC:-/proc}
 builds=${BK_BUNNY_TELEMETRY_BUILDS:-/var/lib/buildkite-agent/builds}
 interval=${BK_BUNNY_TELEMETRY_INTERVAL:-10}
@@ -120,6 +121,7 @@ newer_job() {
 
 # The job whose counters are being followed, and their values when it was first seen.
 tracked=
+tracked_quota=
 base_cpu=null base_oom=null base_throttled=null base_builds=null
 peak=null
 size=null
@@ -130,7 +132,18 @@ while :; do
     memory=$(number "$cgroup/memory.current")
     oom=$(field "$cgroup/memory.events" oom_kill)
     cpu=$(field "$cgroup/cpu.stat" usage_usec)
-    throttled=$(field "$cgroup/cpu.stat" throttled_usec)
+    pod_throttled=$(field "$cgroup/cpu.stat" throttled_usec)
+    quota_throttled=$pod_throttled
+    sample_throttled=$pod_throttled
+    if [ "$job_cpu_cgroup" != "$cgroup" ]; then
+        quota_throttled=$(field "$job_cpu_cgroup/cpu.stat" throttled_usec)
+        # A prepared quota applies only after the job reports attachment.
+        if [ "$(cat "$state/job-cpu-cgroup" 2>/dev/null)" = "$job_cpu_cgroup" ]; then
+            sample_throttled=$quota_throttled
+        fi
+    fi
+    throttled=$pod_throttled
+    [ "$tracked_quota" = 1 ] && throttled=$quota_throttled
     pressure=$( [ -f "$cgroup/memory.pressure" ] && while read -r kind avg _; do
         [ "$kind" = some ] && printf '%s' "${avg#avg10=}" && break
     done < "$cgroup/memory.pressure")
@@ -162,6 +175,8 @@ while :; do
         started=$(whole "$(job_value "$file" started)")
         checkout=$(increase "$(whole "$(job_value "$file" checkout-end)")" "$(whole "$(job_value "$file" checkout-start)")")
         artifact=$(increase "$(whole "$(job_value "$file" artifact-end)")" "$(whole "$(job_value "$file" artifact-start)")")
+        # The job cgroup's own OOM counter is available even between samples.
+        job_oom=$(increase "$(whole "$(job_value "$file" job-oom-end)")" "$(whole "$(job_value "$file" job-oom-start)")")
         if [ "$id" = "$tracked" ]; then
             # The counters the finish hook read as the job ended; without them, this round's, unless a
             # newer job has run since. The builds directory is measured only while no newer job has.
@@ -178,23 +193,26 @@ while :; do
                 # The walk can take seconds; a job that started meanwhile may have written to the tree.
                 newer_job && growth=null
             fi
-            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"oomKills":%s,"throttledSeconds":%s' \
+            [ "$job_oom" = null ] && job_oom=$(increase "$end_oom" "$base_oom")
+            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"throttledSeconds":%s' \
                 "$peak" "$(seconds "$(increase "$end_cpu" "$base_cpu")")" "$growth" \
-                "$(increase "$end_oom" "$base_oom")" "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
+                "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
             tracked=
         else
-            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"oomKills":null,"throttledSeconds":null'
+            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"throttledSeconds":null'
         fi
         if [ "$started" != null ] && [ "$finished" -ge "$started" ]; then
-            printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
-                "$id" "$started" "$finished" "$measured" "$checkout" "$artifact" >> "$state/finished"
+            printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"oomKills":%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
+                "$id" "$started" "$finished" "$measured" "$job_oom" "$checkout" "$artifact" >> "$state/finished"
         fi
         rm -f "$file"
     done
     if [ -n "$current" ] && [ "$current" != "$tracked" ] && [ -f "$state/jobs/$current" ]; then
         # A job seen for the first time: follow its counters from here.
         tracked=$current
-        base_cpu=$cpu base_oom=$oom base_throttled=$throttled peak=$memory
+        tracked_quota=$(job_value "$state/jobs/$tracked" job-cpu-quota)
+        base_cpu=$cpu base_oom=$oom base_throttled=$pod_throttled peak=$memory
+        [ "$tracked_quota" = 1 ] && base_throttled=$quota_throttled
         size=$(builds_bytes)
         base_builds=$size
     fi
@@ -213,7 +231,7 @@ while :; do
     left='[]'
     [ -z "$current" ] && left=$(leftovers)
     printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s},"job":%s,"finished":[%s]}' \
-        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
+        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$sample_throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.

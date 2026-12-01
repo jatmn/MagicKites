@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
-import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, readOperationView, setFleetCapacity } from "../store/operations.ts";
+import { commitOperationStep, createPool, listDueOperations, readFleetCapacity, readOperationView, setEmptyPoolConfiguration, setFleetCapacity } from "../store/operations.ts";
 import { supersedeOperation } from "../store/loop.ts";
 import { readActivity, readAlertFacts, readPoolControlFacts } from "../store/activity.ts";
 import { GuardFailedError } from "../store/batch.ts";
@@ -2782,4 +2782,24 @@ test("each created runner gets its own telemetry token, and only the token's has
   const plain = await fixture();
   await poolOf(plain, 1);
   expect(plain.calls.create[0]!.environment).not.toHaveProperty("BK_BUNNY_TELEMETRY_TOKEN");
+});
+
+test("launch captures effective resource limits for each runner slot", async () => {
+  const f = await fixture();
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a", revision: f.store.listPools(["pool-a"])[0]!.revision, actor: "fixture-actor", now: f.now,
+    runnerResources: {
+      limits: { cpuMillis: 3_000, memoryMiB: 2_048 },
+      overrides: [{ slot: 2, memoryMiB: 1_024 }, { slot: 3, cpuMillis: 500 }],
+    },
+  })).toBe("saved");
+  await run(f, await f.submit("pool-a", "scale", { runners: 3 }));
+  expect(f.calls.create.map(({ environment }) => [environment.BK_BUNNY_JOB_CPU_MILLIS, environment.BK_BUNNY_JOB_MEMORY_MIB]))
+    .toEqual([["3000", "2048"], ["3000", "1024"], ["500", "2048"]]);
+  expect(f.store.listPools(["pool-a"])[0]?.runners.map(({ resourceLimits }) => resourceLimits))
+    .toEqual([
+      { cpuMillis: 3_000, memoryMiB: 2_048 },
+      { cpuMillis: 3_000, memoryMiB: 1_024 },
+      { cpuMillis: 500, memoryMiB: 2_048 },
+    ]);
 });

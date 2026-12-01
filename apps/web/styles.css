@@ -177,6 +177,7 @@ meter.metric-track[data-metric="ram"] { color: var(--quiet); }
 .runner-metric .metric-track { margin-top: .35rem; }
 .runner-metric { min-width: 6rem; }
 .pool-metric .metric-track { margin-top: .45rem; }
+.pool-metric small { display: block; color: var(--muted); }
 .total dd, td, .pool-details dd, .dialog-data dd { font-variant-numeric: tabular-nums; }
 .total dl { display: grid; gap: .22rem; }
 .total dl > div { display: flex; gap: .35rem; justify-content: space-between; }
