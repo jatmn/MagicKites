@@ -133,6 +133,12 @@ export function createReleases(container: HTMLElement) {
       render();
     }
     await load();
+    // An overlapping write may have committed after the manager answered `unchanged`; trust the readback.
+    const shown = view?.pools.find(({ poolId }) => poolId === pool.poolId);
+    if (refusal?.error === "unchanged" && changeStatus === message && shown && (shown.version !== version || shown.digest !== digest)) {
+      changeStatus = "";
+      render();
+    }
   }
 
   async function load() {
