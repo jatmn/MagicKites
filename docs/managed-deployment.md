@@ -467,11 +467,24 @@ resuming sign-in. Keep the restriction in place if the check failed.
 
 Set optional CPU and memory limits when creating a pool. CPU uses cores in
 increments of 0.001 and memory uses whole MiB. Both must be positive when set.
-To change the defaults or override a runner, turn the pool off, wait for it to
-empty, then open **Runner configuration**. An override applies to the numeric
-slot in the runner name and carries forward when that slot is reused. Each
-blank override field inherits the pool default. A blank pool default leaves
-that resource governed by Bunny's ceiling.
+The manager applies these limits only when it creates a runner.
+
+Before changing the limits on a populated pool, make sure provider writes are
+enabled (`BK_BUNNY_WRITES=on`) and the
+[retirement checks](#validate-retirement-after-the-first-smoke-build) are
+verified so the pool can drain. If the pool is on, choose **Turn pool off**.
+Wait for the pool to empty. Saving requires all operations for the pool to
+finish and any pending effects on Bunny or Buildkite to be confirmed.
+
+Save the new limits in **Runner configuration**. If the save is blocked,
+check **Activity** for recent pool operations marked **in progress** or
+**still being confirmed**. After saving, choose **Turn pool on** only if you
+turned the pool off for this update. This returns the pool to its saved
+scaling policy.
+
+An override applies to the numeric slot in the runner name and carries forward
+when that slot is reused. Each blank override field inherits the pool default.
+A blank pool default leaves that resource governed by Bunny's ceiling.
 
 Bunny provides a fixed ceiling per pod. It is normally **8 cores and 32 GiB**
 and is **1 core and 4 GiB** on trial accounts. For each resource, the manager
