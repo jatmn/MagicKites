@@ -7,7 +7,7 @@ import { send, type EditorSession } from "./settings.ts";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
-import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 import { policyFromFields } from "./settings-model.ts";
 
 const heading = "pool-create-heading";
@@ -113,7 +113,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const saving = useRef(false);
   const [status, setStatus] = useState("");
   const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
-  const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
+  // Keyed by input name: the create fields and the runner limit inputs.
+  const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const [focusField, setFocusField] = useState<string>();
   const formRef = useRef<HTMLFormElement>(null);
   const digestReview = useRef<HTMLDivElement>(null);
@@ -360,7 +361,9 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     try {
       limits = readResourceLimits(fields, "poolLimit", podCeiling);
     } catch (error) {
-      setStatus((error as Error).message);
+      const { message, field } = error as LimitError;
+      if (field) setErrors({ [field]: message });
+      setStatus(message);
       return;
     }
     let scalingPolicy: Record<string, unknown> | undefined;
@@ -495,7 +498,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
             hint: "Defaults from the queue. Include a slot such as %02d." })}
           {field("region", { maxLength: 32, value: region, onChange: (event) => setRegion(event.target.value),
             choices: discoverRegion ? regions : undefined, hint: discoverRegion ? undefined : "Enter a Magic Containers region code." })}
-          {regions.length > 0 && <label>
+          {regions.length > 0 && <label className="field-check">
             <input type="checkbox" checked={!discoverRegion} onChange={(event) => {
               setManualRegion(event.target.checked);
               if (!event.target.checked && !regions.some(({ value }) => value === region)) setRegion("");
@@ -506,7 +509,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
         <legend>Scaling policy</legend>
-        <label>
+        <label className="field-check">
           <input type="checkbox" checked={initialPolicy} onChange={(event) => setInitialPolicy(event.target.checked)} />
           Save a scaling policy with the pool
         </label>
@@ -528,7 +531,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
         <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} /></div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>
@@ -569,13 +572,13 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         </div>
         {discoverQueue && queue.clusterId && (queues === null || queues?.length === 0) &&
           <p className="muted">No compatible queues could be loaded. Check Buildkite access or enter the queue details manually.</p>}
-        {choices?.clusters?.length ? <label>
+        {choices?.clusters?.length ? <label className="field-check">
           <input type="checkbox" checked={manualQueue} onChange={(event) => {
             setManualQueue(event.target.checked);
             if (!event.target.checked) setQueue({ ...emptyQueue, clusterId: choices.clusters?.length === 1 ? choices.clusters[0]!.id : "" });
           }} /> Enter queue details manually
         </label> : <p className="muted">{choices === undefined ? "Looking up Buildkite clusters…" : "Cluster discovery needs Buildkite read_clusters access."}</p>}
-        {choices?.canGenerateAgentToken && <label>
+        {choices?.canGenerateAgentToken && <label className="field-check">
           <input type="checkbox" checked={generateToken} disabled={generationUnconfirmed}
             onChange={(event) => setGenerateToken(event.target.checked)} /> Generate a token for this queue when creating the pool
         </label>}
@@ -595,7 +598,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
             clearPin();
           }, choices: discoverRegistry ? registries : undefined,
           hint: discoverRegistry ? undefined : "Enter a Bunny registry ID, github, or dockerhub." })}
-          <label>
+          <label className="field-check">
             <input type="checkbox" checked={!discoverRegistry} onChange={(event) => {
               setManualRegistry(event.target.checked);
               if (!event.target.checked && !registries.some(({ value }) => value === registryId)) {
@@ -606,7 +609,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
               }
             }} /> Enter registry ID manually
           </label>
-          <label>
+          <label className="field-check">
             <input type="checkbox" checked={manualImage} onChange={(event) => changeImageEntryMode(event.target.checked)} />
             Enter the image parts separately
           </label>
@@ -644,7 +647,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           <p>Create pool saves this digest for {imageRepository?.namespace}/{imageRepository?.name}:{tag} in {registries.find(({ value }) => value === registryId)?.label ?? registryId}.</p>
         </div>}
       </fieldset>
-      <div className="form-footer">
+      <div className="form-footer dialog-footer">
         <Button type="submit" variant="default" disabled={pending}>Create pool</Button>
         <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
       </div>

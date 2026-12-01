@@ -6,7 +6,7 @@ import { send, type EditorSession } from "./settings.ts";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
-import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
   revision: number;
@@ -19,6 +19,11 @@ interface Configuration {
 }
 
 const heading = "pool-configuration-heading";
+const reviewFields = "Review the highlighted fields.";
+const fieldLabels: Record<string, string> = {
+  namePattern: "runner name pattern", region: "Bunny region code", clusterId: "Buildkite cluster UUID",
+  queueId: "Buildkite queue UUID", queueKey: "Buildkite queue key", agentToken: "agent token",
+};
 
 function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
@@ -31,6 +36,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const [pending, setPending] = useState(false);
   const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
   const [confirmed, setConfirmed] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const saving = useRef(false);
   const can = (capability: string) => session.capabilities.pool.includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
@@ -48,6 +54,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!loaded || !current || saving.current) return;
+    setErrors({});
     const fields = new FormData(event.currentTarget);
     const value = (name: string) => String(fields.get(name) ?? "").trim();
     const name = value("namePattern");
@@ -69,11 +76,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         const overrides = overrideRows.map(({ key }) => {
           const slot = Number(value(`overrideSlot${key}`));
           if (!Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
-            throw new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`);
+            throw Object.assign(new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`),
+              { field: `overrideSlot${key}` });
           }
           slots.add(slot);
           const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot));
-          if (Object.keys(override).length === 0) throw new Error("Set at least one limit for each runner override.");
+          if (Object.keys(override).length === 0) {
+            throw Object.assign(new Error("Set at least one limit for each runner override."), { field: `override${key}Cpu` });
+          }
           return { slot, ...override };
         }).sort((a, b) => a.slot - b.slot);
         const next = { limits, overrides };
@@ -81,12 +91,15 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           change.runnerResources = next;
         }
       } catch (error) {
-        setStatus((error as Error).message);
+        const { message, field } = error as LimitError;
+        if (field) setErrors({ [field]: message });
+        setStatus(message);
         return;
       }
     }
     if (can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
+        if (!token) setErrors({ agentToken: "Enter the new queue-scoped agent token." });
         setStatus("Enter the new agent token and confirm the selected queue.");
         return;
       }
@@ -114,13 +127,18 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       }
       const problem = await response.json().catch(() => null) as { error?: string; field?: string; message?: string } | null;
       if (!active()) return;
+      const named = problem?.error === "prefix-overlap" || problem?.error === "name-pattern-app-conflict" ? "namePattern"
+        : problem?.field?.startsWith("queue.") ? problem.field.slice("queue.".length) : problem?.field;
+      const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(problem?.field ?? "")?.[1];
+      if (named && Object.hasOwn(fieldLabels, named)) setErrors({ [named]: "Check this value." });
+      else if (limit) setErrors({ [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]: "Check this limit against the Bunny per-pod ceiling." });
       setStatus(problem?.message ?? (problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
         : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for the pool to drain and for existing operations to finish."
         : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
         : problem?.error === "name-pattern-app-conflict" ? "This runner name pattern matches a Bunny app. Choose a different pattern."
         : problem?.error === "app-inventory-unavailable" ? "Bunny app names could not be checked. Try again."
         : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against the current Bunny per-pod ceiling."
-        : problem?.field ? `Check the ${problem.field} field.` : "The configuration could not be saved."));
+        : problem?.field ? `Check the ${fieldLabels[named ?? ""] ?? problem.field} field.` : "The configuration could not be saved."));
     } catch {
       if (active()) setStatus("The manager did not answer. Reopen the configuration to check whether it saved.");
     } finally {
@@ -130,9 +148,12 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   }
 
   function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources">, allowed: boolean, resetConfirm = false) {
+    const error = errors[name];
     return <label className="field">{label}
       <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
+        aria-invalid={error ? true : undefined} aria-describedby={error ? `runner-configuration-${name}-error` : undefined}
         onInput={resetConfirm ? () => setConfirmed(false) : undefined} />
+      {error && <span className="field-error" id={`runner-configuration-${name}-error`}>{error}</span>}
     </label>;
   }
 
@@ -143,8 +164,21 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
 
   return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
-    <p className="notice" role="status">{status}</p>
-    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)}>
+    {!(loaded && current) && <p className="notice" role="status">{status}</p>}
+    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)} onInvalid={({ target }) => {
+      // The browser refuses constrained fields before submit runs, so record its message beside each one.
+      if (!(target instanceof HTMLInputElement)) return;
+      const { name, validationMessage } = target;
+      setErrors((previous) => ({ ...previous, [name]: validationMessage }));
+      setStatus(reviewFields);
+    }} onInput={({ target }) => {
+      if (!(target instanceof HTMLInputElement) || !errors[target.name]) return;
+      const { name, validity, validationMessage } = target;
+      const next = { ...errors, [name]: validity.valid ? undefined : validationMessage };
+      setErrors(next);
+      // The prompt only points at highlighted fields, so it goes with the last of them.
+      if (!Object.values(next).some(Boolean)) setStatus((shown) => shown === reviewFields ? "" : shown);
+    }}>
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
       <fieldset className="form-group">
         <legend>Runner placement</legend>
@@ -156,18 +190,20 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
         <p className="muted">Leave either pool limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" errors={errors} /></div>
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
         {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
           <legend>Runner override</legend>
           <div className="form-grid">
             <label className="field">Runner slot
               <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
-                defaultValue={initial?.slot} required />
+                defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
+                aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
+              {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
             </label>
-            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} />
+            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors} />
           </div>
-          <Button onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
+          <Button variant="destructive" onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
         </fieldset>)}
         <Button disabled={overrideRows.length >= maxRunnerSlot}
           onClick={() => setOverrideRows([...overrideRows, { key: nextRow.current++ }])}>Add runner override</Button>
@@ -180,8 +216,11 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           {input("Buildkite queue key", "queueKey", can("change-pool-queue"), true)}
           {can("change-agent-token") && <label className="field">New queue-scoped agent token
             <input name="agentToken" type="password" autoComplete="new-password" maxLength={512}
-              aria-describedby="runner-configuration-token-hint" onInput={() => setConfirmed(false)} />
+              aria-invalid={errors.agentToken ? true : undefined}
+              aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
+              onInput={() => setConfirmed(false)} />
             <span className="muted field-hint" id="runner-configuration-token-hint">Leave blank to keep the current token. Required when changing the queue.</span>
+            {errors.agentToken && <span className="field-error" id="runner-configuration-agentToken-error">{errors.agentToken}</span>}
           </label>}
         </div>
         {can("change-agent-token") && <label className="field-check">
@@ -189,7 +228,10 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           I selected the new token for this queue.
         </label>}
       </fieldset>
-      <div className="form-footer"><Button type="submit" variant="default" disabled={pending}>Save configuration</Button></div>
+      <div className="form-footer dialog-footer">
+        <Button type="submit" variant="default" disabled={pending}>Save configuration</Button>
+        <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
+      </div>
     </form>}
   </>;
 }

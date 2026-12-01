@@ -72,3 +72,20 @@ test("existing limits can stay above the temporary trial bounds during unrelated
   fields.set("limitMemory", "8191");
   expect(() => readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toThrow("whole MiB");
 });
+
+test("a refused limit is marked next to its own input", () => {
+  const fields = new FormData();
+  fields.set("limitCpu", "0.0005");
+  let refused: (Error & { field?: string }) | undefined;
+  try {
+    readResourceLimits(fields, "limit", defaultPodResourceCeiling);
+  } catch (error) {
+    refused = error as Error & { field?: string };
+  }
+  expect(refused?.field).toBe("limitCpu");
+  const editor = renderToStaticMarkup(<ResourceLimitFields ceiling={defaultPodResourceCeiling} prefix="limit"
+    errors={{ limitCpu: refused!.message }} />);
+  expect(editor).toMatch(/<input aria-invalid="true" aria-describedby="limitCpu-error"[^>]* name="limitCpu"/);
+  expect(editor).toContain(`<span class="field-error" id="limitCpu-error">${refused!.message}</span>`);
+  expect(editor.match(/aria-invalid/g)).toHaveLength(1);
+});

@@ -8,8 +8,10 @@ import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
 const actions = {
-  pause: { capability: "pause-fleet", label: "Pause all agents", explanation: "Queue a one-hour pause for each managed agent. Running jobs can finish." },
-  stop: { capability: "stop-fleet", label: "Drain and stop fleet", explanation: "Keep all pools stopped until their overrides are cleared. The manager retires runners as they become idle." },
+  pause: { capability: "pause-fleet", label: "Pause all agents", variant: "default",
+    explanation: "Queue a one-hour pause for each managed agent. Running jobs can finish." },
+  stop: { capability: "stop-fleet", label: "Drain and stop fleet", variant: "destructive",
+    explanation: "Keep all pools stopped until their overrides are cleared. The manager retires runners as they become idle." },
 } as const;
 type Action = keyof typeof actions;
 const actionNames: Action[] = ["pause", "stop"];
@@ -24,7 +26,7 @@ interface Snapshot {
 function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
   snapshot: Snapshot; action: Action; dialog: HTMLDialogElement; onChanged: () => void; active: () => boolean;
 }) {
-  const { label, explanation } = actions[action];
+  const { label, explanation, variant } = actions[action];
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
   const sent = useRef(false);
@@ -65,7 +67,8 @@ function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
   return <>
     <DialogHeading id={heading} close={() => dialog.close()} cancel>{label}</DialogHeading>
     <p>{explanation}</p>
-    <ul>{snapshot.pools.map((pool) => <li key={pool.id}>{pool.name}
+    <p className="form-help">This applies to:</p>
+    <ul className="maintenance-preview">{snapshot.pools.map((pool) => <li key={pool.id}>{pool.name}
       {!!pool.runners?.length && <ul>{pool.runners.map((runner) => {
         const containers = byRunner.get(runner.id) ?? [];
         return <li key={runner.id}>{runner.name} · {runner.state}
@@ -75,8 +78,10 @@ function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
         </li>;
       })}</ul>}
     </li>)}</ul>
-    <p role="status" className="notice">{status}</p>
-    <Button variant="default" disabled={pending} onClick={() => void submit()}>{label}</Button>
+    <div className="form-footer dialog-footer">
+      <Button variant={variant} disabled={pending} onClick={() => void submit()}>{label}</Button>
+      <p role="status" className="notice">{status}</p>
+    </div>
   </>;
 }
 
@@ -99,7 +104,9 @@ export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogE
       const disabled = pools.length === 0 || pools.some(({ revision, status }) => revision === null || status !== "observed");
       root.render(<>
         <CardTitle>Fleet maintenance</CardTitle>
-        <div className="settings-actions">{visible.map((action) => <Button key={action} disabled={disabled} onClick={() => {
+        <p className="form-help">Each action shows the pools and runners it affects before you confirm it.</p>
+        <div className="settings-actions">{visible.map((action) => <Button key={action} disabled={disabled}
+          variant={action === "stop" ? "destructive" : "outline"} onClick={() => {
           const confirmed = snapshot;
           if (!confirmed || dialog.open) return;
           openDialog(dialog, heading, (active) =>

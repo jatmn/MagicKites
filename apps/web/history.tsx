@@ -334,7 +334,7 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     <p className="muted" role="status">{status}</p>
     {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
-    {ratesMissing && <p>{billing ? "Set a rate card below to price measured usage." : <a href="#/usage">Set a rate card in Usage / Billing</a>}</p>}
+    {ratesMissing && <p>{billing ? "Add a rate card to price measured usage." : <a href="#/usage">Set a rate card in Usage / Billing</a>}</p>}
     {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
     {!billing && ready && <DashboardSummary summary={summary.data} canSeeCost={canSeeCost} />}
     {ready && shownView === "detail" && <p className="muted">{selected === "providerCost"

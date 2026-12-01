@@ -292,13 +292,13 @@ function renderPage(focus = false) {
   let lead: ReactNode = null;
   if (section === "fleet" && data) lead = <FleetAttention data={data} canCreate={canCreate} />;
   else if (section === "pools" && data && !pool) {
-    lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} />;
+    lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} canCreate={canCreate} />;
   } else if (section === "setup" && session) {
     const create = canCreate ? () => poolCreation.open("setup", (dialog, onDismiss) =>
       openPoolCreation(dialog, session, () => { void poll(true); }, onDismiss)) : undefined;
     lead = <SetupPage create={create} />;
   } else if (section === "settings" && data && session?.capabilities.pool.includes("view-policy")) {
-    lead = <PoolDirectory pools={data.pools} settings />;
+    lead = <PoolDirectory pools={data.pools} settings canCreate={canCreate} />;
   }
   intro.hidden = lead === null;
   introRoot.render(lead);

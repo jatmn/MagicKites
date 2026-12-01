@@ -38,12 +38,17 @@ export function createFleetCapacity(container: HTMLElement) {
       <CardTitle>Fleet capacity</CardTitle>
       {current && <form key={formKey} className="settings-form" inert={saving || obsolete}
         onInput={() => { dirty = true; }} onSubmit={(event) => void save(event, current.revision)}>
-        <NumberField label="Bunny application quota" name="quota" defaultValue={current.applicationQuota ?? ""}
-          hint="From the Bunny dashboard. Counts every app in the account." />
-        <NumberField label="Fleet ceiling" name="ceiling" defaultValue={current.fleetCeiling ?? ""} />
+        <div className="form-grid">
+          <NumberField label="Bunny application quota" name="quota" defaultValue={current.applicationQuota ?? ""}
+            hint="From the Bunny dashboard. Counts every app in the account." />
+          <NumberField label="Fleet ceiling" name="ceiling" defaultValue={current.fleetCeiling ?? ""}
+            hint="The most runners all pools together can run." />
+        </div>
         <Button type="submit" variant="default">Save fleet capacity</Button>
       </form>}
-      <p className="muted" role="status">{status}</p>
+      {/* Outside the form, which is inert while saving, so the result stays announced. */}
+      <p className="notice fleet-capacity-status" role="status"
+        data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
       {retry && <Button disabled={reloading} onClick={() => void retryLoad()}>Retry</Button>}
     </>);
     container.hidden = false;

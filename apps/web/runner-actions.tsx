@@ -90,7 +90,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         <h3>Runner actions</h3>
         <p className="muted">{hint}</p>
         <div className="settings-actions">{choices.map((action) => <Button key={action}
-          disabled={!enabled(action)} onClick={() => {
+          variant={action === "retire-runner" ? "destructive" : "outline"} disabled={!enabled(action)} onClick={() => {
             if (!current() || !enabled(action) || row.pool.revision === null) return;
             const job = row.agent?.job;
             const detail = job ? ` Current job: ${job.label}.` : "";

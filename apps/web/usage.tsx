@@ -1,10 +1,12 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
+import { DialogHeading } from "./dialog-view.tsx";
+import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
-  coveragePercent, describeBudgetStanding, describeForecast, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
+  coveragePercent, describeBudgetStanding, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
@@ -30,26 +32,80 @@ interface UsageResponse {
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const amount = new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const monthName = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
 
-type Reload = (message?: string) => void;
+/** Where a save's result shows once the page has reloaded. */
+type Section = "budgets" | "rate-card";
+type Notice = { section: Section; text: string };
+/** Reload after a write. `unread` replaces the message when the page can't be read back. */
+type Reload = (message?: string, section?: Section, unread?: string) => void;
 interface Editor {
   session: EditorSession;
   reload: Reload;
   active: () => boolean;
+  /** A closed dialog discards its edits, so background refreshes can resume. */
+  discard: () => void;
 }
+type RateCardView = UsageResponse["rateCards"][number];
+type Errors = Partial<Record<string, string>>;
 
 const dollars = (value: number | null) => value === null ? "" : String(value / 1_000_000);
 const field = (fields: FormData, name: string) => String(fields.get(name) ?? "");
+const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner-hour${minutes === 60 ? "" : "s"}`;
+const dollarHint = "Enter an amount in dollars, for example 250 or 0.05.";
 
-function RateCard({ cards, periodStart, editor }: {
-  cards: UsageResponse["rateCards"]; periodStart: number; editor: Editor;
-}) {
+/** A modal editor kept inside the usage panel, so background refreshes see it as an edit in progress. */
+function UsageDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    return () => { if (element?.open) element.close(); };
+  }, []);
+  return <dialog ref={dialog} className="settings-dialog" aria-labelledby={heading} onClose={close}>
+    <DialogHeading id={heading} close={() => dialog.current?.close()} cancel>{title}</DialogHeading>
+    {children}
+  </dialog>;
+}
+
+function MoneyField({ label, hint, error, ...input }: ComponentProps<"input"> & { label: string; hint?: string; error?: string }) {
+  const id = useId();
+  const describedBy = [hint && `${id}-hint`, error && `${id}-error`].filter(Boolean).join(" ") || undefined;
+  return <div className="field">
+    <label htmlFor={id}>{label}</label>
+    <input id={id} inputMode="decimal" autoComplete="off" aria-invalid={error ? true : undefined} aria-describedby={describedBy} {...input} />
+    {hint && <p className="muted field-hint" id={`${id}-hint`}>{hint}</p>}
+    {error && <p className="field-error" id={`${id}-error`}>{error}</p>}
+  </div>;
+}
+
+function SaveFooter({ label, status }: { label: string; status: string }) {
+  return <div className="form-footer dialog-footer">
+    <Button type="submit" variant="default">{label}</Button>
+    <p className="notice" role="status" data-tone="error">{status}</p>
+  </div>;
+}
+
+/** A save's result after the page reloads, brought into view where the edit started. */
+function SavedNotice({ text }: { text: string }) {
+  const target = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { target.current?.focus(); }, []);
+  return <p className="notice" role="status" tabIndex={-1} ref={target}>{text}</p>;
+}
+
+function Prices({ card }: { card: RateCardView }) {
+  return <dl className="price-list">
+    <div><dt>CPU, per core-hour</dt><dd>{formatMicrodollars(card.cpuCoreHour)}</dd></div>
+    <div><dt>Memory, per 64 MB block-hour</dt><dd>{formatMicrodollars(card.ramBlockHour)}</dd></div>
+    <div><dt>Egress, per GB</dt><dd>{formatMicrodollars(card.egressGb)}</dd></div>
+  </dl>;
+}
+
+function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Editor }) {
   const [status, setStatus] = useState("");
-  const now = Date.now();
-  const latest = cards.filter(({ effectiveFrom }) => effectiveFrom <= now).at(-1);
-  const next = cards.find(({ effectiveFrom }) => effectiveFrom > now);
-  const describe = (card: UsageResponse["rateCards"][number]) =>
-    `${formatMicrodollars(card.cpuCoreHour)} per core-hour, ${formatMicrodollars(card.ramBlockHour)} per 64 MB block-hour, ${formatMicrodollars(card.egressGb)} per GB egress`;
+  const [errors, setErrors] = useState<Errors>({});
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,52 +115,107 @@ function RateCard({ cards, periodStart, editor }: {
       ramBlockHour: parseDollars(field(fields, "ramBlockHour")),
       egressGb: parseDollars(field(fields, "egressGb")),
     };
-    if (Object.values(values).some((value) => value === null)) {
+    const invalid = Object.fromEntries(Object.entries(values).filter(([, value]) => value === null)
+      .map(([name]) => [name, "Enter a price in dollars, for example 0.02."]));
+    setErrors(invalid);
+    if (Object.keys(invalid).length) {
       setStatus("Enter each price in dollars, for example 0.02.");
       return;
     }
-    const card = { ...values, ...(fields.has("fromMonthStart") ? { effectiveFrom: periodStart } : {}) };
+    const card = { ...values, ...(field(fields, "start") === "month" ? { effectiveFrom: periodStart } : {}) };
     const saved = await send("/v1/rate-card", editor.session, "PUT", card).catch(() => null);
     if (!editor.active()) return;
-    if (saved?.ok) return editor.reload("Rate card added.");
+    if (saved?.ok) return editor.reload("Rate card added.", "rate-card");
     setStatus(saved?.status === 409 ? "A rate card already starts at that time."
       : saved ? await failure(saved) : "The manager didn't answer.");
   }
 
-  return <div className="settings-form">
-    <h3>Rate card</h3>
-    <p className="muted">{latest
-      ? `In effect since ${dateTime.format(latest.effectiveFrom)}: ${describe(latest)}.`
-      : "No rate card in effect, so usage isn't priced. Enter Bunny's current prices."}</p>
-    {next && <p className="muted">From {dateTime.format(next.effectiveFrom)}: {describe(next)}.</p>}
-    {editor.session.capabilities.installation.includes("edit-budget-policy") && <>
-      <form className="settings-actions" onSubmit={(event) => void save(event)}>
-        <label>USD per core-hour<input name="cpuCoreHour" inputMode="decimal" required placeholder="0.02" /></label>
-        <label>USD per 64 MB block-hour<input name="ramBlockHour" inputMode="decimal" required placeholder="0.0005" /></label>
-        <label>USD per GB egress<input name="egressGb" inputMode="decimal" required placeholder="0.01" /></label>
-        <label>Price all of {new Date(periodStart).toISOString().slice(0, 7)}
-          <input type="checkbox" name="fromMonthStart" />
-          <small className="muted">Otherwise the card starts at the current hour.</small>
-        </label>
-        <Button type="submit" variant="default">Add rate card</Button>
-      </form>
-      <p className="muted" role="status">{status}</p>
-    </>}
+  return <form className="settings-form" noValidate onSubmit={(event) => void save(event)}>
+    <p className="form-help">Enter Bunny's current prices in US dollars. Prices are added, never edited: a new rate card applies from its start time.</p>
+    <div className="form-grid">
+      <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02" error={errors.cpuCoreHour}
+        hint="One CPU core in use for one hour." />
+      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.0005" error={errors.ramBlockHour}
+        hint="64 MB of memory held for one hour. 1 GB is 16 blocks." />
+      <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01" error={errors.egressGb}
+        hint="Outbound traffic, per decimal gigabyte, at one rate in every region." />
+    </div>
+    <fieldset className="choice">
+      <legend>The prices apply from</legend>
+      <label><input type="radio" name="start" value="hour" defaultChecked />
+        <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
+      <label><input type="radio" name="start" value="month" />
+        <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
+    </fieldset>
+    <SaveFooter label="Add rate card" status={status} />
+  </form>;
+}
+
+/** Every cost figure depends on the rate card, so a missing one is the first thing on the page. */
+function RateCardPrompt({ next, canEdit, add }: { next?: RateCardView; canEdit: boolean; add: () => void }) {
+  return <div className="notice call-to-action" data-tone="warning">
+    <p><strong>No rate card is in effect, so usage isn’t priced.</strong>
+      Costs, forecasts and budget spend on this page all use Bunny’s prices from a rate card.
+      {next && ` New prices start ${dateTime.format(next.effectiveFrom)}.`}
+      {!canEdit && " An installation Admin can add them."}</p>
+    {canEdit && <Button variant="default" onClick={add}>Add rate card</Button>}
   </div>;
 }
 
-function BudgetEditor({ budget, editor }: { budget: BudgetView; editor: Editor }) {
+function RateCardSection({ latest, next, canEdit, add, notice }: {
+  latest?: RateCardView; next?: RateCardView; canEdit: boolean; add: () => void; notice?: string;
+}) {
+  const heading = useId();
+  return <section className="panel-section" aria-labelledby={heading}>
+    <div className="panel-section-heading">
+      <h3 id={heading}>Rate card</h3>
+      {canEdit && <Button onClick={add}>Add new prices</Button>}
+    </div>
+    {notice && <SavedNotice text={notice} />}
+    {latest && <>
+      <p className="form-help">The rate card in effect since {dateTime.format(latest.effectiveFrom)}. Usage measured from then on is priced with it.</p>
+      <Prices card={latest} />
+    </>}
+    {next && <>
+      <p className="form-help">New prices from {dateTime.format(next.effectiveFrom)}:</p>
+      <Prices card={next} />
+    </>}
+  </section>;
+}
+
+function budgetName(budget: BudgetView) {
+  return budget.scope.kind === "fleet" ? "Fleet (every pool)" : `Pool ${budget.scope.poolId}`;
+}
+
+function budgetState(budget: BudgetView): { label: string; tone?: string } {
+  if (budget.hold) return { label: budget.hold.mode === "shutdown" ? "Shutdown hold" : "Hold", tone: "critical" };
+  if (budget.policy.limitMicrodollars === null) return { label: "No budget", tone: "inactive" };
+  if (budget.exhausted) return { label: "Exhausted", tone: "critical" };
+  if (budget.warning) return { label: "Past warning", tone: "attention" };
+  if (budget.usageStatus !== "fresh") {
+    return budget.policy.mode === "warn" ? { label: "Usage unknown", tone: "attention" } : { label: "New runners wait", tone: "attention" };
+  }
+  return { label: "Within budget", tone: "good" };
+}
+
+const modeLabels: Record<BudgetView["policy"]["mode"], string> = {
+  warn: "Warn only", block: "Block new runners", shutdown: "Drain and shut down",
+};
+
+function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: Editor; close: () => void }) {
   const [confirmed, setConfirmed] = useState(false);
+  const [holdStatus, setHoldStatus] = useState("");
   const [status, setStatus] = useState("");
+  const [errors, setErrors] = useState<Errors>({});
+  const modeId = useId();
   const poolId = budget.scope.kind === "pool" ? budget.scope.poolId : null;
   const fleet = poolId === null;
   const path = fleet ? "/v1/budgets/fleet" : `/v1/budgets/pools/${encodeURIComponent(poolId)}`;
   const capabilities = fleet ? editor.session.capabilities.installation : editor.session.capabilities.pool;
-  const state = budget.hold ? `${budget.hold.mode} hold` : budget.policy.limitMicrodollars === null ? "no budget" : budget.policy.mode;
 
   async function releaseHold() {
     if (!confirmed) {
-      setStatus("Tick the box to confirm you have checked the spend and the schedule.");
+      setHoldStatus("Tick the box to confirm you have checked the spend and the schedule.");
       return;
     }
     const sent = await send(`${path}/release-hold`, editor.session, "POST", {
@@ -116,11 +227,11 @@ function BudgetEditor({ budget, editor }: { budget: BudgetView; editor: Editor }
       "usage-unavailable": "Usage isn't current yet; try again once it is measured.",
       conflict: "The budget changed; it has been reloaded.",
     };
-    if (sent?.ok) return editor.reload("Hold released. The next pass resumes the schedule.");
+    if (sent?.ok) return editor.reload("Hold released. The next pass resumes the schedule.", "budgets");
     const error = sent ? (await sent.clone().json().catch(() => ({})) as { error?: string }).error : undefined;
     if (!editor.active()) return;
-    if (error === "conflict") return editor.reload(reasons.conflict);
-    setStatus((error && reasons[error]) ?? (sent ? await failure(sent) : "The manager didn't answer."));
+    if (error === "conflict") return editor.reload(reasons.conflict, "budgets", "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
+    setHoldStatus((error && reasons[error]) ?? (sent ? await failure(sent) : "The manager didn't answer."));
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -131,9 +242,14 @@ function BudgetEditor({ budget, editor }: { budget: BudgetView; editor: Editor }
       limitMicrodollars: optional("limit"), reserveMicrodollars: parseDollars(field(fields, "reserve") || "0"),
       warningMicrodollars: optional("warning"), runnerAllowanceMicrodollars: fleet ? parseDollars(field(fields, "allowance") || "0") : 0,
     };
-    const bad = ["limit", "warning"].some((name) => field(fields, name).trim() !== "" && optional(name) === null)
-      || values.reserveMicrodollars === null || values.runnerAllowanceMicrodollars === null;
-    if (bad) {
+    const invalid: Errors = {};
+    for (const name of ["limit", "warning"]) {
+      if (field(fields, name).trim() !== "" && optional(name) === null) invalid[name] = dollarHint;
+    }
+    if (values.reserveMicrodollars === null) invalid.reserve = dollarHint;
+    if (values.runnerAllowanceMicrodollars === null) invalid.allowance = dollarHint;
+    setErrors(invalid);
+    if (Object.keys(invalid).length) {
       setStatus("Enter amounts in dollars, for example 250 or 0.05.");
       return;
     }
@@ -141,107 +257,216 @@ function BudgetEditor({ budget, editor }: { budget: BudgetView; editor: Editor }
       revision: budget.policy.revision, mode: field(fields, "mode"), ...values,
     }).catch(() => null);
     if (!editor.active()) return;
-    if (saved?.ok) return editor.reload("Budget saved. The control loop evaluates it now.");
-    if (saved?.status === 409) return editor.reload("Someone else changed this budget; it has been reloaded.");
+    if (saved?.ok) return editor.reload("Budget saved. The control loop evaluates it now.", "budgets");
+    if (saved?.status === 409) return editor.reload("Someone else changed this budget; it has been reloaded.", "budgets",
+      "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
     setStatus(saved ? await failure(saved) : "The manager didn't answer.");
   }
 
-  return <div className="budget">
-    <h4>{fleet ? "Fleet (every pool)" : `Pool ${poolId}`} · {state}</h4>
-    <p>{describeBudgetStanding(budget)}</p>
-    {budget.usageStatus === "fresh" && budget.usage && budget.policy.limitMicrodollars !== null && budget.policy.limitMicrodollars > 0 && <label>
-      Budget used · {number.format(budget.usage.spendMicrodollars / budget.policy.limitMicrodollars * 100)}%
-      <meter min={0} max={budget.policy.limitMicrodollars} value={Math.min(budget.usage.spendMicrodollars, budget.policy.limitMicrodollars)} />
-    </label>}
-    {budget.hold && capabilities.includes("release-hold") && <>
-      <label>I checked the spend and the runners that will start
+  return <UsageDialog title={`Budget · ${budgetName(budget)}`} close={close}>
+    <p className="form-help">{describeBudgetStanding(budget)}</p>
+    {budget.hold && capabilities.includes("release-hold") && <section className="dialog-section">
+      <h3>Release the hold</h3>
+      <label className="field-check">
         <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+        I checked the spend and the runners that will start
       </label>
-      <Button onClick={() => void releaseHold()}>Release hold</Button>
-    </>}
-    {capabilities.includes("edit-budget-policy") && <form className="settings-actions" onSubmit={(event) => void save(event)}>
-      <label>When exhausted<select name="mode" defaultValue={budget.policy.mode}>
-        <option value="warn">Warn only</option><option value="block">Block new runners</option><option value="shutdown">Drain and shut down</option>
-      </select></label>
-      <label>Monthly limit (USD)<input name="limit" inputMode="decimal" defaultValue={dollars(budget.policy.limitMicrodollars)}
-        placeholder="none" /><small className="muted">Blank for no limit.</small></label>
-      <label>Safety reserve (USD)<input name="reserve" inputMode="decimal" defaultValue={dollars(budget.policy.reserveMicrodollars)} /></label>
-      <label>Warn at (USD)<input name="warning" inputMode="decimal" defaultValue={dollars(budget.policy.warningMicrodollars)}
-        placeholder="at the limit" /><small className="muted">Blank warns at the limit.</small></label>
-      {fleet && <label>Reserve per new runner (USD)
-        <input name="allowance" inputMode="decimal" defaultValue={dollars(budget.policy.runnerAllowanceMicrodollars)} />
-        <small className="muted">Held until usage measures the runner.</small>
-      </label>}
-      <Button type="submit" variant="default">Save budget</Button>
+      <div className="form-footer">
+        <Button variant="default" onClick={() => void releaseHold()}>Release hold</Button>
+        <p className="notice" role="status" data-tone="error">{holdStatus}</p>
+      </div>
+    </section>}
+    {capabilities.includes("edit-budget-policy") && <form className="settings-form" noValidate onSubmit={(event) => void save(event)}>
+      <div className="form-grid">
+        <div className="field">
+          <label htmlFor={modeId}>When the budget runs out</label>
+          <select id={modeId} name="mode" defaultValue={budget.policy.mode}>
+            {Object.entries(modeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </div>
+        <MoneyField label="Monthly limit (USD)" name="limit" defaultValue={dollars(budget.policy.limitMicrodollars)}
+          placeholder="No limit" hint="Leave blank for no limit." error={errors.limit} />
+        <MoneyField label="Warn at (USD)" name="warning" defaultValue={dollars(budget.policy.warningMicrodollars)}
+          placeholder="At the limit" hint="Leave blank to warn at the limit." error={errors.warning} />
+        <MoneyField label="Safety reserve (USD)" name="reserve" defaultValue={dollars(budget.policy.reserveMicrodollars)}
+          hint="Counted as spent, so the budget runs out this much early." error={errors.reserve} />
+        {fleet && <MoneyField label="Reserve per new runner (USD)" name="allowance"
+          defaultValue={dollars(budget.policy.runnerAllowanceMicrodollars)}
+          hint="Held for each new runner until usage measures it." error={errors.allowance} />}
+      </div>
+      <SaveFooter label="Save budget" status={status} />
     </form>}
-    <p className="muted" role="status">{status}</p>
-  </div>;
+  </UsageDialog>;
 }
 
-function Budgets({ budgets, pool, editor }: { budgets: BudgetView[] | null; pool: string; editor: Editor }) {
+function BudgetRow({ budget, editor, edit }: { budget: BudgetView; editor: Editor; edit: () => void }) {
+  const fleet = budget.scope.kind === "fleet";
+  const capabilities = fleet ? editor.session.capabilities.installation : editor.session.capabilities.pool;
+  const canEdit = capabilities.includes("edit-budget-policy");
+  const canRelease = budget.hold !== null && capabilities.includes("release-hold");
+  const { limitMicrodollars, warningMicrodollars, reserveMicrodollars, runnerAllowanceMicrodollars } = budget.policy;
+  const state = budgetState(budget);
+  const action = canEdit ? "Edit" : "Release hold";
+  return <tr>
+    <th scope="row">{budgetName(budget)}</th>
+    <td>
+      <Badge label={state.label} tone={state.tone} />
+      <small>{describeBudgetStanding(budget)}</small>
+      {budget.usageStatus === "fresh" && budget.usage && limitMicrodollars !== null && limitMicrodollars > 0 &&
+        <meter min={0} max={limitMicrodollars} value={Math.min(budget.usage.spendMicrodollars, limitMicrodollars)}
+          aria-label={`Budget used · ${number.format(budget.usage.spendMicrodollars / limitMicrodollars * 100)}%`} />}
+    </td>
+    <td>{limitMicrodollars === null ? "—" : modeLabels[budget.policy.mode]}</td>
+    <td className="numeric">{limitMicrodollars === null ? "—" : warningMicrodollars === null ? "At the limit" : formatMicrodollars(warningMicrodollars)}</td>
+    <td className="numeric">{formatMicrodollars(reserveMicrodollars)}
+      {fleet && runnerAllowanceMicrodollars > 0 && <small>+ {formatMicrodollars(runnerAllowanceMicrodollars)} per new runner</small>}</td>
+    <td>{(canEdit || canRelease) && <div className="row-actions">
+      <Button aria-label={`${action} budget for ${budgetName(budget)}`} onClick={edit}>{action}</Button>
+    </div>}</td>
+  </tr>;
+}
+
+function Budgets({ budgets, pool, editor, notice }: { budgets: BudgetView[] | null; pool: string; editor: Editor; notice?: string }) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const heading = useId();
+  const key = (budget: BudgetView) => budget.scope.kind === "fleet" ? "fleet" : `pool:${budget.scope.poolId}`;
   const visible = budgets?.filter(({ scope }) => scope.kind === "fleet" || !pool || scope.poolId === pool);
-  return <div className="settings-form">
-    <h3>Budgets</h3>
-    {visible ? visible.length ? visible.map((budget) => <BudgetEditor budget={budget} editor={editor}
-      key={budget.scope.kind === "fleet" ? "fleet" : `pool:${budget.scope.poolId}`} />)
+  const open = visible?.find((budget) => key(budget) === editing);
+  return <section className="panel-section" aria-labelledby={heading}>
+    <div className="panel-section-heading">
+      <h3 id={heading}>Budgets</h3>
+      <p className="muted">Monthly spend limits, judged on the priced estimate.</p>
+    </div>
+    {notice && <SavedNotice text={notice} />}
+    {visible ? visible.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Budgets">
+      <table className="data-table">
+        <thead><tr>
+          {["Scope", "Standing", "When it runs out", "Warn at", "Safety reserve", ""].map((label, index) =>
+            <th key={index} scope="col" className={index === 3 || index === 4 ? "numeric" : undefined}>{label}</th>)}
+        </tr></thead>
+        <tbody>{visible.map((budget) => <BudgetRow key={key(budget)} budget={budget} editor={editor}
+          edit={() => setEditing(key(budget))} />)}</tbody>
+      </table>
+    </div>
       : <p className="muted">No budgets you can see.</p>
       : <p className="muted">Budgets are unavailable right now.</p>}
-  </div>;
+    {open && <BudgetDialog budget={open} editor={editor} close={() => {
+      setEditing(null);
+      editor.discard();
+    }} />}
+  </section>;
 }
 
-function UsageRow({ name, totals }: { name: string; totals: UsageTotals }) {
+function UsageRow({ name, totals, priced }: { name: string; totals: UsageTotals; priced: boolean }) {
   const cost = (metric: keyof UsageTotals["cost"]) => {
     const minutes = totals.pricedMinutes[metric === "total" ? "any" : metric];
     return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
   };
+  const amounts = [totals.runnerHours, totals.coreHours, totals.ramGbHours, totals.egressGb].map((value, index) =>
+    <td key={index} className="numeric">{number.format(value)}</td>);
   return <tr>
     <th scope="row">{name}</th>
-    {[number.format(totals.runnerHours), number.format(totals.coreHours), number.format(totals.ramGbHours),
-      number.format(totals.egressGb), cost("cpu"), cost("ram"), cost("egress"), cost("total")].map((text, index) =>
-      <td key={index}>{text}</td>)}
+    {amounts}
+    {priced && (totals.pricedMinutes.any
+      ? (["cpu", "ram", "egress", "total"] as const).map((metric) => <td key={metric} className="numeric">{cost(metric)}</td>)
+      : <td colSpan={4} className="table-note">{totals.unpricedPodMinutes ? "Not priced" : "Not measured yet"}</td>)}
   </tr>;
 }
 
-function UsageDetails({ data, budgets, pool, editor, dirty }: {
-  data: UsageResponse; budgets: BudgetView[] | null; pool: string; editor: Editor; dirty: () => void;
-}) {
+export function UsageTable({ estimate }: { estimate: UsageResponse["estimate"] }) {
+  const { totals } = estimate;
+  const priced = totals.pricedMinutes.any > 0;
+  const columns = ["Scope", "Runner-hours", "Core-hours", "Memory GB-hours", "Egress GB", ...priced ? ["CPU", "Memory", "Egress", "Total"] : []];
+  return <>
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="Usage by pool">
+      <table className="data-table">
+        <thead><tr>{columns.map((label, index) =>
+          <th key={label} scope="col" className={index ? "numeric" : undefined}>{label}</th>)}</tr></thead>
+        <tbody>
+          {estimate.pools.map((entry) => <UsageRow key={entry.poolId} name={entry.poolId} totals={entry} priced={priced} />)}
+        </tbody>
+        {estimate.pools.length !== 1 && <tfoot><UsageRow name="All shown pools" totals={totals} priced={priced} /></tfoot>}
+      </table>
+    </div>
+    {!priced ? <p className="usage-footnote">{totals.unpricedPodMinutes
+      ? "Costs aren’t shown: no rate card covers this usage."
+      : "Costs aren’t shown: these runners have no measurements to price yet."}</p>
+      : totals.unpricedPodMinutes > 0 && <p className="usage-footnote">
+        {runnerHours(totals.unpricedPodMinutes)} had no rate card and {totals.unpricedPodMinutes === 60 ? "is" : "are"} not priced.</p>}
+  </>;
+}
+
+function forecastTile(estimate: UsageResponse["estimate"], priced: boolean): [ReactNode, ReactNode] {
+  if (estimate.forecast) {
+    const days = estimate.forecast.lookbackDays;
+    return [formatMicrodollars(estimate.forecast.monthEndMicrodollars), `By month end, if the last ${days} complete day${days === 1 ? "" : "s"} continue`];
+  }
+  if (!priced) return ["No forecast", "Needs priced usage"];
+  return ["No forecast", estimate.forecastUnavailable === "too-early" ? "Needs a full measured day this month"
+    : estimate.forecastUnavailable === "unpriced" ? "Some recent usage has no rate card" : "Recent days have too many measurement gaps"];
+}
+
+function UsageSummary({ data }: { data: UsageResponse }) {
   const { estimate, provider } = data;
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
-  const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner-hour${minutes === 60 ? "" : "s"}`;
-  const monthCost = totals.pricedMinutes.any
-    ? `${formatMicrodollars(totals.cost.total)} · ${runnerHours(totals.pricedMinutes.any)} with priced readings${totals.unpricedPodMinutes
-      ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced (no rate card)` : ""}`
-    : totals.unpricedPodMinutes ? "Set a rate card to price measured usage" : "No cost measurements yet";
-  const summary = [
-    [data.period.current ? "Estimated month to date" : "Estimated month total", monthCost],
-    ...(data.period.current ? [["Forecast", totals.pricedMinutes.any ? describeForecast(estimate) : "No forecast without priced measurements"]] : []),
-    ["Usage through", estimate.measured ? dateTime.format(estimate.through) : "Nothing measured yet"],
-    ["Measured", coverage === null ? "No runners this month" : `${coverage}% of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
-    ["Bunny monthly cost", provider.monthlyCost === null ? "No samples"
-      : `${number.format(provider.monthlyCost)} across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`],
-    ["Estimate", estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges"],
+  const priced = totals.pricedMinutes.any > 0;
+  const cost: [ReactNode, ReactNode] = priced
+    ? [formatMicrodollars(totals.cost.total), `${runnerHours(totals.pricedMinutes.any)} priced${totals.unpricedPodMinutes
+      ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced` : ""}`]
+    : totals.unpricedPodMinutes ? ["Not priced", `${runnerHours(totals.unpricedPodMinutes)} need a rate card`]
+    : ["No cost yet", "No priced usage this month"];
+  const tiles: Array<{ term: string; value: [ReactNode, ReactNode]; empty: boolean }> = [
+    { term: data.period.current ? "Estimated month to date" : "Estimated month total", value: cost, empty: !priced },
+    ...(data.period.current ? [{ term: "Forecast", value: forecastTile(estimate, priced), empty: !estimate.forecast }] : []),
+    {
+      term: "Measured", empty: coverage === null,
+      value: coverage === null ? ["No runners yet", "No runners this month"]
+        : [`${coverage}%`, `of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
+    },
+    {
+      term: "Bunny monthly cost", empty: provider.monthlyCost === null,
+      value: provider.monthlyCost === null ? ["No samples", "Bunny hasn’t reported a cost yet"]
+        : [amount.format(provider.monthlyCost), `Bunny’s own figure, across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`],
+    },
   ];
-  return <div onInput={dirty}>
-    <dl className="usage-summary">{summary.map(([term, value]) =>
-      <Fragment key={term}><dt>{term}</dt><dd>{value}</dd></Fragment>)}</dl>
-    {totals.expectedPodMinutes > 0 && <div className="table-wrap" tabIndex={0} role="region" aria-label="Usage by pool">
-      <table>
-        <thead><tr>
-          {["Scope", "Runner-hours", "Core-hours", "Memory GB-hours", "Egress GB", "CPU", "Memory", "Egress", "Total"].map((label) =>
-            <th key={label} scope="col">{label}</th>)}
-        </tr></thead>
-        <tbody>
-          {estimate.pools.map((entry) => <UsageRow key={entry.poolId} name={entry.poolId} totals={entry} />)}
-          {estimate.pools.length !== 1 && <UsageRow name="All shown pools" totals={totals} />}
-        </tbody>
-      </table>
-    </div>}
-    <Budgets budgets={budgets} pool={pool} editor={editor} />
-    <details><summary>How this is estimated</summary><p className="muted">{provider.note}</p>
+  return <>
+    <dl className="stat-tiles">{tiles.map(({ term, value: [value, detail], empty }) => <div key={term}>
+      <dt>{term}</dt>
+      <dd className={empty ? "stat-empty" : undefined}>{value}<small>{detail}</small></dd>
+    </div>)}</dl>
+    <p className="usage-footnote">
+      {estimate.measured ? `Usage through ${dateTime.format(estimate.through)}` : "Nothing measured yet"}
+      {" · "}{estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges"}
+    </p>
+  </>;
+}
+
+function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
+  data: UsageResponse; budgets: BudgetView[] | null; pool: string; editor: Editor; dirty: () => void; notice: Notice | null;
+}) {
+  const [addingRates, setAddingRates] = useState(false);
+  const now = Date.now();
+  const latest = data.rateCards.filter(({ effectiveFrom }) => effectiveFrom <= now).at(-1);
+  const next = data.rateCards.find(({ effectiveFrom }) => effectiveFrom > now);
+  const canEditRates = editor.session.capabilities.installation.includes("edit-budget-policy");
+  const add = () => setAddingRates(true);
+  return <div className="usage-details" onInput={dirty}>
+    {!latest && <RateCardPrompt next={next} canEdit={canEditRates} add={add} />}
+    <UsageSummary data={data} />
+    {data.estimate.totals.expectedPodMinutes > 0 && <UsageTable estimate={data.estimate} />}
+    <Budgets budgets={budgets} pool={pool} editor={editor} notice={notice?.section === "budgets" ? notice.text : undefined} />
+    {(latest || next || notice?.section === "rate-card") && <RateCardSection latest={latest} next={next} canEdit={canEditRates} add={add}
+      notice={notice?.section === "rate-card" ? notice.text : undefined} />}
+    <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
       <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
     </details>
-    <RateCard cards={data.rateCards} periodStart={data.period.start} editor={editor} />
+    {addingRates && <UsageDialog title="Add rate card" close={() => {
+      setAddingRates(false);
+      editor.discard();
+    }}>
+      <RateCardForm periodStart={data.period.start} editor={editor} />
+    </UsageDialog>}
   </div>;
 }
 
@@ -254,6 +479,7 @@ export function createUsage(container: HTMLElement) {
   let month = "";
   let pool = "";
   let status = "";
+  let notice: Notice | null = null;
   let report: { data: UsageResponse; budgets: BudgetView[] | null; pool: string } | null = null;
   let request = 0;
   let accessGeneration = 0;
@@ -263,18 +489,19 @@ export function createUsage(container: HTMLElement) {
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
-  const editing = () => dirty || container.querySelector(".settings-form:focus-within") !== null;
+  const editing = () => dirty || container.querySelector(".settings-form:focus-within, dialog[open]") !== null;
 
   function render() {
     if (!session) return;
     const lifetime = accessGeneration;
     const editor: Editor = {
       session, active: () => accessGeneration === lifetime,
-      reload: (message) => { if (accessGeneration === lifetime) void load(message); },
+      reload: (message, section, unread) => { if (accessGeneration === lifetime) void load(message, false, section, unread); },
+      discard: () => { if (accessGeneration === lifetime) dirty = false; },
     };
     root.render(<>
       <CardTitle>Usage</CardTitle>
-      <div className="filters">
+      <div className="filters panel-filters">
         <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
           {months.map((month) => <option key={month}>{month}</option>)}
         </select></label>
@@ -284,13 +511,19 @@ export function createUsage(container: HTMLElement) {
         </select></label>
       </div>
       <p className="muted" role="status">{status}</p>
-      {active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month && <AnalyticsDashboard pools={pools} active canSeeCost
-        billing={{ from: report.data.period.start, to: Math.min(Math.floor(Date.now() / 60_000) * 60_000, report.data.period.end), pool: report.pool }} />}
-      {report && <UsageDetails key={renderKey} {...report} editor={editor} dirty={() => { dirty = true; }} />}
+      {report && <UsageDetails key={renderKey} {...report} editor={editor} dirty={() => { dirty = true; }} notice={notice} />}
+      {active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month &&
+        <section className="panel-section" aria-label="Cost over time"><h3>Cost over time</h3><AnalyticsDashboard pools={pools} active canSeeCost
+          billing={{ from: report.data.period.start, to: Math.min(Math.floor(Date.now() / 60_000) * 60_000, report.data.period.end), pool: report.pool }} />
+        </section>}
     </>);
   }
 
-  async function load(message = "", background = false) {
+  /** A write's result when the page couldn't read back what it changed. */
+  const unconfirmed = (message: string, unread?: string) =>
+    unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
+
+  async function load(message = "", background = false, section?: Section, unread?: string) {
     if (background && foreground) return;
     const current = ++request;
     const scope = pool;
@@ -314,11 +547,20 @@ export function createUsage(container: HTMLElement) {
       report = result;
       renderKey++;
       dirty = false;
-      status = message || (result.data.estimate.lastCollectedAt
+      // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
+      const readBack = section !== "budgets" || result.budgets !== null;
+      notice = section && message ? { section, text: readBack ? message : unconfirmed(message, unread) } : null;
+      status = (!section && message) || (result.data.estimate.lastCollectedAt
         ? `Last collected ${dateTime.format(result.data.estimate.lastCollectedAt)}` : "");
       render();
     } catch {
       if (current !== request || (background && editing())) return;
+      if (section && message) {
+        // The write was answered: close its editor and keep its outcome beside the stale figures.
+        notice = { section, text: unconfirmed(message, unread) };
+        renderKey++;
+        dirty = false;
+      }
       status = "Usage is unavailable right now.";
       render();
     } finally {
@@ -335,6 +577,8 @@ export function createUsage(container: HTMLElement) {
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
+      // A modal left open on a hidden page would keep the next page inert.
+      if (!active) for (const dialog of container.querySelectorAll("dialog[open]")) (dialog as HTMLDialogElement).close();
       render();
     },
     show(next: EditorSession, choices: typeof pools) {
@@ -362,6 +606,7 @@ export function createUsage(container: HTMLElement) {
       session = null;
       report = null;
       status = "";
+      notice = null;
       container.hidden = true;
       queries.removeQueries({ queryKey: ["manager-usage"] });
       root.render(null);

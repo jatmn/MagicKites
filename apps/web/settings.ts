@@ -27,3 +27,9 @@ export async function failure(response: Response, labels: Readonly<Record<string
   if (data.field) return `Check ${label ?? data.field}.`;
   return data.error ? `The change was refused (${data.error}).` : "The change couldn't be saved.";
 }
+
+/** The first control a form's constraint check refused, so one status can name it. Later ones in the same check give null. */
+export function firstInvalid(target: EventTarget, form: HTMLFormElement): HTMLInputElement | HTMLSelectElement | null {
+  if (!(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) return null;
+  return form.querySelector("input:invalid, select:invalid") === target ? target : null;
+}
