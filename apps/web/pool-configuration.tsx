@@ -6,7 +6,7 @@ import { send, type EditorSession } from "./settings.ts";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
-import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
   revision: number;
@@ -75,11 +75,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         const overrides = overrideRows.map(({ key }) => {
           const slot = Number(value(`overrideSlot${key}`));
           if (!Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
-            throw new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`);
+            throw Object.assign(new Error(`Enter a different runner slot from 1 to ${maxRunnerSlot} for each override.`),
+              { field: `overrideSlot${key}` });
           }
           slots.add(slot);
           const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot));
-          if (Object.keys(override).length === 0) throw new Error("Set at least one limit for each runner override.");
+          if (Object.keys(override).length === 0) {
+            throw Object.assign(new Error("Set at least one limit for each runner override."), { field: `override${key}Cpu` });
+          }
           return { slot, ...override };
         }).sort((a, b) => a.slot - b.slot);
         const next = { limits, overrides };
@@ -87,7 +90,9 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           change.runnerResources = next;
         }
       } catch (error) {
-        setStatus((error as Error).message);
+        const { message, field } = error as LimitError;
+        if (field) setErrors({ [field]: message });
+        setStatus(message);
         return;
       }
     }
@@ -123,7 +128,9 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!active()) return;
       const named = problem?.error === "prefix-overlap" || problem?.error === "name-pattern-app-conflict" ? "namePattern"
         : problem?.field?.startsWith("queue.") ? problem.field.slice("queue.".length) : problem?.field;
+      const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(problem?.field ?? "")?.[1];
       if (named && Object.hasOwn(fieldLabels, named)) setErrors({ [named]: "Check this value." });
+      else if (limit) setErrors({ [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]: "Check this limit against the Bunny per-pod ceiling." });
       setStatus(problem?.message ?? (problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
         : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for the pool to drain and for existing operations to finish."
         : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
@@ -169,16 +176,18 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
         <p className="muted">Leave either pool limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" errors={errors} /></div>
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
         {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
           <legend>Runner override</legend>
           <div className="form-grid">
             <label className="field">Runner slot
               <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
-                defaultValue={initial?.slot} required />
+                defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
+                aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
+              {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
             </label>
-            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} />
+            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors} />
           </div>
           <Button variant="destructive" onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
         </fieldset>)}
