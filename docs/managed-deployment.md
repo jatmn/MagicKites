@@ -467,11 +467,14 @@ resuming sign-in. Keep the restriction in place if the check failed.
 
 Set optional CPU and memory limits when creating a pool. CPU uses cores in
 increments of 0.001 and memory uses whole MiB. Both must be positive when set.
-To change the defaults or override a runner, turn the pool off, wait for it to
-empty, then open **Runner configuration**. An override applies to the numeric
-slot in the runner name and carries forward when that slot is reused. Each
-blank override field inherits the pool default. A blank pool default leaves
-that resource governed by Bunny's ceiling.
+The manager applies these limits only when it creates a runner. To change
+pool defaults or slot overrides, choose **Turn pool off** and wait for all
+runners to be removed and active operations to finish. Save the new limits in
+**Runner configuration**, then choose **Turn pool on** to return to the saved
+scaling policy. An override applies to the numeric slot in the runner name
+and carries forward when that slot is reused. Each blank override field
+inherits the pool default. A blank pool default leaves that resource governed
+by Bunny's ceiling.
 
 Bunny provides a fixed ceiling per pod. It is normally **8 cores and 32 GiB**
 and is **1 core and 4 GiB** on trial accounts. For each resource, the manager
