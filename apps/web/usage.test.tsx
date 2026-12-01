@@ -38,3 +38,10 @@ test("an unpriced pool beside a priced one gets one note in its row", () => {
   expect(html).not.toContain("—");
   expect(html).toContain("2 runner-hours had no rate card and are not priced.");
 });
+
+test("runners without measurements aren't reported as missing a rate card", () => {
+  const unmeasured = { ...unpriced, completePodMinutes: 0, unpricedPodMinutes: 0 };
+  const html = renderToStaticMarkup(<UsageTable estimate={estimate([{ poolId: "pool-a", ...unmeasured }], unmeasured)} />);
+  expect(html).toContain("these runners have no measurements to price yet");
+  expect(html).not.toContain("no rate card");
+});

@@ -44,12 +44,11 @@ export function createFleetCapacity(container: HTMLElement) {
           <NumberField label="Fleet ceiling" name="ceiling" defaultValue={current.fleetCeiling ?? ""}
             hint="The most runners all pools together can run." />
         </div>
-        <div className="form-footer">
-          <Button type="submit" variant="default">Save fleet capacity</Button>
-          <p className="notice" role="status" data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
-        </div>
+        <Button type="submit" variant="default">Save fleet capacity</Button>
       </form>}
-      {!current && <p className="notice" role="status" data-tone="error">{status}</p>}
+      {/* Outside the form, which is inert while saving, so the result stays announced. */}
+      <p className="notice fleet-capacity-status" role="status"
+        data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
       {retry && <Button disabled={reloading} onClick={() => void retryLoad()}>Retry</Button>}
     </>);
     container.hidden = false;

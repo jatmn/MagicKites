@@ -142,7 +142,7 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
       <label><input type="radio" name="start" value="hour" defaultChecked />
         <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
       <label><input type="radio" name="start" value="month" />
-        <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices this month’s usage measured so far.</small></span></label>
+        <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
     </fieldset>
     <SaveFooter label="Add rate card" status={status} />
   </form>;
@@ -170,7 +170,7 @@ function RateCardSection({ latest, next, canEdit, add, notice }: {
     </div>
     {notice && <SavedNotice text={notice} />}
     {latest && <>
-      <p className="form-help">Bunny’s prices in effect since {dateTime.format(latest.effectiveFrom)}. Every cost on this page uses them.</p>
+      <p className="form-help">The rate card in effect since {dateTime.format(latest.effectiveFrom)}. Usage measured from then on is priced with it.</p>
       <Prices card={latest} />
     </>}
     {next && <>
@@ -189,7 +189,9 @@ function budgetState(budget: BudgetView): { label: string; tone?: string } {
   if (budget.policy.limitMicrodollars === null) return { label: "No budget", tone: "inactive" };
   if (budget.exhausted) return { label: "Exhausted", tone: "critical" };
   if (budget.warning) return { label: "Past warning", tone: "attention" };
-  if (budget.policy.mode !== "warn" && budget.usageStatus !== "fresh") return { label: "New runners wait", tone: "attention" };
+  if (budget.usageStatus !== "fresh") {
+    return budget.policy.mode === "warn" ? { label: "Usage unknown", tone: "attention" } : { label: "New runners wait", tone: "attention" };
+  }
   return { label: "Within budget", tone: "good" };
 }
 
@@ -360,7 +362,7 @@ function UsageRow({ name, totals, priced }: { name: string; totals: UsageTotals;
     {amounts}
     {priced && (totals.pricedMinutes.any
       ? (["cpu", "ram", "egress", "total"] as const).map((metric) => <td key={metric} className="numeric">{cost(metric)}</td>)
-      : <td colSpan={4} className="table-note">Not priced</td>)}
+      : <td colSpan={4} className="table-note">{totals.unpricedPodMinutes ? "Not priced" : "Not measured yet"}</td>)}
   </tr>;
 }
 
@@ -379,7 +381,9 @@ export function UsageTable({ estimate }: { estimate: UsageResponse["estimate"] }
         {estimate.pools.length !== 1 && <tfoot><UsageRow name="All shown pools" totals={totals} priced={priced} /></tfoot>}
       </table>
     </div>
-    {!priced ? <p className="usage-footnote">Costs aren’t shown: no rate card covers this usage.</p>
+    {!priced ? <p className="usage-footnote">{totals.unpricedPodMinutes
+      ? "Costs aren’t shown: no rate card covers this usage."
+      : "Costs aren’t shown: these runners have no measurements to price yet."}</p>
       : totals.unpricedPodMinutes > 0 && <p className="usage-footnote">
         {runnerHours(totals.unpricedPodMinutes)} had no rate card and {totals.unpricedPodMinutes === 60 ? "is" : "are"} not priced.</p>}
   </>;
@@ -534,6 +538,12 @@ export function createUsage(container: HTMLElement) {
       render();
     } catch {
       if (current !== request || (background && editing())) return;
+      if (section && message) {
+        // The write succeeded: close its editor and keep its result beside the stale figures.
+        notice = { section, text: `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.` };
+        renderKey++;
+        dirty = false;
+      }
       status = "Usage is unavailable right now.";
       render();
     } finally {
@@ -550,6 +560,8 @@ export function createUsage(container: HTMLElement) {
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
+      // A modal left open on a hidden page would keep the next page inert.
+      if (!active) for (const dialog of container.querySelectorAll("dialog[open]")) (dialog as HTMLDialogElement).close();
       render();
     },
     show(next: EditorSession, choices: typeof pools) {
