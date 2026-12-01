@@ -11,7 +11,7 @@ test("a slow metrics job neither delays a pass nor runs twice, and stop gives up
       lease: () => null, buildkite: { listAgents: async () => [], getAgentStatus: async () => { throw new Error("unused"); } },
       writesEnabled: false, verified: new Set(), now: () => 0,
     },
-    metrics: { store: hung, lease: () => ({ holderId: "a", fence: 1 }), bunny: { getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
+    metrics: { store: hung, lease: () => ({ holderId: "a", fence: 1 }), bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
     holdsLease: () => true,
     onSubmitted: () => {},
   });
@@ -37,8 +37,8 @@ test("a pending cost-sampling round doesn't hold up metric collection", async ()
       writesEnabled: false, verified: new Set(), now: () => 0,
     },
     // Metric reads fail at once; cost reads hang.
-    metrics: { store: { runBatch: () => { metricReads++; return Promise.reject(new Error("down")); } }, lease, bunny: { getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
-    usage: { store: { runBatch: () => { costReads++; return new Promise<never>(() => {}); } }, lease, bunny: { getSummary: async () => ({ monthlyCost: 0 }) }, now: () => 0 },
+    metrics: { store: { runBatch: () => { metricReads++; return Promise.reject(new Error("down")); } }, lease, bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getOverview: async () => { throw new Error("unused"); }, getCharts: async () => { throw new Error("unused"); } }, now: () => 0 },
+    usage: { store: { runBatch: () => { costReads++; return new Promise<never>(() => {}); } }, lease, bunny: { getApp: async () => { throw new Error("unexpected app lookup"); }, getSummary: async () => ({ monthlyCost: 0 }) }, now: () => 0 },
     holdsLease: () => true,
     onSubmitted: () => {},
   });

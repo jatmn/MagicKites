@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError } from "./bunny";
 import type { OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
-import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, setFleetCapacity } from "./operations";
+import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
 import { readActivity } from "./activity";
@@ -117,7 +117,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }, { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }, { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }]);
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -393,6 +393,21 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     .toEqual([expect.objectContaining({ poolId: "pool-engine", actor: "github:1234", detail: expect.objectContaining({ version: "0.3.0" }) })]);
   expect((await loadLoopState(second)).pools.find(({ poolId }) => poolId === "pool-engine"))
     .toMatchObject({ imageDigest: nextDigest, reducedCapacityUpgrade: true });
+
+  // Two collectors can see the same missing app, but only the current lease can mark it gone.
+  await expect(markRunnerAppMissing(second, initialLease, "engine-runner", "app-engine", 200_001))
+    .rejects.toMatchObject({ guard: "lease" });
+  await markRunnerAppMissing(second, takeover, "engine-runner", "app-engine", 200_002);
+  await markRunnerAppMissing(second, takeover, "engine-runner", "app-engine", 200_003);
+  const removed = (await readActivity(second, ["pool-engine"])).filter(({ action }) => action === "runner-app-missing");
+  expect(removed).toEqual([expect.objectContaining({
+    at: 200_002, detail: { runnerId: "engine-runner", runnerName: "engine-01", appId: "app-engine" },
+  })]);
+  await expect(commitOperationStep(second, takeover, {
+    operationId: engineOperation.operationId, expectedGeneration: 2, fromPhase: "verify", phase: "inspect",
+    nextAt: 200_003, progress: {}, now: 200_003, updateRunner: { runnerId: "engine-runner", state: "ready" },
+  })).rejects.toMatchObject({ guard: "runner" });
+  expect((await loadEngineState(second, engineOperation.operationId))!.runners).toEqual([]);
 
   await observer.prepare(`
     INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,

@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ProviderError } from "../../providers/http.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import { readBuckets, readPodMinutes } from "../store/metrics.ts";
@@ -43,6 +44,7 @@ async function fixture() {
     lease: () => lease,
     now: () => now,
     bunny: {
+      getApp: async () => { throw new Error("unexpected app lookup"); },
       getOverview: async () => ({
         status: "active", activeInstances: 1, desiredInstances: 1,
         limits: { cpuCores: cpuAllocation, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],
@@ -159,6 +161,7 @@ async function twoRunners() {
   f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
     created_at) VALUES ('runner-2', 'pool-a', 2, 'ci-02', 'app-2', '${digest}', 'ready', 'k2', 1)`);
   const failing = new Set<string>();
+  const missing = new Set<string>();
   let allocation = 1;
   // Which pod reports each app's minute; null for none. Minutes are listed newest first when `reversed`.
   let podFor = (appId: string, _at: number): string | null => appId === "app-1" ? "pod-1" : "pod-2";
@@ -166,11 +169,16 @@ async function twoRunners() {
   const deps: MetricsDependencies = {
     ...f.deps,
     bunny: {
+      getApp: async (appId) => {
+        if (missing.has(appId)) throw new ProviderError("not-found", 404);
+        throw new Error("unexpected app lookup");
+      },
       getOverview: async () => ({
         status: "active", activeInstances: 1, desiredInstances: 1,
         limits: { cpuCores: allocation, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],
       }),
       getCharts: async (appId, query) => {
+        if (missing.has(appId)) throw new ProviderError("not-found", 404);
         if (failing.has(appId)) throw new Error("unavailable");
         const byPod = new Map<string, Array<{ at: string; value: number }>>();
         for (let at = Math.floor(query.from.getTime() / minute) * minute; at <= query.to.getTime(); at += minute) {
@@ -199,7 +207,7 @@ async function twoRunners() {
     tier: "five-minute", scopeKind: "fleet", scopeIds: ["*"], metric: "cpuCores", from: start + from * minute, to: start + to * minute,
   })).map(({ bucketStart, average, completeMinutes, expectedMinutes }) => [(bucketStart - start) / minute, average, completeMinutes, expectedMinutes]);
   return {
-    ...f, failing, start, run, fleet,
+    ...f, deps, failing, missing, start, run, fleet,
     setCpuAllocation(value: number) { allocation = value; },
     setPods(next: typeof podFor) { podFor = next; },
     reverse() { reversed = true; },
@@ -216,6 +224,31 @@ test("an app whose reads fail leaves its minutes missing, then backfills them an
   f.failing.clear();
   await f.run(11, 20);
   expect(await f.fleet(0, 15)).toEqual([[0, 2, 5, 5], [5, 2, 5, 5], [10, 2, 5, 5]]);
+});
+
+test("confirmed removal repairs rolled coverage gaps and a roll-up racing the removal", async () => {
+  const f = await twoRunners();
+  await f.run(-15, 0);
+  f.failing.add("app-2");
+  await f.run(0, 11);
+  expect(await f.fleet(0, 5)).toEqual([[0, null, 0, 5]]);
+
+  f.advance(2 * minute);
+  let removed = false;
+  await rollupTiers({ ...f.deps, store: {
+    async runBatch(statements) {
+      const rows = await f.store.runBatch(statements);
+      if (!removed && statements[0]?.sql.includes("FROM pods JOIN runners")) {
+        removed = true;
+        f.missing.add("app-2");
+        expect(await collectMetrics(f.deps)).toMatchObject({ apps: 1, failed: 0 });
+      }
+      return rows;
+    },
+  } });
+  expect(removed).toBe(true);
+  await rollupTiers(f.deps);
+  expect(await f.fleet(0, 10)).toEqual([[0, 1, 5, 5], [5, 1, 5, 5]]);
 });
 
 test("a deleted runner's last open minute doesn't leave a gap in the fleet", async () => {

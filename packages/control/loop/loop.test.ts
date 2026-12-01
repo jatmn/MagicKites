@@ -8,9 +8,13 @@ import { setBudgetPolicy } from "../store/budget.ts";
 import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
+import { BunnyClient } from "../../providers/bunny.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import { ProviderError } from "../../providers/http.ts";
-import { readAlertFacts } from "../store/activity.ts";
+import { readActivity, readAlertFacts } from "../store/activity.ts";
+import { loadLoopState } from "../store/loop.ts";
+import { collectMetrics } from "./metrics.ts";
+import { collectCostSnapshots } from "./usage.ts";
 import { runPass, type LoopDependencies } from "./loop.ts";
 import { pilotGates } from "../engine/engine.ts";
 
@@ -95,6 +99,61 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
     get now() { return now; },
   };
 }
+
+test("a missing Bunny app is removed once across both collectors and frees a Fixed pool slot", async () => {
+  const f = await fixture(fixed(1), { ceiling: 1 });
+  const { runnerId } = f.addRunner();
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1 });
+
+  const calls: string[] = [];
+  const bunny = new BunnyClient({
+    accessKey: "fixture-key",
+    fetch: async (url) => {
+      calls.push(new URL(String(url)).pathname);
+      return new Response(null, { status: 404 });
+    },
+  });
+  const deps = { ...f.deps, bunny, writesEnabled: false };
+  const [metrics, costs] = await Promise.all([collectMetrics(deps), collectCostSnapshots(deps)]);
+  expect(metrics).toMatchObject({ apps: 0, failed: 0 });
+  expect(costs).toMatchObject({ apps: 0, failed: 0 });
+  expect(calls.filter((path) => path.endsWith("/app-1"))).toHaveLength(2);
+  expect(await loadLoopState(f.store)).toMatchObject({ fleetOccupied: 0, pools: [{ runners: [] }] });
+  expect(f.observe.query("SELECT state, deleted_at AS deletedAt FROM runners").get()).toEqual({
+    state: "deleted", deletedAt: f.now,
+  });
+
+  const activity = (await readActivity(f.store, ["pool-a"])).filter(({ action }) => action === "runner-app-missing");
+  expect(activity).toEqual([expect.objectContaining({
+    kind: "control-loop", poolId: "pool-a", detail: { runnerId, runnerName: "ci-1", appId: "app-1" },
+  })]);
+  expect(await readActivity(f.store, ["ungranted"])).toEqual([]);
+
+  f.advance(5 * minute);
+  calls.length = 0;
+  await collectMetrics(deps);
+  await collectCostSnapshots(deps);
+  expect(calls).toEqual([]);
+  expect((await runPass(deps))[0]).toMatchObject({ outcome: "writes-disabled", target: 1 });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+  expect(f.operations()).toEqual([expect.objectContaining({ kind: "scale", target: '{"runners":1}' })]);
+});
+
+test("telemetry 404s stay retryable while the Bunny app still exists", async () => {
+  const f = await fixture(null);
+  f.addRunner();
+  const bunny = new BunnyClient({
+    accessKey: "fixture-key",
+    fetch: async (url) => new URL(String(url)).pathname.endsWith("/app-1")
+      ? Response.json({ id: "app-1", name: "ci-1", status: "active", containerTemplates: [] })
+      : new Response(null, { status: 404 }),
+  });
+  const deps = { ...f.deps, bunny };
+  expect(await collectMetrics(deps)).toMatchObject({ apps: 0, failed: 1, failedPools: ["pool-a"] });
+  expect(await collectCostSnapshots(deps)).toMatchObject({ apps: 0, failed: 1, failedPools: ["pool-a"] });
+  expect(await loadLoopState(f.store)).toMatchObject({ fleetOccupied: 1, pools: [{ runners: [{ state: "ready" }] }] });
+  expect((await readActivity(f.store, "*")).some(({ action }) => action === "runner-app-missing")).toBe(false);
+});
 
 test("without a scaling policy a pass observes and records its heartbeat but submits nothing", async () => {
   const f = await fixture(null);

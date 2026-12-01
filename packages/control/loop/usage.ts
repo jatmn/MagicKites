@@ -7,6 +7,7 @@ import {
 } from "../store/usage.ts";
 import { estimateUsage, type UsageEstimate } from "../budget/usage.ts";
 import type { BudgetPeriod } from "../budget/budget.ts";
+import { reconcileMissingApp } from "./missing-app.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
@@ -45,7 +46,7 @@ export async function measurePeriod(
 export interface UsageDependencies {
   store: BatchRunner;
   lease(): LeaseIdentity | null;
-  bunny: Pick<BunnyClient, "getSummary">;
+  bunny: Pick<BunnyClient, "getApp" | "getSummary">;
   now(): number;
   log?: (event: string, detail: Record<string, string>) => void;
 }
@@ -53,8 +54,8 @@ export interface UsageDependencies {
 /**
  * Every five minutes, record Bunny's monthlyCost for each runner app. A
  * runner keeps being sampled until its app is deleted, so its last sample is
- * at most five minutes older than the deletion. An app whose read fails is
- * skipped until the next round.
+ * at most five minutes older than the deletion. A failed read is retried
+ * next round if the app has not been confirmed missing.
  */
 export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ apps: number; failed: number; failedPools: string[] } | null> {
   const lease = deps.lease();
@@ -74,9 +75,11 @@ export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ a
         const { monthlyCost } = await deps.bunny.getSummary(runner.appId);
         snapshots.push({ appId: runner.appId, poolId: pool.poolId, observedAt: now, monthlyCost });
       } catch (error) {
+        const kind = providerErrorKind(error);
+        if (kind === "not-found" && await reconcileMissingApp(deps, lease, runner)) continue;
         failed++;
         failedPools.add(pool.poolId);
-        deps.log?.("cost-snapshot-app-error", { pool: pool.poolId, app: runner.appId, error: providerErrorKind(error) });
+        deps.log?.("cost-snapshot-app-error", { pool: pool.poolId, app: runner.appId, error: kind });
       }
     }
   }
