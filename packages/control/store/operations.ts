@@ -12,6 +12,20 @@ const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND 
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
   OR json_extract(progress_json, '$.pausedForShutdown') = 1)`;
 
+/** Record a confirmed absence if the same app is still available for reconciliation. */
+export async function markRunnerAppMissing(
+  store: BatchRunner, lease: LeaseIdentity, runnerId: string, appId: string, now: number,
+): Promise<void> {
+  await store.runBatch([
+    leaseGuard(lease),
+    {
+      sql: `UPDATE runners SET state = 'deleted', deleted_at = $now, app_missing = 1, registration_timeout = NULL
+        WHERE runner_id = $runnerId AND app_id = $appId AND state IN ('creating', 'starting', 'ready')`,
+      args: { $runnerId: runnerId, $appId: appId, $now: now },
+    },
+  ]);
+}
+
 export type OperationPhase =
   | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";
 
@@ -266,6 +280,7 @@ export interface RunnerChange {
   powerDrainRetryAt?: number;
   appId?: string;
   deletedAt?: number;
+  appMissing?: true;
 }
 
 export interface OperationStep {
@@ -404,17 +419,19 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       statements.push(guard("app-unclaimed", "NOT EXISTS (SELECT 1 FROM runners WHERE app_id = $appId AND runner_id != $runnerId)",
         { $appId: change.appId, $runnerId: change.runnerId }));
     }
+    // A stale step cannot revive a runner removed by background collection.
     statements.push({
       sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
-          power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at)
-        WHERE runner_id = $runnerId AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
+          power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
+        WHERE runner_id = $runnerId AND app_missing = 0 AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
           AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
         $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
         $registrationTimeout: change.registrationTimeout ?? null, $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
+        $appMissing: change.appMissing ? 1 : 0,
       },
     }, guard("runner", "changes() = 1"));
     if (change.state === "deleted") {

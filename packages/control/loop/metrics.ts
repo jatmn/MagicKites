@@ -19,6 +19,7 @@ import {
   type PodRecord,
   type StoredMetric,
 } from "../store/metrics.ts";
+import { reconcileMissingApp } from "./missing-app.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
@@ -33,7 +34,7 @@ const maxBucketsPerPass = 48;
 export interface MetricsDependencies {
   store: BatchRunner;
   lease(): LeaseIdentity | null;
-  bunny: Pick<BunnyClient, "getOverview" | "getCharts">;
+  bunny: Pick<BunnyClient, "getApp" | "getOverview" | "getCharts">;
   now(): number;
   log?: (event: string, detail: Record<string, string>) => void;
 }
@@ -112,9 +113,11 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
         apps++;
         stored += rows.length;
       } catch (error) {
+        const kind = providerErrorKind(error);
+        if (kind === "not-found" && await reconcileMissingApp(deps, lease, runner)) continue;
         failed++;
         failedPools.add(pool.poolId);
-        deps.log?.("metrics-app-error", { pool: pool.poolId, app: runner.appId, error: providerErrorKind(error) });
+        deps.log?.("metrics-app-error", { pool: pool.poolId, app: runner.appId, error: kind });
       }
     }
   }

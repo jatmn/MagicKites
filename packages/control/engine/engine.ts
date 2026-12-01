@@ -359,8 +359,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const { pool } = state;
   const progress = state.operation.progress as ScaleProgress;
   const requested = state.operation.target as { runners?: unknown; shutdown?: boolean; fleetStop?: boolean };
-  const target = restoreTo ?? progress.restoreTo ?? requested.runners;
-  if (typeof target !== "number" || !Number.isSafeInteger(target) || target < 0) {
+  const requestedTarget = restoreTo ?? progress.restoreTo ?? requested.runners;
+  if (typeof requestedTarget !== "number" || !Number.isSafeInteger(requestedTarget) || requestedTarget < 0) {
     return step.finish("needs_attention", "invalid-target");
   }
   if (progress.step === "retire") return continueRetirement(step, progress);
@@ -373,6 +373,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     restoreTo: progress.restoreTo, thenRetire: progress.thenRetire, successor: progress.successor, manualCleanup: progress.manualCleanup,
   };
   const live = state.runners.filter(occupying);
+  // If reconciliation removed the original, a create-first replacement only needs its steady size.
+  const target = progress.thenRetire && !state.runners.some(({ runnerId }) => runnerId === progress.thenRetire)
+    ? requestedTarget - 1 : requestedTarget;
   const budgetShutdown = live.length > target && requested.shutdown === true;
   if (budgetShutdown && progress.step !== "create") {
     const check = await leaseAndShutdownHold(deps.store, step.lease, pool.poolId);
@@ -860,6 +863,12 @@ async function retireAbandonedSuccessor(
       : step.finish("needs_attention", "retirement-identity-invalid");
   }
   if (retirement === "unknown") return step.later(step.now + reconcileMs, "upgrade-rollback-identity-unknown");
+  if (retirement === "absent") {
+    const updateRunner = missingAppRunnerChange(runner, step.deps.now());
+    return step.operation.finishedAt !== null
+      ? step.reconciled(false, "runner-app-missing", { updateRunner })
+      : step.finish("done", null, { updateRunner });
+  }
   return commitRetirement(step, runner, retirement, {
     successor: original.runnerId, rollback: { digest, deadline, unverifiedSmoke },
   });
@@ -1175,7 +1184,7 @@ async function chooseRetirement(
         await step.commit({
           phase: "inspect", progress,
           nextAt, outcome: "starting-app-absent",
-          updateRunner: { runnerId: runner.runnerId, state: "deleted", expectedState: "starting", deletedAt: nextAt },
+          updateRunner: missingAppRunnerChange(runner, nextAt),
         });
         return { nextAt, outcome: "starting-app-absent" };
       }
@@ -1206,6 +1215,14 @@ async function chooseRetirement(
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
     const bound = await bindRetirement(step, runner, shutdown);
+    if (bound === "absent") {
+      const nextAt = deps.now();
+      await step.commit({
+        phase: "inspect", progress, nextAt, outcome: "runner-app-missing",
+        updateRunner: missingAppRunnerChange(runner, nextAt),
+      });
+      return { nextAt, outcome: "runner-app-missing" };
+    }
     if (typeof bound !== "string") return commitRetirement(step, runner, bound, progress);
   }
   return step.later(now + pollMs, "retirement-identity-unknown");
@@ -1251,6 +1268,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       if (!stop.hold) return step.finish("deferred", "fleet-stop-cleared");
     }
     const bound = await bindRetirement(step, runner, target.shutdown === true && target.recoveryLane !== "idle");
+    if (bound === "absent") return step.finish("done", null, { updateRunner: missingAppRunnerChange(runner, step.deps.now()) });
     if (typeof bound === "string") return step.finish("deferred", "retirement-identity-unknown");
     return commitRetirement(step, runner, bound);
   }
@@ -1318,16 +1336,20 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
  * Bind a drain to the runner's app ID, name, repository and digest, its
  * single pod and its single registration with a release tag. Unknown when
  * that identity can't be read right now; invalid when it never could be.
+ * Only the app endpoint can confirm absence.
  */
 async function bindRetirement(
   step: Stepper, runner: EngineRunner, shutdown = false, deadline = step.operation.deadline,
-): Promise<RetirementState | "unknown" | "invalid"> {
+): Promise<RetirementState | "absent" | "unknown" | "invalid"> {
   const { deps, state, now } = step;
   const appId = runner.appId!;
+  const app = await deps.bunny.getApp(appId).catch((error: unknown) =>
+    errorKind(error) === "not-found" ? null : undefined);
+  if (app === null) return "absent";
+  if (!app) return "unknown";
   let identity: { repository: string; digest: string | null; pods: string[] };
   let registrations: BuildkiteRegistration[];
   try {
-    const app = await deps.bunny.getApp(appId);
     const overview = await deps.bunny.getOverview(appId);
     if (app.containers.length !== 1) return "invalid";
     identity = {
@@ -1394,6 +1416,10 @@ async function commitRetirement(
   return { nextAt: now, outcome: "retirement-started" };
 }
 
+function missingAppRunnerChange(runner: EngineRunner, deletedAt: number): NonNullable<OperationStep["updateRunner"]> {
+  return { runnerId: runner.runnerId, state: "deleted", expectedState: runner.state, deletedAt, appMissing: true };
+}
+
 async function startRetirement(
   step: Stepper,
   runner: EngineRunner,
@@ -1402,6 +1428,13 @@ async function startRetirement(
   const { state, now } = step;
   const bound = await bindRetirement(step, runner);
   if (bound === "invalid") return step.finish("needs_attention", "retirement-identity-invalid");
+  if (bound === "absent") {
+    const nextAt = step.deps.now();
+    const updateRunner = missingAppRunnerChange(runner, nextAt);
+    if (restoreTo === undefined) return step.finish("done", null, { updateRunner });
+    await step.commit({ phase: "inspect", progress: { restoreTo }, nextAt, outcome: "runner-app-missing", updateRunner });
+    return { nextAt, outcome: "runner-app-missing" };
+  }
   if (bound === "unknown") {
     // Cleanup of an already timed-out upgrade must give the capacity operation
     // slot back immediately when the app cannot be bound to a safe drain.

@@ -41,6 +41,7 @@ async function fixture() {
   const deps: UsageDependencies = {
     store, lease: () => lease, now: () => now,
     bunny: {
+      getApp: async () => { throw new Error("unexpected app lookup"); },
       getSummary: async (appId) => {
         calls.push(appId);
         const cost = costs.get(appId);

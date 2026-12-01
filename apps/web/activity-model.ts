@@ -66,6 +66,10 @@ export function describeActivity(entry: ActivityView): string {
     }
     return activity;
   }
+  if (entry.kind === "control-loop" && entry.action === "runner-app-missing") {
+    const { runnerName } = (entry.detail ?? {}) as { runnerName?: string };
+    return `The manager removed ${runnerName ? `runner ${runnerName}` : "a runner"} from ${where} after Bunny reported its app missing.`;
+  }
   if (entry.kind === "control-loop" && Array.isArray(entry.detail)) return describePolicyIssues(entry.detail, where);
   if (entry.kind === "release") {
     const { version, previousVersion } = (entry.detail ?? {}) as { version?: string; previousVersion?: string | null };

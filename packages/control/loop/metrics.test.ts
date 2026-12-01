@@ -43,6 +43,7 @@ async function fixture() {
     lease: () => lease,
     now: () => now,
     bunny: {
+      getApp: async () => { throw new Error("unexpected app lookup"); },
       getOverview: async () => ({
         status: "active", activeInstances: 1, desiredInstances: 1,
         limits: { cpuCores: cpuAllocation, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],
@@ -166,6 +167,7 @@ async function twoRunners() {
   const deps: MetricsDependencies = {
     ...f.deps,
     bunny: {
+      getApp: async () => { throw new Error("unexpected app lookup"); },
       getOverview: async () => ({
         status: "active", activeInstances: 1, desiredInstances: 1,
         limits: { cpuCores: allocation, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],

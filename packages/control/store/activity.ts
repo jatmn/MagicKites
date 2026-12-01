@@ -146,7 +146,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
     };
-  const [operations, settings, budgets, capacity, releases, policies] = await store.runBatch([
+  const [operations, settings, budgets, capacity, releases, policies, missingApps] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -202,6 +202,11 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
       args,
     },
     { sql: `${poolPolicyNotices} ORDER BY json_extract(notice, '$.at') DESC LIMIT $limit`, args },
+    {
+      sql: `SELECT pool_id AS poolId, runner_id AS runnerId, planned_name AS runnerName, app_id AS appId, deleted_at AS at
+        FROM runners WHERE app_missing = 1 AND ${scope("pool_id")} ORDER BY deleted_at DESC LIMIT $limit`,
+      args,
+    },
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
@@ -241,6 +246,10 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
     ...budgets!.map((row): ActivityEntry => ({
       at: Number(row.at), kind: "budget", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
       actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
+    })),
+    ...missingApps!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "control-loop", poolId: String(row.poolId), actor: "system:manager",
+      action: "runner-app-missing", detail: { runnerId: row.runnerId, runnerName: row.runnerName, appId: row.appId },
     })),
     ...policies!.map((row): ActivityEntry => {
       const notice = JSON.parse(String(row.notice)) as PoolPolicyNotice;
