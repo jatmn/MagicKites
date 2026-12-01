@@ -7,7 +7,7 @@ import { send, type EditorSession } from "./settings.ts";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
-import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 import { policyFromFields } from "./settings-model.ts";
 
 const heading = "pool-create-heading";
@@ -113,7 +113,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const saving = useRef(false);
   const [status, setStatus] = useState("");
   const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
-  const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
+  // Keyed by input name: the create fields and the runner limit inputs.
+  const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const [focusField, setFocusField] = useState<string>();
   const formRef = useRef<HTMLFormElement>(null);
   const digestReview = useRef<HTMLDivElement>(null);
@@ -360,7 +361,9 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
     try {
       limits = readResourceLimits(fields, "poolLimit", podCeiling);
     } catch (error) {
-      setStatus((error as Error).message);
+      const { message, field } = error as LimitError;
+      if (field) setErrors({ [field]: message });
+      setStatus(message);
       return;
     }
     let scalingPolicy: Record<string, unknown> | undefined;
@@ -528,7 +531,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
         <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} /></div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>

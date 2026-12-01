@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { read } from "./queries.ts";
-import { failure, send, type EditorSession } from "./settings.ts";
+import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
 import { describeAvailability, minutesToTime, policyFromFields, scheduleFromFields, type SettingsView } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -11,8 +11,9 @@ const heading = "settings-heading";
 type Setting = "schedule" | "override" | "operating-limit" | "scaling-policy" | "ceiling";
 type Tone = "error" | "warning";
 /** A status line. A save's result shows next to that section's Save button. */
-type Feedback = { text: string; section?: Setting; tone?: Tone; reveal?: boolean; field?: string };
-type Message = (text: string, tone?: Tone, field?: string) => void;
+/** `stay` keeps focus where it is, on a field the browser has already focused. */
+type Feedback = { text: string; section?: Setting; tone?: Tone; reveal?: boolean; field?: string; stay?: boolean };
+type Message = (text: string, tone?: Tone, field?: string, stay?: boolean) => void;
 type Save = (name: Setting, payload: Record<string, unknown>, revision: Record<string, unknown>) => Promise<void>;
 type Draft = Partial<ReturnType<typeof scalingFields>>;
 
@@ -27,6 +28,14 @@ const fieldLabels: Record<string, string> = {
 };
 const fieldError = ({ error, field }: { error: string; field: string }) =>
   fieldLabels[field] ? `${fieldLabels[field]}: ${error}` : error;
+
+/** Report the browser's refusal of a constrained field as this section's status, marking the field. */
+function reportInvalid({ target, currentTarget }: FormEvent<HTMLFormElement>, message: Message, rename: Record<string, string> = {}) {
+  const control = firstInvalid(target, currentTarget);
+  if (!control) return;
+  const field = rename[control.name] ?? control.name;
+  message(fieldLabels[field] ? `${fieldLabels[field]}: ${control.validationMessage}` : control.validationMessage, "error", field, true);
+}
 
 function formFields(event: FormEvent<HTMLFormElement>) {
   event.preventDefault();
@@ -79,7 +88,7 @@ function Schedule({ current, enabled, save, message, status, invalid }: {
       });
       if ("error" in result) message(fieldError(result), "error", result.field);
       else void save("schedule", { schedule: result.value }, { settingsVersion });
-    }}>
+    }} onInvalid={(event) => reportInvalid(event, message, { start: "startMinute", end: "endMinute" })}>
       <label className="field">Time zone
         <input name="timeZone" disabled={!enabled} aria-invalid={flag("timeZone")} defaultValue={schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
         <span className="muted field-hint">An IANA name such as Europe/Berlin.</span>
@@ -133,14 +142,14 @@ export function Override({ current, save, message, status, reporting, invalid }:
   </Section>;
 }
 
-function CapacityField({ label, button, hint, enabled, value, onSave, status, invalid }: {
+function CapacityField({ label, button, hint, enabled, value, onSave, status, invalid, message }: {
   label: string; button: string; hint: string; enabled: boolean; value: number | null; onSave: (text: string) => void;
-  status: ReactNode; invalid?: boolean;
+  status: ReactNode; invalid?: boolean; message: Message;
 }) {
   return <form className="settings-form" onSubmit={(event) => {
     const { value } = formFields(event);
     if (enabled) onSave(value("capacity"));
-  }}>
+  }} onInvalid={(event) => reportInvalid(event, message)}>
     <NumberField label={label} name="capacity" hint={hint} disabled={!enabled} defaultValue={value ?? ""} aria-invalid={invalid || undefined} />
     {enabled && <div className="form-footer"><Button type="submit" variant="default">{button}</Button>{status}</div>}
   </form>;
@@ -192,8 +201,10 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
       const result = policyFromFields(values);
       if ("error" in result) message(fieldError(result), "error", result.field);
       else void save("scaling-policy", { policy: result.value }, { revision: current.policyRevision });
-    }} onInvalid={({ target }) => {
+    }} onInvalid={(event) => {
+      const { target } = event;
       if (target instanceof HTMLInputElement && advancedFields.current?.contains(target)) advancedFields.current.open = true;
+      reportInvalid(event, message);
     }}>
       <p className="muted">Runner counts can be at most {current.effectiveOperatingMaximum}, the operating maximum under Capacity.</p>
       <div className="form-grid">
@@ -285,7 +296,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
   useEffect(() => { void load(); }, []);
   // A save's result can be far from the top of a long dialog, so move to it once the save ends.
   useEffect(() => {
-    if (!pending && (status.section || status.reveal)) statusTarget.current?.focus();
+    if (!pending && !status.stay && (status.section || status.reveal)) statusTarget.current?.focus();
   }, [status, pending]);
 
   const save: Save = async (setting, payload, revision) => {
@@ -347,7 +358,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
     if (value === null) setStatus({ text: `Enter the ${wording} as a whole number.`, section: name, tone: "error" });
     else void save(name, { [field]: value }, { revision });
   };
-  const notify = (section: Setting): Message => (text, tone, field) => setStatus({ text, section, tone, field });
+  const notify = (section: Setting): Message => (text, tone, field, stay) => setStatus({ text, section, tone, field, stay });
   // A refused save marks the field it names, beside the status that explains it.
   const invalid = (section: Setting) => !pending && status.section === section && status.tone === "error"
     ? status.field ?? "" : undefined;
@@ -374,7 +385,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
         <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
           value={view.operatingMaximum} enabled={can("set-operating-limit")}
           onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "operating maximum")}
-          status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} />
+          status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")} />
       </Section>
       <Scaling current={view} draft={draft} setDraft={setDraft} conflicting={conflicting}
         reapply={() => {
@@ -386,7 +397,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
       {can("set-capacity-ceiling") && <Section title="Admin">
         <CapacityField label="Admin ceiling" button="Save ceiling" hint="Lowering it keeps saved targets and applies them clamped."
           value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "ceiling")}
-          status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} />
+          status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} message={notify("ceiling")} />
       </Section>}
       {view.history.length > 0 && <Section title="Recent settings changes">
         <ul className="settings-history">{view.history.slice(0, 5).map((event, index) => <li key={index}>

@@ -164,7 +164,17 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
     {!(loaded && current) && <p className="notice" role="status">{status}</p>}
-    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)}>
+    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)} onInvalid={({ target }) => {
+      // The browser refuses constrained fields before submit runs, so record its message beside each one.
+      if (!(target instanceof HTMLInputElement)) return;
+      const { name, validationMessage } = target;
+      setErrors((previous) => ({ ...previous, [name]: validationMessage }));
+      setStatus("Review the highlighted fields.");
+    }} onInput={({ target }) => {
+      if (!(target instanceof HTMLInputElement) || !errors[target.name]) return;
+      const { name, validity, validationMessage } = target;
+      setErrors((previous) => ({ ...previous, [name]: validity.valid ? undefined : validationMessage }));
+    }}>
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
       <fieldset className="form-group">
         <legend>Runner placement</legend>
