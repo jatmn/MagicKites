@@ -20,6 +20,7 @@ import migration013 from "../migrations/013.sql" with { type: "text" };
 import migration014 from "../migrations/014.sql" with { type: "text" };
 import migration015 from "../migrations/015.sql" with { type: "text" };
 import migration016 from "../migrations/016.sql" with { type: "text" };
+import migration017 from "../migrations/017.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -38,6 +39,7 @@ export const migrations = [
   { version: 14, sql: migration014 },
   { version: 15, sql: migration015 },
   { version: 16, sql: migration016 },
+  { version: 17, sql: migration017 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
