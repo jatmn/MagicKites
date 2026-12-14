@@ -28,7 +28,7 @@ export interface ManagerAppOptions {
   budgets: Handler;
   /** `POST /v1/telemetry`, from runners with their own bearer token. */
   telemetry: Handler;
-  queueEvent?: Handler;
+  queueEvent?(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`. */
   activity: Handler;
   /** `GET /v1/stream`. */
@@ -171,7 +171,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isStream ? options.stream(canonical)
         : isUsage ? options.usage(canonical)
         : isBudget ? options.budgets(canonical)
-        : isQueueEvent ? isQueueEvent(canonical)
+        : isQueueEvent ? isQueueEvent(canonical, peer)
         : isTelemetry ? options.telemetry(canonical)
         : isActivity ? options.activity(canonical)
         : isRelease ? options.releases(canonical)

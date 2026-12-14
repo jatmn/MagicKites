@@ -116,16 +116,23 @@ Usage keeps the monthly forecast and budget controls beside interactive cost cha
 
 ## Wake on scheduled jobs
 
-Set a dedicated `BK_BUNNY_WEBHOOK_SECRET` on the manager. In Buildkite's
+Use a dedicated, randomly generated token for `BK_BUNNY_WEBHOOK_SECRET` in
+the manager template. Use at least 32 printable ASCII characters without spaces.
+The manager rejects tokens with fewer than eight distinct characters or a
+repeated pattern covering the whole token. In Buildkite's
 [webhook notification service](https://buildkite.com/docs/apis/webhooks/pipelines)
 select signature mode with the same value, `job.scheduled`, and only the managed
 queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
 body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
-limit applies. Leave the secret unset to disable the endpoint.
+limit applies. Leave the secret unset to disable the endpoint. After 30 failed
+signature checks from one connection peer in a minute, the endpoint returns
+429 with `Retry-After` until the window resets. A CDN can share a peer address
+across deliveries. Other manager routes have independent limits.
 
-The first signed hint wakes the leader immediately. The loop schedules one
-recheck for lagging metrics. Hints and rechecks share a 30-second minimum
-interval between pass starts. A regular poll or manual change can satisfy a
+A signed hint wakes the leader immediately if its last pass started at least
+30 seconds ago. Otherwise the hint waits for the rest of that interval. The
+loop schedules one recheck for lagging metrics, also at least 30 seconds from
+the latest pass start. A regular poll or manual change can satisfy a
 pending wake sooner. A recheck requires at least ten seconds for metrics to
 catch up. Hints during a pass coalesce without overlapping it.
 The normal one-minute poll and collection cadence remain in place.

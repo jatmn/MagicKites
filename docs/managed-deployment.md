@@ -615,6 +615,13 @@ For published release discovery, configure the release registry as described
 in the [manager server reference](../apps/manager/server/README.md). That
 reference also covers [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
 
+## Wake the manager on scheduled jobs
+
+Leave the optional secret `BK_BUNNY_WEBHOOK_SECRET` empty to use polling alone.
+For faster queue detection, use a dedicated random webhook token and follow
+the [Buildkite signature and queue setup](../apps/manager/server/README.md#wake-on-scheduled-jobs).
+The manager continues polling when deliveries are delayed or throttled.
+
 ## Tune burst capacity
 
 Both optional manager settings apply installation-wide. Start with writes off when

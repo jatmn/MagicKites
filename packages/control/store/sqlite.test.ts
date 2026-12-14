@@ -170,9 +170,15 @@ test("pod minute batches preserve ordering and the lease fence across the 32-row
     }));
     const corrected = { ...rows[0]!, value: 42, partial: true };
     const stale = { ...rows[1]!, value: 77, fetchedAt: 1_999_999 };
-    await recordPodMinutes(first, lease, [{
+    const batches: number[][] = [];
+    await recordPodMinutes({ runBatch(statements) {
+      batches.push(statements.filter(({ sql }) => sql.startsWith("INSERT INTO pod_minutes "))
+        .map(({ args }) => Object.values(args!).filter(value => value === "pod-a").length));
+      return first.runBatch(statements);
+    } }, lease, [{
       podId: "pod-a", runnerId: "one", appId: "app-a", region: "DE", firstSeenAt: 0, lastSeenAt: 32 * 60_000,
     }], [...rows, corrected, stale]);
+    expect(batches).toEqual([[32, 3]]);
     const read = async () => {
       const result = await readPodMinutes(first, { poolIds: "*", metric: "cpuCores", from: 0, to: 33 * 60_000 });
       return result.rows.sort((a, b) => a.minuteStart - b.minuteStart);

@@ -42,7 +42,8 @@ export class ControlLoop {
   #again = false;
   #timerAt = Infinity;
   #hint: "fresh" | "recheck" | null = null;
-  #lastHintPass = -hintIntervalMs;
+  #lastPass = -hintIntervalMs;
+  #recheckAfter = 0;
   #lastCollection = -Infinity;
   #stopped = false;
 
@@ -59,7 +60,7 @@ export class ControlLoop {
   wake(): void {
     if (this.#stopped || !this.#options.holdsLease()) return;
     this.#hint = "fresh";
-    if (!this.#running) this.#schedule(this.#lastHintPass + hintIntervalMs);
+    if (!this.#running) this.#schedule(this.#lastPass + hintIntervalMs);
   }
 
   kick(): void {
@@ -138,14 +139,17 @@ export class ControlLoop {
     this.#timer = setTimeout(() => {
       this.#timer = null;
       this.#timerAt = Infinity;
-      if (this.#hint) {
-        // Count actual starts, including a regular poll or explicit kick. A pass
-        // too close to the first read cannot cover lagging queue metrics.
-        const now = this.#options.loop.now();
-        if (this.#hint === "fresh" || now - this.#lastHintPass >= minRecheckMs) {
-          this.#lastHintPass = now;
-          this.#hint = this.#hint === "fresh" ? "recheck" : null;
+      // A hint can arrive during any leader pass, including a poll or an administrative kick.
+      if (this.#options.holdsLease()) {
+        this.#lastPass = this.#options.loop.now();
+        if (this.#hint === "fresh") {
+          this.#hint = "recheck";
+          this.#recheckAfter = this.#lastPass + minRecheckMs;
+        } else if (this.#hint === "recheck" && this.#lastPass >= this.#recheckAfter) {
+          this.#hint = null;
         }
+      } else {
+        this.#hint = null;
       }
       this.#running = this.pass(true).catch((error: unknown) => {
         this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
@@ -158,7 +162,7 @@ export class ControlLoop {
         const elapsed = now - this.#lastCollection;
         const pollAt = elapsed >= 0 && elapsed < this.#intervalMs
           ? this.#lastCollection + this.#intervalMs : now + this.#intervalMs;
-        const hintAt = this.#hint ? this.#lastHintPass + hintIntervalMs : Infinity;
+        const hintAt = this.#hint ? this.#lastPass + hintIntervalMs : Infinity;
         this.#schedule(again ? 0 : Math.min(pollAt, hintAt));
       });
     }, delay);

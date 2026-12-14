@@ -71,8 +71,10 @@ test("hints during a pass coalesce with rechecks without increasing collection f
     await elapse(9_998);
     loop.kick();
     await elapse(1);
-    await elapse(20_001);
-    expect(passes.slice(-3)).toEqual([kicked, kicked + 9_999, kicked + 30_000]);
+    await elapse(29_999);
+    expect(passes.slice(-2)).toEqual([kicked, kicked + 9_999]);
+    await elapse(1);
+    expect(passes.slice(-3)).toEqual([kicked, kicked + 9_999, kicked + 39_999]);
     expect(collections).toEqual({ metrics: 2, costs: 2, analytics: 2 });
 
     // Start after the regular poll so it cannot consume the next recheck.
@@ -86,8 +88,37 @@ test("hints during a pass coalesce with rechecks without increasing collection f
     await elapse(9_999);
     loop.kick();
     await elapse(1);
-    await elapse(20_000);
+    await elapse(30_000);
     expect(passes.slice(-2)).toEqual([fresh, fresh + 10_000]);
+  } finally {
+    await loop.stop();
+    jest.useRealTimers();
+  }
+});
+
+test("a hint during an unhinted pass waits 30 seconds from that pass start", async () => {
+  const passes: number[] = [];
+  const unexpected = async () => { throw new Error("unexpected provider read"); };
+  const loop = new ControlLoop({
+    loop: {
+      store: { runBatch: unexpected, submitOperation: unexpected },
+      lease: () => { passes.push(Date.now()); return null; },
+      buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
+      writesEnabled: false, verified: new Set(), now: () => Date.now(),
+    },
+    holdsLease: () => true, onSubmitted: () => {},
+  });
+  jest.useFakeTimers({ now: 100_000 });
+  try {
+    loop.kick();
+    jest.advanceTimersByTime(1);
+    const start = Date.now();
+    loop.wake();
+    await settle();
+    await elapse(29_999);
+    expect(passes).toEqual([start]);
+    await elapse(1);
+    expect(passes).toEqual([start, start + 30_000]);
   } finally {
     await loop.stop();
     jest.useRealTimers();
