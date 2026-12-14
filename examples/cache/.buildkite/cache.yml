@@ -1,0 +1,22 @@
+caches:
+  - name: bun_downloads
+    cache_key:
+      - "bun-1.4.4-v1"
+      - agent: pipeline
+      - agent: branch
+      - agent: os
+      - agent: arch
+      - checksum: bun.lock
+    target_paths:
+      - .cache/bun
+  - name: web_dist
+    cache_key:
+      - "web-1.4.4-v1"
+      - agent: pipeline
+      - agent: branch
+      - agent: os
+      - agent: arch
+      - env: BUILDKITE_COMMIT
+      - checksum: bun.lock
+    target_paths:
+      - dist

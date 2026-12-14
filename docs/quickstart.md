@@ -226,3 +226,76 @@ connected agent's `bunny-pod-id` tag.
 Before a restart, image change, or undeploy, pause the agent in Buildkite with a timeout long enough to cover both the current job and the maintenance window. The default pause expires after five minutes. Let the job finish, including artifact uploads, and verify the agent is still paused and idle immediately before making the change in Bunny. If the pause expires, pause the agent again and repeat the drain check. Bunny sends SIGTERM and can force-kill the container when its grace period expires. [Buildkite agent pauses](https://buildkite.com/docs/agent/self-hosted/pausing-and-resuming) · [Bunny shutdown behavior](https://bunny.net/docs/magic-containers/graceful-shutdown)
 
 To update, select the new versioned image in Bunny and repeat the normal smoke build after registration. For a published release, take the new digest from its `release.json`. Keep the previous image reference and digest so you can redeploy it using the same procedure. To end the pilot, drain and undeploy its apps, then revoke the pilot token once all runners using it have stopped. [Bunny image updates](https://bunny.net/docs/magic-containers/update) · [Bunny undeploy](https://bunny.net/docs/magic-containers/undeploy)
+
+## Faster checkouts and cached builds
+
+Full clean checkouts stay the default. Use a separate trusted queue for each
+profile. On a manual runner set `BK_BUNNY_CHECKOUT` in the app environment.
+For a managed pool bake the setting into a derived runner image with its own
+version and digest. Existing pools continue to run their pinned image.
+
+| Profile | Use | Tradeoff |
+| --- | --- | --- |
+| `full` | Release, history and merge-base jobs | Fetches full history |
+| `shallow` | Jobs that only need recent source | Depth 50 can omit tags, old commits and merge bases |
+| `mirror` | Repeated trusted builds on one pod | Local Git objects consume ephemeral disk and disappear with the pod |
+
+The `shallow` profile replaces `BUILDKITE_GIT_CLONE_FLAGS` with
+`-v --depth=50` and `BUILDKITE_GIT_FETCH_FLAGS` with `-v --prune --depth=50`.
+The `mirror` profile sets both `BUILDKITE_GIT_CLONE_FLAGS` and
+`BUILDKITE_GIT_CLONE_MIRROR_FLAGS` to `-v` and sets `BUILDKITE_GIT_FETCH_FLAGS`
+to `-v --prune`. Start with a fresh, writable `$HOME/git-mirrors` directory
+if a previous checkout used shallow mirrors. Use `full` to keep
+custom flags. Avoid conflicting CLI or job-level flags. Mirrors do not
+isolate jobs or repositories. Keep unrelated trust domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
+
+### Bun image and cache example
+
+The optional `bun-runner` build target adds the same pinned Bun toolchain used by
+the manager. The image build runs `bun --version` as the runner user and
+requires 1.4.4. The ordinary runner skips this stage. Build from the repository root with
+a unique release tag and push and pin its registry digest as in the main guide.
+
+```sh
+docker buildx build --platform linux/amd64 --target bun-runner \
+  --build-context project=. --build-arg RUNNER_RELEASE=0.1.0-bun.1 \
+  --tag registry.example.org/ci/runner:0.1.0-bun.1 --load ./runner
+```
+
+Use a dedicated `trusted-cache` queue in a cluster restricted to trusted
+pipelines. Only allow reviewed revisions to run there, including the step
+that uploads the pipeline. Keep untrusted pull requests on separate runners
+without access to the store URL, credentials or registry. A queue name alone
+cannot enforce this separation.
+
+Copy [the example files](../examples/cache/.buildkite/) to the repository's
+`.buildkite/` directory. This example builds MagicKites' web package. Upload
+with `buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml`.
+The no-store path installs from the lockfile and builds normally. With a store,
+the example requires Buildkite agent 4.9.0 or later for `--download-timeout`.
+The runner pins 4.13.0.
+
+For [Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache),
+configure a restricted `trusted-ci` registry, a common self-hosted
+`BUILDKITE_AGENT_CACHE_STORE_URL` and temporary store access. Keep untrusted
+builds off this registry and storage prefix. Branch keys only separate entries.
+Use three-day expiry and multipart cleanup on the object store. Rotate the
+cache version when changing build inputs outside Git. The example skips
+dependency uploads above 256 MiB and limits restore downloads to 20 seconds.
+A failed restore discards partial files and skips further cache requests for
+that job. A failed save logs a warning. Install and build failures still fail
+the job. The example treats `apps/web/dist` and `apps/web/.cache/bun` as
+disposable. A restored bundle must contain a nonempty `dist/index.html` to
+skip installation and compilation.
+
+By default only Bun downloads are cached. The pipeline still publishes the
+web bundle as an artifact. Set `BK_BUNNY_CACHE_WEB_DIST=on` only if jobs
+frequently rebuild the same commit on the same branch with identical build
+inputs. Each new commit needs its own entry. Compare upload, download and
+storage charges against the build time saved on reruns.
+
+[Bunny Storage S3](https://bunny.net/blog/you-can-now-manage-bunny-storage-with-the-bunny-net-cli/)
+is in public preview. Confirm custom endpoint support, object lifecycle,
+multipart writes and restores before relying on it for Buildkite Cache.
+The example makes no assumption about preview interoperability and requires
+no paid persistent volume.

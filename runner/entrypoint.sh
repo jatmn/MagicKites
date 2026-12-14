@@ -39,6 +39,27 @@ configure_start() {
         fail "missing required environment variables: ${missing[*]}"
     fi
 
+    # Keep clean worktrees in every profile. Never combine shallow fetches with mirrors.
+    case ${BK_BUNNY_CHECKOUT:-full} in
+        full) ;;
+        shallow)
+            [[ -z ${BUILDKITE_GIT_MIRRORS_PATH-} ]] || fail "shallow checkout cannot use Git mirrors"
+            export BUILDKITE_GIT_CLONE_FLAGS="-v --depth=50"
+            export BUILDKITE_GIT_FETCH_FLAGS="-v --prune --depth=50"
+            ;;
+        mirror)
+            # Use the agent's full-history defaults even if the image inherited shallow flags.
+            export BUILDKITE_GIT_CLONE_FLAGS="-v"
+            export BUILDKITE_GIT_CLONE_MIRROR_FLAGS="-v"
+            export BUILDKITE_GIT_FETCH_FLAGS="-v --prune"
+            export BUILDKITE_GIT_MIRRORS_PATH="$HOME/git-mirrors"
+            mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH" || fail "could not create Git mirror directory"
+            [[ -w $BUILDKITE_GIT_MIRRORS_PATH && -x $BUILDKITE_GIT_MIRRORS_PATH ]] \
+                || fail "Git mirror directory must be writable and searchable"
+            ;;
+        *) fail "BK_BUNNY_CHECKOUT must be full, shallow or mirror" ;;
+    esac
+
     tags=${BUILDKITE_AGENT_TAGS-}
     if [[ -n $tags && ! $tags =~ $tag_list ]]; then
         fail "BUILDKITE_AGENT_TAGS must be a comma-separated list of keys or key=value pairs"

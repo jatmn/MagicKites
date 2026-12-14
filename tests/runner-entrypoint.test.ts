@@ -58,6 +58,9 @@ beforeAll(() => {
       'printf "spawn-per-cpu=%s\\n" "${BUILDKITE_AGENT_SPAWN_PER_CPU-}"',
       'printf "telemetry-token=%s\\n" "${BK_BUNNY_TELEMETRY_TOKEN-}"',
       'printf "arg=%s\\n" "$@"',
+      'if [[ ${BK_BUNNY_CHECKOUT-} == mirror ]]; then',
+      '    printf "clone=%s\\nmirror=%s\\nfetch=%s\\n" "$BUILDKITE_GIT_CLONE_FLAGS" "$BUILDKITE_GIT_CLONE_MIRROR_FLAGS" "$BUILDKITE_GIT_FETCH_FLAGS"',
+      'fi',
       'if [[ ${TEST_RUN_JOB-} ]]; then',
       '    printf "agent=%s\\n" "$$"',
       '    printf "agent-job-cpu-cgroup=%s\\n" "${BK_BUNNY_JOB_CPU_CGROUP-}"',
@@ -134,6 +137,25 @@ test("passes inspection commands through without credentials", () => {
   const result = run(["--version"]);
   expect(result.code).toBe(0);
   expect(result.out).toContain("arg=--version\n");
+});
+
+test("mirror checkout replaces inherited shallow flags for both clones and fetches", () => {
+  const result = run(["start"], {
+    ...credentials, HOME: mkdtempSync(join(fixtureDir, "home-")), BK_BUNNY_CHECKOUT: "mirror",
+    BUILDKITE_GIT_CLONE_FLAGS: "--depth 5", BUILDKITE_GIT_CLONE_MIRROR_FLAGS: "--depth=1",
+    BUILDKITE_GIT_FETCH_FLAGS: "--prune --depth=10",
+  });
+  expect(result.code).toBe(0);
+  expect(result.out).toContain("clone=-v\nmirror=-v\nfetch=-v --prune\n");
+});
+
+test("rejects an unusable mirror directory before calling upstream", () => {
+  const home = mkdtempSync(join(fixtureDir, "home-"));
+  writeFileSync(join(home, "git-mirrors"), "not a directory");
+  const result = run(["start"], { ...credentials, HOME: home, BK_BUNNY_CHECKOUT: "mirror" });
+  expect(result.code).toBe(64);
+  expect(result.out).toBe("");
+  expect(result.error).toContain("could not create Git mirror directory");
 });
 
 test("rejects start without credentials before calling upstream", () => {

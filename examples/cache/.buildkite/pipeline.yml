@@ -1,0 +1,51 @@
+# Requires Buildkite agent 4.9.0+ for restore timeouts and Bun 1.4.4.
+# Upload with --no-interpolation. Restrict this queue and pipeline to trusted builds.
+# Only grant the trusted runners access to the cache store and registry.
+steps:
+  - label: "Build web bundle"
+    agents:
+      queue: trusted-cache
+    command: |
+      set -eu
+      cd apps/web
+      export BUN_INSTALL_CACHE_DIR="$PWD/.cache/bun"
+      config=../../.buildkite/cache.yml
+      restore() {
+        buildkite-agent cache restore --registry trusted-ci --cache-config-file "$config" \
+          --name "$1" --download-timeout 20s --cache-fail-on-error
+      }
+      save() {
+        buildkite-agent cache save --registry trusted-ci --cache-config-file "$config" --name "$1" ||
+          echo "Cache save failed for $1. Continuing." >&2
+      }
+
+      use_cache=no
+      if [ -n "${BUILDKITE_AGENT_CACHE_STORE_URL:-}" ]; then use_cache=yes; fi
+      save_dist=no
+      # Only reuse a bundle for the exact commit. A normal miss also exits zero.
+      if [ "$use_cache" = yes ] && [ "${BK_BUNNY_CACHE_WEB_DIST:-off}" = on ] &&
+         [ "$(git rev-parse HEAD)" = "$BUILDKITE_COMMIT" ]; then
+        rm -rf -- dist
+        if restore web_dist; then
+          if [ -s dist/index.html ]; then exit 0; fi
+          save_dist=yes
+        else
+          echo "Bundle restore failed. Building without the cache." >&2
+          use_cache=no
+        fi
+        rm -rf -- dist
+      fi
+      if [ "$use_cache" = yes ] && ! restore bun_downloads; then
+        echo "Dependency restore failed. Installing without the cache." >&2
+        rm -rf -- "$BUN_INSTALL_CACHE_DIR"
+        use_cache=no
+      fi
+
+      bun install --frozen-lockfile
+      if [ "$use_cache" = yes ] && usage=$(du -sk "$BUN_INSTALL_CACHE_DIR") &&
+         [ "${usage%%[[:space:]]*}" -le 262144 ]; then
+        save bun_downloads
+      fi
+      bun run build
+      if [ "$use_cache" = yes ] && [ "$save_dist" = yes ]; then save web_dist; fi
+    artifact_paths: "apps/web/dist/*"
