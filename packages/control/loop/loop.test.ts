@@ -1154,4 +1154,10 @@ test("partial Queue retirement tracks one continuously idle registration beside 
   f.advance(2 * minute);
   expect(await pass()).toMatchObject({ target: 1, outcome: "submitted" });
   expect(JSON.parse(f.operations()[0]!.target).spare).toMatchObject(idle);
+  f.observe.query("UPDATE runners SET state = 'draining' WHERE runner_id = ?").run(idle.runnerId);
+  f.status.set(idle.agentId, { busy: null, paused: true });
+  f.advance(minute);
+  expect(await pass()).toMatchObject({ target: 1, outcome: "operation-active" });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 2 });
+  expect(await pass()).toMatchObject({ target: 2, outcome: "superseded" });
 });

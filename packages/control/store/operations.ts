@@ -303,6 +303,7 @@ export interface NewRunner {
   target: number;
   /** Apps in the Bunny account when the step listed them. */
   accountApps: number;
+  listedIds?: string[];
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
   resourceLimits?: RunnerResourceLimits;
@@ -433,10 +434,13 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND ${poolCount} < coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
       AND (SELECT count(*) FROM runners WHERE state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
+        + (SELECT count(*) FROM runners WHERE state IN (${occupying}) AND app_id IS NOT NULL
+          AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
       AND NOT ${poweredOffPool}
-    `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
+    `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps,
+      $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash, resource_limits_json)
         VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits)`,

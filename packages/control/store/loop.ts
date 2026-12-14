@@ -215,6 +215,7 @@ export async function recordObservation(
     snapshotJson: string;
     runners: readonly RunnerActivityUpdate[];
     analytics?: { region: string; runners: readonly AnalyticsRunnerSample[] };
+    abandonedBefore?: number;
     recoveredRegistrations?: readonly { runnerId: string; appId: string }[];
   },
 ): Promise<void> {
@@ -252,6 +253,16 @@ export async function recordObservation(
             )))`,
       args: { $poolId: observation.poolId, $runnerId: runnerId, $appId: appId },
     })),
+    // A later rejection or a sibling timeout may end a scale with several apps
+    // still starting. Keep their own deadlines and the normal late recovery path.
+    ...(observation.abandonedBefore === undefined ? [] : [{
+      sql: `UPDATE runners SET registration_timeout = 'scale'
+        WHERE pool_id = $poolId AND state = 'starting' AND registration_timeout IS NULL
+          AND created_at <= $before AND EXISTS (
+            SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key
+              AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL)`,
+      args: { $poolId: observation.poolId, $before: observation.abandonedBefore },
+    }]),
     ...observation.runners.map((runner) => ({
       sql: `INSERT INTO runner_activity (runner_id, generation, active_job_id, last_job_id, last_finished_at,
           refreshed_generation, refresh_operation_id, observed_at)

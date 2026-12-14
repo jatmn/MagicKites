@@ -40,7 +40,7 @@ const minute = 60 * second;
 const createReadbackMs = 2 * minute;
 /** Time after a send before reading back its effect. */
 const readbackDelayMs = 15 * second;
-const registrationTimeoutMs = 15 * minute;
+export const registrationTimeoutMs = 15 * minute;
 const pollMs = 10 * second;
 const pauseReadbackMs = minute;
 /**
@@ -579,9 +579,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.inventoryRetry(now + pollMs, error);
   }
   // A newly acknowledged app can be absent from the next inventory.
-  const listed = new Set(apps.map(app => app.id));
-  const accountApps = apps.length + live.filter(r => r.appId && !listed.has(r.appId)).length;
-  if (accountApps + limits.pendingCreates >= limits.applicationQuota) {
+  if (apps.length + limits.pendingCreates >= limits.applicationQuota) {
     return step.finish("deferred", "application-quota");
   }
   // Every runner not yet deleted, orphaned ones included, still holds its slot.
@@ -627,7 +625,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       insertRunner: {
         runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
         createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
-        target, accountApps, telemetryTokenHash: telemetry?.hash,
+        target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
         resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
       },
     });
@@ -1117,6 +1115,8 @@ function holdsEffect(retirement: RetirementState): boolean {
  */
 async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
   const { plan } = retirement;
+  const spare = (state.operation.target as { spare?: { finished: number | null } }).spare;
+  let interveningFinish = false;
   const observedAt = deps.now();
   let app: DrainObservation["app"] = { state: "unknown", appId: plan.appId };
   try {
@@ -1147,6 +1147,9 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
       matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
     };
     const listed = registrations.find(({ id }) => id === plan.agentId);
+    if (spare && listed) {
+      interveningFinish = (listed.lastJobFinishedAt ? Date.parse(listed.lastJobFinishedAt) : null) !== spare.finished;
+    }
     if (listed && listed.connectionState === "connected") {
       const status = await deps.buildkite.getAgentStatus(listed);
       agent = {
@@ -1184,7 +1187,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
     membership = { complete: false, matchingAgentIds: [] };
   }
 
-  const activityState = agent.state === "connected"
+  const activityState = interveningFinish ? "active" : agent.state === "connected"
     ? agent.activity === "idle" ? "idle" : agent.activity === "unknown" ? "unknown" : "active"
     : "idle";
   // The runner's activity generation as the control loop last recorded it.
