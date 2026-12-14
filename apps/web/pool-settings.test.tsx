@@ -13,7 +13,7 @@ import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
 import { Override, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
-import { policyFromFields, type SettingsView } from "./settings-model.ts";
+import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const cleanup: Array<() => void> = [];
@@ -149,6 +149,40 @@ test("clearing a stop on a pool without a scaling policy keeps its result in pla
   expect(shown).toContain(">Saved.</p>");
   expect(shown).not.toContain("Clear stop override");
   expect(renderToStaticMarkup(<Override {...props} reporting={false} />)).toBe("");
+});
+
+test("scaling profiles replace mode-specific drafts, respect capacity and keep advanced edits", () => {
+  const current = {
+    effectiveOperatingMaximum: 3, scaling: fixedPolicy(5),
+    schedule: { timeZone: "UTC", weekdays: [1], startMinute: 540, endMinute: 960, openingTarget: 4 },
+  };
+  const edits = { mode: "fixed", fixedCount: "2", shutdownQuietMinutes: "0", runnerRefreshMinutes: "45" };
+  const advanced = { shutdownQuietMinutes: "0", runnerRefreshMinutes: "45" };
+  const queue = { ...advanced, mode: "queue", busyTarget: "3" };
+  expect(scalingProfileDraft("economy", current, edits, 15)).toEqual({ ...queue, poolIdleMinutes: "2" });
+  expect(scalingProfileDraft("balanced", current, edits, undefined)).toBe(edits);
+  expect(scalingProfileDraft("balanced", current, edits, null)).toEqual({ ...queue, poolIdleMinutes: "10" });
+  expect(scalingProfileDraft("balanced", current, edits, 15)).toEqual({ ...queue, poolIdleMinutes: "15" });
+  const warm = scalingProfileDraft("performance", current, edits, null);
+  expect(warm).toEqual({ ...advanced, mode: "activity", busyTarget: "3", idleMin: "1", poolIdleMinutes: "20" });
+  expect(scalingProfileDraft("scheduled", current, warm, null)).toEqual({ ...advanced, mode: "fixed", fixedCount: "3" });
+  expect(scalingProfileDraft("scheduled", { ...current, schedule: null }, warm, null)).toBe(warm);
+  expect(scalingProfileDraft("economy", { ...current, effectiveOperatingMaximum: 0 }, edits, null)).toBe(edits);
+  const scheduled = scalingProfileDraft("scheduled", { ...current, effectiveOperatingMaximum: 8 }, {}, null);
+  expect(policyFromFields({ ...scalingFields(current.scaling), ...scheduled })).toEqual({ value: fixedPolicy(4) });
+});
+
+test("profile preview distinguishes the fixed draft from scheduled capacity and waits for activity", async () => {
+  const current = {
+    ...await (await poolRoutes(5)).settings(), scaling: fixedPolicy(1),
+    schedule: { timeZone: "UTC", weekdays: [1], startMinute: 540, endMinute: 960, openingTarget: 4 },
+  };
+  const form = renderToStaticMarkup(<Scaling current={current} draft={{ fixedCount: "2" }} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(form).toContain("Fixed draft without schedule · 2");
+  expect(form).toContain("During scheduled hours · 4");
+  expect(form).toMatch(/<button[^>]*disabled[^>]*>Balanced<\/button>/);
+  expect(form).not.toContain("Balanced · 10 min");
 });
 
 test("Queue settings save without a hidden warm minimum and round trip through the manager", async () => {

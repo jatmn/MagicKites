@@ -7,6 +7,7 @@ export const dashboardSections = [
   { id: "activity", label: "Activity" },
   { id: "history", label: "Analytics" },
   { id: "usage", label: "Usage" },
+  { id: "savings", label: "Savings" },
   { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
 ] as const;

@@ -88,3 +88,19 @@
   gap: .75rem;
   margin-top: .75rem;
 }
+
+.savings, .savings-grid { display: grid; gap: var(--gap); min-width: 0; }
+.savings-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); }
+.savings .panel { padding: var(--panel-space); min-width: 0; overflow-wrap: anywhere; }
+.savings-header, .savings-rates div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem; align-items: center; }
+.savings :is(h2, .savings-header) { margin: 0 0 .85rem; }
+.savings-header h2 { margin: 0; }
+.savings :is(select, label) { max-width: 100%; }
+.savings input[type="range"] { display: block; width: 100%; accent-color: var(--action); margin: .7rem 0; }
+.savings output { display: block; font-size: 1.7rem; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; }
+.savings-rates div { padding: .5rem 0; border-bottom: 1px solid var(--border); }
+.savings-rates dd { margin: 0; font-weight: 600; }
+
+.profile-preview { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem; margin-bottom: .85rem; }
+.profile-preview summary { cursor: pointer; font-weight: 600; }
+.profile-choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .7rem; }

@@ -14,6 +14,7 @@ const navIcons = {
   activity: "M2 12h5l3-9 4 18 3-9h5",
   history: "M3 3v18h18M8 16v-5m5 5V5m5 11V8",
   usage: "M3 6h17v14H3zM3 6l13-4v4m5 5h-6v4h6z",
+  savings: "M3 5l7 7 4-4 7 9m-6 0h6v-6M3 21h18",
   releases: "M3 3h10l9 9-10 10-9-9zM8 8h.1",
   settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
 };
@@ -22,7 +23,7 @@ export function DashboardNav({ route, canCreate, canSeeUsage }: {
   route: DashboardRoute; canCreate: boolean; canSeeUsage: boolean;
 }) {
   return <nav className="dashboard-navigation" aria-label="Dashboard sections">
-    {dashboardSections.filter(({ id }) => (id !== "setup" || canCreate) && (id !== "usage" || canSeeUsage)).map(({ id, label }) =>
+    {dashboardSections.filter(({ id }) => (id !== "setup" || canCreate) && ((id !== "usage" && id !== "savings") || canSeeUsage)).map(({ id, label }) =>
       <a key={id} href={dashboardHref({ section: id })} data-section={id}
         aria-current={route.section === id ? (route.section === "pools" && route.poolId ? "location" : "page") : undefined}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"

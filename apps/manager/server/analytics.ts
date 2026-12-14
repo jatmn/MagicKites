@@ -141,8 +141,12 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
   const compare = params.get("compare") === "1";
   const starting = compare ? Math.max(0, 2 * interval.from - interval.to) : interval.from;
+  // Reuse the label lookup as the pool roster, including runners retired during this period.
+  // Comparisons and narrower filters have different rosters. Keep selector options fleet-wide.
+  const poolRoster = group === "runner" && selection.filters.pool !== undefined &&
+    Object.keys(selection.filters).length === 1 && !compare && params.get("options") !== "1";
   const [choices, events, rates] = await Promise.all([
-    readAnalyticsChoices(store, { ...selection, filters: {} }, starting, interval.to),
+    readAnalyticsChoices(store, poolRoster ? selection : { ...selection, filters: {} }, starting, interval.to),
     params.get("options") === "1" ? [] : readAnalyticsEvents(store, selection, interval.from, preset === "5m" ? now : interval.to),
     metrics.some((metric) => analyticsMetrics[metric].type === "cost" && metric !== "providerCost") ? store.runBatch([{
       sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: interval.to },
@@ -204,7 +208,8 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
           readAnalyticsValues(store, selection, range, metric),
           compare ? readAnalyticsValues(store, selection, prior, metric) : null,
         ]);
-        if (new Set([...current, ...previous ?? []].map(({ id }) => id)).size > analyticsSeriesLimit) {
+        const ids = new Set([...current, ...previous ?? []].map(({ id }) => id));
+        if (ids.size > analyticsSeriesLimit) {
           throw new TooManyAnalyticsSeries();
         }
         // A clipped comparison at the Unix epoch cannot be overlaid as an equal-duration range.
@@ -213,6 +218,8 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
         reports[metric] = {
           from: range.from, to: range.to, width: range.bucketMilliseconds, alignment: effectiveAlignment, source: useLive ? "live" : "stored",
           current: mapSeries(current, range, labels, cumulative),
+          ...(poolRoster && definition.type === "resources" && choices.runner.some(({ id }) => !ids.has(id))
+            ? { missingRunners: true } : {}),
           previous: previous === null ? null : { from: prior.from, to: prior.to, series: mapSeries(previous, prior, labels, cumulative) },
           events: many ? [] : eventPage.filter(({ at }) => at >= range.from && at < range.to), moreEvents,
           rateCardMissing: definition.type === "cost" && metric !== "providerCost" && rates !== null && rates[0]!.length === 0,

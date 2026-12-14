@@ -65,6 +65,46 @@ export function scheduleFromFields(fields: {
   };
 }
 
+export function scalingFields(scaling: Record<string, unknown> | null) {
+  return {
+    mode: String(scaling?.mode ?? "fixed"),
+    fixedCount: String(scaling?.fixedCount ?? 1),
+    idleMin: String(scaling?.idleMin ?? 1),
+    busyTarget: String(scaling?.busyTarget ?? 2),
+    poolIdleMinutes: String(scaling?.poolIdleMinutes ?? 60),
+    shutdownQuietMinutes: String(scaling?.shutdownQuietMinutes ?? 10),
+    runnerRefreshMinutes: String(scaling?.runnerRefreshMinutes ?? ""),
+  };
+}
+
+export type ScalingDraft = Partial<ReturnType<typeof scalingFields>>;
+export type ScalingProfile = "economy" | "balanced" | "performance" | "scheduled";
+export const defaultBalancedMinutes = 10;
+
+/** Change only capacity and idle timing. Leave untouched advanced fields tied to the saved policy. */
+export function scalingProfileDraft(
+  profile: ScalingProfile,
+  current: Pick<SettingsView, "effectiveOperatingMaximum" | "scaling" | "schedule">,
+  draft: ScalingDraft,
+  cooldown: number | null | undefined,
+): ScalingDraft {
+  const maximum = current.effectiveOperatingMaximum;
+  // Only a successful report with too few observations (null) can use the default.
+  if (maximum < 1 || (profile === "balanced" && cooldown === undefined)) return draft;
+  const next: ScalingDraft = {};
+  if (draft.runnerRefreshMinutes !== undefined) next.runnerRefreshMinutes = draft.runnerRefreshMinutes;
+  if (draft.shutdownQuietMinutes !== undefined) next.shutdownQuietMinutes = draft.shutdownQuietMinutes;
+  if (profile === "scheduled") {
+    if (!current.schedule) return draft;
+    return { ...next, mode: "fixed", fixedCount: String(Math.min(maximum, current.schedule.openingTarget)) };
+  }
+  const target = Number(current.scaling?.busyTarget ?? current.scaling?.fixedCount ?? 2);
+  next.busyTarget = String(Math.max(1, Math.min(maximum, target)));
+  if (profile === "performance") return { ...next, mode: "activity", idleMin: "1", poolIdleMinutes: "20" };
+  const minutes = profile === "economy" ? 2 : cooldown ?? defaultBalancedMinutes;
+  return { ...next, mode: "queue", poolIdleMinutes: String(minutes) };
+}
+
 export const queueScalingHint = "For a dedicated queue with Buildkite advanced queue metrics. Start one runner per scheduled or running job, up to the target. After continuous idle time, drain to zero. The next build waits for startup. Missing metrics hold capacity.";
 
 /** Build a scaling policy payload. Refresh left blank means off. */

@@ -31,3 +31,30 @@ bun test
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
 The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. Missing provider readings are displayed as **Unknown**.
+
+## Savings and scaling profiles
+
+**Savings** uses the same access grants and reports as Usage and Analytics.
+Monthly estimates use the saved rate card. The seven-day comparison matches
+successful jobs to complete corresponding price intervals and omits missing
+pairs. Idle cost includes paused time and shows how many hours have prices
+and activity data. The slider uses only those hours and flags partial weeks.
+The transfer comparison applies the current saved rate and a dated snapshot
+of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing)
+to the same outbound volume. CDN traffic is billed separately.
+Enter a monthly share of manager and database fees to model total costs.
+Provider figures stay separate. Select a pool for sizing suggestions from
+per-runner CPU and RAM peaks. Each metric needs six measured intervals for
+every runner in the pool, including those retired during the week.
+Suggestions do not change resource limits.
+
+In **Settings → Scaling**, open the profile preview. Economy and Balanced
+need a dedicated Queue with advanced metrics. Balanced uses the median
+observed gap of up to an hour between bursts plus five minutes, rounded up
+to whole minutes and capped at 30. If the last day has fewer than three such
+gaps, Balanced defaults to ten minutes. It stays disabled while activity
+loads or if the request fails. Performance retains a warm agent. Scheduled uses
+existing working hours. When the fixed draft differs from the opening target,
+the preview shows both estimates. The opening target applies during scheduled
+hours. Adjust any draft before saving. Traffic changes never rewrite a saved
+policy.

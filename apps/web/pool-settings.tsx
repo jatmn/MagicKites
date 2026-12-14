@@ -1,8 +1,14 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
-import { read } from "./queries.ts";
+import { fetchJson, queries, read } from "./queries.ts";
+import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import { suggestedCooldown } from "./savings-model.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
-import { describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scheduleFromFields, type SettingsView } from "./settings-model.ts";
+import {
+  defaultBalancedMinutes, describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scalingFields,
+  scalingProfileDraft, scheduleFromFields, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
+} from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -19,7 +25,6 @@ type Feedback = { text: string; section?: Setting; tone?: Tone; reveal?: boolean
 type Message = (text: string, tone?: Tone, field?: string, native?: boolean) => void;
 type Recheck = (event: FormEvent<HTMLFormElement>, rename?: Record<string, string>) => void;
 type Save = (name: Setting, payload: Record<string, unknown>, revision: Record<string, unknown>) => Promise<void>;
-type Draft = Partial<ReturnType<typeof scalingFields>>;
 
 /** Labels for the fields a refusal can name. */
 const fieldLabels: Record<string, string> = {
@@ -167,22 +172,22 @@ function CapacityField({ label, button, hint, enabled, value, onSave, status, in
   </form>;
 }
 
-function scalingFields(scaling: Record<string, unknown> | null) {
-  return {
-    mode: String(scaling?.mode ?? "fixed"),
-    fixedCount: String(scaling?.fixedCount ?? 1),
-    idleMin: String(scaling?.idleMin ?? 1),
-    busyTarget: String(scaling?.busyTarget ?? 2),
-    poolIdleMinutes: String(scaling?.poolIdleMinutes ?? 60),
-    shutdownQuietMinutes: String(scaling?.shutdownQuietMinutes ?? 10),
-    runnerRefreshMinutes: String(scaling?.runnerRefreshMinutes ?? ""),
-  };
-}
-
 export function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {} }: {
   current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
 }) {
+  const [preview, setPreview] = useState(false);
+  const previewPool = enabled && preview ? current.poolId : null;
+  const activity = useQuery({
+    queryKey: ["balanced", previewPool],
+    enabled: previewPool !== null,
+    queryFn: async ({ signal }) => {
+      const path = "/v1/analytics?range=24h&group=fleet&metric=busy&pool=" + encodeURIComponent(current.poolId);
+      return suggestedCooldown(await fetchJson<AnalyticsResponse>(path, signal));
+    },
+  }, queries);
+  const cooldown = previewPool !== null && activity.isSuccess && !activity.isFetching ? activity.data : undefined;
+  const [idleRate, setIdleRate] = useState("");
   const defaults = scalingFields(current.scaling);
   if (draft.mode && draft.mode !== defaults.mode) {
     defaults.poolIdleMinutes = draft.mode === "queue" ? "5" : "60";
@@ -206,7 +211,48 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
     <NumberField label={fieldLabels[name]!} name={name} min={min} required={required} hint={hint} value={values[name]} disabled={!enabled}
       aria-invalid={invalid === name || undefined}
       onChange={(event) => edit(name, event.target.value)} />;
+  const maximum = current.effectiveOperatingMaximum;
+  function profile(name: ScalingProfile) {
+    setDraft(scalingProfileDraft(name, current, draft, cooldown));
+  }
+  const warm = values.mode === "queue" ? 0 : Number(values.mode === "fixed" ? values.fixedCount : values.idleMin);
+  const scheduled = values.mode === "fixed" && current.schedule ? Math.min(maximum, current.schedule.openingTarget) : null;
+  const showSchedule = scheduled !== null && scheduled !== warm;
+  function estimate(label: string, count: number) {
+    const rate = Number(idleRate);
+    const cost = rate * count * 100;
+    return <p role="status">{label} · {count}
+      {idleRate && rate >= 0 && Number.isFinite(cost) &&
+        " · " + cost.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 }) + " per 100 idle hours"}</p>;
+  }
   return <Section title="Scaling">
+    {enabled && maximum > 0 && <details className="profile-preview" onToggle={event => setPreview(event.currentTarget.open)}>
+      <summary>Start from a scaling profile</summary>
+      <p className="muted">Choose a draft, then review the fields below before saving. Profiles replace runner counts and idle timers.</p>
+      <div className="profile-choices">
+        <Button onClick={() => profile("economy")}>Economy · 2 min</Button>
+        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")}>
+          Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
+        </Button>
+        <Button onClick={() => profile("performance")}>Performance · 1 warm</Button>
+        <Button disabled={!current.schedule} onClick={() => profile("scheduled")}>Scheduled</Button>
+        <Button onClick={() => setDraft({})}>Reset to saved</Button>
+      </div>
+      {preview && (activity.isError && !activity.isFetching ?
+        <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
+        cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
+        <p className="muted">{cooldown === null ?
+          "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
+          "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
+      <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
+        "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
+      <label className="field">Estimated idle USD per runner-hour
+        <input type="number" min="0" step="any" placeholder="Optional" value={idleRate} onChange={e => setIdleRate(e.target.value)} /></label>
+      {Number.isSafeInteger(warm) && warm >= (values.mode === "queue" ? 0 : 1) && warm <= maximum &&
+        estimate(showSchedule ? "Fixed draft without schedule" : "Warm floor while open", warm)}
+      {showSchedule && estimate("During scheduled hours", scheduled)}
+      <p className="muted">Excludes cooldowns and startup.</p>
+    </details>}
     <form className="settings-form" onSubmit={(event) => {
       event.preventDefault();
       if (!enabled) return;
