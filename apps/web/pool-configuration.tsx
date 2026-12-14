@@ -3,7 +3,7 @@ import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts"
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
+import { agentTokenPreflightHint, PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
@@ -220,9 +220,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
               aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
               onInput={() => setConfirmed(false)} />
             <span className="muted field-hint" id="runner-configuration-token-hint">
-              Leave blank to keep the current token. Changing queues requires a new token.
-              On save, the manager checks it against the Buildkite organization, cluster and queue.
-              If it’s unverified, confirm the first runner registers before scaling out.
+              Leave blank to keep the current token. Changing queues requires a new token. {agentTokenPreflightHint}
             </span>
             {errors.agentToken && <span className="field-error" id="runner-configuration-agentToken-error">{errors.agentToken}</span>}
           </label>}

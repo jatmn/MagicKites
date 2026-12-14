@@ -90,11 +90,12 @@ token omit this preflight.
 Successful saves (`201` for creation, `200` for configuration) include
 `agentTokenPreflight` for pasted tokens. Its `status` is `verified` when the
 manager can confirm identity and restrictions. If the queue is confirmed but
-token details are incomplete or unavailable, `status` is `unverified`. The
-first warning asks the operator to confirm the first runner registers before
-scaling out. For either status, the `warnings` array can flag paused dispatch,
-missing `run_jobs` permission or an IP allow list that must include the runner’s
-outbound IP address.
+token details are incomplete or unavailable, `status` is `unverified`.
+
+Only `unverified` results start the `warnings` array with a reminder to confirm
+that the first runner registers before scaling out. Either status can include
+warnings about paused dispatch, missing `run_jobs` permission or an IP allow
+list that must include the runner’s outbound IP address.
 
 Preflight failures prevent the save and return `error`, `field` and `message`.
 
