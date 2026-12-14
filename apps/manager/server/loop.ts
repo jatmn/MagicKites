@@ -3,6 +3,9 @@ import { runPass, type LoopDependencies } from "../../../packages/control/loop/l
 import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
 import { collectCostSnapshots, type UsageDependencies } from "../../../packages/control/loop/usage.ts";
 
+const hintIntervalMs = 30_000;
+const minRecheckMs = 10_000;
+
 export interface ControlLoopOptions {
   loop: LoopDependencies;
   /**
@@ -37,6 +40,11 @@ export class ControlLoop {
   #failedMetricsPools: readonly string[] = [];
   #failedCostPools: readonly string[] = [];
   #again = false;
+  #timerAt = Infinity;
+  #hint: "fresh" | "recheck" | null = null;
+  #lastPass = -hintIntervalMs;
+  #recheckAfter = 0;
+  #lastCollection = -Infinity;
   #stopped = false;
 
   constructor(options: ControlLoopOptions) {
@@ -48,13 +56,19 @@ export class ControlLoop {
     if (!this.#stopped) this.#schedule(0);
   }
 
+  /** Share one deadline with polling. A steady stream of hints cannot postpone an earlier pass. */
+  wake(): void {
+    if (this.#stopped || !this.#options.holdsLease()) return;
+    this.#hint = "fresh";
+    if (!this.#running) this.#schedule(this.#lastPass + hintIntervalMs);
+  }
+
   kick(): void {
     if (this.#stopped) return;
     if (this.#running) {
       this.#again = true;
       return;
     }
-    if (this.#timer) clearTimeout(this.#timer);
     this.#schedule(0);
   }
 
@@ -64,7 +78,7 @@ export class ControlLoop {
   }
 
   /** One pass. Exposed for tests. */
-  async pass(): Promise<void> {
+  async pass(scheduled = false): Promise<void> {
     if (!this.#options.holdsLease()) return;
     const results = await runPass(this.#options.loop);
     for (const result of results) {
@@ -80,6 +94,10 @@ export class ControlLoop {
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
     // Metrics and cost sampling each run as one job at a time, outside the pass and apart from each
     // other, so a slow cost read never holds up metrics. Their writes are fenced by the lease like the pass's.
+    // Extra demand passes should not multiply expensive chart reads.
+    const at = this.#options.loop.now();
+    if (scheduled && at >= this.#lastCollection && at - this.#lastCollection < this.#intervalMs) return;
+    this.#lastCollection = at;
     const { metrics, usage, analytics } = this.#options;
     if (metrics && !this.#metricsJob && !this.#stopped) {
       this.#metricsJob = (async () => {
@@ -113,17 +131,39 @@ export class ControlLoop {
     }
   }
 
-  #schedule(delay: number): void {
+  #schedule(at: number): void {
+    if (this.#timerAt <= at) return;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timerAt = at;
+    const delay = at === 0 ? 0 : Math.max(0, at - this.#options.loop.now());
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.pass().catch((error: unknown) => {
+      this.#timerAt = Infinity;
+      // A hint can arrive during any leader pass, including a poll or an administrative kick.
+      if (this.#options.holdsLease()) {
+        this.#lastPass = this.#options.loop.now();
+        if (this.#hint === "fresh") {
+          this.#hint = "recheck";
+          this.#recheckAfter = this.#lastPass + minRecheckMs;
+        } else if (this.#hint === "recheck" && this.#lastPass >= this.#recheckAfter) {
+          this.#hint = null;
+        }
+      } else {
+        this.#hint = null;
+      }
+      this.#running = this.pass(true).catch((error: unknown) => {
         this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
         this.#running = null;
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
-        this.#schedule(again ? 0 : this.#intervalMs);
+        const now = this.#options.loop.now();
+        const elapsed = now - this.#lastCollection;
+        const pollAt = elapsed >= 0 && elapsed < this.#intervalMs
+          ? this.#lastCollection + this.#intervalMs : now + this.#intervalMs;
+        const hintAt = this.#hint ? this.#lastPass + hintIntervalMs : Infinity;
+        this.#schedule(again ? 0 : Math.min(pollAt, hintAt));
       });
     }, delay);
   }

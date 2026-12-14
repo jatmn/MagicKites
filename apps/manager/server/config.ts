@@ -13,6 +13,7 @@ export interface ManagerConfig {
   bunnyApiKey: string;
   buildkiteApiToken: string;
   buildkiteOrg: string;
+  webhookSecret?: string;
   databaseUrl: string;
   databaseAuthToken: string;
   /** BK_BUNNY_WRITES=on. Provider mutations are rejected while it is off. */
@@ -110,6 +111,9 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   check("SESSION_KEY", isKey);
   check("SECRETS_KEY", isKey);
   check("BUNNY_API_KEY", (key) => printable.test(key));
+  // Reject short or obviously repetitive keys. Randomness must come from the token generator.
+  check("BK_BUNNY_WEBHOOK_SECRET", (secret) => secret.length >= 32 && printable.test(secret) &&
+    new Set(secret).size >= 8 && !(secret + secret).slice(1, -1).includes(secret));
   check("BUILDKITE_API_TOKEN", (token) => printable.test(token));
   check("BUILDKITE_ORG", (slug) => /^[a-z0-9][a-z0-9_-]*$/i.test(slug));
   check("BUNNY_DATABASE_URL", isDatabaseUrl);
@@ -159,6 +163,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     bunnyApiKey: value("BUNNY_API_KEY"),
     buildkiteApiToken: value("BUILDKITE_API_TOKEN"),
     buildkiteOrg: value("BUILDKITE_ORG"),
+    webhookSecret: value("BK_BUNNY_WEBHOOK_SECRET") || undefined,
     databaseUrl: value("BUNNY_DATABASE_URL"),
     databaseAuthToken: value("BUNNY_DATABASE_AUTH_TOKEN"),
     writesEnabled: value("BK_BUNNY_WRITES") === "on",

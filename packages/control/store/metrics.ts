@@ -88,18 +88,27 @@ export async function recordPodMinutes(
       },
     });
   }
-  for (const row of rows) {
+  // A routine overlap contains dozens of minutes. Bind values in bounded
+  // groups, preserving input order and the surrounding fenced transaction.
+  for (let start = 0; start < rows.length; start += 32) {
+    const args: Record<string, unknown> = {};
+    const tuples = rows.slice(start, start + 32).map((row, i) => {
+      const values = [row.podId, row.poolId, row.metric, row.minuteStart, row.value, row.partial ? 1 : 0, "bunny-minute", row.fetchedAt];
+      const names = values.map((value, field) => {
+        const key = `$v${i}_${field}`;
+        args[key] = value;
+        return key;
+      });
+      return "(" + names.join(",") + ")";
+    });
     statements.push({
       sql: `INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
-        VALUES ($podId, $poolId, $metric, $minute, $value, $partial, 'bunny-minute', $fetchedAt)
+        VALUES ${tuples.join(",")}
         ON CONFLICT (pod_id, metric, minute_start) DO UPDATE SET value = excluded.value, partial = excluded.partial,
           fetched_at = excluded.fetched_at
         WHERE excluded.fetched_at >= pod_minutes.fetched_at
           AND (pod_minutes.value IS NOT excluded.value OR pod_minutes.partial <> excluded.partial)`,
-      args: {
-        $podId: row.podId, $poolId: row.poolId, $metric: row.metric, $minute: row.minuteStart,
-        $value: row.value, $partial: row.partial ? 1 : 0, $fetchedAt: row.fetchedAt,
-      },
+      args,
     });
   }
   // Bound the search to this batch's minutes so it reads only the rows just written.

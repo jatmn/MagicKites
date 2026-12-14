@@ -12,8 +12,7 @@ const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
 
 // A slug scopes the lookup to the configured organization. The returned IDs
 // must also agree with the registration observed through the REST API.
-const agentStatusQuery = `query AgentStatus($slug: ID!) {
-  agent(slug: $slug) {
+const statusFields = `{
     id
     uuid
     connectionState
@@ -25,8 +24,8 @@ const agentStatusQuery = `query AgentStatus($slug: ID!) {
     job {
       ... on JobInterface { uuid }
     }
-  }
-}`;
+  }`;
+const agentStatusQuery = `query AgentStatus($slug: ID!) { agent(slug: $slug) ${statusFields} }`;
 
 const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
   agent(slug: $slug) {
@@ -302,6 +301,7 @@ export class BuildkiteReadClient {
   readonly #fetch: ProviderFetch;
   readonly #headers: Headers;
   #analyticsBlockedUntil = 0;
+  readonly #queueIds = new Map<string, { id: string; key: string; expires: number }>();
 
   constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
     if (
@@ -332,10 +332,15 @@ export class BuildkiteReadClient {
   }
 
   async #queueNode(clusterId: string, queueId: string, demand: boolean, signal?: AbortSignal) {
-    const queue = await this.#getQueue(clusterId, queueId, signal);
-    const id = text(queue.graphql_id);
+    const cacheKey = clusterId + "/" + queueId;
+    let identity = demand ? this.#queueIds.get(cacheKey) : undefined;
+    if (!identity || identity.expires <= Date.now()) {
+      const queue = await this.#getQueue(clusterId, queueId, signal);
+      identity = { id: text(queue.graphql_id), key: text(queue.key), expires: Date.now() + 300_000 };
+    }
+    const { id, key } = identity;
     const envelope = object(await readProviderJson({
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, signal,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       body: {
         query: demand ? `query QueueDemand($id: ID!) {
@@ -350,9 +355,14 @@ export class BuildkiteReadClient {
     }));
     if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
     const node = object(object(envelope.data).node);
-    if (node.id !== id || uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() || node.key !== queue.key ||
+    if (node.id !== id || uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() || node.key !== key ||
         typeof node.hosted !== "boolean" || typeof node.dispatchPaused !== "boolean") {
+      this.#queueIds.delete(cacheKey);
       throw new ProviderError("invalid-response");
+    }
+    if (demand) {
+      if (this.#queueIds.size >= 256) this.#queueIds.delete(this.#queueIds.keys().next().value!);
+      this.#queueIds.set(cacheKey, identity);
     }
     return { metrics: node.metrics, useGithubAppToken: node.useGithubAppToken, key: text(node.key), hosted: node.hosted, dispatchPaused: node.dispatchPaused };
   }
@@ -698,7 +708,31 @@ export class BuildkiteReadClient {
       // Partial data with errors can't establish an idle or paused registration.
       throw new ProviderError("invalid-response");
     }
-    const agent = object(object(envelope.data).agent);
+    return this.#parseStatus(object(envelope.data).agent, registration);
+  }
+
+  /** One GraphQL request per control-loop batch. Keep critical drain reads independent. */
+  async getAgentStatuses(registrations: BuildkiteRegistration[]): Promise<(BuildkiteAgentStatus | null)[]> {
+    if (!registrations.length || registrations.length > 8 ||
+        registrations.some(r => !uuidPattern.test(r.id) || !r.graphqlId)) throw new ProviderError("invalid-request");
+    const variables = Object.fromEntries(registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]));
+    const args = registrations.map((_, i) => "$s" + i + ": ID!").join(", ");
+    const selections = registrations.map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`).join("\n");
+    const envelope = object(await readProviderJson({
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL,
+      body: { query: `query AgentStatuses(${args}) { ${selections} }`, variables },
+      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+    }));
+    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+    const data = object(envelope.data);
+    return registrations.map((r, i) => {
+      try { return this.#parseStatus(data["a" + i], r); }
+      catch { return null; }
+    });
+  }
+
+  #parseStatus(value: unknown, registration: BuildkiteRegistration): BuildkiteAgentStatus {
+    const agent = object(value);
     if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) {
       throw new ProviderError("invalid-response");
     }

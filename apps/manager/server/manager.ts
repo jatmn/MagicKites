@@ -14,6 +14,7 @@ import { LeaseKeeper, type LeaseStore } from "./lease.ts";
 import { createFleetReader, withFleetDeadline, type FleetSources } from "./observe.ts";
 import { createOperationRoutes, type OperationRoutesOptions } from "./operations.ts";
 import { OperationPump } from "./pump.ts";
+import { queueWebhook } from "./queue-webhook.ts";
 import { ControlLoop } from "./loop.ts";
 import { createPolicyRoutes } from "./policies.ts";
 import { createMetricsRoutes } from "./metrics.ts";
@@ -27,7 +28,7 @@ import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
 import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
 
 export interface ManagerParts {
-  config: Pick<ManagerConfig,
+  config: Partial<Pick<ManagerConfig, "webhookSecret">> & Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled">>;
@@ -314,6 +315,7 @@ export function createManager(parts: ManagerParts) {
     metrics,
     usage,
     budgets,
+    queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => loop.wake()) : undefined,
     telemetry: createTelemetryRoute({
       store: parts.store, telemetry, now, log: parts.log,
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),

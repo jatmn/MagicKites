@@ -16,7 +16,8 @@ import {
 
 type TemplateKind = "runner" | "manager";
 
-const burstKeys = ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS"];
+const webhookKey = "BK_BUNNY_WEBHOOK_SECRET";
+const managerExtensions = ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey];
 const environmentKeys = {
   runner: ["BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_QUEUE", "BUILDKITE_AGENT_NAME"],
   manager: [
@@ -28,12 +29,12 @@ const environmentKeys = {
 };
 
 // Variables an installation may leave unset.
-const optionalKeys = new Set([...burstKeys, "BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
+const optionalKeys = new Set([...managerExtensions, "BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
   "BK_BUNNY_RELEASE_REGISTRY_ID", "BK_BUNNY_UPGRADE_SMOKE_PIPELINE"]);
 
 const secretKeys = new Set([
   "BUILDKITE_AGENT_TOKEN", "GITHUB_CLIENT_SECRET", "SESSION_KEY", "SECRETS_KEY",
-  "BUNNY_API_KEY", "BUILDKITE_API_TOKEN", "BUNNY_DATABASE_AUTH_TOKEN",
+  "BUNNY_API_KEY", "BUILDKITE_API_TOKEN", "BUNNY_DATABASE_AUTH_TOKEN", webhookKey,
 ]);
 
 function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
@@ -75,11 +76,12 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
     throw new ReleaseError(`${kind} image must match the manifest's digest-pinned reference`);
   }
 
-  // New templates must offer both settings. Previously published releases omit them.
-  const extra = kind === "manager" ? burstKeys : [];
+  // Older pinned releases can predate the burst settings or just the webhook.
+  const extra = kind === "manager" ? managerExtensions : [];
   const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind], extra);
   const legacy = image !== undefined && extra.every(key => !Object.hasOwn(environment, key));
   for (const key of legacy ? environmentKeys[kind] : [...environmentKeys[kind], ...extra]) {
+    if (image !== undefined && key === webhookKey && !Object.hasOwn(environment, key)) continue;
     const writesSwitch = key === "BK_BUNNY_WRITES";
     const promptFields = writesSwitch ? ["required", "secret", "default"] : ["required", "secret"];
     const prompt = checkedRecord(environment[key], key, promptFields);

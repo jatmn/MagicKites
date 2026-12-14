@@ -113,3 +113,44 @@ Container time shows observed Bunny pod lives, including average completed lifet
 Runner counts cover managed runners and activity counts require readable Buildkite status. The manager samples each pool every five minutes and keeps 35 days of these observations. A separate GraphQL collector rotates through at most eight matched registrations per five-minute slot, reading up to 25 recent command jobs per registration. User and organization quota headers pause this optional polling before the control reads run low. Analytics does not retry a throttled read. The collector keeps confirmed completions and registration timing for 400 days. A complete registration read can backfill closed slots for that registration within the preceding 24 hours. This leaves older gaps unknown when [Buildkite build retention](https://buildkite.com/docs/pipelines/configure/build-retention) may have removed jobs. Short chart bins can show zero only when those slots cover the full bin. A token without access, a newer registration, or a job outside the recent page can leave gaps. Queue wait is measured from runnable to started. Job duration and observed build minutes use the provider's started and finished times. Counts of failed jobs include soft failures and timeouts, which can also be viewed separately.
 
 Usage keeps the monthly forecast and budget controls beside interactive cost charts. Rate-card estimates cover measured runner usage. The Analytics cost tiles total priced readings and mark partial coverage when some expected usage awaits rollup or could not be measured or priced. Idle and busy cost apportion each runner's measured usage using sampled job activity. Cumulative cost adds priced source intervals and may be incomplete across gaps. Cost per observed job and build minute use the recorded command jobs that finish in each bucket. Bunny monthly cost uses each app's latest provider value in the bucket and is presented separately from estimates and forecasts.
+
+## Wake on scheduled jobs
+
+Use a dedicated, randomly generated token for `BK_BUNNY_WEBHOOK_SECRET` in
+the manager template. Use at least 32 printable ASCII characters without spaces.
+The manager rejects tokens with fewer than eight distinct characters or a
+repeated pattern covering the whole token. In Buildkite's
+[webhook notification service](https://buildkite.com/docs/apis/webhooks/pipelines)
+select signature mode with the same value, `job.scheduled`, and only the managed
+queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
+body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
+limit applies. Leave the secret unset to disable the endpoint. After 30 failed
+signature checks from one connection peer in a minute, the endpoint returns
+429 with `Retry-After` until the window resets. If the CDN routes other traffic
+through the same peer address as Buildkite, failed checks on that traffic can
+also block valid Buildkite deliveries for up to a minute. The manager still
+polls every minute, so queued jobs may wait until the next poll for detection.
+Other manager routes have independent limits.
+
+A signed hint wakes the leader immediately if its last pass started at least
+30 seconds ago. Otherwise the hint waits for the rest of that interval. The
+loop schedules one recheck for lagging metrics, also at least 30 seconds from
+the latest pass start. A regular poll or manual change can satisfy a
+pending wake sooner. A recheck requires at least ten seconds for metrics to
+catch up. Hints during a pass coalesce without overlapping it.
+The normal one-minute poll and collection cadence remain in place.
+
+Each extra pass reads Buildkite status and demand across the fleet. Allow for
+up to two extra passes per minute and check the fleet’s provider request rate
+and available quota before enabling the webhook. Scheduling decisions still
+require provider observations and the normal gates. Missed deliveries, events
+received on standby, and oversized payloads fall back to regular polling.
+Agent statuses share one GraphQL request per batch of up to eight. A GraphQL
+error makes the batch unknown. Demand caches only the queue ID mapping for five
+minutes and checks the live UUID, key, dispatch state and metrics every time.
+
+The operation pump follows stored deadlines. Submissions on the lease holder
+wake its pump immediately. During a rollout or with multiple managers, a
+standby can accept a submission but cannot wake the leader. The leader can
+sleep for up to 30 seconds before checking the shared store again, up from
+five seconds. An in-flight step can delay pickup further.

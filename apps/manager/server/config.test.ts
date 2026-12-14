@@ -43,6 +43,17 @@ test("reads the manager template's environment with the default port and asset d
   expect(readConfig(environment).verified.size).toBe(0);
 });
 
+test("the optional webhook token rejects short and repetitive values without echoing them", () => {
+  expect(readConfig(environment).webhookSecret).toBeUndefined();
+  const token = "3d29bf7182ce406af195e2da847cb563";
+  expect(readConfig({ ...environment, BK_BUNNY_WEBHOOK_SECRET: token }).webhookSecret).toBe(token);
+  for (const secret of [token.slice(1), "a".repeat(32), "abcdefgh".repeat(4), token + " two"]) {
+    const error = failure({ BK_BUNNY_WEBHOOK_SECRET: secret });
+    expect(error.invalid).toEqual(["BK_BUNNY_WEBHOOK_SECRET"]);
+    expect(error.message).not.toContain(secret);
+  }
+});
+
 test("an explicitly empty allowlist denies every account", () => {
   const config = readConfig({ ...environment, BK_BUNNY_GRANTS: "" });
   expect(config.grants.roleFor(1234)).toBeNull();

@@ -292,6 +292,15 @@ export async function listDueOperations(store: BatchRunner, now: number, limit: 
   return rows!.map((row) => text(row.id));
 }
 
+/** Include the nearest future step in the same read used for idle scheduling. */
+export async function upcomingOperations(store: BatchRunner, limit: number) {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT id, next_at AS due FROM operations WHERE ${pendingStep} ORDER BY next_at, id LIMIT $limit`,
+    args: { $limit: limit },
+  }]);
+  return rows!.map(row => ({ id: text(row.id), due: integer(row.due) }));
+}
+
 export interface NewRunner {
   runnerId: string;
   slot: number;

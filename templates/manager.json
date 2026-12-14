@@ -29,6 +29,7 @@
         "BUNNY_DATABASE_AUTH_TOKEN": { "required": true, "secret": true },
         "BK_BUNNY_WRITES": { "required": true, "secret": false, "default": "off" },
         "BK_BUNNY_VERIFIED": { "required": false, "secret": false },
+        "BK_BUNNY_WEBHOOK_SECRET": { "required": false, "secret": true },
         "BK_BUNNY_TRIM_IDLE": { "required": false, "secret": false },
         "BK_BUNNY_PARALLEL_STARTS": { "required": false, "secret": false },
         "BK_BUNNY_RELEASE_REPOSITORY": { "required": false, "secret": false },

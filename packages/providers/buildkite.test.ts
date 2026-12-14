@@ -582,3 +582,21 @@ test("queue scaling reads only matched, unpaused self-hosted queue metrics", asy
     }
   });
 });
+
+test("status aliases share one request and reject mismatched agent identities independently", async () => {
+  let reads = 0;
+  await withFixture(async request => {
+    if (request.method === "GET") return Response.json(firstRegistration());
+    reads++;
+    const payload = await request.json() as { query: string; variables: unknown };
+    expect(payload.query).toContain("a1: agent(slug: $s1)");
+    expect(payload.variables).toEqual({ s0: organization + "/" + firstId, s1: organization + "/" + secondId });
+    return Response.json({ data: { a0: graphqlAgent(), a1: graphqlAgent() } });
+  }, async client => {
+    const first = await client.getAgent(firstId);
+    const result = await client.getAgentStatuses([first, { ...first, id: secondId }]);
+    expect(result[0]?.paused).toBe(true);
+    expect(result[1]).toBeNull();
+    expect(reads).toBe(1);
+  });
+});

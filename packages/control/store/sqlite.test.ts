@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -156,6 +157,38 @@ function addRunner(database: Database, id: string, pool: string, slot: number, a
     ) VALUES (?, ?, ?, ?, ?, 'fixture-digest', 'creating', 'fixture-request', 1000)
   `).run(id, pool, slot, id, appId);
 }
+
+test("pod minute batches preserve ordering and the lease fence across the 32-row boundary", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    first.applyMigrations(lease);
+    seedPools(observe);
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    const rows: PodMinuteRow[] = Array.from({ length: 33 }, (_, i) => ({
+      podId: "pod-a", poolId: "pool-a", metric: "cpuCores", minuteStart: i * 60_000,
+      value: i, partial: false, fetchedAt: 2_000_000,
+    }));
+    const corrected = { ...rows[0]!, value: 42, partial: true };
+    const stale = { ...rows[1]!, value: 77, fetchedAt: 1_999_999 };
+    const batches: number[][] = [];
+    await recordPodMinutes({ runBatch(statements) {
+      batches.push(statements.filter(({ sql }) => sql.startsWith("INSERT INTO pod_minutes "))
+        .map(({ args }) => Object.values(args!).filter(value => value === "pod-a").length));
+      return first.runBatch(statements);
+    } }, lease, [{
+      podId: "pod-a", runnerId: "one", appId: "app-a", region: "DE", firstSeenAt: 0, lastSeenAt: 32 * 60_000,
+    }], [...rows, corrected, stale]);
+    expect(batches).toEqual([[32, 3]]);
+    const read = async () => {
+      const result = await readPodMinutes(first, { poolIds: "*", metric: "cpuCores", from: 0, to: 33 * 60_000 });
+      return result.rows.sort((a, b) => a.minuteStart - b.minuteStart);
+    };
+    expect(await read()).toEqual([corrected, ...rows.slice(1)]);
+    first.releaseLease(lease);
+    await expect(recordPodMinutes(first, lease, [], rows)).rejects.toThrow("lease");
+    expect((await read())[0]).toEqual(corrected);
+  });
+});
 
 test("preserves app identity and reuses a slot only after deletion", () => {
   return withStore(({ first, observe }) => {

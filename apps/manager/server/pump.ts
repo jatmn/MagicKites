@@ -1,5 +1,5 @@
 import { advance, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
-import { listDueOperations } from "../../../packages/control/store/operations.ts";
+import { upcomingOperations } from "../../../packages/control/store/operations.ts";
 
 export interface PumpOptions {
   engine: EngineDependencies;
@@ -19,6 +19,7 @@ export class OperationPump {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #running: Promise<void> | null = null;
   #again = false;
+  #nextDelay = 0;
   #stopped = false;
 
   constructor({ intervalMs = 5_000, batchSize = 10, ...options }: PumpOptions) {
@@ -42,12 +43,20 @@ export class OperationPump {
 
   /** One pass. Exposed for tests. */
   async pass(): Promise<void> {
+    const { engine, intervalMs, batchSize } = this.#options;
+    this.#nextDelay = intervalMs;
     if (!this.#options.holdsLease()) return;
-    const { engine } = this.#options;
-    for (const id of await listDueOperations(engine.store, engine.now(), this.#options.batchSize)) {
+    const pending = await upcomingOperations(engine.store, batchSize + 1);
+    let next = engine.now() + Math.min(30_000, intervalMs * 6);
+    for (const [index, { id, due }] of pending.entries()) {
+      if (index === batchSize || due > engine.now()) {
+        next = Math.min(next, due);
+        break;
+      }
       if (this.#stopped || !this.#options.holdsLease()) return;
       try {
         const result = await advance(engine, id);
+        if (result.nextAt !== null) next = Math.min(next, result.nextAt);
         const failure = result.inventoryFailure;
         this.#options.log?.("operation-step", {
           operation: id, outcome: result.outcome,
@@ -56,9 +65,12 @@ export class OperationPump {
           } : {}),
         });
       } catch (error) {
+        next = Math.min(next, engine.now() + intervalMs);
         this.#options.log?.("operation-error", { operation: id, error: error instanceof Error ? error.name : "unknown" });
       }
     }
+    // Yield between immediately due steps. A missed kick is recovered within 30 seconds.
+    this.#nextDelay = Math.max(50, next - engine.now());
   }
 
   #schedule(delay: number): void {
@@ -71,7 +83,7 @@ export class OperationPump {
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
-        this.#schedule(again ? 0 : this.#options.intervalMs);
+        this.#schedule(again ? 0 : this.#nextDelay);
       });
     }, delay);
   }

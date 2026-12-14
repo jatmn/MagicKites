@@ -100,6 +100,32 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
   };
 }
 
+test("paired reads may finish out of order but writes and submissions stay in pool order", async () => {
+  const f = await fixture(fixed(1));
+  for (const id of ["b", "c"]) {
+    await createPool(f.store, {
+      poolId: "pool-" + id, orgSlug: "org", clusterId: "cluster", queueId: "queue-" + id, queueKey: id, region: "DE",
+      registryId: "1", namePattern: id + "-%02d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.2.0",
+      image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 3, actorId: "1234", now: f.now,
+      namePrefix: id + "-", scalingJson: JSON.stringify(fixed(1)),
+    });
+  }
+  const events: string[] = [];
+  f.deps.buildkite.listAgents = async (queue) => {
+    const id = queue === queueId ? "a" : queue.slice(-1);
+    events.push("start-" + id);
+    if (id === "a") await Promise.resolve();
+    events.push("finish-" + id);
+    return [];
+  };
+  const results = await runPass(f.deps);
+  expect(events).toEqual(["start-a", "start-b", "finish-b", "finish-a", "start-c", "finish-c"]);
+  expect(results.map(r => r.poolId)).toEqual(["pool-a", "pool-b", "pool-c"]);
+  expect(f.observe.query("SELECT pool_id FROM operations ORDER BY rowid").all()).toEqual([
+    { pool_id: "pool-a" }, { pool_id: "pool-b" }, { pool_id: "pool-c" },
+  ]);
+});
+
 test("a pool overlaps bounded status reads and persists other runners when one read fails", async () => {
   const f = await fixture(null, { ceiling: 10 });
   const runners = Array.from({ length: 10 }, () => f.addRunner());

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -104,6 +105,7 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(manager.containers[0].image).toBe(runnerManifest.repository + "-manager@" + managerMetadata.managerDigest);
     expect(manager.endpoints).toEqual([{ kind: "cdn", container: "manager", port: 3000 }]);
     expect(manager.containers[0].environment.BK_BUNNY_WRITES.default).toBe("off");
+    expect(manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET).toEqual({ required: false, secret: true });
     for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS"]) {
       expect(manager.containers[0].environment[key]).toEqual({ required: false, secret: false });
     }
@@ -115,6 +117,23 @@ test("generates both digest-pinned templates from the tagged commit and verifies
 
     const managerPath = join(directory, "assets/manager.json");
     const safeManagerTemplate = await readFile(managerPath, "utf8");
+    manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET.secret = false;
+    await writeFile(managerPath, JSON.stringify(manager));
+    const exposed = releaseCommand(directory, "validate", "--directory", "assets");
+    expect(exposed.exitCode).toBe(1);
+    expect(exposed.stderr.toString()).toContain("invalid environment prompt for BK_BUNNY_WEBHOOK_SECRET");
+
+    // Pinned templates from before the webhook remain valid with their original checksums.
+    const sumsPath = join(directory, "assets/SHA256SUMS");
+    const sums = await readFile(sumsPath, "utf8");
+    const sha = (content: string) => createHash("sha256").update(content).digest("hex");
+    delete manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET;
+    const previous = JSON.stringify(manager);
+    await writeFile(managerPath, previous);
+    await writeFile(sumsPath, sums.replace(sha(safeManagerTemplate), sha(previous)));
+    expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);
+    await writeFile(sumsPath, sums);
+
     await writeFile(managerPath, safeManagerTemplate.replace('"default": "off"', '"default": "on"'));
     const writesOn = releaseCommand(directory, "validate", "--directory", "assets");
     expect(writesOn.exitCode).toBe(1);

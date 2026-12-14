@@ -42,7 +42,7 @@ export interface LoopDependencies {
   trimIdleRunners?: boolean;
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand">>;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -108,9 +108,26 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const observations = [];
   for (let i = 0; i < pool.runners.length; i += statusBatchSize) {
     const batch = pool.runners.slice(i, i + statusBatchSize);
-    observations.push(...await Promise.all(batch.map(async (runner) => {
+    const entries = batch.map(runner => {
       const matches = runner.appId ? byApp.get(runner.appId) ?? [] : [];
       const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
+      return { runner, matches, registration };
+    });
+    const registrations = entries.flatMap(e => e.registration ? [e.registration] : []);
+    if (deps.buildkite.getAgentStatuses && registrations.length > 1) {
+      const statuses = await deps.buildkite.getAgentStatuses(registrations).catch((error: unknown) => {
+        deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
+        return [];
+      });
+      let index = 0;
+      for (const entry of entries) {
+        const status = entry.registration ? statuses[index++] ?? null : null;
+        if (entry.registration && !status) readFailure = "agent-status";
+        observations.push({ ...entry, status });
+      }
+      continue;
+    }
+    observations.push(...await Promise.all(entries.map(async ({ runner, matches, registration }) => {
       const status = registration ? await deps.buildkite.getAgentStatus(registration).catch((error: unknown) => {
         readFailure = "agent-status";
         deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
@@ -217,17 +234,26 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     return null;
   });
   const results: PoolPassResult[] = [];
-  for (const pool of state.pools) {
-    // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
-    const budget: PoolBudget = budgets?.get(pool.poolId) ??
-      (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
-    try {
-      // A pool's explicit Off hold can drain it even when budget evaluation fails.
-      const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits));
-    } catch (error) {
-      if (error instanceof GuardFailedError) return results;
-      results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
+  // Read independent pools in pairs. Decisions, submissions and writes remain
+  // in pool order. Never leave an observation running beyond this pass.
+  for (let offset = 0; offset < state.pools.length; offset += 2) {
+    const pair = state.pools.slice(offset, offset + 2);
+    const reads = await Promise.allSettled(pair.map(async pool =>
+      observe(deps, pool, pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null)));
+    for (const [index, pool] of pair.entries()) {
+      const read = reads[index]!;
+      // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
+      const budget: PoolBudget = budgets?.get(pool.poolId) ??
+        (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
+      try {
+        // A pool's explicit Off hold can drain it even when budget evaluation fails.
+        const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
+        if (read.status === "rejected") throw read.reason;
+        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value));
+      } catch (error) {
+        if (error instanceof GuardFailedError) return results;
+        results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
+      }
     }
   }
   await recordHeartbeat(deps.store, lease, now).catch((error: unknown) => {
@@ -243,6 +269,7 @@ async function passPool(
   fleetOccupied: number,
   pool: LoopPool,
   budget: PoolBudget,
+  observation: Observed,
 ): Promise<PoolPassResult> {
   const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number; spares?: Spare[] } : null;
 
@@ -260,7 +287,8 @@ async function passPool(
   if (pool.poolCeiling === null) policyIssues.push("missing-pool-ceiling");
   if (fleetCeiling === null) policyIssues.push("missing-fleet-ceiling");
 
-  const observed = await observe(deps, pool, previous);
+  const observed = deps.now() - observation.activity.observedAt > poolObservationFreshnessMs
+    ? await observe(deps, pool, previous) : observation;
   let now = deps.now();
   let queue: { at: number; jobs: number; idleSince: number } | undefined;
   const occupied = pool.runners.length;
