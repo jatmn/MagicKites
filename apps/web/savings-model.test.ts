@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { costPerPass, idleSpend, sizing, suggestedCooldown } from "./savings-model.ts";
+import { activeRateCard } from "./usage-model.ts";
 
 function series(width: number, values: (number | null)[]): AnalyticsResponse {
   return {
@@ -16,7 +17,36 @@ test("match whole hourly price buckets to both half-hour job counts and keep zer
   expect(costPerPass(series(60, [9]), series(30, [0, 0]))).toBeNull();
   expect(idleSpend(series(60, [null]))).toBeNull();
   expect(idleSpend(series(60, [0]))?.amount).toBe(0);
-  expect(sizing(series(60, [1, 1, 1, 1, 1, 2]), 1024, 64)?.suggested).toBe(2560);
+});
+
+test("idle coverage counts measured zeroes and leaves missing hours out of the estimate", () => {
+  const idle = series(60, [2, null, 0, 3]);
+  expect(idleSpend(idle)).toEqual({ amount: 5, buckets: 3, expected: 4 });
+  idle.current[0]!.points.splice(1, 1);
+  expect(idleSpend(idle)).toEqual({ amount: 5, buckets: 3, expected: 4 });
+  expect(idleSpend({ ...idle, rateCardMissing: true })).toBeNull();
+});
+
+test("sizing requires six measured intervals per runner and a positive peak", () => {
+  expect(sizing(series(60, [0, 0, 0, 0, 0, 0]), 1024, 64)).toBeNull();
+  const pool = series(60, [1, 1, 1, 1, 1, 2]);
+  expect(sizing(pool, 1024, 64)?.suggested).toBe(2560);
+  const sparse = series(60, [1, 1, 1, 1, 3, null]);
+  expect(sizing(sparse, 1024, 64)).toBeNull();
+  pool.current.push({ ...sparse.current[0]!, id: "second" });
+  expect(sizing(pool, 1024, 64)).toBeNull();
+  const last = pool.current[1]!.points[5]!;
+  last.value = 1;
+  expect(sizing(pool, 1024, 64)).toBeNull();
+  last.samples = 1;
+  expect(sizing(pool, 1024, 64)).toEqual({ peak: 3072, suggested: 3840 });
+});
+
+test("the rate comparison uses the current saved rate, including free egress", () => {
+  const cards = [{ effectiveFrom: 10, egressGb: 0 }, { effectiveFrom: 20, egressGb: 25_000 }];
+  expect(activeRateCard(cards, 9)).toBeUndefined();
+  expect(activeRateCard(cards, 19)?.egressGb).toBe(0);
+  expect(activeRateCard(cards, 20)?.egressGb).toBe(25_000);
 });
 
 test("a cooldown recommendation requires several observed gaps and never bridges missing activity", () => {

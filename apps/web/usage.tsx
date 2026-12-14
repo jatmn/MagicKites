@@ -6,7 +6,7 @@ import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
-  coveragePercent, describeBudgetStanding, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
+  activeRateCard, coveragePercent, describeBudgetStanding, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
@@ -450,7 +450,7 @@ function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
 }) {
   const [addingRates, setAddingRates] = useState(false);
   const now = Date.now();
-  const latest = data.rateCards.filter(({ effectiveFrom }) => effectiveFrom <= now).at(-1);
+  const latest = activeRateCard(data.rateCards, now);
   const next = data.rateCards.find(({ effectiveFrom }) => effectiveFrom > now);
   const canEditRates = editor.session.capabilities.installation.includes("edit-budget-policy");
   const add = () => setAddingRates(true);

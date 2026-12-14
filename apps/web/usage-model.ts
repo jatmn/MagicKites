@@ -1,5 +1,22 @@
 /** Usage figures for display. Amounts arrive as integer USD microdollars. */
 
+/** Usage returns installation rates in ascending effective order, including future changes. */
+export function activeRateCard<T extends { effectiveFrom: number }>(cards: readonly T[], now: number) {
+  return cards.findLast(card => card.effectiveFrom <= now);
+}
+
+/** Public comparison only. Saved rates apply installation-wide and have no regional breakdown. */
+export const regionalEgress = {
+  source: "https://bunny.net/docs/magic-containers/pricing",
+  checked: "2026-12-14",
+  microdollarsPerGb: {
+    "Europe and North America": 10_000,
+    "Asia and Oceania": 30_000,
+    "South America": 45_000,
+    "Middle East and Africa": 60_000,
+  },
+} as const;
+
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const smallUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
 

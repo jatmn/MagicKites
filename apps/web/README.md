@@ -37,11 +37,15 @@ The [manager server](../manager/server/README.md) builds this page into its imag
 **Savings** uses the same access grants and reports as Usage and Analytics.
 Monthly estimates use the saved rate card. The seven-day comparison matches
 successful jobs to complete corresponding price intervals and omits missing
-pairs. Idle cost includes paused time. The slider models a fraction of
-observed idle cost, without claiming that a policy will eliminate all of it.
+pairs. Idle cost includes paused time and shows how many hours have prices
+and activity data. The slider uses only those hours and flags partial weeks.
+The transfer comparison applies the current saved rate and a dated snapshot
+of [Bunny regional prices](https://bunny.net/docs/magic-containers/pricing)
+to the same outbound volume. CDN traffic is billed separately.
 Enter a monthly share of manager and database fees to model total costs.
 Provider figures stay separate. Select a pool for sizing suggestions from
-per-runner CPU and RAM peaks. They do not change resource limits.
+per-runner CPU and RAM peaks. Each metric needs six measured intervals for
+every runner in its report. Suggestions do not change resource limits.
 
 In **Settings → Scaling**, open the profile preview. Economy and Balanced
 need a dedicated Queue with advanced metrics. Balanced uses the median

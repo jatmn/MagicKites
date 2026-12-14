@@ -4,7 +4,7 @@ import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytic
 import type { Pool } from "./fleet-model.ts";
 import type { UsageResponse } from "./usage.tsx";
 import { fetchJson, queries } from "./queries.ts";
-import { coveragePercent, describeForecast, formatMicrodollars, parseDollars } from "./usage-model.ts";
+import { activeRateCard, coveragePercent, describeForecast, formatMicrodollars, parseDollars, regionalEgress } from "./usage-model.ts";
 import { costPerPass, idleSpend, sizing } from "./savings-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Card, CardTitle } from "./ui/card.tsx";
@@ -32,9 +32,13 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
   const resources = useReport<AnalyticsDashboardResponse>("/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak" + scope, !!pool);
   const data = usage.data;
   const totals = data?.estimate.totals;
+  const savedRate = data && activeRateCard(data.rateCards, Date.now());
+  const transferRates: [string, number][] = Object.entries(regionalEgress.microdollarsPerGb);
+  if (savedRate) transferRates.unshift(["Current saved rate", savedRate.egressGb]);
   const coverage = totals && coveragePercent(totals);
   const reports = week.data?.seriesLimited.length ? undefined : week.data?.reports;
   const idle = idleSpend(reports?.idleCost);
+  const partialIdle = idle && idle.buckets < idle.expected;
   const unit = costPerPass(reports?.cost, reports?.passed);
   const limited = resources.data?.seriesLimited.length;
   const cpu = sizing(resources.data?.reports.cpuPeak, 1000, 100);
@@ -58,8 +62,8 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
       <dl className="stat-tiles">
         <div><dt>Month to date</dt><dd>{totals?.pricedMinutes.any ? formatMicrodollars(totals.cost.total) : "—"}
           <small>{coverage == null ? "No measured runner time" : coverage + "% measured · priced minutes only"}</small></dd></div>
-        <div><dt>Idle cost · 7 days</dt><dd>{idle ? money(idle.amount) : "—"}
-          <small>{idle ? idle.buckets + " priced intervals · includes paused time" : "Needs activity and prices"}</small></dd></div>
+        <div><dt>Observed idle cost · 7 days</dt><dd>{idle ? money(idle.amount) : "—"}
+          <small>{idle ? idle.buckets + " of " + idle.expected + " hours priced · includes paused time" : "Needs activity and prices"}</small></dd></div>
         <div><dt>Cost per success · 7 days</dt><dd>{unit ? money(unit.amount) : "—"}
           <small>{unit ? unit.count + " successful jobs in matched intervals" : "Needs matched costs and successful jobs"}</small></dd></div>
       </dl>
@@ -73,7 +77,9 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
         <label>Share of observed idle cost removed <strong>{fraction}%</strong>
           <input type="range" min="0" max="100" step="5" value={fraction} onChange={e => setFraction(e.target.valueAsNumber)} /></label>
         <output>{idle ? money(idle.amount * fraction / 100) : "—"}</output>
-        <p className="muted">Potential reduction over the past seven days. Cold starts, cache misses and drain time can reduce savings.</p>
+        <p className="muted">{partialIdle
+          ? `Partial estimate based on ${idle.buckets} of ${idle.expected} hours. Gaps are excluded.`
+          : "Potential reduction over the past seven days."} Cold starts, cache misses and drain time can reduce savings.</p>
         <a href="#/settings">Review scaling profiles →</a>
       </Card>
       <Card><CardTitle>Monthly operating cost</CardTitle>
@@ -93,18 +99,21 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
             <li>{cpu ? "CPU peaked at " + Math.ceil(cpu.peak) + " mCPU. Review a " + cpu.suggested + " mCPU limit." : "Insufficient CPU samples."}</li>
             <li>{ram ? "Memory peaked at " + Math.ceil(ram.peak) + " MiB. Review a " + ram.suggested + " MiB limit." : "Insufficient memory samples."}</li>
           </ul>}
-        <p className="muted">Suggestions add 25% to observed peaks with at least six samples. Brief spikes may be missed.
+        <p className="muted">Suggestions add 25% to peak usage and require six measured intervals per reported runner. Brief spikes may be missed.
           Compare with pod limits before changing new runners. A lower CPU limit can extend builds.</p>
         <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open pool →</a>
       </>}
     </Card>
     {totals && totals.egressGb > 0 && <Card><CardTitle>Regional transfer comparison</CardTitle>
-      <p>At {totals.egressGb.toFixed(2)} GB outbound this month, the same traffic at
-        {" "}<a href="https://bunny.net/docs/magic-containers/pricing">Bunny’s published regional rates</a> would cost</p>
-      <dl className="savings-rates">{([["Europe and North America", .01], ["Asia and Oceania", .03],
-        ["Latin America", .045], ["Middle East and Africa", .06]] as const).map(([name, rate]) =>
-        <div key={name}><dt>{name}</dt><dd>{money(rate * totals.egressGb)}</dd></div>)}</dl>
-      <p className="muted">Assumes all observed outbound traffic is billable. Check latency and residency before moving a workload.</p>
+      <p>Estimated cost for this month’s {totals.egressGb.toFixed(2)} GB outbound at each rate.</p>
+      <dl className="savings-rates">
+        {transferRates.map(([name, rate]) =>
+          <div key={name}><dt>{name} · {formatMicrodollars(rate)}/GB</dt>
+            <dd>{formatMicrodollars(Math.round(rate * totals.egressGb))}</dd></div>)}
+      </dl>
+      <p className="muted"><a href={regionalEgress.source}>Bunny regional prices</a> checked {regionalEgress.checked}.
+        Assumes all observed traffic is billable. Bunny bills CDN traffic separately.
+        Check latency and residency before moving a workload.</p>
     </Card>}
   </div>;
 }

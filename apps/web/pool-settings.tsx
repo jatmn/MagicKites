@@ -4,7 +4,10 @@ import { fetchJson, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
-import { describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scheduleFromFields, type SettingsView } from "./settings-model.ts";
+import {
+  defaultBalancedMinutes, describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scalingFields,
+  scalingProfileDraft, scheduleFromFields, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
+} from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -21,7 +24,6 @@ type Feedback = { text: string; section?: Setting; tone?: Tone; reveal?: boolean
 type Message = (text: string, tone?: Tone, field?: string, native?: boolean) => void;
 type Recheck = (event: FormEvent<HTMLFormElement>, rename?: Record<string, string>) => void;
 type Save = (name: Setting, payload: Record<string, unknown>, revision: Record<string, unknown>) => Promise<void>;
-type Draft = Partial<ReturnType<typeof scalingFields>>;
 
 /** Labels for the fields a refusal can name. */
 const fieldLabels: Record<string, string> = {
@@ -169,18 +171,6 @@ function CapacityField({ label, button, hint, enabled, value, onSave, status, in
   </form>;
 }
 
-function scalingFields(scaling: Record<string, unknown> | null) {
-  return {
-    mode: String(scaling?.mode ?? "fixed"),
-    fixedCount: String(scaling?.fixedCount ?? 1),
-    idleMin: String(scaling?.idleMin ?? 1),
-    busyTarget: String(scaling?.busyTarget ?? 2),
-    poolIdleMinutes: String(scaling?.poolIdleMinutes ?? 60),
-    shutdownQuietMinutes: String(scaling?.shutdownQuietMinutes ?? 10),
-    runnerRefreshMinutes: String(scaling?.runnerRefreshMinutes ?? ""),
-  };
-}
-
 export function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {} }: {
   current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
@@ -221,13 +211,8 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
       aria-invalid={invalid === name || undefined}
       onChange={(event) => edit(name, event.target.value)} />;
   const maximum = current.effectiveOperatingMaximum;
-  const slots = Math.max(1, Math.min(maximum, Number(current.scaling?.busyTarget ?? current.scaling?.fixedCount ?? 2)));
-  function profile(mode: "activity" | "queue", minutes: number) {
-    const next: Draft = { mode, poolIdleMinutes: String(minutes), busyTarget: String(slots) };
-    if (mode === "activity") next.idleMin = "1";
-    if (draft.runnerRefreshMinutes !== undefined) next.runnerRefreshMinutes = draft.runnerRefreshMinutes;
-    if (draft.shutdownQuietMinutes !== undefined) next.shutdownQuietMinutes = draft.shutdownQuietMinutes;
-    setDraft(next);
+  function profile(name: ScalingProfile) {
+    setDraft(scalingProfileDraft(name, current, draft, cooldown));
   }
   const warm = values.mode === "queue" ? 0 : Math.min(maximum, Number(values.mode === "fixed"
     ? current.schedule?.openingTarget ?? values.fixedCount : values.idleMin));
@@ -237,13 +222,10 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
       <summary>Start from a scaling profile</summary>
       <p className="muted">Choose a draft, then review the fields below before saving. Profiles replace runner counts and idle timers.</p>
       <div className="profile-choices">
-        <Button onClick={() => profile("queue", 2)}>Economy · 2 min</Button>
-        <Button onClick={() => profile("queue", cooldown ?? 10)}>Balanced · {cooldown ?? 10} min</Button>
-        <Button onClick={() => profile("activity", 20)}>Performance · 1 warm</Button>
-        <Button disabled={!current.schedule} onClick={() => setDraft({
-          mode: "fixed", fixedCount: String(Math.min(maximum, current.schedule!.openingTarget)),
-          shutdownQuietMinutes: values.shutdownQuietMinutes, runnerRefreshMinutes: values.runnerRefreshMinutes,
-        })}>Scheduled</Button>
+        <Button onClick={() => profile("economy")}>Economy · 2 min</Button>
+        <Button onClick={() => profile("balanced")}>Balanced · {cooldown ?? defaultBalancedMinutes} min</Button>
+        <Button onClick={() => profile("performance")}>Performance · 1 warm</Button>
+        <Button disabled={!current.schedule} onClick={() => profile("scheduled")}>Scheduled</Button>
         <Button onClick={() => setDraft({})}>Reset to saved</Button>
       </div>
       <p className="muted">{cooldown ? "Balanced uses recent gaps between bursts in the last 24 hours." :

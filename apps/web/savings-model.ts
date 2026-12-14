@@ -32,17 +32,29 @@ export function costPerPass(cost?: AnalyticsResponse, passed?: AnalyticsResponse
   return count > 0 ? { amount: spend / count, buckets, count } : null;
 }
 
+/** The fleet request spans whole hours. Count gaps even if an interval is omitted. */
 export function idleSpend(report?: AnalyticsResponse) {
+  if (!report || report.rateCardMissing || report.current.length !== 1) return null;
   const points = measured(report);
-  if (!points.length || report?.rateCardMissing) return null;
-  return { amount: points.reduce((sum, p) => sum + p.value!, 0), buckets: points.length };
+  if (!points.length) return null;
+  const expected = Math.ceil((report.to - report.from) / report.width);
+  return { amount: points.reduce((sum, p) => sum + p.value!, 0), buckets: points.length, expected };
 }
 
 /** Use individual runners' peaks, never the peak of an entire pool. */
 export function sizing(report: AnalyticsResponse | undefined, units: number, step: number) {
-  const points = measured(report);
-  if (points.length < 6) return null;
-  const peak = points.reduce((high, point) => Math.max(high, point.value!), 0) * units;
+  let peak = 0;
+  for (const series of report?.current ?? []) {
+    let buckets = 0;
+    for (const point of series.points) {
+      if (point.value === null || point.samples <= 0) continue;
+      buckets++;
+      peak = Math.max(peak, point.value);
+    }
+    // A sparse runner could have the highest demand. Never drop it from a pool recommendation.
+    if (buckets < 6) return null;
+  }
+  peak *= units;
   return peak > 0 ? { peak, suggested: Math.ceil(peak * 1.25 / step) * step } : null;
 }
 
