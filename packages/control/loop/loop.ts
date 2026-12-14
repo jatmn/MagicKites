@@ -2,7 +2,9 @@ import {
   clampCapacity, observePool, parseStoredScalingPolicy, poolDemand, shutdownQuietDeadline,
   type PoolActivity, type PoolDemand, type PoolPolicyIssue, type PoolPolicyNotice, type ScalingPolicy,
 } from "../activity/policy.ts";
-import { registrationTimeoutMs, matchesRunnerRegistration, missingPilotGates, type PilotGate } from "../engine/engine.ts";
+import {
+  matchesRunnerRegistration, minSpareWindowMs, missingPilotGates, registrationTimeoutMs, spareFinish, type PilotGate, type Spare,
+} from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
@@ -66,7 +68,7 @@ type PassDecision = PoolPassResult & { submittedRevision?: number };
 
 interface Observed {
   activity: PoolActivity;
-  runners: RunnerActivityUpdate[];
+  runners: (RunnerActivityUpdate & { listedFinish: number | null | undefined })[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   analytics: AnalyticsRunnerSample[];
   readFailure?: "agent-list" | "agent-status" | "queue-metrics" | "shared-queue";
@@ -97,7 +99,7 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const activeJobIds: string[] = [];
   const idleRunners = new Set<string>();
   const workingRunners = new Set<string>();
-  const runners: RunnerActivityUpdate[] = [];
+  const runners: Observed["runners"] = [];
   const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
@@ -168,6 +170,8 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     runners.push({
       runnerId: runner.runnerId,
       generation,
+      // Automatic refresh keeps its historical finish. Trimming needs the current listing.
+      listedFinish: deps.trimIdleRunners ? spareFinish(registration, observedAt) : undefined,
       activeJobId: busyJob,
       // Buildkite's list gives the last finish time but not which job finished.
       lastJobId: previousActivity?.lastJobId ?? null,
@@ -230,13 +234,6 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     deps.log?.("loop-heartbeat-error", { error: providerErrorKind(error) });
   });
   return results;
-}
-
-interface Spare {
-  runnerId: string;
-  agentId: string;
-  since: number;
-  finished: number | null;
 }
 
 async function passPool(
@@ -368,21 +365,31 @@ async function passPool(
       const prior = previous && previous.observedAt <= at && at - previous.observedAt <= poolObservationFreshnessMs
         ? previous.spares : undefined;
       const byId = new Map(prior?.map(spare => [spare.runnerId, spare]));
-      const finishes = new Map(observed.runners.map(r => [r.runnerId, r.lastFinishedAt]));
+      const evidence = new Map(observed.runners.map(r => [r.runnerId, r]));
+      const observedThrough = Math.min(at, queue.at);
+      const canStart = observedThrough + poolObservationFreshnessMs - now >= minSpareWindowMs;
       for (const { runnerId, agent, activity } of observed.analytics) {
         if (!agent || activity !== "idle" && !(activity === "paused" && bound?.runnerId === runnerId)) continue;
         const last = byId.get(runnerId);
-        const finished = finishes.get(runnerId) ?? null;
-        const since = last?.agentId === agent.id && last.finished === finished ? last.since : at;
-        const spare = { runnerId, agentId: agent.id, since, finished };
+        const runner = evidence.get(runnerId);
+        if (runner?.listedFinish === undefined) continue;
+        const { generation, listedFinish: finished } = runner;
+        const since = last?.agentId === agent.id && last.finished === finished && last.generation === generation ? last.since : at;
+        const spare = { runnerId, agentId: agent.id, generation, since, finished };
         spares.push(spare);
         const deadline = since + policy.poolIdleMinutes * minute;
-        if (bound && (bound.runnerId !== runnerId || bound.agentId !== agent.id || bound.finished !== finished)) continue;
-        if (!trim && at > since && queue.at > since && Math.min(at, queue.at) >= deadline) trim = spare;
+        if (bound && (bound.runnerId !== runnerId || bound.agentId !== agent.id || bound.finished !== finished ||
+            bound.generation !== generation || bound.since !== since)) continue;
+        if (!trim && (bound || canStart) && observedThrough > since && observedThrough >= deadline) trim = spare;
       }
       if (trim) {
-        target--;
-        demand = { ...demand, count: target };
+        // Queue has no warm floor. Re-evaluate the policy at the proposed occupancy
+        // so a reduction can never cross the target for current demand.
+        const reduced = targetFor(occupied - 1);
+        if (reduced.target === occupied - 1) {
+          target = reduced.target;
+          demand = reduced.demand;
+        } else trim = undefined;
       }
     }
     // A scheduled close keeps dispatch open for the quiet time, so a late job

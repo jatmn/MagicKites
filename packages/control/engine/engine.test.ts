@@ -2935,3 +2935,126 @@ test("startups overlap only up to the configured window and still verify each ap
   expect(f.calls.create).toHaveLength(3);
   expect(f.runners().map(r => r.state)).toEqual(["ready", "ready", "ready"]);
 });
+
+test("each overlapping startup gets a full registration window after acknowledgement", async () => {
+  const f = await fixture();
+  f.deps.parallelStarts = 2;
+  const list = f.deps.bunny.listApps;
+  f.deps.bunny.listApps = () => { f.advanceTime(60_000); return list(); };
+  const id = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  const firstAck = f.now;
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  f.advanceTime(firstAck + 15 * 60_000 - 1 - f.now);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-pending");
+  f.advanceTime(1);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-timeout");
+  const loop = { ...f.deps, store: f.store };
+  await runPass(loop);
+  const timeouts = () => f.observe.query("SELECT registration_timeout AS reason FROM runners ORDER BY slot").all();
+  expect(timeouts()).toEqual([{ reason: "scale" }, { reason: null }]);
+  f.advanceTime(60_000);
+  await runPass(loop);
+  expect(timeouts()).toEqual([{ reason: "scale" }, { reason: "scale" }]);
+  f.register("app-2");
+  await runPass(loop);
+  expect(f.runners().map(r => r.state)).toEqual(["starting", "ready"]);
+});
+
+test("an uncertain second create blocks a third dispatch while the first is starting", async () => {
+  const f = await fixture();
+  f.deps.parallelStarts = 3;
+  const id = await f.submit("pool-a", "scale", { runners: 3 });
+  await advance(f.deps, id);
+  f.behaviour.create = async () => { throw new ProviderWriteError("unavailable", 504, { uncertain: true }); };
+  expect((await advance(f.deps, id)).outcome).toBe("create-uncertain-unavailable");
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, id)).outcome).toBe("readback-pending");
+  expect(f.calls.create).toHaveLength(2);
+  expect(f.runners().map(r => r.state)).toEqual(["starting", "creating"]);
+});
+
+test("a listing missing an acknowledged app cannot free its quota slot", async () => {
+  const f = await fixture({ quota: 2 });
+  f.deps.parallelStarts = 2;
+  const id = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  f.deps.bunny.listApps = async () => [f.apps[0]!];
+  expect((await advance(f.deps, id)).outcome).toBe("capacity-limit");
+  expect(f.calls.create).toHaveLength(1);
+});
+
+async function submittedTrim() {
+  const f = await fixture();
+  await poolOf(f, 2);
+  f.observe.run("UPDATE pools SET queue_id = 'other' WHERE pool_id = 'pool-b'");
+  f.observe.query("UPDATE capacity_policy SET scaling_json = ? WHERE scope_id = 'pool-a'").run(JSON.stringify({
+    mode: "queue", busyTarget: 3, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null,
+  }));
+  f.agentState(f.registrations[0]!.id).busy = true;
+  const idle = f.registrations[1]!;
+  const loop = {
+    ...f.deps, store: f.store, trimIdleRunners: true,
+    buildkite: { ...f.deps.buildkite, getQueueDemand: async () => ({ at: f.now, jobs: 1 }) },
+  };
+  await runPass(loop);
+  f.advanceTime(120_000);
+  const [result] = await runPass(loop);
+  expect(result).toMatchObject({ target: 1, outcome: "submitted" });
+  return { f, id: result!.operationId!, idle };
+}
+
+test("the spare drain completes inside the observation window and never touches its busy peer", async () => {
+  const { f, id, idle } = await submittedTrim();
+  const at = f.now;
+  expect((await run(f, id, false, 60)).at(-1)).toBe("done");
+  expect(f.now - at).toBeLessThan(180_000);
+  expect(f.calls.remove).toEqual([idle.bunnyAppId!]);
+  expect(f.runners().map(r => r.state)).toEqual(["ready", "deleted"]);
+});
+
+test("a spare with too little time remaining never starts a pause", async () => {
+  const { f, id } = await submittedTrim();
+  f.advanceTime(91_000);
+  expect((await advance(f.deps, id)).outcome).toBe("stale-surplus");
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("expiry after the drain pause releases the agent without deleting its app", async () => {
+  const { f, id, idle } = await submittedTrim();
+  await advance(f.deps, id);
+  expect((await advance(f.deps, id)).outcome).toBe("pause-agent-sent");
+  f.advanceTime(181_000);
+  expect((await run(f, id, false, 40)).at(-1)).toBe("retirement-deadline");
+  expect(f.calls.resume).toEqual([idle.id]);
+  expect(f.calls.remove).toEqual([]);
+  expect(f.runners().map(r => r.state)).toEqual(["ready", "ready"]);
+});
+
+test("a pause after submission keeps the spare and never releases the operator's pause", async () => {
+  const { f, id, idle } = await submittedTrim();
+  f.agentState(idle.id).paused = true;
+  expect(await advance(f.deps, id)).toEqual({ outcome: "stale-surplus", nextAt: null });
+  expect(f.agentState(idle.id).paused).toBe(true);
+  expect(f.calls).toMatchObject({ pause: [], resume: [], remove: [] });
+});
+
+test("a changed generation invalidates an idle selection even with the same finish timestamp", async () => {
+  const { f, id } = await submittedTrim();
+  f.observe.run("UPDATE runner_activity SET generation = generation + 1");
+  expect((await advance(f.deps, id)).outcome).toBe("stale-surplus");
+  expect(f.calls.pause).toEqual([]);
+  expect(f.calls.remove).toEqual([]);
+});
+
+test("a finish during a spare drain releases the owned pause and keeps the runner", async () => {
+  const { f, id, idle } = await submittedTrim();
+  expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+  expect((await advance(f.deps, id)).outcome).toBe("pause-agent-sent");
+  idle.lastJobFinishedAt = new Date(f.now).toISOString();
+  f.advanceTime(60_000);
+  expect((await run(f, id, false, 40)).at(-1)).toBe("retirement-activity-changed");
+  expect(f.calls.resume).toEqual([idle.id]);
+  expect(f.calls.remove).toEqual([]);
+});

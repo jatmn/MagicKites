@@ -258,7 +258,7 @@ export async function recordObservation(
     ...(observation.abandonedBefore === undefined ? [] : [{
       sql: `UPDATE runners SET registration_timeout = 'scale'
         WHERE pool_id = $poolId AND state = 'starting' AND registration_timeout IS NULL
-          AND created_at <= $before AND EXISTS (
+          AND coalesce(app_acknowledged_at, created_at) <= $before AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key
               AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL)`,
       args: { $poolId: observation.poolId, $before: observation.abandonedBefore },

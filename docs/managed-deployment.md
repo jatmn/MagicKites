@@ -209,6 +209,8 @@ BUILDKITE_ORG=<buildkite-org-slug>
 BUNNY_DATABASE_URL=<database-url>
 BUNNY_DATABASE_AUTH_TOKEN=<full-access-database-token>
 BK_BUNNY_WRITES=off
+BK_BUNNY_TRIM_IDLE=off
+BK_BUNNY_PARALLEL_STARTS=1
 ```
 
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
@@ -621,10 +623,17 @@ reviewing Queue targets. Retirements still require the usual pilot checks.
 - `BK_BUNNY_TRIM_IDLE=on` lets a dedicated Queue pool shed one continuously idle
   runner per decision while other jobs run. The default is off. Each candidate
   needs the pool idle interval, advancing queue evidence and the same unpaused
-  agent with no intervening finish. A paused, starting or unidentified runner
-  suspends this optimization. The normal empty-queue timer still handles zero.
+  agent with no intervening job or change to its reported finish time. Losing
+  the timestamp restarts the idle interval. Future timestamps cannot qualify.
+  A paused, starting or unidentified runner suspends new trims. A drain needs
+  at least 90 seconds left in the three-minute observation window to start.
+  Explicit runner counts take precedence. Queue mode has no warm minimum.
+  The normal empty-queue timer still handles zero.
 - `BK_BUNNY_PARALLEL_STARTS=2` lets a scale operation overlap two runner startups.
   Choose 1 (the default) through 8. Each app still needs its own reservation,
   budget admission and confirmed Bunny ID before another request. A lost response
-  stops the pipeline for reconciliation. Replacements and upgrades stay serial.
+  stops the pipeline for reconciliation. Each runner gets 15 minutes to
+  register from the time its app ID is confirmed. An app missing from a list
+  still counts against quota until its removal is confirmed. This can delay
+  the next create. Replacements and upgrades stay serial.
   Larger windows can spend more if a burst ends before the new agents register.

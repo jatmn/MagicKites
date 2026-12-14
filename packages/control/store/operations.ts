@@ -72,7 +72,7 @@ export interface EnginePool {
 export type RegistrationTimeout = "scale" | "upgrade";
 
 export interface EngineRunner {
-  createdAt: number;
+  registrationSince: number;
   createRequestKey: string;
   runnerId: string;
   slot: number;
@@ -205,7 +205,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       args,
     },
     {
-      sql: `SELECT runners.runner_id AS runnerId, runners.created_at AS createdAt, create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
+      sql: `SELECT runners.runner_id AS runnerId, coalesce(runners.app_acknowledged_at, runners.created_at) AS registrationSince,
+          create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration
@@ -253,7 +254,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     },
     runners: runners!.map((runner) => ({
       runnerId: text(runner.runnerId),
-      createdAt: integer(runner.createdAt),
+      registrationSince: integer(runner.registrationSince),
       createRequestKey: text(runner.createRequestKey),
       slot: integer(runner.slot),
       plannedName: text(runner.plannedName),
@@ -316,6 +317,7 @@ export interface RunnerChange {
   registrationTimeout?: RegistrationTimeout;
   powerDrainRetryAt?: number;
   appId?: string;
+  appAcknowledgedAt?: number;
   deletedAt?: number;
   appMissing?: true;
 }
@@ -467,6 +469,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     // A stale step cannot revive a runner removed by background collection.
     statements.push({
       sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
+          app_acknowledged_at = coalesce(app_acknowledged_at, $acknowledgedAt),
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
           power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
@@ -474,6 +477,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
           AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
+        $acknowledgedAt: change.appAcknowledgedAt ?? null,
         $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
         $registrationTimeout: change.registrationTimeout ?? null, $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
         $appMissing: change.appMissing ? 1 : 0,
