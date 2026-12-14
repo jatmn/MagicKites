@@ -420,14 +420,27 @@ resuming sign-in. Keep the restriction in place if the check failed.
    manager environment.
    [Bunny image requirements](https://bunny.net/docs/magic-containers/image-registries)
 
-   Paste the Buildkite agent token restricted to the pilot queue, or opt in
-   to generating one as part of **Create pool** when provider writes are on.
-   The manager confirms the queue binding in Buildkite's creation response and
-   encrypts the new token with the pool. For a pasted secret, Buildkite checks
-   queue access when an agent registers. The management API does not tie a
-   pasted secret to a token record before registration.
-   [Buildkite token scope](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
+   **Pasting a token.** Use a [Buildkite agent token](https://buildkite.com/docs/agent/self-hosted/scoped-agent-tokens)
+   restricted to the pilot queue. When you create a pool or replace its token,
+   the manager checks the token against the configured organization, cluster
+   and self-hosted queue before saving. This check does not start a runner.
 
+   - **Save blocked.** Check for a rejected, unclustered, expired or revoked
+     token, a different organization or cluster, or a queue the token cannot
+     access. The manager also blocks the save if the queue is missing or
+     hosted by Buildkite, the queue key is wrong, the queue check fails or
+     the save times out.
+   - **Saved as unverified.** The queue checks passed, but Buildkite did not
+     provide enough information to confirm the token’s identity or restrictions.
+     Start with one runner and confirm it registers on the intended queue before
+     scaling out.
+   - **Warnings.** Even a verified token can have an IP allow list. Check that
+     it includes the runner container’s outbound IP address. Also check for
+     paused dispatch or a missing **Run jobs** permission.
+
+   **Generating a token.** With provider writes on, you can opt in during
+   **Create pool**. The manager confirms the queue binding in Buildkite’s
+   creation response and encrypts the new token with the pool.
    An unconfirmed result can leave a token labeled
    `MagicKites pool <pool ID>` in Buildkite. Check Pools and the cluster's
    **Agent Tokens** before retrying, and revoke any unused token. A refused

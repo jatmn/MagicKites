@@ -4,7 +4,7 @@ import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice 
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
+import { agentTokenPreflightHint, PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
@@ -587,7 +587,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         <div hidden={generateToken}>
           {field("agentToken", { type: "password", autoComplete: "new-password", maxLength: 512,
             required: !generateToken, disabled: generateToken,
-            hint: "Restrict the token to the selected queue in Buildkite. The manager checks it when you save." })}
+            hint: "Restrict the token to the selected queue in Buildkite. " + agentTokenPreflightHint })}
         </div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
