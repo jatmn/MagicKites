@@ -113,3 +113,23 @@ Container time shows observed Bunny pod lives, including average completed lifet
 Runner counts cover managed runners and activity counts require readable Buildkite status. The manager samples each pool every five minutes and keeps 35 days of these observations. A separate GraphQL collector rotates through at most eight matched registrations per five-minute slot, reading up to 25 recent command jobs per registration. User and organization quota headers pause this optional polling before the control reads run low. Analytics does not retry a throttled read. The collector keeps confirmed completions and registration timing for 400 days. A complete registration read can backfill closed slots for that registration within the preceding 24 hours. This leaves older gaps unknown when [Buildkite build retention](https://buildkite.com/docs/pipelines/configure/build-retention) may have removed jobs. Short chart bins can show zero only when those slots cover the full bin. A token without access, a newer registration, or a job outside the recent page can leave gaps. Queue wait is measured from runnable to started. Job duration and observed build minutes use the provider's started and finished times. Counts of failed jobs include soft failures and timeouts, which can also be viewed separately.
 
 Usage keeps the monthly forecast and budget controls beside interactive cost charts. Rate-card estimates cover measured runner usage. The Analytics cost tiles total priced readings and mark partial coverage when some expected usage awaits rollup or could not be measured or priced. Idle and busy cost apportion each runner's measured usage using sampled job activity. Cumulative cost adds priced source intervals and may be incomplete across gaps. Cost per observed job and build minute use the recorded command jobs that finish in each bucket. Bunny monthly cost uses each app's latest provider value in the bucket and is presented separately from estimates and forecasts.
+
+## Wake on scheduled jobs
+
+Set a dedicated `BK_BUNNY_WEBHOOK_SECRET` on the manager. In Buildkite's
+[webhook notification service](https://buildkite.com/docs/apis/webhooks/pipelines)
+select signature mode with the same value, `job.scheduled`, and only the managed
+queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
+body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
+limit applies. Leave the secret unset to disable the endpoint.
+
+A signed delivery triggers a fresh control pass and a follow-up after ten seconds
+for lagging metrics. Hints share a 15-second window. Scheduling decisions still
+require provider observations and the normal gates. Missed deliveries, events
+received on standby, and oversized payloads fall back to regular polling.
+Agent statuses share one GraphQL request per batch of up to eight. A GraphQL
+error makes the batch unknown. Demand caches only the queue ID mapping for five
+minutes and checks the live UUID, key, dispatch state and metrics every time.
+
+The operation pump follows stored deadlines with a maximum idle sleep of 30
+seconds. Submissions wake it immediately. A missed wake is recovered on the next pass.

@@ -37,6 +37,8 @@ export class ControlLoop {
   #failedMetricsPools: readonly string[] = [];
   #failedCostPools: readonly string[] = [];
   #again = false;
+  #followUp: ReturnType<typeof setTimeout> | null = null;
+  #lastCollection = -Infinity;
   #stopped = false;
 
   constructor(options: ControlLoopOptions) {
@@ -46,6 +48,18 @@ export class ControlLoop {
 
   start(): void {
     if (!this.#stopped) this.#schedule(0);
+  }
+
+  /** Queue buckets can lag delivery. Recheck once, even when more hints arrive. */
+  wake(): void {
+    if (this.#stopped || !this.#options.holdsLease()) return;
+    this.kick();
+    if (!this.#followUp) {
+      this.#followUp = setTimeout(() => {
+        this.#followUp = null;
+        this.kick();
+      }, 10_000);
+    }
   }
 
   kick(): void {
@@ -64,7 +78,7 @@ export class ControlLoop {
   }
 
   /** One pass. Exposed for tests. */
-  async pass(): Promise<void> {
+  async pass(scheduled = false): Promise<void> {
     if (!this.#options.holdsLease()) return;
     const results = await runPass(this.#options.loop);
     for (const result of results) {
@@ -80,6 +94,10 @@ export class ControlLoop {
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
     // Metrics and cost sampling each run as one job at a time, outside the pass and apart from each
     // other, so a slow cost read never holds up metrics. Their writes are fenced by the lease like the pass's.
+    // Extra demand passes should not multiply expensive chart reads.
+    const at = this.#options.loop.now();
+    if (scheduled && at >= this.#lastCollection && at - this.#lastCollection < this.#intervalMs) return;
+    this.#lastCollection = at;
     const { metrics, usage, analytics } = this.#options;
     if (metrics && !this.#metricsJob && !this.#stopped) {
       this.#metricsJob = (async () => {
@@ -116,14 +134,16 @@ export class ControlLoop {
   #schedule(delay: number): void {
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.pass().catch((error: unknown) => {
+      this.#running = this.pass(true).catch((error: unknown) => {
         this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
         this.#running = null;
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
-        this.#schedule(again ? 0 : this.#intervalMs);
+        const elapsed = this.#options.loop.now() - this.#lastCollection;
+        const remaining = elapsed >= 0 && elapsed < this.#intervalMs ? this.#intervalMs - elapsed : this.#intervalMs;
+        this.#schedule(again ? 0 : remaining);
       });
     }, delay);
   }
@@ -131,6 +151,7 @@ export class ControlLoop {
   /** Stop scheduling work and wait for the step in flight, at most `waitMs`. */
   async stop(waitMs = Infinity): Promise<void> {
     this.#stopped = true;
+    if (this.#followUp) clearTimeout(this.#followUp);
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     let timer: ReturnType<typeof setTimeout> | undefined;

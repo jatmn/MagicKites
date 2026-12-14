@@ -28,6 +28,7 @@ export interface ManagerAppOptions {
   budgets: Handler;
   /** `POST /v1/telemetry`, from runners with their own bearer token. */
   telemetry: Handler;
+  queueEvent?: Handler;
   /** `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`. */
   activity: Handler;
   /** `GET /v1/stream`. */
@@ -141,6 +142,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isMetrics = path === "/v1/metrics" || path === "/v1/analytics";
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
+    const isQueueEvent = path === "/v1/buildkite/events" && options.queueEvent;
     const isTelemetry = path === "/v1/telemetry";
     const isActivity = path === "/v1/activity" || path === "/v1/alerts" || /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
@@ -149,7 +151,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isFleet = !isOperations && !isPolicy && !isRelease &&
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
-    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isTelemetry || isActivity || isStream || isRelease) {
+    if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease) {
       if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
       if (loginRoutes.has(path)) {
         const wait = options.limits.login.blockedFor(peer);
@@ -169,6 +171,7 @@ export function createManagerApp(options: ManagerAppOptions) {
         : isStream ? options.stream(canonical)
         : isUsage ? options.usage(canonical)
         : isBudget ? options.budgets(canonical)
+        : isQueueEvent ? isQueueEvent(canonical)
         : isTelemetry ? options.telemetry(canonical)
         : isActivity ? options.activity(canonical)
         : isRelease ? options.releases(canonical)
