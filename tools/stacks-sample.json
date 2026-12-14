@@ -1,0 +1,8 @@
+{
+  "cluster_queue": { "id": "11111111-0000-4000-8000-000000000000", "dispatch_paused": false },
+  "page_info": { "has_next_page": false, "end_cursor": null },
+  "jobs": [
+    { "id": "22222222-0000-4000-8000-000000000000", "agent_query_rules": ["queue=linux", "os=linux"] },
+    { "id": "33333333-0000-4000-8000-000000000000", "agent_query_rules": ["gpu=true"] }
+  ]
+}
