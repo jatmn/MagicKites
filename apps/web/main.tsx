@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage, type PoolWithPower, type RunnerTableState,
@@ -59,6 +59,9 @@ const heading = byId("dashboard-page-heading");
 const sectionSlots = document.querySelectorAll<HTMLElement>("[data-dashboard-section]");
 const navigationRoot = createRoot(navigation);
 const introRoot = createRoot(intro);
+const Savings = lazy(() => import("./savings.tsx").catch(() => ({
+  default: () => <p role="alert">Couldn’t load Savings. <a href="./#/savings" onClick={() => location.reload()}>Reload</a></p>,
+})));
 let route = parseDashboardRoute(window.location.hash);
 const deletingPools = new Set<string>();
 const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
@@ -298,7 +301,8 @@ function renderPage(focus = false) {
     slot.hidden = !section || slot.dataset.dashboardSection !== section || (section === "pools" && !pool);
   }
   let lead: ReactNode = null;
-  if (section === "usage" && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
+  if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
+  else if (section === "savings" && data) lead = <Suspense fallback={<p role="status">Loading savings…</p>}><Savings pools={data.pools} /></Suspense>;
   else if (section === "fleet" && data) lead = <FleetAttention data={data} canCreate={canCreate} />;
   else if (section === "pools" && data && !pool) {
     lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} canCreate={canCreate} />;
@@ -576,6 +580,7 @@ window.addEventListener("hashchange", () => {
 refresh.addEventListener("click", () => {
   void poll(true);
   usage.refresh();
+  if (route.section === "savings") void queries.invalidateQueries({ queryKey: ["savings"] });
   if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
   alerts.refresh();
   activity.refresh();

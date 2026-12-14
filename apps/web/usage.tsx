@@ -12,7 +12,7 @@ import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
-interface UsageResponse {
+export interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
     through: number;

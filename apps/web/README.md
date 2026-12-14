@@ -31,3 +31,22 @@ bun test
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
 The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. Missing provider readings are displayed as **Unknown**.
+
+## Savings and scaling profiles
+
+**Savings** uses the same access grants and reports as Usage and Analytics.
+Monthly estimates use the saved rate card. The seven-day comparison matches
+successful jobs to complete corresponding price intervals and omits missing
+pairs. Idle cost includes paused time. The slider models a fraction of
+observed idle cost, without claiming that a policy will eliminate all of it.
+Enter a monthly share of manager and database fees to model total costs.
+Provider figures stay separate. Select a pool for sizing suggestions from
+per-runner CPU and RAM peaks. They do not change resource limits.
+
+In **Settings → Scaling**, open the profile preview. Economy and Balanced
+need a dedicated Queue with advanced metrics. Balanced uses the median
+observed gap of up to an hour between bursts plus five minutes, capped at
+30 minutes. It needs three such gaps in the last day or defaults to ten
+minutes. Performance retains a warm agent. Scheduled uses existing working
+hours. Adjust any draft before saving. The preview is advisory and does not
+rewrite a saved policy as traffic changes.
