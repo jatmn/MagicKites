@@ -3,6 +3,9 @@ import { runPass, type LoopDependencies } from "../../../packages/control/loop/l
 import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
 import { collectCostSnapshots, type UsageDependencies } from "../../../packages/control/loop/usage.ts";
 
+const hintIntervalMs = 30_000;
+const minRecheckMs = 10_000;
+
 export interface ControlLoopOptions {
   loop: LoopDependencies;
   /**
@@ -37,7 +40,9 @@ export class ControlLoop {
   #failedMetricsPools: readonly string[] = [];
   #failedCostPools: readonly string[] = [];
   #again = false;
-  #followUp: ReturnType<typeof setTimeout> | null = null;
+  #timerAt = Infinity;
+  #hint: "fresh" | "recheck" | null = null;
+  #lastHintPass = -hintIntervalMs;
   #lastCollection = -Infinity;
   #stopped = false;
 
@@ -50,16 +55,11 @@ export class ControlLoop {
     if (!this.#stopped) this.#schedule(0);
   }
 
-  /** Queue buckets can lag delivery. Recheck once, even when more hints arrive. */
+  /** Share one deadline with polling. A steady stream of hints cannot postpone an earlier pass. */
   wake(): void {
     if (this.#stopped || !this.#options.holdsLease()) return;
-    this.kick();
-    if (!this.#followUp) {
-      this.#followUp = setTimeout(() => {
-        this.#followUp = null;
-        this.kick();
-      }, 10_000);
-    }
+    this.#hint = "fresh";
+    if (!this.#running) this.#schedule(this.#lastHintPass + hintIntervalMs);
   }
 
   kick(): void {
@@ -68,7 +68,6 @@ export class ControlLoop {
       this.#again = true;
       return;
     }
-    if (this.#timer) clearTimeout(this.#timer);
     this.#schedule(0);
   }
 
@@ -131,9 +130,23 @@ export class ControlLoop {
     }
   }
 
-  #schedule(delay: number): void {
+  #schedule(at: number): void {
+    if (this.#timerAt <= at) return;
+    if (this.#timer) clearTimeout(this.#timer);
+    this.#timerAt = at;
+    const delay = at === 0 ? 0 : Math.max(0, at - this.#options.loop.now());
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      this.#timerAt = Infinity;
+      if (this.#hint) {
+        // Count actual starts, including a regular poll or explicit kick. A pass
+        // too close to the first read cannot cover lagging queue metrics.
+        const now = this.#options.loop.now();
+        if (this.#hint === "fresh" || now - this.#lastHintPass >= minRecheckMs) {
+          this.#lastHintPass = now;
+          this.#hint = this.#hint === "fresh" ? "recheck" : null;
+        }
+      }
       this.#running = this.pass(true).catch((error: unknown) => {
         this.#options.log?.("loop-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
@@ -141,9 +154,12 @@ export class ControlLoop {
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
-        const elapsed = this.#options.loop.now() - this.#lastCollection;
-        const remaining = elapsed >= 0 && elapsed < this.#intervalMs ? this.#intervalMs - elapsed : this.#intervalMs;
-        this.#schedule(again ? 0 : remaining);
+        const now = this.#options.loop.now();
+        const elapsed = now - this.#lastCollection;
+        const pollAt = elapsed >= 0 && elapsed < this.#intervalMs
+          ? this.#lastCollection + this.#intervalMs : now + this.#intervalMs;
+        const hintAt = this.#hint ? this.#lastHintPass + hintIntervalMs : Infinity;
+        this.#schedule(again ? 0 : Math.min(pollAt, hintAt));
       });
     }, delay);
   }
@@ -151,7 +167,6 @@ export class ControlLoop {
   /** Stop scheduling work and wait for the step in flight, at most `waitMs`. */
   async stop(waitMs = Infinity): Promise<void> {
     this.#stopped = true;
-    if (this.#followUp) clearTimeout(this.#followUp);
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
     let timer: ReturnType<typeof setTimeout> | undefined;

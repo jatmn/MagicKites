@@ -123,13 +123,24 @@ queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
 body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
 limit applies. Leave the secret unset to disable the endpoint.
 
-A signed delivery triggers a fresh control pass and a follow-up after ten seconds
-for lagging metrics. Hints share a 15-second window. Scheduling decisions still
+The first signed hint wakes the leader immediately. The loop schedules one
+recheck for lagging metrics. Hints and rechecks share a 30-second minimum
+interval between pass starts. A regular poll or manual change can satisfy a
+pending wake sooner. A recheck requires at least ten seconds for metrics to
+catch up. Hints during a pass coalesce without overlapping it.
+The normal one-minute poll and collection cadence remain in place.
+
+Each extra pass reads Buildkite status and demand across the fleet. Allow for
+up to two extra passes per minute and check the fleet’s provider request rate
+and available quota before enabling the webhook. Scheduling decisions still
 require provider observations and the normal gates. Missed deliveries, events
 received on standby, and oversized payloads fall back to regular polling.
 Agent statuses share one GraphQL request per batch of up to eight. A GraphQL
 error makes the batch unknown. Demand caches only the queue ID mapping for five
 minutes and checks the live UUID, key, dispatch state and metrics every time.
 
-The operation pump follows stored deadlines with a maximum idle sleep of 30
-seconds. Submissions wake it immediately. A missed wake is recovered on the next pass.
+The operation pump follows stored deadlines. Submissions on the lease holder
+wake its pump immediately. During a rollout or with multiple managers, a
+standby can accept a submission but cannot wake the leader. The leader can
+sleep for up to 30 seconds before checking the shared store again, up from
+five seconds. An in-flight step can delay pickup further.
