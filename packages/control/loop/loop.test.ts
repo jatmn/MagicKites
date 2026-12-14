@@ -1135,3 +1135,23 @@ test("a schedule close during a queue read prevents a late start", async () => {
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 0, demand: { reason: "closed" } });
   expect(f.operations()).toEqual([]);
 });
+
+test("partial Queue retirement tracks one continuously idle registration beside a long job", async () => {
+  const f = await fixture(queuePolicy);
+  f.deps.trimIdleRunners = true;
+  const busy = f.addRunner();
+  const idle = f.addRunner();
+  f.status.set(busy.agentId, { busy: "job", paused: false });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  const pass = async () => (await runPass(f.deps))[0]!;
+  expect((await pass()).target).toBe(2);
+  f.advance(minute);
+  f.status.set(idle.agentId, { busy: null, paused: true });
+  expect((await pass()).target).toBe(2);
+  f.status.delete(idle.agentId);
+  f.advance(minute);
+  expect((await pass()).target).toBe(2);
+  f.advance(2 * minute);
+  expect(await pass()).toMatchObject({ target: 1, outcome: "submitted" });
+  expect(JSON.parse(f.operations()[0]!.target).spare).toMatchObject(idle);
+});

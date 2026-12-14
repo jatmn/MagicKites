@@ -72,6 +72,8 @@ export interface EnginePool {
 export type RegistrationTimeout = "scale" | "upgrade";
 
 export interface EngineRunner {
+  createdAt: number;
+  createRequestKey: string;
   runnerId: string;
   slot: number;
   plannedName: string;
@@ -203,7 +205,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       args,
     },
     {
-      sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
+      sql: `SELECT runners.runner_id AS runnerId, runners.created_at AS createdAt, create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration
@@ -251,6 +253,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     },
     runners: runners!.map((runner) => ({
       runnerId: text(runner.runnerId),
+      createdAt: integer(runner.createdAt),
+      createRequestKey: text(runner.createRequestKey),
       slot: integer(runner.slot),
       plannedName: text(runner.plannedName),
       appId: optionalText(runner.appId),

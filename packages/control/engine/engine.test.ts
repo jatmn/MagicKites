@@ -2919,3 +2919,19 @@ test("launch captures effective resource limits for each runner slot", async () 
       { cpuMillis: 500, memoryMiB: 2_048 },
     ]);
 });
+
+test("startups overlap only up to the configured window and still verify each app", async () => {
+  const f = await fixture();
+  f.deps.parallelStarts = 2;
+  const id = await f.submit("pool-a", "scale", { runners: 3 });
+  expect(await advance(f.deps, id)).toMatchObject({ outcome: "created", nextAt: f.now });
+  expect((await advance(f.deps, id)).outcome).toBe("created");
+  f.advanceTime(10_000);
+  expect((await advance(f.deps, id)).outcome).toBe("registration-pending");
+  expect(f.calls.create).toHaveLength(2);
+  f.register("app-1");
+  f.advanceTime(10_000);
+  await run(f, id);
+  expect(f.calls.create).toHaveLength(3);
+  expect(f.runners().map(r => r.state)).toEqual(["ready", "ready", "ready"]);
+});

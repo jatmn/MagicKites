@@ -612,3 +612,19 @@ actual account bill, especially when outbound traffic crosses pricing zones.
 For published release discovery, configure the release registry as described
 in the [manager server reference](../apps/manager/server/README.md). That
 reference also covers [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
+
+## Tune burst capacity
+
+Both optional manager settings apply installation-wide. Start with writes off when
+reviewing Queue targets. Retirements still require the usual pilot checks.
+
+- `BK_BUNNY_TRIM_IDLE=on` lets a dedicated Queue pool shed one continuously idle
+  runner per decision while other jobs run. The default is off. Each candidate
+  needs the pool idle interval, advancing queue evidence and the same unpaused
+  agent with no intervening finish. A paused, starting or unidentified runner
+  suspends this optimization. The normal empty-queue timer still handles zero.
+- `BK_BUNNY_PARALLEL_STARTS=2` lets a scale operation overlap two runner startups.
+  Choose 1 (the default) through 8. Each app still needs its own reservation,
+  budget admission and confirmed Bunny ID before another request. A lost response
+  stops the pipeline for reconciliation. Replacements and upgrades stay serial.
+  Larger windows can spend more if a burst ends before the new agents register.

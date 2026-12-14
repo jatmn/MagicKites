@@ -17,6 +17,7 @@ export interface LoopRunner {
   releaseDigest: string;
   releaseVersion: string | null;
   registrationTimeout: RegistrationTimeout | null;
+  abandonedScale?: boolean;
   powerDrainRetryAt: number | null;
   /** The runner's activity row, if the loop has observed it. */
   activity: {
@@ -118,6 +119,10 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
           power_drain_retry_at AS powerDrainRetryAt,
+          state = 'starting' AND EXISTS (
+            SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
+              AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
+          ) AS abandonedScale,
           runner_activity.generation, runner_activity.active_job_id AS activeJobId,
           runner_activity.last_job_id AS lastJobId, runner_activity.refresh_operation_id AS refreshOperationId,
           runner_activity.last_finished_at AS lastFinishedAt,
@@ -139,6 +144,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
         ? row.registrationTimeout : null,
       powerDrainRetryAt: optionalInt(row.powerDrainRetryAt),
+      abandonedScale: row.abandonedScale === 1,
       activity: row.generation === null || row.generation === undefined ? null : {
         generation: int(row.generation),
         activeJobId: optionalText(row.activeJobId),
@@ -239,7 +245,11 @@ export async function recordObservation(
     ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
       sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL
         WHERE pool_id = $poolId AND runner_id = $runnerId AND app_id = $appId
-          AND state = 'starting' AND registration_timeout = 'scale'`,
+          AND state = 'starting' AND (registration_timeout = 'scale' OR
+            (registration_timeout IS NULL AND EXISTS (
+              SELECT 1 FROM operations o WHERE o.id || ':' || runners.slot = runners.create_request_key
+                AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
+            )))`,
       args: { $poolId: observation.poolId, $runnerId: runnerId, $appId: appId },
     })),
     ...observation.runners.map((runner) => ({

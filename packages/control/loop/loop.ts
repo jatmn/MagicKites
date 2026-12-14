@@ -40,6 +40,7 @@ export interface LoopDependencies {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand">>;
+  trimIdleRunners?: boolean;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -126,7 +127,8 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     }
     // Verification and ordinary recovery use the same readiness evidence.
     // A timed-out release upgrade still requires its separate smoke proof.
-    if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
+    if (runner.state === "starting" && (runner.registrationTimeout === "scale" ||
+        (runner.abandonedScale && !runner.registrationTimeout && matches.length === 1)) &&
         matches.some((registration) => matchesRunnerRegistration(
           registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion,
         ))) {
@@ -230,6 +232,13 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   return results;
 }
 
+interface Spare {
+  runnerId: string;
+  agentId: string;
+  since: number;
+  finished: number | null;
+}
+
 async function passPool(
   deps: LoopDependencies,
   lease: LeaseIdentity,
@@ -238,7 +247,7 @@ async function passPool(
   pool: LoopPool,
   budget: PoolBudget,
 ): Promise<PoolPassResult> {
-  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number } : null;
+  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number; spares?: Spare[] } : null;
 
   let policy: ScalingPolicy | null = null;
   const policyIssues: PoolPolicyIssue[] = [];
@@ -258,6 +267,7 @@ async function passPool(
   let now = deps.now();
   let queue: { at: number; jobs: number; idleSince: number } | undefined;
   const occupied = pool.runners.length;
+  const spares: Spare[] = [];
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
   const idleRecoveryAvailable = pool.powerOff && !pool.activeCapacityOperation &&
     pool.shutdownRecovery.busy !== null && pool.shutdownRecovery.idle === null;
@@ -340,9 +350,35 @@ async function passPool(
       });
       return { demand, target };
     };
-    const { demand } = targetFor(occupied);
+    let { demand, target } = targetFor(occupied);
     const fleetStop = !budget.shutdown && pool.fleetStop;
-    let { target } = targetFor(occupied);
+    // Require continuously spare capacity and an advancing demand sample.
+    // Never reduce for a paused, starting or unidentified fleet member.
+    let trim: Spare | undefined;
+    const at = observed.activity.observedAt;
+    if (deps.trimIdleRunners && policy.mode === "queue" && demand.reason === "busy" &&
+        target === occupied && queue && queue.jobs > 0 && queue.jobs < occupied &&
+        !pool.fleetStop && observed.activity.complete && at <= now && now - at <= poolObservationFreshnessMs &&
+        observed.analytics.every(r => r.state === "ready" && r.agent && (r.activity === "idle" || r.activity === "busy"))) {
+      const prior = previous && previous.observedAt <= at && at - previous.observedAt <= poolObservationFreshnessMs
+        ? previous.spares : undefined;
+      const byId = new Map(prior?.map(spare => [spare.runnerId, spare]));
+      const finishes = new Map(observed.runners.map(r => [r.runnerId, r.lastFinishedAt]));
+      for (const { runnerId, agent, activity } of observed.analytics) {
+        if (activity !== "idle" || !agent) continue;
+        const last = byId.get(runnerId);
+        const finished = finishes.get(runnerId) ?? null;
+        const since = last?.agentId === agent.id && last.finished === finished ? last.since : at;
+        const spare = { runnerId, agentId: agent.id, since, finished };
+        spares.push(spare);
+        const deadline = since + policy.poolIdleMinutes * minute;
+        if (!trim && at > since && queue.at > since && Math.min(at, queue.at) >= deadline) trim = spare;
+      }
+      if (trim) {
+        target--;
+        demand = { ...demand, count: target };
+      }
+    }
     // A scheduled close keeps dispatch open for the quiet time, so a late job
     // still runs and restarts the countdown. A manual stop applies at once.
     let stopPending = false;
@@ -393,7 +429,8 @@ async function passPool(
       // One intent per target, reason and schedule window, so retries share its backoff.
       const intent = `scale:${target}:${demand.reason}:${schedule?.currentTransition.key ?? "always"}`;
       // A budget shutdown says so, and the engine retires only while that hold is persisted.
-      const scaleTarget = demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
+      const scaleTarget = trim ? { runners: target, spare: trim, expires: Math.min(at, queue!.at) + poolObservationFreshnessMs }
+        : demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
         : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
     } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
@@ -437,6 +474,7 @@ async function passPool(
       ...observed.activity,
       policyNotice,
       capacityTarget,
+      spares: spares.length ? spares : undefined,
       queueIdleSince: queue?.jobs === 0 ? queue.idleSince : undefined,
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
