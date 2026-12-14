@@ -6,6 +6,7 @@ interface MaintenancePolicy {
 }
 
 export type ScalingPolicy = MaintenancePolicy & (
+  | { readonly mode: "queue"; readonly busyTarget: number; readonly poolIdleMinutes: number }
   | { readonly mode: "fixed"; readonly fixedCount: number }
   | {
     readonly mode: "activity";
@@ -45,7 +46,15 @@ export function parseScalingPolicy(value: unknown, maximum: number): ScalingPoli
     }
     return { ...common, mode: "fixed", fixedCount: integer(input, "fixedCount", 1, maximum) };
   }
-  if (input.mode !== "activity") throw new PolicyFieldError("mode", "Choose Fixed or Activity mode.");
+  if (input.mode === "queue") {
+    if (Object.hasOwn(input, "idleMin")) throw new PolicyFieldError("idleMin", "Queue mode scales to zero.");
+    return {
+      ...common, mode: "queue",
+      busyTarget: integer(input, "busyTarget", 1, maximum),
+      poolIdleMinutes: integer(input, "poolIdleMinutes", 1, largestDuration),
+    };
+  }
+  if (input.mode !== "activity") throw new PolicyFieldError("mode", "Choose Fixed, Activity or Queue mode.");
   const idleMin = integer(input, "idleMin", 1, maximum);
   return {
     ...common,
@@ -164,6 +173,7 @@ interface DemandInput {
   readonly now: number;
   readonly freshnessMs: number;
   readonly managedCount: number;
+  readonly queue?: { at: number; jobs: number; idleSince: number };
   readonly opening: boolean;
   readonly shutdownHold: boolean;
 }
@@ -186,8 +196,23 @@ export function poolDemand(input: DemandInput): PoolDemand {
   }
 
   const { activity, now } = input;
-  const warm = policy.idleMin;
   const fresh = activity && activity.observedAt <= now && now - activity.observedAt <= input.freshnessMs;
+  if (policy.mode === "queue") {
+    const { queue, managedCount } = input;
+    const hold = { count: managedCount, reason: "unknown", nextAt: null } as const;
+    if (!queue) return hold;
+    if (queue.jobs > 0) {
+      // Existing and starting runners already count toward the full queue demand.
+      return { count: Math.max(managedCount, Math.min(policy.busyTarget, queue.jobs)), reason: "busy", nextAt: null };
+    }
+    if (!fresh || !activity.complete || activity.state !== "idle" || activity.idleSince === null) return hold;
+    const nextAt = Math.max(queue.idleSince, activity.idleSince) + policy.poolIdleMinutes * minuteMs;
+    // Repeated reads of one empty bucket cannot advance the idle timer.
+    return activity.observedAt >= nextAt && queue.at >= nextAt
+      ? { count: 0, reason: "warm", nextAt: null }
+      : { count: managedCount, reason: "cooldown", nextAt };
+  }
+  const warm = policy.idleMin;
   if (fresh && activity.state === "active") {
     return { count: Math.max(policy.busyTarget, input.managedCount), reason: "busy", nextAt: null };
   }

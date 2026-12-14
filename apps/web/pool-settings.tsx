@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { read } from "./queries.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
-import { describeAvailability, minutesToTime, policyFromFields, scheduleFromFields, type SettingsView } from "./settings-model.ts";
+import { describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scheduleFromFields, type SettingsView } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -191,7 +191,8 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
     else edits[name] = value;
     setDraft(edits);
   }
-  const inactive = values.mode === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"] as const : ["fixedCount"] as const;
+  const inactive: (keyof Draft)[] = values.mode === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"]
+    : values.mode === "queue" ? ["fixedCount", "idleMin"] : ["fixedCount"];
   const incompatible = inactive.filter((name) => draft[name] !== undefined);
   const number = (name: Exclude<keyof Draft, "mode">, min = 1, required = true, hint?: string) =>
     <NumberField label={fieldLabels[name]!} name={name} min={min} required={required} hint={hint} value={values[name]} disabled={!enabled}
@@ -218,12 +219,15 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
         <label className="field">Mode<select name="mode" value={values.mode} disabled={!enabled}
           onChange={(event) => edit("mode", event.target.value)}>
           <option value="fixed">Fixed</option><option value="activity">Scale on job activity</option>
+          <option value="queue">Queue · scale to zero</option>
         </select></label>
-        {number("fixedCount")}
-        {number("idleMin")}
-        {number("busyTarget")}
-        {number("poolIdleMinutes")}
+        {values.mode === "fixed" ? number("fixedCount") : <>
+          {values.mode === "activity" && number("idleMin")}
+          {number("busyTarget")}
+          {number("poolIdleMinutes")}
+        </>}
       </div>
+      {values.mode === "queue" && <p className="form-help">{queueScalingHint}</p>}
       <details className="advanced-settings" ref={advancedFields}>
         <summary>Advanced scaling</summary>
         <div className="form-grid">

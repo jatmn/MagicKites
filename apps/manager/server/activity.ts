@@ -111,6 +111,10 @@ export function computeAlerts(input: {
     }
   }
   for (const { poolId, observation, budget } of facts.controlFailures ?? []) {
+    if (observation === "queue-metrics") alerts.push({
+      kind: "loop-buildkite-unavailable", severity: "warning", poolId,
+      message: "Queue scaling is on hold. Check Buildkite advanced queue metrics, dispatch and queue access.",
+    });
     if (observation === "agent-list" || observation === "agent-status") alerts.push({
       kind: "loop-buildkite-unavailable", severity: "warning", poolId,
       message: observation === "agent-list"

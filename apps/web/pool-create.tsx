@@ -8,7 +8,7 @@ import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
-import { policyFromFields } from "./settings-model.ts";
+import { policyFromFields, queueScalingHint } from "./settings-model.ts";
 
 const heading = "pool-create-heading";
 const fieldLabels = {
@@ -39,7 +39,8 @@ const tagLookupLimit = 100;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const reviewStatus = "Review the pinned digest below before creating the pool.";
 const unconfirmedPolicy = "The manager did not confirm the scaling policy. Open the pool's Settings and save one; no runners start without it.";
-const scalingModes = [{ value: "fixed", label: "Fixed" }, { value: "activity", label: "Scale on job activity" }];
+const scalingModes = [{ value: "fixed", label: "Fixed" }, { value: "activity", label: "Scale on job activity" },
+  { value: "queue", label: "Queue · scale to zero" }];
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await read(path, signal);
@@ -514,16 +515,16 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           Save a scaling policy with the pool
         </label>
         {initialPolicy ? <>
-          <p className="muted">New pools are on, so runners start once provider writes are enabled. Runner counts can be at most the pool runner ceiling.</p>
+          <p className="muted">{scalingMode === "queue" ? queueScalingHint : "Runner counts must fit the pool ceiling. New pools are on. Starting runners requires provider writes."}</p>
           <div className="form-grid">
             {field("mode", { value: scalingMode, onChange: (event) => setScalingMode(event.target.value), choices: scalingModes })}
             {scalingMode === "fixed"
               ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
               : <>
-                {field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
+                {scalingMode === "activity" && field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
                 {/* The defaults fit the smallest pool runner ceiling. */}
                 {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                {field("poolIdleMinutes", { type: "number", min: 1, step: 1, defaultValue: 60 })}
+                {field("poolIdleMinutes", { type: "number", min: 1, step: 1, defaultValue: scalingMode === "queue" ? 5 : 60 })}
               </>}
           </div>
         </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}

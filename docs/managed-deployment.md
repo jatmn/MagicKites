@@ -530,6 +530,34 @@ Bunny's charges. Enforcing budgets require validated, sufficiently fresh usage.
 An unknown gate name prevents startup. Record other results, including CDN
 stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilot-results).
 
+## Scale an idle queue to zero
+
+For a dedicated self-hosted queue that can tolerate cold starts, choose **Queue · scale to zero**
+in Setup or the pool’s scaling settings. Use one pool per queue. All jobs on that queue count,
+including those with extra agent tags, so make sure every job can run on this pool.
+Prefer Activity for immediate dispatch or if advanced queue metrics are unavailable.
+
+1. Verify the [queue metrics contract](provider-capabilities.md#queue-scaling) with writes off.
+   Start with a target of one and five idle minutes. Confirm the target changes from zero
+   to one on a scheduled job. Check Activity for missing metrics.
+2. Once the usual write and retirement checks pass, measure queue wait, startup and idle
+   cost in Analytics. Allow for the metrics bucket, the manager’s one-minute polling
+   interval, image pull and Buildkite registration. A schedule can still close the pool.
+3. Set the target to the most jobs to serve in parallel. The manager requests the sum of
+   running and scheduled jobs up to that target. It keeps existing runners through a burst.
+   Once both the queue and agents stay idle for the configured time, normal retirement
+   drains the entire pool. If metrics are stale, missing or dispatch is paused, demand holds
+   at the current count, which may be zero. Use a manual start or switch to Fixed to recover.
+   Power controls, explicit overrides, ceilings, schedules and budget holds still apply.
+
+[Bunny prices](https://bunny.net/docs/magic-containers/pricing) CPU by consumption and
+RAM in hourly 64 MB blocks including overhead. Removing a runner saves its future idle
+usage, not its full CPU allocation. A continuously idle 512 MB workload for 720 hours
+at $0.005 per GB-hour would cost about $1.80 in RAM alone (eight blocks at $0.005/16).
+Weigh that against extra downloads, cache misses and queue delays. The manager stays on.
+The dashboard estimates runner costs and uses one egress rate across regions. Check the
+actual account bill, especially when outbound traffic crosses pricing zones.
+
 ## Pilot an upgrade and rollback
 
 1. Build and push two runner versions to the same image repository in the

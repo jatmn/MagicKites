@@ -38,7 +38,7 @@ type MaybePromise<T> = T | Promise<T>;
 export interface LoopDependencies {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus">;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand">>;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -67,7 +67,7 @@ interface Observed {
   runners: RunnerActivityUpdate[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   analytics: AnalyticsRunnerSample[];
-  readFailure?: "agent-list" | "agent-status";
+  readFailure?: "agent-list" | "agent-status" | "queue-metrics";
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
@@ -233,9 +233,7 @@ async function passPool(
   pool: LoopPool,
   budget: PoolBudget,
 ): Promise<PoolPassResult> {
-  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice } : null;
-  const observed = await observe(deps, pool, previous);
-  const now = deps.now();
+  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number } : null;
 
   let policy: ScalingPolicy | null = null;
   const policyIssues: PoolPolicyIssue[] = [];
@@ -251,6 +249,9 @@ async function passPool(
   if (pool.poolCeiling === null) policyIssues.push("missing-pool-ceiling");
   if (fleetCeiling === null) policyIssues.push("missing-fleet-ceiling");
 
+  const observed = await observe(deps, pool, previous);
+  let now = deps.now();
+  let queue: { at: number; jobs: number; idleSince: number } | undefined;
   const occupied = pool.runners.length;
   const activeRecovery = pool.shutdownRecovery.idle ?? pool.shutdownRecovery.busy;
   const idleRecoveryAvailable = pool.powerOff && !pool.activeCapacityOperation &&
@@ -293,14 +294,33 @@ async function passPool(
       : upgradable ? await upgrade(deps, lease, pool, observed, occupied, budget, fleetCeiling!, fleetOccupied, now)
       : { poolId: pool.poolId, outcome: policyIssues.includes("invalid-scaling-policy") ? "invalid-scaling-policy" : "no-policy" };
   } else {
-    const schedule = scheduleState(pool, now);
-    const availability = resolveAvailability(schedule, pool.override, now);
+    let schedule = scheduleState(pool, now);
+    let availability = resolveAvailability(schedule, pool.override, now);
+    if (policy.mode === "queue" && availability.open && !budget.shutdown && !pool.fleetStop &&
+        !(availability.source === "override" && availability.target !== null)) {
+      try {
+        const sample = await deps.buildkite.getQueueDemand?.(pool, AbortSignal.timeout(4_000));
+        const checkedAt = deps.now();
+        if (sample && sample.at <= checkedAt && checkedAt - sample.at <= poolObservationFreshnessMs) {
+          const continuous = previous?.queueIdleSince !== undefined &&
+            now - previous.observedAt <= poolObservationFreshnessMs;
+          queue = { ...sample, idleSince: continuous ? previous.queueIdleSince! : now };
+        }
+      } catch (error) {
+        deps.log?.("loop-buildkite-queue-error", { pool: pool.poolId, error: providerErrorKind(error) });
+      }
+      // A schedule or a manual override may expire while reading Buildkite.
+      now = deps.now();
+      schedule = scheduleState(pool, now);
+      availability = resolveAvailability(schedule, pool.override, now);
+      if (!queue && availability.open) observed.readFailure = "queue-metrics";
+    }
     const opening = availability.open && availability.source === "schedule" && schedule !== null &&
       schedule.currentTransition.kind === "open" && now - schedule.currentTransition.at < openingWindowMs;
     // The target for a given number of managed runners, so a refresh can be judged at its steady size.
     const targetFor = (managedCount: number) => {
       const demand = poolDemand({
-        policy: policy!, availability, activity: observed.activity, now, freshnessMs: poolObservationFreshnessMs, managedCount, opening,
+        policy: policy!, availability, queue, activity: observed.activity, now, freshnessMs: poolObservationFreshnessMs, managedCount, opening,
         // A shutdown hold drains the pool to zero through the usual retirement path.
         shutdownHold: budget.shutdown,
       });
@@ -412,6 +432,7 @@ async function passPool(
       ...observed.activity,
       policyNotice,
       capacityTarget,
+      queueIdleSince: queue?.jobs === 0 ? queue.idleSince : undefined,
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
         : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,

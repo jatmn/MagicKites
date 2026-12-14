@@ -561,3 +561,24 @@ test.each([403, 404])("marks token scope HTTP %i as not verifiable", async (stat
     warnings: expect.arrayContaining([expect.stringContaining("could not verify the agent token’s restrictions")]),
   });
 });
+
+test("queue scaling reads only matched, unpaused self-hosted queue metrics", async () => {
+  const metrics = { timestamp: "2026-12-01T12:30:00Z", waitingJobsCount: 2, runningJobsCount: 1 };
+  const node = { id: graphqlId, uuid: queueId, key: "ci-linux", hosted: false, dispatchPaused: false, metrics };
+  let current: unknown = node;
+  await withFixture(async (request) => {
+    if (request.method === "GET") return Response.json({ id: queueId, graphql_id: graphqlId, key: node.key });
+    const body = await request.json() as { query: string; variables: unknown };
+    expect(body.variables).toEqual({ id: graphqlId });
+    expect(body.query).toContain("waitingJobsCount");
+    return Response.json({ data: { node: current } });
+  }, async (client) => {
+    const read = () => client.getQueueDemand({ clusterId: firstId, queueId, queueKey: node.key });
+    expect(await read()).toEqual({ at: Date.parse(metrics.timestamp), jobs: 3 });
+    for (const change of [{ dispatchPaused: true }, { hosted: true }, { uuid: firstId }, { metrics: null },
+      { metrics: { ...metrics, timestamp: "bad" } }, { metrics: { ...metrics, runningJobsCount: -1 } }]) {
+      current = { ...node, ...change };
+      await expect(read()).rejects.toMatchObject({ kind: "invalid-response" });
+    }
+  });
+});
