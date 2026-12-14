@@ -85,8 +85,10 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
   const rename = { start: "startMinute", end: "endMinute" };
   const { schedule, settingsVersion } = current;
   const flag = (...fields: string[]) => invalid !== undefined && fields.includes(invalid) ? true : undefined;
-  if (!schedule && !enabled) return <Section title="Schedule"><p className="muted">No schedule set.</p></Section>;
+  const availability = !schedule && <p className="muted">Without a schedule, this pool is open at all hours unless stopped.</p>;
+  if (!schedule && !enabled) return <Section title="Schedule">{availability}</Section>;
   return <Section title={schedule ? "Schedule" : "Set working hours"}>
+    {availability}
     <form className="settings-form" onSubmit={(event) => {
       const { value, data } = formFields(event);
       if (!enabled) return;

@@ -39,6 +39,8 @@ test("renders observed usage, resolved runner limits and Bunny's pod ceiling", a
 
   const pool = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status=""
     actions={{ deleting: new Set(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } }} />);
+  expect(pool).toContain('id="pools-heading">Pool overview</h2>');
+  expect(pool).toContain('<a href="#/pools">← All pools</a>');
   expect(pool).toContain("Pool default 3 cores");
   expect(pool).toContain("Pool default 2 GiB");
   expect(pool).toContain("Bunny per pod 8 cores");

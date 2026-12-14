@@ -281,7 +281,8 @@ export function PoolsPanel({ pool, actions, writesEnabled, status }: {
 }) {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
-      <CardTitle id="pools-heading"><a href="#/pools">← All pools</a></CardTitle>
+      <CardTitle id="pools-heading">Pool overview</CardTitle>
+      <a href="#/pools">← All pools</a>
       {writesEnabled === false && <p className="muted">Provider writes are off</p>}
     </div>
     <p className="notice" role="status">{status}</p>
