@@ -22,8 +22,33 @@ test("live preview reads one page without following redirects or returning job d
     calls++;
     expect(String(url)).toBe("https://agent.buildkite.com/v3/stacks/pilot/scheduled-jobs?queue_key=linux&limit=100");
     expect(init).toMatchObject({ method: "GET", redirect: "error" });
+    expect(new Headers(init.headers).get("Authorization")).toBe("Token fixture");
     return Response.json(page);
   });
   expect(calls).toBe(1);
   expect(JSON.stringify(result)).not.toContain(job.id);
+});
+
+test("slot limits and tag rules apply independently of the scheduled page", () => {
+  expect(preview(page, { ...options, slots: 100 }).eligible).toBe(1);
+  expect(preview(page, { ...options, tags: [] }).eligible).toBe(0);
+  for (const slots of [-1, 1.5, 101]) {
+    expect(() => preview(page, { ...options, slots })).toThrow("invalid-request");
+  }
+  for (const tag of ["queue=linux", "gpu=*"]) {
+    expect(() => preview(page, { ...options, tags: [tag] })).toThrow("invalid-request");
+  }
+  expect(() => preview({ ...page, jobs: Array(101).fill(job) }, options)).toThrow("invalid-response");
+});
+
+test("live preview accepts only 200 and never retries a failed read", async () => {
+  for (const status of [202, 401, 429, 503]) {
+    let calls = 0;
+    const read = readScheduled("pilot", options, "fixture", async () => {
+      calls++;
+      return Response.json(page, { status });
+    });
+    await expect(read).rejects.toMatchObject({ status });
+    expect(calls).toBe(1);
+  }
 });

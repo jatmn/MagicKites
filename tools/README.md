@@ -73,11 +73,17 @@ tag matches, counts a UUID once and caps proposed slots at the supplied
 available capacity (0–100). A paused queue proposes zero. Unrecognized rules
 including wildcards count as unmatched. The report includes aggregate counts only.
 
+Supply one `--tag key=value` for each relevant tag the proposed agent would
+register, excluding the queue supplied by `--queue`. The planner knows only
+these tags. Omissions can hide eligible jobs and extra tags can overstate
+demand. The scheduled-jobs page cannot verify the agent's tags.
+
 For a previously registered custom stack, replace `--file ...` with
 `--stack STACK_KEY`, use the actual queue UUID and key, and provide
 `BUILDKITE_STACK_AGENT_TOKEN` in the process environment. This makes one
 GET to [scheduled jobs](https://buildkite.com/docs/apis/agent-api/stacks).
-Buildkite counts polling toward the queue's Connected status. The tool
+The CLI warns on stderr before a live read because polling can mark the queue
+Connected even with no runners available. Stdout stays JSON only. The tool
 doesn't register a stack, fetch commands, reserve jobs, issue tokens or
 create runners. It has no automatic path to the manager.
 

@@ -3,7 +3,8 @@ import { ProviderError, providerErrorKind, readProviderJson, type ProviderFetch 
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const key = /^[A-Za-z0-9_-]{1,100}$/;
-const limit = 100;
+const pageSize = 100;
+const maxSlots = 100;
 type Options = { queue: string; queueId: string; slots: number; tags: readonly string[] };
 
 function record(value: unknown) {
@@ -12,7 +13,7 @@ function record(value: unknown) {
 }
 
 function validate({ queue, queueId, slots, tags }: Options) {
-  if (!key.test(queue) || !uuid.test(queueId) || !Number.isSafeInteger(slots) || slots < 0 || slots > limit ||
+  if (!key.test(queue) || !uuid.test(queueId) || !Number.isSafeInteger(slots) || slots < 0 || slots > maxSlots ||
       tags.some(tag => !/^[a-zA-Z0-9_.-]+=[a-zA-Z0-9_.-]+$/.test(tag) || tag.startsWith("queue="))) {
     throw new ProviderError("invalid-request");
   }
@@ -25,7 +26,7 @@ export function preview(page: unknown, options: Options) {
   const queue = record(data.cluster_queue);
   const more = record(data.page_info).has_next_page;
   if (queue.id !== options.queueId || typeof queue.dispatch_paused !== "boolean" || typeof more !== "boolean" ||
-      !Array.isArray(data.jobs) || data.jobs.length > limit) throw new ProviderError("invalid-response");
+      !Array.isArray(data.jobs) || data.jobs.length > pageSize) throw new ProviderError("invalid-response");
 
   const rules = new Set(["queue=" + options.queue, ...options.tags]);
   const jobs = new Map<string, boolean>();
@@ -53,7 +54,7 @@ export async function readScheduled(stack: string, options: Options, token: stri
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(stack) || !/^[!-~]+$/.test(token)) throw new ProviderError("invalid-request");
   const url = new URL("https://agent.buildkite.com/v3/stacks/" + stack + "/scheduled-jobs");
   url.searchParams.set("queue_key", options.queue);
-  url.searchParams.set("limit", String(limit));
+  url.searchParams.set("limit", String(pageSize));
   const page = await readProviderJson({
     url, headers: { Authorization: "Token " + token }, fetch: request, retry: false, successStatus: 200,
   });
@@ -71,6 +72,9 @@ if (import.meta.main) {
       slots: Number(values.slots || NaN), tags: values.tag ?? [],
     };
     if (!!values.stack === !!values.file) throw new ProviderError("invalid-request");
+    if (values.stack) {
+      console.warn("A live preview can mark the Buildkite queue Connected even when no runners are available.");
+    }
     const result = values.file
       ? preview(await Bun.file(values.file).json(), options)
       : await readScheduled(values.stack!, options, process.env.BUILDKITE_STACK_AGENT_TOKEN ?? "");
