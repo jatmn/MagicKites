@@ -625,8 +625,10 @@ reviewing Queue targets. Retirements still require the usual pilot checks.
   needs the pool idle interval, advancing queue evidence and the same unpaused
   agent with no intervening job or change to its reported finish time. Losing
   the timestamp restarts the idle interval. Future timestamps cannot qualify.
-  A paused, starting or unidentified runner suspends new trims. A drain needs
-  at least 90 seconds left in the three-minute observation window to start.
+  A paused, starting or unidentified runner suspends new trims. The manager
+  must still have 90 seconds left in the three-minute observation window when
+  it sends the pause. If a fresh check after final usage leaves 10 seconds or
+  less, the manager releases its own pause and keeps the runner.
   Explicit runner counts take precedence. Queue mode has no warm minimum.
   The normal empty-queue timer still handles zero.
 - `BK_BUNNY_PARALLEL_STARTS=2` lets a scale operation overlap two runner startups.

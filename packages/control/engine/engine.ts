@@ -1778,8 +1778,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const { command } = decision;
       // A superseded operation sends no new pause or delete; it still releases its own pause.
       if ((deps.now() >= state.operation.deadline || holdReleased) && command.kind !== "resume-agent") return skip("superseded");
-      if (command.kind === "pause-agent" && target.spare &&
-          plan.deadline - deps.now() < minSpareWindowMs) return skip("stale-surplus");
+      const sparePause = command.kind === "pause-agent" && target.spare;
+      if (sparePause && effectiveDeadline - deps.now() < minSpareWindowMs) return skip("stale-surplus");
       // Re-read the providers just before sending: the same decision must still follow.
       const fresh = await observeDrain(deps, state, progress.retirement);
       const recheck = advanceRetirement(progress.retirement, input(fresh));
@@ -1809,6 +1809,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
+      let dispatchDeadline = effectiveDeadline;
       if (progress.rollbackDigest !== undefined && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest).catch(() => null);
         if (!check) return skip("budget-unknown");
@@ -1823,12 +1824,16 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       } else {
         const check = await leaseAndFleetStop(deps.store, step.lease, state.pool.poolId, state.operation.id);
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+        dispatchDeadline = Math.min(dispatchDeadline, check.deadline ?? state.operation.deadline);
         if (command.kind !== "resume-agent" && (deps.now() >= (check.deadline ?? state.operation.deadline) ||
             (check.powerOff && (state.operation.kind === "scale" || state.operation.kind === "replace-runner")))) {
           return skip("superseded");
         }
       }
-      if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
+      // The final provider and lease reads can consume the reserve or reveal a shorter deadline.
+      const dispatchAt = deps.now();
+      if (sparePause && dispatchDeadline - dispatchAt < minSpareWindowMs) return skip("stale-surplus");
+      if (dispatchAt >= decision.sendBefore) return skip("dispatch-skipped");
       try {
         if (command.kind === "pause-agent") {
           await deps.buildkiteWrite.pauseAgent(command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });

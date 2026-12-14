@@ -3013,6 +3013,55 @@ test("the spare drain completes inside the observation window and never touches 
   expect(f.runners().map(r => r.state)).toEqual(["ready", "deleted"]);
 });
 
+test("a spare pause at the 90-second floor survives a slow readback but respects the delete cutoff", async () => {
+  for (const delayAfterUsage of [1_000, 19_000]) {
+    const { f, id, idle } = await submittedTrim();
+    f.advanceTime(90_000);
+    expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+    expect((await advance(f.deps, id)).outcome).toBe("pause-agent-sent");
+    f.advanceTime(60_000);
+    expect((await advance(f.deps, id)).outcome).toBe("drain-drain");
+    f.advanceTime(1_000);
+    expect((await advance(f.deps, id)).outcome).toBe("final-usage-collected");
+    f.advanceTime(delayAfterUsage);
+    // The fresh observation leaves either 28 seconds to delete or exactly the 10-second timeout.
+    const outcomes = await run(f, id, false, 40);
+    expect(f.calls.pause).toHaveLength(1);
+    if (delayAfterUsage === 1_000) {
+      expect(outcomes[0]).toBe("delete-app-sent");
+      expect(outcomes.at(-1)).toBe("done");
+      expect(f.calls.remove).toEqual([idle.bunnyAppId!]);
+      expect(f.calls.resume).toEqual([]);
+    } else {
+      expect(outcomes.at(-1)).toBe("retirement-deadline");
+      expect(f.calls.remove).toEqual([]);
+      expect(f.calls.resume).toEqual([idle.id]);
+      expect(f.runners().map(r => r.state)).toEqual(["ready", "ready"]);
+    }
+  }
+});
+
+test("a spare pause is withheld if the reserve shrinks during the final reads", async () => {
+  for (const change of ["clock", "deadline"]) {
+    const { f, id } = await submittedTrim();
+    f.advanceTime(90_000);
+    expect((await advance(f.deps, id)).outcome).toBe("retirement-started");
+    const getStatus = f.deps.buildkite.getAgentStatus;
+    let reads = 0;
+    f.deps.buildkite.getAgentStatus = async registration => {
+      if (++reads === 2) {
+        if (change === "clock") f.advanceTime(1);
+        else f.observe.run("UPDATE operations SET deadline = deadline - 1 WHERE id = ?", [id]);
+      }
+      return getStatus(registration);
+    };
+    expect((await advance(f.deps, id)).outcome).toBe("stale-surplus");
+    expect(reads).toBe(2);
+    expect((await run(f, id, false)).at(-1)).toBe("retirement-dispatch-skipped");
+    expect(f.calls).toMatchObject({ pause: [], resume: [], remove: [] });
+  }
+});
+
 test("a spare with too little time remaining never starts a pause", async () => {
   const { f, id } = await submittedTrim();
   f.advanceTime(91_000);
