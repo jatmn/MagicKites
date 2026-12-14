@@ -1,3 +1,4 @@
+# Requires Buildkite agent 4.9.0+ for restore timeouts and Bun 1.4.4.
 # Upload with --no-interpolation on a dedicated trusted queue.
 # Configure the store URL in pipeline settings and use a restricted cache registry.
 steps:
@@ -16,12 +17,13 @@ steps:
       fi
       buildkite-agent cache restore --registry trusted-ci --cache-config-file "$config" --name bun_downloads --download-timeout 20s
       bun install --frozen-lockfile
-      size=$(du -sk "$BUN_INSTALL_CACHE_DIR" | cut -f1)
-      if [ "$size" -le 262144 ]; then
-        buildkite-agent cache save --registry trusted-ci --cache-config-file "$config" --name bun_downloads
+      if usage=$(du -sk "$BUN_INSTALL_CACHE_DIR") && [ "${usage%%[[:space:]]*}" -le 262144 ]; then
+        if ! buildkite-agent cache save --registry trusted-ci --cache-config-file "$config" --name bun_downloads; then
+          echo "Bun cache save failed. Continuing with installed dependencies." >&2
+        fi
       fi
-      # Only reuse output for an immutable, exact checkout and this pinned toolchain.
-      if [ "$(git rev-parse HEAD)" = "$BUILDKITE_COMMIT" ]; then
+      # Only pay to cache build outputs when same-commit reruns justify it.
+      if [ "${BK_BUNNY_CACHE_WEB_DIST:-off}" = on ] && [ "$(git rev-parse HEAD)" = "$BUILDKITE_COMMIT" ]; then
         BUILDKITE_CACHE_RESTORE_DOWNLOAD_TIMEOUT=20s buildkite-agent cache exec --registry trusted-ci --cache-config-file "$config" --name web_dist -- bun run build
       else
         bun run build

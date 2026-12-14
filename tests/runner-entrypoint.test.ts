@@ -136,6 +136,15 @@ test("passes inspection commands through without credentials", () => {
   expect(result.out).toContain("arg=--version\n");
 });
 
+test("rejects an unusable mirror directory before calling upstream", () => {
+  const home = mkdtempSync(join(fixtureDir, "home-"));
+  writeFileSync(join(home, "git-mirrors"), "not a directory");
+  const result = run(["start"], { ...credentials, HOME: home, BK_BUNNY_CHECKOUT: "mirror" });
+  expect(result.code).toBe(64);
+  expect(result.out).toBe("");
+  expect(result.error).toContain("could not create Git mirror directory");
+});
+
 test("rejects start without credentials before calling upstream", () => {
   const result = run(["start"]);
   expect(result.code).toBe(64);

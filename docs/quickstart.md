@@ -240,14 +240,17 @@ version and digest. Existing pools continue to run their pinned image.
 | `shallow` | Jobs that only need recent source | Depth 50 can omit tags, old commits and merge bases |
 | `mirror` | Repeated trusted builds on one pod | Local Git objects consume ephemeral disk and disappear with the pod |
 
-Keep the agent's own clone and fetch flags in effect. Avoid conflicting CLI
-flags. Mirrors do not isolate jobs or repositories. Keep unrelated trust
-domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
+The `shallow` profile replaces `BUILDKITE_GIT_CLONE_FLAGS` with
+`-v --depth=50` and `BUILDKITE_GIT_FETCH_FLAGS` with `-v --prune --depth=50`.
+Use `full` to keep custom flags. Avoid conflicting CLI flags. The `mirror`
+profile requires a writable `$HOME/git-mirrors` directory. Mirrors do not
+isolate jobs or repositories. Keep unrelated trust domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
 
 ### Bun image and cache example
 
 The optional `bun-runner` build target adds the same pinned Bun toolchain used by
-the manager. The ordinary runner skips it. Build from the repository root with
+the manager. The image build runs `bun --version` as the runner user and
+requires 1.4.4. The ordinary runner skips this stage. Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
 
 ```sh
@@ -259,7 +262,9 @@ docker buildx build --platform linux/amd64 --target bun-runner \
 Copy [the example files](../examples/cache/.buildkite/) to the repository's
 `.buildkite/` directory. This example builds MagicKites' web package. Upload
 with `buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml`.
-The no-store path installs from the lockfile and builds normally.
+The no-store path installs from the lockfile and builds normally. With a store,
+the example requires Buildkite agent 4.9.0 or later for `--download-timeout`.
+The runner pins 4.13.0, which also supports `cache exec` (4.2.1 or later).
 
 For [Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache),
 configure a restricted `trusted-ci` registry, a common self-hosted
@@ -267,8 +272,14 @@ configure a restricted `trusted-ci` registry, a common self-hosted
 builds off this registry and storage prefix. Branch keys only separate entries.
 Use three-day expiry and multipart cleanup on the object store. Rotate the
 cache version when changing build inputs outside Git. The example skips
-dependency uploads above 256 MiB and bounds restore downloads. Compare
-transfer and storage charges against time saved before making caching standard.
+dependency uploads above 256 MiB and limits restore downloads to 20 seconds.
+A failed dependency cache save logs a warning and the build continues.
+
+By default only Bun downloads are cached. The pipeline still publishes the
+web bundle as an artifact. Set `BK_BUNNY_CACHE_WEB_DIST=on` only if jobs
+frequently rebuild the same commit on the same branch with identical build
+inputs. Each new commit needs its own entry. Compare upload, download and
+storage charges against the build time saved on reruns.
 
 [Bunny Storage S3](https://bunny.net/blog/you-can-now-manage-bunny-storage-with-the-bunny-net-cli/)
 is in public preview. Confirm custom endpoint support, object lifecycle,

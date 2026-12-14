@@ -49,7 +49,9 @@ configure_start() {
             ;;
         mirror)
             export BUILDKITE_GIT_MIRRORS_PATH="$HOME/git-mirrors"
-            mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH"
+            mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH" || fail "could not create Git mirror directory"
+            [[ -w $BUILDKITE_GIT_MIRRORS_PATH && -x $BUILDKITE_GIT_MIRRORS_PATH ]] \
+                || fail "Git mirror directory must be writable and searchable"
             ;;
         *) fail "BK_BUNNY_CHECKOUT must be full, shallow or mirror" ;;
     esac
