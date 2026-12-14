@@ -30,7 +30,7 @@ export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
