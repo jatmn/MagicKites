@@ -103,7 +103,7 @@ const generationRefusals = new Map<string, number>([
   ["invalid-body", 400], ["invalid-field", 400], ["authentication-required", 401], ["forbidden", 403],
   ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
   ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
-  ["json-required", 415], ["agent-token-creation-refused", 422],
+  ["json-required", 415], ["queue-in-use", 422], ["agent-token-creation-refused", 422],
   ["app-inventory-unavailable", 503], ["queue-verification-unavailable", 503],
 ]);
 

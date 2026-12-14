@@ -1054,6 +1054,25 @@ test("an unavailable queue does not hide a simultaneous agent read failure", asy
     expect.objectContaining({ observation: "agent-status" }));
 });
 
+test("preexisting pools sharing a queue hold demand until only one remains", async () => {
+  const f = await fixture(queuePolicy);
+  f.observe.run(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+    name_pattern, encrypted_agent_token, desired_version)
+    SELECT 'pool-b', org_slug, upper(cluster_id), upper(queue_id), queue_key, region, registry_id,
+      'other-%02d', encrypted_agent_token, desired_version FROM pools WHERE pool_id = 'pool-a'`);
+  f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+    scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-b', 1, 3, 3, ?, 'github', '1234', 1)`,
+    [JSON.stringify(queuePolicy)]);
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  expect((await runPass(f.deps)).map(({ target }) => target)).toEqual([0, 0]);
+  expect(f.operations()).toEqual([]);
+  expect((await readAlertFacts(f.store, "*", f.now)).controlFailures?.map(({ observation }) => observation))
+    .toEqual(["shared-queue", "shared-queue"]);
+  f.observe.run("UPDATE pools SET archived_at = 1 WHERE pool_id = 'pool-b'");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+});
+
 test("queue scale-in needs continuous fresh empty buckets and confirmed agent idleness", async () => {
   const f = await fixture(queuePolicy);
   const { agentId } = f.addRunner();

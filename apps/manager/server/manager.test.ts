@@ -2265,6 +2265,58 @@ test("the control loop turns a stored scaling policy into a system operation the
   await f.pump.stop();
 });
 
+const queueScaling = { mode: "queue", busyTarget: 2, poolIdleMinutes: 5, shutdownQuietMinutes: 0, runnerRefreshMinutes: null };
+
+test("Queue scaling reserves its Buildkite queue across creation, policy edits and queue moves", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const other = { ...newPool, id: "pool-d", namePattern: "other-%02d", queueId: queueId.toUpperCase() };
+  const create = (pool: object) => f.send("/v1/pools", write(pool));
+  const save = (revision: number, policy: object) =>
+    f.send("/v1/pools/pool-c/scaling-policy", write({ revision, policy }, "PUT"));
+  const move = (revision: number, id: string) => f.send("/v1/pools/pool-d/configuration", write({
+    revision, queue: { clusterId: newPool.clusterId, queueId: id, queueKey: newPool.queueKey },
+    agentToken: other.agentToken, confirmedQueueToken: true,
+  }, "PUT"));
+  expect((await create(newPool)).status).toBe(201);
+  expect(await (await create({ ...other, scalingPolicy: queueScaling })).json()).toMatchObject({ error: "queue-in-use" });
+  expect((await create(other)).status).toBe(201);
+  expect(await (await save(1, queueScaling)).json()).toMatchObject({ error: "queue-in-use", field: "mode" });
+  expect((await move(0, crypto.randomUUID())).status).toBe(200);
+  expect((await save(1, queueScaling)).status).toBe(200);
+  const refused = await move(1, queueId);
+  expect(refused.status).toBe(422);
+  expect(await refused.json()).toMatchObject({ error: "queue-in-use", field: "queueId" });
+  expect(await (await create({ ...newPool, id: "pool-e", namePattern: "third-%02d" })).json())
+    .toMatchObject({ error: "queue-in-use" });
+  expect((await save(2, { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null })).status).toBe(200);
+  expect((await move(1, queueId)).status).toBe(200);
+});
+
+test("Activity reports the agent warning when both agent status and queue metrics fail", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  expect((await f.send("/v1/pools", write({ ...newPool, scalingPolicy: queueScaling }))).status).toBe(201);
+  await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"));
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-a', 'pool-c', 1, 'ci-linux-01', 'app-a', 'sha256:fixture', 'ready', 'request-a', 1)`);
+  const unavailable = () => { throw new ProviderError("unavailable"); };
+  f.providers.status = async () => unavailable();
+  const getQueueDemand = mock(async () => unavailable());
+  Object.assign(f.parts.buildkite, { getQueueDemand });
+  await f.loop.pass();
+  expect(getQueueDemand).toHaveBeenCalled();
+  const response = await f.send("/v1/alerts", { headers: { Cookie: write(null).headers.Cookie } });
+  expect((await response.json()).alerts).toContainEqual(expect.objectContaining({
+    kind: "loop-buildkite-unavailable", poolId: "pool-c", severity: "warning",
+    message: expect.stringContaining("Buildkite job activity"),
+  }));
+});
+
 test("Create pool can save an initial scaling policy, checked against the ceiling", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
   await f.lease.step();

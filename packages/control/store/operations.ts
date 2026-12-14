@@ -1,7 +1,7 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import type { PoolRunnerResources, RunnerResourceLimits } from "./runner-resources.ts";
-import { fleetStopPredicate } from "./policy.ts";
+import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
 
@@ -685,12 +685,13 @@ export async function createPool(
     encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
   },
   verifyName?: () => Promise<void>,
-): Promise<"created" | "exists" | "prefix-overlap" | "pool-creation-in-progress"> {
+): Promise<"created" | "exists" | "prefix-overlap" | "queue-in-use" | "pool-creation-in-progress"> {
   const args = { $poolId: pool.poolId };
   const prefix = { $prefix: pool.namePrefix };
   const poolAvailable = [
     guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
     guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
+    queueAssignmentGuard(pool.poolId, pool),
   ];
   const noClaim = guard("pool-creation-in-progress", `NOT ${claimsPrefix} AND NOT EXISTS (
     SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`, { ...args, ...prefix });
@@ -751,7 +752,7 @@ export async function createPool(
     if (error instanceof GuardFailedError) {
       if (error.guard === "pool-absent") return "exists";
       if (error.guard === "prefix-free") return "prefix-overlap";
-      if (error.guard === "pool-creation-in-progress") return error.guard;
+      if (error.guard === "pool-creation-in-progress" || error.guard === "queue-in-use") return error.guard;
     }
     throw error;
   }
@@ -785,7 +786,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   token?: Uint8Array;
   region?: string;
   runnerResources?: PoolRunnerResources;
-}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap"> {
+}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use"> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
   const eligible = [
@@ -798,6 +799,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
     guard("prefix-overlap", `$prefix IS NULL OR (NOT ${claimsPrefix} AND NOT EXISTS (
       SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)}))`,
       { ...args, $prefix: change.name?.prefix ?? null }),
+    ...(change.queue ? [queueAssignmentGuard(change.poolId, change.queue)] : []),
   ];
   try {
     if (verifyName && change.name) {
@@ -833,7 +835,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
     return "saved";
   } catch (error) {
     if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
-        error.guard === "pool-not-empty" || error.guard === "operation-active" || error.guard === "prefix-overlap")) return error.guard;
+        error.guard === "pool-not-empty" || error.guard === "operation-active" || error.guard === "prefix-overlap" ||
+        error.guard === "queue-in-use")) return error.guard;
     throw error;
   }
 }

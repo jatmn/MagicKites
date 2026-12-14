@@ -533,7 +533,10 @@ stream latency, in the [pilot record](../buildkite-magic-containers-plan.md#pilo
 ## Scale an idle queue to zero
 
 For a dedicated self-hosted queue that can tolerate cold starts, choose **Queue · scale to zero**
-in Setup or the pool’s scaling settings. Use one pool per queue. All jobs on that queue count,
+in Setup or the pool’s scaling settings. While a pool uses Queue mode, no other unarchived
+pool can use the same Buildkite queue. If existing pools share it, automatic queue scaling
+holds the current count and raises an Activity warning. Move the other pools to separate
+queues or switch out of Queue mode. All jobs on that queue count,
 including those with extra agent tags, so make sure every job can run on this pool.
 Prefer Activity for immediate dispatch or if advanced queue metrics are unavailable.
 

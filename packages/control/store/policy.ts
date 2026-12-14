@@ -3,6 +3,24 @@ import { guard, GuardFailedError, type BatchRunner } from "./batch";
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
 
+/** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
+export function queueAssignmentGuard(poolId: string, change: { clusterId?: string; queueId?: string; scalingJson?: string }) {
+  const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
+    FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = ${id} ORDER BY revision DESC LIMIT 1)`;
+  // A policy-only edit must always be able to leave Queue mode on an already shared queue.
+  const mode = change.scalingJson === undefined ? currentMode("$poolId") : "json_extract($scaling, '$.mode')";
+  return guard("queue-in-use", `NOT EXISTS (
+    SELECT 1 FROM pools AS other
+    WHERE other.pool_id <> $poolId AND other.archived_at IS NULL
+      AND other.cluster_id = coalesce($cluster, (SELECT cluster_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
+      AND other.queue_id = coalesce($queue, (SELECT queue_id FROM pools WHERE pool_id = $poolId)) COLLATE NOCASE
+      AND (${mode} = 'queue' OR ($queue IS NOT NULL AND ${currentMode("other.pool_id")} = 'queue'))
+  )`, {
+    $poolId: poolId, $cluster: change.clusterId ?? null, $queue: change.queueId ?? null,
+    ...(change.scalingJson === undefined ? {} : { $scaling: change.scalingJson }),
+  });
+}
+
 /** Settings and power changes share the same pool-scoped Activity read. */
 export const poolSettingsEvents = `(
   SELECT pool_id, occurred_at, actor_type, actor_id, kind, before_json, after_json, rowid AS event_order FROM pool_events
@@ -203,6 +221,7 @@ export async function setPoolCapacity(
     await store.runBatch([
       guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
         AND coalesce(${pick("revision")}, 0) = $expected`, { $poolId: change.poolId, $expected: change.expectedRevision }),
+      ...(change.scalingJson !== undefined ? [queueAssignmentGuard(change.poolId, change)] : []),
       {
         sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
             actor_type, actor_id, changed_at)
@@ -227,7 +246,7 @@ export async function setPoolCapacity(
       { sql: "UPDATE pools SET revision = revision + 1 WHERE pool_id = $poolId", args: { $poolId: change.poolId } },
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError) return null;
+    if (error instanceof GuardFailedError && error.guard === "revision") return null;
     throw error;
   }
   return change.expectedRevision + 1;

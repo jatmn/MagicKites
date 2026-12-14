@@ -67,7 +67,7 @@ interface Observed {
   runners: RunnerActivityUpdate[];
   recoveredRegistrations: Array<{ runnerId: string; appId: string }>;
   analytics: AnalyticsRunnerSample[];
-  readFailure?: "agent-list" | "agent-status" | "queue-metrics";
+  readFailure?: "agent-list" | "agent-status" | "queue-metrics" | "shared-queue";
   /** Runners whose single registration is connected and idle. */
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
@@ -299,7 +299,7 @@ async function passPool(
     if (policy.mode === "queue" && availability.open && !budget.shutdown && !pool.fleetStop &&
         !(availability.source === "override" && availability.target !== null)) {
       try {
-        const sample = await deps.buildkite.getQueueDemand?.(pool, AbortSignal.timeout(4_000));
+        const sample = pool.sharedQueue ? undefined : await deps.buildkite.getQueueDemand?.(pool, AbortSignal.timeout(4_000));
         const checkedAt = deps.now();
         if (sample && sample.at <= checkedAt && checkedAt - sample.at <= poolObservationFreshnessMs) {
           const continuous = previous?.queueIdleSince !== undefined &&
@@ -313,7 +313,7 @@ async function passPool(
       now = deps.now();
       schedule = scheduleState(pool, now);
       availability = resolveAvailability(schedule, pool.override, now);
-      if (!queue && availability.open) observed.readFailure ??= "queue-metrics";
+      if (!queue && availability.open) observed.readFailure ??= pool.sharedQueue ? "shared-queue" : "queue-metrics";
     }
     const opening = availability.open && availability.source === "schedule" && schedule !== null &&
       schedule.currentTransition.kind === "open" && now - schedule.currentTransition.at < openingWindowMs;
