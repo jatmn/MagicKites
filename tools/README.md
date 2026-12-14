@@ -73,10 +73,15 @@ tag matches, counts a UUID once and caps proposed slots at the supplied
 available capacity (0–100). A paused queue proposes zero. Unrecognized rules
 including wildcards count as unmatched. The report includes aggregate counts only.
 
-Supply one `--tag key=value` for each relevant tag the proposed agent would
-register, excluding the queue supplied by `--queue`. The planner knows only
-these tags. Omissions can hide eligible jobs and extra tags can overstate
-demand. The scheduled-jobs page cannot verify the agent's tags.
+Use `--queue` for the queue key and `--tag key=value` for each exact custom
+tag. Quote values with spaces, for example `--tag 'image=Linux VM/amd64:22.04'`.
+The planner rejects wildcards and the runner’s reserved keys (`queue`,
+`bunny-app-id`, `bunny-pod-id`, `bunny-region` and `runner-release`) in any
+letter case. Queue UUIDs ignore case. Queue keys and tag matches stay exact.
+
+The planner cannot verify the agent’s tags from the scheduled-jobs page.
+Omitted tags, including runner-generated metadata, can hide eligible jobs.
+Extra tags can overstate demand.
 
 For a previously registered custom stack, replace `--file ...` with
 `--stack STACK_KEY`, use the actual queue UUID and key, and provide

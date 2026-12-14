@@ -7,7 +7,7 @@ const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxListPages = 100;
 const pageSize = 100;
 const tokenReadTimeoutMs = 2_000;
-const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+export const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
 
 // A slug scopes the lookup to the configured organization. The returned IDs
