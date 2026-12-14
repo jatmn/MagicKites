@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
-import { fetchJson, read } from "./queries.ts";
+import { fetchJson, queries, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
@@ -176,16 +177,16 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
 }) {
   const [preview, setPreview] = useState(false);
-  const [cooldown, setCooldown] = useState<number | null>(null);
-  useEffect(() => {
-    if (!preview || !enabled) return;
-    const controller = new AbortController();
-    const path = "/v1/analytics?range=24h&group=fleet&metric=busy&pool=" + encodeURIComponent(current.poolId);
-    void fetchJson<AnalyticsResponse>(path, controller.signal).then(report => {
-      if (!controller.signal.aborted) setCooldown(suggestedCooldown(report));
-    }).catch(() => { if (!controller.signal.aborted) setCooldown(null); });
-    return () => controller.abort();
-  }, [current.poolId, enabled, preview]);
+  const previewPool = enabled && preview ? current.poolId : null;
+  const activity = useQuery({
+    queryKey: ["balanced", previewPool],
+    enabled: previewPool !== null,
+    queryFn: async ({ signal }) => {
+      const path = "/v1/analytics?range=24h&group=fleet&metric=busy&pool=" + encodeURIComponent(current.poolId);
+      return suggestedCooldown(await fetchJson<AnalyticsResponse>(path, signal));
+    },
+  }, queries);
+  const cooldown = previewPool !== null && activity.isSuccess && !activity.isFetching ? activity.data : undefined;
   const [idleRate, setIdleRate] = useState("");
   const defaults = scalingFields(current.scaling);
   if (draft.mode && draft.mode !== defaults.mode) {
@@ -214,30 +215,43 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
   function profile(name: ScalingProfile) {
     setDraft(scalingProfileDraft(name, current, draft, cooldown));
   }
-  const warm = values.mode === "queue" ? 0 : Math.min(maximum, Number(values.mode === "fixed"
-    ? current.schedule?.openingTarget ?? values.fixedCount : values.idleMin));
-  const rate = Number(idleRate);
+  const warm = values.mode === "queue" ? 0 : Number(values.mode === "fixed" ? values.fixedCount : values.idleMin);
+  const scheduled = values.mode === "fixed" && current.schedule ? Math.min(maximum, current.schedule.openingTarget) : null;
+  const showSchedule = scheduled !== null && scheduled !== warm;
+  function estimate(label: string, count: number) {
+    const rate = Number(idleRate);
+    const cost = rate * count * 100;
+    return <p role="status">{label} · {count}
+      {idleRate && rate >= 0 && Number.isFinite(cost) &&
+        " · " + cost.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 }) + " per 100 idle hours"}</p>;
+  }
   return <Section title="Scaling">
     {enabled && maximum > 0 && <details className="profile-preview" onToggle={event => setPreview(event.currentTarget.open)}>
       <summary>Start from a scaling profile</summary>
       <p className="muted">Choose a draft, then review the fields below before saving. Profiles replace runner counts and idle timers.</p>
       <div className="profile-choices">
         <Button onClick={() => profile("economy")}>Economy · 2 min</Button>
-        <Button onClick={() => profile("balanced")}>Balanced · {cooldown ?? defaultBalancedMinutes} min</Button>
+        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")}>
+          Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
+        </Button>
         <Button onClick={() => profile("performance")}>Performance · 1 warm</Button>
         <Button disabled={!current.schedule} onClick={() => profile("scheduled")}>Scheduled</Button>
         <Button onClick={() => setDraft({})}>Reset to saved</Button>
       </div>
-      <p className="muted">{cooldown ? "Balanced uses recent gaps between bursts in the last 24 hours." :
-        "Balanced defaults to ten minutes until there are enough observed bursts."}</p>
+      {preview && (activity.isError && !activity.isFetching ?
+        <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
+        cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
+        <p className="muted">{cooldown === null ?
+          "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
+          "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
       <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
         "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
       <label className="field">Estimated idle USD per runner-hour
         <input type="number" min="0" step="any" placeholder="Optional" value={idleRate} onChange={e => setIdleRate(e.target.value)} /></label>
-      {Number.isSafeInteger(warm) && warm >= 0 && <p role="status">Warm floor while open · {warm}
-        {idleRate && Number.isFinite(rate) && rate >= 0 && Number.isFinite(rate * warm * 100) &&
-          " · " + (rate * warm * 100).toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 }) + " per 100 idle hours"}
-        . Excludes cooldowns and startup.</p>}
+      {Number.isSafeInteger(warm) && warm >= (values.mode === "queue" ? 0 : 1) && warm <= maximum &&
+        estimate(showSchedule ? "Fixed draft without schedule" : "Warm floor while open", warm)}
+      {showSchedule && estimate("During scheduled hours", scheduled)}
+      <p className="muted">Excludes cooldowns and startup.</p>
     </details>}
     <form className="settings-form" onSubmit={(event) => {
       event.preventDefault();

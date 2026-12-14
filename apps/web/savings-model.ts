@@ -42,9 +42,15 @@ export function idleSpend(report?: AnalyticsResponse) {
 }
 
 /** Use individual runners' peaks, never the peak of an entire pool. */
-export function sizing(report: AnalyticsResponse | undefined, units: number, step: number) {
+export function sizing(
+  report: AnalyticsResponse | undefined, runners: readonly { id: string }[] | null | undefined, units: number, step: number,
+) {
+  if (!report || report.missingRunners || !runners) return null;
+  // Fleet membership can change after the historical report was fetched.
+  const measuredIds = new Set(report.current.map(series => series.id));
+  if (runners.some(runner => !measuredIds.has(runner.id))) return null;
   let peak = 0;
-  for (const series of report?.current ?? []) {
+  for (const series of report.current) {
     let buckets = 0;
     for (const point of series.points) {
       if (point.value === null || point.samples <= 0) continue;
@@ -75,5 +81,7 @@ export function suggestedCooldown(report?: AnalyticsResponse) {
   }
   if (gaps.length < 3) return null;
   gaps.sort((a, b) => a - b);
-  return Math.min(30, gaps[Math.floor(gaps.length / 2)]! + 5);
+  const middle = Math.floor(gaps.length / 2);
+  const median = gaps.length % 2 ? gaps[middle]! : (gaps[middle - 1]! + gaps[middle]!) / 2;
+  return Math.min(30, Math.ceil(median + 5));
 }

@@ -172,6 +172,14 @@ test("keeps simultaneous coarse peaks and derives scoped observed pod lifetimes 
     const runner = await report(await read(`metric=cpuPeak&group=runner&${params}`));
     expect(pool.current[0]!.points[0]!.value).toBe(4);
     expect(runner.current[0]!.points[0]!.value).toBe(3);
+    const scoped = () => read(`metrics=cpuPeak,ramPeak&group=runner&pool=a&${params}`, undefined, true)
+      .then(response => response.json() as Promise<AnalyticsDashboardResponse>);
+    const peaks = (await scoped()).reports;
+    expect(peaks.cpuPeak!.missingRunners).toBeUndefined(); // Pool b is outside this report.
+    expect(peaks.ramPeak!.missingRunners).toBe(true);
+    db.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, state, create_request_key, created_at,
+      deleted_at, release_version) VALUES ('retired', 'a', 2, 'ci-2', 'sha256:fixture', 'deleted', 'retired', 1, ?, '1.0.0')`, [from + minute]);
+    expect((await scoped()).reports.cpuPeak!.missingRunners).toBe(true);
     const times = await (await read(`containers=1&${params}`)).json();
     expect(times).toMatchObject({
       observedRunnerHours: 0.25, lifetimeCounts: [0, 1, 0, 0, 0],
@@ -179,6 +187,30 @@ test("keeps simultaneous coarse peaks and derives scoped observed pod lifetimes 
     });
     const active = await report(await read(`metric=activePods&${params}`));
     expect(active.current[0]!.points.filter(({ value }) => value !== null).map(({ value }) => value)).toEqual([1, 1, 1]);
+  });
+});
+
+test("Savings aggregates cost and idle spend only for granted pools", async () => {
+  await withStore(async (db, read) => {
+    const first = now - hour;
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?)", [now, now]);
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [first, first]);
+    for (const [pool, cpu] of [["a", 1], ["b", 7]] as const) {
+      db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES (?, ?, ?, 'DE', ?, ?)",
+        [pool, pool, `app-${pool}`, first, now - minute]);
+      db.run("INSERT INTO analytics_samples VALUES (?, ?, ?, 'DE', ?)",
+        [pool, first, first + 1, JSON.stringify([{ runnerId: pool, activity: "idle" }])]);
+      for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+        db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, ?, ?, NULL, 60, 60, ?)",
+          [pool, metric, first, cpu, cpu, now]);
+      }
+    }
+    const query = `metrics=cost,idleCost,passed&group=fleet&from=${first}&to=${now}`;
+    expect((await read(query + "&pool=b")).status).toBe(404);
+    for (const [scope, all, expected] of [["", false, 1], ["&pool=a", false, 1], ["", true, 8]] as const) {
+      const { reports } = await (await read(query + scope, undefined, all)).json() as AnalyticsDashboardResponse;
+      for (const metric of ["cost", "idleCost"] as const) expect(reports[metric]!.current[0]!.points[0]!.value).toBe(expected);
+    }
   });
 });
 

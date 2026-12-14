@@ -28,18 +28,23 @@ test("idle coverage counts measured zeroes and leaves missing hours out of the e
 });
 
 test("sizing requires six measured intervals per runner and a positive peak", () => {
-  expect(sizing(series(60, [0, 0, 0, 0, 0, 0]), 1024, 64)).toBeNull();
+  const runners = [{ id: "*" }];
+  expect(sizing(series(60, [0, 0, 0, 0, 0, 0]), runners, 1024, 64)).toBeNull();
   const pool = series(60, [1, 1, 1, 1, 1, 2]);
-  expect(sizing(pool, 1024, 64)?.suggested).toBe(2560);
+  expect(sizing(pool, runners, 1024, 64)?.suggested).toBe(2560);
+  expect(sizing(pool, null, 1024, 64)).toBeNull();
+  expect(sizing({ ...pool, missingRunners: true }, runners, 1024, 64)).toBeNull();
+  runners.push({ id: "second" });
+  expect(sizing(pool, runners, 1024, 64)).toBeNull();
   const sparse = series(60, [1, 1, 1, 1, 3, null]);
-  expect(sizing(sparse, 1024, 64)).toBeNull();
+  expect(sizing(sparse, [{ id: "*" }], 1024, 64)).toBeNull();
   pool.current.push({ ...sparse.current[0]!, id: "second" });
-  expect(sizing(pool, 1024, 64)).toBeNull();
+  expect(sizing(pool, runners, 1024, 64)).toBeNull();
   const last = pool.current[1]!.points[5]!;
   last.value = 1;
-  expect(sizing(pool, 1024, 64)).toBeNull();
+  expect(sizing(pool, runners, 1024, 64)).toBeNull();
   last.samples = 1;
-  expect(sizing(pool, 1024, 64)).toEqual({ peak: 3072, suggested: 3840 });
+  expect(sizing(pool, runners, 1024, 64)).toEqual({ peak: 3072, suggested: 3840 });
 });
 
 test("the rate comparison uses the current saved rate, including free egress", () => {
@@ -52,4 +57,6 @@ test("the rate comparison uses the current saved rate, including free egress", (
 test("a cooldown recommendation requires several observed gaps and never bridges missing activity", () => {
   expect(suggestedCooldown(series(300_000, [1, 0, 1, 0, 1, null, 1]))).toBeNull();
   expect(suggestedCooldown(series(300_000, [1, 0, 1, 0, 1, 0, 0, 1]))).toBe(10);
+  // Gaps of 5, 5, 10 and 10 minutes give 7.5 + 5, rounded up for a whole-minute policy.
+  expect(suggestedCooldown(series(300_000, [1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1]))).toBe(13);
 });

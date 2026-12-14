@@ -86,10 +86,11 @@ export function scalingProfileDraft(
   profile: ScalingProfile,
   current: Pick<SettingsView, "effectiveOperatingMaximum" | "scaling" | "schedule">,
   draft: ScalingDraft,
-  cooldown: number | null,
+  cooldown: number | null | undefined,
 ): ScalingDraft {
   const maximum = current.effectiveOperatingMaximum;
-  if (maximum < 1) return draft;
+  // Only a successful report with too few observations (null) can use the default.
+  if (maximum < 1 || (profile === "balanced" && cooldown === undefined)) return draft;
   const next: ScalingDraft = {};
   if (draft.runnerRefreshMinutes !== undefined) next.runnerRefreshMinutes = draft.runnerRefreshMinutes;
   if (draft.shutdownQuietMinutes !== undefined) next.shutdownQuietMinutes = draft.shutdownQuietMinutes;

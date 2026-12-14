@@ -41,8 +41,8 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
   const partialIdle = idle && idle.buckets < idle.expected;
   const unit = costPerPass(reports?.cost, reports?.passed);
   const limited = resources.data?.seriesLimited.length;
-  const cpu = sizing(resources.data?.reports.cpuPeak, 1000, 100);
-  const ram = sizing(resources.data?.reports.ramPeak, 1024, 64);
+  const cpu = sizing(resources.data?.reports.cpuPeak, pool?.runners, 1000, 100);
+  const ram = sizing(resources.data?.reports.ramPeak, pool?.runners, 1024, 64);
   const extra = parseDollars(overhead);
   const forecast = data?.estimate.forecast;
   const failed = [usage, week, ...(pool ? [resources] : [])].filter(q => q.isError);
@@ -99,7 +99,7 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
             <li>{cpu ? "CPU peaked at " + Math.ceil(cpu.peak) + " mCPU. Review a " + cpu.suggested + " mCPU limit." : "Insufficient CPU samples."}</li>
             <li>{ram ? "Memory peaked at " + Math.ceil(ram.peak) + " MiB. Review a " + ram.suggested + " MiB limit." : "Insufficient memory samples."}</li>
           </ul>}
-        <p className="muted">Suggestions add 25% to peak usage and require six measured intervals per reported runner. Brief spikes may be missed.
+        <p className="muted">Suggestions add 25% to peak usage and require six measured intervals for every runner in the pool. Brief spikes may be missed.
           Compare with pod limits before changing new runners. A lower CPU limit can extend builds.</p>
         <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open pool →</a>
       </>}

@@ -45,12 +45,16 @@ to the same outbound volume. CDN traffic is billed separately.
 Enter a monthly share of manager and database fees to model total costs.
 Provider figures stay separate. Select a pool for sizing suggestions from
 per-runner CPU and RAM peaks. Each metric needs six measured intervals for
-every runner in its report. Suggestions do not change resource limits.
+every runner in the pool, including those retired during the week.
+Suggestions do not change resource limits.
 
 In **Settings → Scaling**, open the profile preview. Economy and Balanced
 need a dedicated Queue with advanced metrics. Balanced uses the median
-observed gap of up to an hour between bursts plus five minutes, capped at
-30 minutes. It needs three such gaps in the last day or defaults to ten
-minutes. Performance retains a warm agent. Scheduled uses existing working
-hours. Adjust any draft before saving. The preview is advisory and does not
-rewrite a saved policy as traffic changes.
+observed gap of up to an hour between bursts plus five minutes, rounded up
+to whole minutes and capped at 30. If the last day has fewer than three such
+gaps, Balanced defaults to ten minutes. It stays disabled while activity
+loads or if the request fails. Performance retains a warm agent. Scheduled uses
+existing working hours. When the fixed draft differs from the opening target,
+the preview shows both estimates. The opening target applies during scheduled
+hours. Adjust any draft before saving. Traffic changes never rewrite a saved
+policy.

@@ -87,6 +87,8 @@ export interface AnalyticsResponse {
   events: AnalyticsEvent[];
   moreEvents: boolean;
   rateCardMissing: boolean;
+  /** A runner present during this pool resource report has no series. */
+  missingRunners?: boolean;
 }
 
 export interface AnalyticsDashboardResponse {
