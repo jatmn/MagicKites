@@ -32,6 +32,7 @@ const maxBackoffMs = 60 * minute;
 const maxConsecutiveIdleRecoveryRetries = 6;
 /** A window opened within this long counts as opening, so Activity mode starts at its warm minimum. */
 const openingWindowMs = 2 * minute;
+const statusBatchSize = 8;
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -99,7 +100,23 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
   const analytics: AnalyticsRunnerSample[] = [];
   const recoveredRegistrations: Observed["recoveredRegistrations"] = [];
   let latestFinish: number | null = null;
-  for (const runner of pool.runners) {
+  const byApp = Map.groupBy(registrations ?? [], ({ bunnyAppId }) => bunnyAppId);
+  // Overlap independent reads, then apply observations in runner order.
+  const observations = [];
+  for (let i = 0; i < pool.runners.length; i += statusBatchSize) {
+    const batch = pool.runners.slice(i, i + statusBatchSize);
+    observations.push(...await Promise.all(batch.map(async (runner) => {
+      const matches = runner.appId ? byApp.get(runner.appId) ?? [] : [];
+      const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
+      const status = registration ? await deps.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+        readFailure = "agent-status";
+        deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
+        return null;
+      }) : null;
+      return { runner, matches, registration, status };
+    })));
+  }
+  for (const { runner, matches, registration, status } of observations) {
     const sample: AnalyticsRunnerSample = { runnerId: runner.runnerId, activity: null, state: runner.state };
     analytics.push(sample);
     // A runner still being created has no app to match a registration to.
@@ -110,24 +127,12 @@ async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolAct
     // Verification and ordinary recovery use the same readiness evidence.
     // A timed-out release upgrade still requires its separate smoke proof.
     if (runner.state === "starting" && runner.registrationTimeout === "scale" &&
-        registrations?.some((registration) => matchesRunnerRegistration(
+        matches.some((registration) => matchesRunnerRegistration(
           registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion,
         ))) {
       recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
     }
-    const matches = registrations?.filter(({ bunnyAppId }) => bunnyAppId === runner.appId) ?? [];
-    const registration = matches.length === 1 && matches[0]!.connectionState === "connected" ? matches[0]! : null;
-    if (!registration) {
-      // A runner still starting, or one without a single connected registration, leaves the evidence incomplete.
-      complete = false;
-      continue;
-    }
-    const status = await deps.buildkite.getAgentStatus(registration).catch((error: unknown) => {
-      readFailure = "agent-status";
-      deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
-      return null;
-    });
-    if (!status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
+    if (!registration || !status || status.activity.kind === "unknown" || status.activity.kind === "offline") {
       complete = false;
       continue;
     }

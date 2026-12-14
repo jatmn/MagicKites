@@ -100,6 +100,28 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
   };
 }
 
+test("a pool overlaps bounded status reads and persists other runners when one read fails", async () => {
+  const f = await fixture(null, { ceiling: 10 });
+  const runners = Array.from({ length: 10 }, () => f.addRunner());
+  const read = f.deps.buildkite.getAgentStatus;
+  let active = 0;
+  let peak = 0;
+  f.deps.buildkite.getAgentStatus = async (registration) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (registration.id === runners[1]!.agentId) throw new ProviderError("rate-limited");
+    return read(registration);
+  };
+
+  await runPass(f.deps);
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(8);
+  expect(f.observe.query("SELECT state FROM pool_activity").get()).toEqual({ state: "unknown" });
+  expect(f.observe.query("SELECT runner_id FROM runner_activity ORDER BY runner_id").all()).toEqual(
+    runners.filter((_, i) => i !== 1).map(({ runnerId }) => runnerId).sort().map((runner_id) => ({ runner_id })));
+});
+
 test("a missing Bunny app is removed once across both collectors and frees a Fixed pool slot", async () => {
   const f = await fixture(fixed(1), { ceiling: 1 });
   const { runnerId } = f.addRunner();
