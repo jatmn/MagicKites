@@ -1135,3 +1135,75 @@ test("a schedule close during a queue read prevents a late start", async () => {
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 0, demand: { reason: "closed" } });
   expect(f.operations()).toEqual([]);
 });
+
+test("partial Queue retirement tracks one continuously idle registration beside a long job", async () => {
+  const f = await fixture(queuePolicy);
+  f.deps.trimIdleRunners = true;
+  const busy = f.addRunner();
+  const idle = f.addRunner();
+  f.status.set(busy.agentId, { busy: "job", paused: false });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  const pass = async () => (await runPass(f.deps))[0]!;
+  expect((await pass()).target).toBe(2);
+  f.advance(minute);
+  f.status.set(idle.agentId, { busy: null, paused: true });
+  expect((await pass()).target).toBe(2);
+  f.status.delete(idle.agentId);
+  f.advance(minute);
+  expect((await pass()).target).toBe(2);
+  f.advance(2 * minute - 1);
+  expect((await pass()).target).toBe(2);
+  expect(f.operations()).toEqual([]);
+  f.advance(1);
+  expect(await pass()).toMatchObject({ target: 1, outcome: "submitted" });
+  expect(JSON.parse(f.operations()[0]!.target).spare).toMatchObject(idle);
+  f.observe.query("UPDATE runners SET state = 'draining' WHERE runner_id = ?").run(idle.runnerId);
+  f.status.set(idle.agentId, { busy: null, paused: true });
+  f.advance(minute);
+  expect(await pass()).toMatchObject({ target: 1, outcome: "operation-active" });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 2 });
+  expect(await pass()).toMatchObject({ target: 2, outcome: "superseded" });
+});
+
+test("a new job with the same finish time resets spare evidence and explicit targets win", async () => {
+  const f = await fixture(queuePolicy);
+  f.deps.trimIdleRunners = true;
+  const busy = f.addRunner();
+  const idle = f.addRunner(f.now - minute);
+  f.status.set(busy.agentId, { busy: "long", paused: false });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  const pass = async () => (await runPass(f.deps))[0]!;
+  await pass();
+  f.advance(minute);
+  f.status.set(idle.agentId, { busy: "new", paused: false });
+  await pass();
+  f.status.delete(idle.agentId);
+  f.advance(minute);
+  expect((await pass()).target).toBe(2);
+  f.advance(minute);
+  expect((await pass()).target).toBe(2);
+  f.observe.run("UPDATE pools SET override_kind = 'open', override_count = 2");
+  f.advance(minute);
+  expect(await pass()).toMatchObject({ target: 2, demand: { reason: "manual" } });
+  expect(f.operations()).toEqual([]);
+});
+
+test("a missing finish starts a fresh interval and a future finish cannot prove idle time", async () => {
+  const f = await fixture(queuePolicy);
+  f.deps.trimIdleRunners = true;
+  const busy = f.addRunner();
+  f.addRunner(f.now - minute);
+  f.status.set(busy.agentId, { busy: "long", paused: false });
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  const pass = async () => (await runPass(f.deps))[0]!;
+  await pass();
+  f.advance(2 * minute);
+  f.registrations[1]!.lastJobFinishedAt = new Date(f.now + minute).toISOString();
+  expect((await pass()).target).toBe(2);
+  f.registrations[1]!.lastJobFinishedAt = null;
+  f.advance(minute);
+  expect((await pass()).target).toBe(2);
+  f.advance(2 * minute);
+  expect(await pass()).toMatchObject({ outcome: "submitted", target: 1 });
+  expect(JSON.parse(f.operations()[0]!.target).spare.finished).toBeNull();
+});

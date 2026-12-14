@@ -72,6 +72,8 @@ export interface EnginePool {
 export type RegistrationTimeout = "scale" | "upgrade";
 
 export interface EngineRunner {
+  registrationSince: number;
+  createRequestKey: string;
   runnerId: string;
   slot: number;
   plannedName: string;
@@ -203,7 +205,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       args,
     },
     {
-      sql: `SELECT runners.runner_id AS runnerId, slot, planned_name AS plannedName, app_id AS appId,
+      sql: `SELECT runners.runner_id AS runnerId, coalesce(runners.app_acknowledged_at, runners.created_at) AS registrationSince,
+          create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration
@@ -251,6 +254,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     },
     runners: runners!.map((runner) => ({
       runnerId: text(runner.runnerId),
+      registrationSince: integer(runner.registrationSince),
+      createRequestKey: text(runner.createRequestKey),
       slot: integer(runner.slot),
       plannedName: text(runner.plannedName),
       appId: optionalText(runner.appId),
@@ -299,6 +304,7 @@ export interface NewRunner {
   target: number;
   /** Apps in the Bunny account when the step listed them. */
   accountApps: number;
+  listedIds?: string[];
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
   resourceLimits?: RunnerResourceLimits;
@@ -311,6 +317,7 @@ export interface RunnerChange {
   registrationTimeout?: RegistrationTimeout;
   powerDrainRetryAt?: number;
   appId?: string;
+  appAcknowledgedAt?: number;
   deletedAt?: number;
   appMissing?: true;
 }
@@ -429,10 +436,13 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND ${poolCount} < coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
       AND (SELECT count(*) FROM runners WHERE state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
       AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
+        + (SELECT count(*) FROM runners WHERE state IN (${occupying}) AND app_id IS NOT NULL
+          AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
       AND NOT ${poweredOffPool}
-    `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps }), {
+    `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps,
+      $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, telemetry_token_hash, resource_limits_json)
         VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits)`,
@@ -459,6 +469,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     // A stale step cannot revive a runner removed by background collection.
     statements.push({
       sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
+          app_acknowledged_at = coalesce(app_acknowledged_at, $acknowledgedAt),
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
           power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
@@ -466,6 +477,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
           AND ($expectedState IS NULL OR state = $expectedState)`,
       args: {
         $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
+        $acknowledgedAt: change.appAcknowledgedAt ?? null,
         $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
         $registrationTimeout: change.registrationTimeout ?? null, $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
         $appMissing: change.appMissing ? 1 : 0,

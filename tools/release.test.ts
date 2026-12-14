@@ -104,6 +104,9 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(manager.containers[0].image).toBe(runnerManifest.repository + "-manager@" + managerMetadata.managerDigest);
     expect(manager.endpoints).toEqual([{ kind: "cdn", container: "manager", port: 3000 }]);
     expect(manager.containers[0].environment.BK_BUNNY_WRITES.default).toBe("off");
+    for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS"]) {
+      expect(manager.containers[0].environment[key]).toEqual({ required: false, secret: false });
+    }
     expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);
 
     const overwrite = releaseCommand(directory, "generate", "--manifest", "input.json", "--out", "assets");

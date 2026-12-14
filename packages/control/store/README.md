@@ -28,6 +28,10 @@ usage it was judged on, and an audit of policy changes, holds and releases.
 Migration 7 adds `job_resources`, one row per finished job a runner
 reported through telemetry, kept 400 days and never read by any decision.
 
+Migration 17 records when the manager first received or recovered a runner’s
+Bunny app ID. Each new runner’s registration window starts then. Older rows
+retain their existing creation time as a fallback.
+
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release

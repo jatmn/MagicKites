@@ -16,6 +16,7 @@ import {
 
 type TemplateKind = "runner" | "manager";
 
+const burstKeys = ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS"];
 const environmentKeys = {
   runner: ["BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_QUEUE", "BUILDKITE_AGENT_NAME"],
   manager: [
@@ -27,7 +28,7 @@ const environmentKeys = {
 };
 
 // Variables an installation may leave unset.
-const optionalKeys = new Set(["BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
+const optionalKeys = new Set([...burstKeys, "BUILDKITE_AGENT_NAME", "BK_BUNNY_VERIFIED", "BK_BUNNY_RELEASE_REPOSITORY", "BK_BUNNY_RELEASE_CHANNEL",
   "BK_BUNNY_RELEASE_REGISTRY_ID", "BK_BUNNY_UPGRADE_SMOKE_PIPELINE"]);
 
 const secretKeys = new Set([
@@ -74,8 +75,11 @@ function validateTemplate(value: unknown, kind: TemplateKind, image?: string) {
     throw new ReleaseError(`${kind} image must match the manifest's digest-pinned reference`);
   }
 
-  const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind]);
-  for (const key of environmentKeys[kind]) {
+  // New templates must offer both settings. Previously published releases omit them.
+  const extra = kind === "manager" ? burstKeys : [];
+  const environment = checkedRecord(container.environment, `${kind} environment`, environmentKeys[kind], extra);
+  const legacy = image !== undefined && extra.every(key => !Object.hasOwn(environment, key));
+  for (const key of legacy ? environmentKeys[kind] : [...environmentKeys[kind], ...extra]) {
     const writesSwitch = key === "BK_BUNNY_WRITES";
     const promptFields = writesSwitch ? ["required", "secret", "default"] : ["required", "secret"];
     const prompt = checkedRecord(environment[key], key, promptFields);

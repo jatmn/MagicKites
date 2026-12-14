@@ -30,7 +30,7 @@ export interface ManagerParts {
   config: Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "poolArchiveEnabled">>;
+    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
@@ -200,6 +200,7 @@ export function createManager(parts: ManagerParts) {
           config.grants.allows(Number(operation.initiatorId), "pause-fleet", { kind: "installation" })) &&
         config.grants.allows(Number(operation.initiatorId), operation.kind as Capability, { kind: "pool", poolId: operation.poolId })),
       verified: config.verified,
+      parallelStarts: config.parallelStarts,
       terminationGracePeriodSeconds: 60,
       telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
       now,
@@ -212,6 +213,7 @@ export function createManager(parts: ManagerParts) {
   const loop = new ControlLoop({
     loop: {
       store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite, now, log: parts.log,
+      trimIdleRunners: config.trimIdleRunners,
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
     metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },

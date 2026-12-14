@@ -40,9 +40,11 @@ const minute = 60 * second;
 const createReadbackMs = 2 * minute;
 /** Time after a send before reading back its effect. */
 const readbackDelayMs = 15 * second;
-const registrationTimeoutMs = 15 * minute;
+export const registrationTimeoutMs = 15 * minute;
 const pollMs = 10 * second;
 const pauseReadbackMs = minute;
+// Reserve 90 seconds for the drain's pause readback, final usage and delete dispatch.
+export const minSpareWindowMs = 90 * second;
 /**
  * A recorded intent is sent only this soon after it was committed. A new
  * lease holder can't free an intent's slot or give up on its effect for much
@@ -55,6 +57,8 @@ const reconcileMs = minute;
 const agentEffectWindowMs = 15 * minute;
 
 export interface EngineDependencies {
+  /** Maximum overlapping app startups within a scale. Provider writes stay serialized. */
+  parallelStarts?: number;
   store: BatchRunner;
   /** The current lease. Steps commit only under it. */
   lease(): LeaseIdentity | null;
@@ -305,9 +309,12 @@ class Stepper {
   }
 
   /** Record a runner's app, unless another runner already holds that app ID. */
-  async adopt(runner: EngineRunner, appId: string, change: Omit<OperationStep, "operationId" | "expectedGeneration" | "fromPhase" | "now" | "updateRunner">): Promise<boolean> {
+  async adopt(
+    runnerId: string, appId: string, appAcknowledgedAt: number,
+    change: Omit<OperationStep, "operationId" | "expectedGeneration" | "fromPhase" | "now" | "updateRunner">,
+  ): Promise<boolean> {
     try {
-      await this.commit({ ...change, updateRunner: { runnerId: runner.runnerId, state: "starting", appId } });
+      await this.commit({ ...change, updateRunner: { runnerId, state: "starting", appId, appAcknowledgedAt } });
       return true;
     } catch (error) {
       if (error instanceof GuardFailedError && error.guard === "app-unclaimed") return false;
@@ -350,6 +357,23 @@ export function matchesRunnerRegistration(
 ): boolean {
   return appId !== null && registration.bunnyAppId === appId && registration.queue === queueKey &&
     registration.runnerRelease === release && registration.connectionState === "connected";
+}
+
+export interface Spare {
+  runnerId: string;
+  agentId: string;
+  generation: number;
+  since: number;
+  finished: number | null;
+}
+
+/** Compare only the current listing. A missing finish is distinct from a previous timestamp.
+ * Invalid or future values and a listed job cannot establish idle evidence. */
+export function spareFinish(registration: BuildkiteRegistration, at: number): number | null | undefined {
+  if (registration.jobId !== null) return undefined;
+  if (registration.lastJobFinishedAt === null) return null;
+  const finished = Date.parse(registration.lastJobFinishedAt);
+  return finished >= 0 && finished <= at ? finished : undefined;
 }
 
 function occupying(runner: EngineRunner): boolean {
@@ -401,7 +425,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const runner = state.runners.find(({ runnerId }) => runnerId === progress.runnerId);
     if (!runner) return step.finish("needs_attention", "runner-missing");
     if (runner.appId) {
-      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: now, ...carry }, now, "app-recorded");
+      return step.wait("verify", { step: "verify", runnerId: runner.runnerId, since: runner.registrationSince, ...carry }, now, "app-recorded");
     }
     if (progress.dispatchPending) {
       // The previous step never committed permission to dispatch. Its old generation can no longer do so.
@@ -422,13 +446,14 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     }
     if (apps.length > 1) return step.finish("needs_attention", "duplicate-runner-apps", { uncertain: true });
     if (apps.length === 1) {
-      const adopted = await step.adopt(runner, apps[0]!.id, {
-        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: now, ...carry },
-        nextAt: now, outcome: "app-found",
+      const acknowledgedAt = deps.now();
+      const adopted = await step.adopt(runner.runnerId, apps[0]!.id, acknowledgedAt, {
+        phase: "verify", progress: { step: "verify", runnerId: runner.runnerId, since: acknowledgedAt, ...carry },
+        nextAt: acknowledgedAt, outcome: "app-found",
       });
       // An app with the planned name that another runner holds can't be this create's result.
       if (!adopted) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
-      return { nextAt: now, outcome: "app-found" };
+      return { nextAt: acknowledgedAt, outcome: "app-found" };
     }
     // An empty list cannot prove the create failed. Keep its reservation and keep reading back.
     if (readbackExpired) return step.finish("needs_attention", "create-unconfirmed", { uncertain: true });
@@ -505,11 +530,22 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return retry("registration-pending");
   }
 
+  // Only pipeline our own acknowledged creates. An uncertain write, a replacement
+  // or a runner inherited from an older operation must finish readback first.
+  const pending = live.filter(r => r.state === "starting" && !r.registrationTimeout)
+    .sort((a, b) => a.registrationSince - b.registrationSince);
+  const window = deps.parallelStarts ?? 1;
+  const belongs = (r: EngineRunner) => r.createRequestKey === state.operation.id + ":" + r.slot;
+  const canOverlap = state.operation.kind === "scale" && window > 1 && live.length < target &&
+    pending.length < window && pending.every(r => r.appId && belongs(r) && now < r.registrationSince + registrationTimeoutMs) &&
+    live.every(r => r.state === "ready" || (r.state === "starting" && !r.registrationTimeout));
+
   // A timed-out app still counts toward the target and all ceilings. It
   // cannot block creating a different app in an otherwise free slot.
-  const unverified = live.find((runner) => runner.state === "starting" && !runner.registrationTimeout);
-  if (unverified) {
-    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since: now, ...carry }, now, "verify-existing");
+  const unverified = pending[0];
+  if (unverified && !canOverlap) {
+    const since = belongs(unverified) ? unverified.registrationSince : now;
+    return step.wait("verify", { step: "verify", runnerId: unverified.runnerId, since, ...carry }, now, "verify-existing");
   }
   if (live.some(({ state: runnerState }) => runnerState === "creating")) {
     return step.finish("needs_attention", "unattributed-create", { uncertain: true });
@@ -522,6 +558,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   if (live.length > target) {
     return chooseRetirement(step, live, budgetShutdown ? "shutdown" : "ordinary");
   }
+  if ("spare" in requested) return step.finish("done", null);
   if (live.length === target && progress.thenRetire && live.every(({ state: runnerState }) => runnerState === "ready")) {
     // The successor is ready: retire the runner being replaced.
     const old = state.runners.find(({ runnerId }) => runnerId === progress.thenRetire);
@@ -564,6 +601,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     // An incomplete inventory can't authorize an increase.
     return step.inventoryRetry(now + pollMs, error);
   }
+  // A newly acknowledged app can be absent from the next inventory.
   if (apps.length + limits.pendingCreates >= limits.applicationQuota) {
     return step.finish("deferred", "application-quota");
   }
@@ -610,7 +648,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       insertRunner: {
         runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
         createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
-        target, accountApps: apps.length, telemetryTokenHash: telemetry?.hash,
+        target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
         resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
       },
     });
@@ -700,15 +738,21 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         return step.finish("needs_attention", `create-${error.kind}`, released);
     }
   }
-  const recorded = await step.adopt({ runnerId } as EngineRunner, appId, {
-    phase: "verify",
-    progress: { step: "verify", runnerId, since: now, ...carry },
-    nextAt: now + pollMs,
+  // Persist each app ID before filling another slot. Once full, verify the
+  // oldest first so later admissions never restart its registration clock.
+  const fill = canOverlap && live.length + 1 < target && pending.length + 1 < window;
+  const first = pending[0];
+  const acknowledgedAt = deps.now();
+  const nextAt = fill ? acknowledgedAt : acknowledgedAt + pollMs;
+  const recorded = await step.adopt(runnerId, appId, acknowledgedAt, {
+    phase: fill ? "inspect" : "verify",
+    progress: fill ? carry : { step: "verify", runnerId: first?.runnerId ?? runnerId, since: first?.registrationSince ?? acknowledgedAt, ...carry },
+    nextAt,
     outcome: "created",
   });
   // Bunny returned an ID another runner already holds. Keep the intent fenced for an operator.
   if (!recorded) return step.finish("needs_attention", "app-claimed-elsewhere", { uncertain: true });
-  return { nextAt: now + pollMs, outcome: "created" };
+  return { nextAt, outcome: "created" };
 }
 
 async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner: EngineRunner): Promise<AdvanceResult> {
@@ -1008,7 +1052,7 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
     if (apps.length > 1) return step.reconciled(true, "duplicate-runner-apps");
     if (apps.length === 1) {
       const { operation: finished } = state;
-      const adopted = await step.adopt(pending, apps[0]!.id, {
+      const adopted = await step.adopt(pending.runnerId, apps[0]!.id, deps.now(), {
         phase: finished.phase, progress: finished.progress, nextAt: now + reconcileMs, finished: true,
         finishedAt: finished.finishedAt!, errorCode: finished.errorCode, uncertain: true, outcome: "app-found",
       });
@@ -1095,6 +1139,8 @@ function holdsEffect(retirement: RetirementState): boolean {
  */
 async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
   const { plan } = retirement;
+  const spare = (state.operation.target as { spare?: Spare }).spare;
+  let interveningFinish = false;
   const observedAt = deps.now();
   let app: DrainObservation["app"] = { state: "unknown", appId: plan.appId };
   try {
@@ -1125,6 +1171,9 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
       matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
     };
     const listed = registrations.find(({ id }) => id === plan.agentId);
+    if (spare && listed) {
+      interveningFinish = spareFinish(listed, observedAt) !== spare.finished;
+    }
     if (listed && listed.connectionState === "connected") {
       const status = await deps.buildkite.getAgentStatus(listed);
       agent = {
@@ -1162,7 +1211,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
     membership = { complete: false, matchingAgentIds: [] };
   }
 
-  const activityState = agent.state === "connected"
+  const activityState = interveningFinish ? "active" : agent.state === "connected"
     ? agent.activity === "idle" ? "idle" : agent.activity === "unknown" ? "unknown" : "active"
     : "idle";
   // The runner's activity generation as the control loop last recorded it.
@@ -1185,6 +1234,9 @@ async function chooseRetirement(
   const { deps, state, now } = step;
   const shutdown = mode === "shutdown";
   const powerDrain = shutdown && state.pool.powerOff;
+  const { spare, expires } = state.operation.target as { spare?: Spare; expires?: number };
+  const deadline = spare ? Math.min(expires ?? 0, state.operation.deadline) : state.operation.deadline;
+  if (spare && deadline - now < minSpareWindowMs) return step.finish("deferred", "stale-surplus");
   const progress = { restoreTo: (state.operation.progress as ScaleProgress).restoreTo, manualCleanup: mode === "manual-cleanup" || undefined } as const;
   const missing = missingPilotGates(deps.verified);
   if (missing.length) return step.finish("deferred", "retirement-not-verified");
@@ -1201,6 +1253,7 @@ async function chooseRetirement(
   const busy: typeof candidates = [];
   let coolingDown = false;
   for (const runner of live) {
+    if (spare && runner.runnerId !== spare.runnerId) continue;
     if ((runner.state !== "ready" && !(mode !== "ordinary" && runner.state === "starting")) || !runner.appId) continue;
     if (powerDrain && runner.powerDrainRetryAt !== null && runner.powerDrainRetryAt > now) {
       coolingDown = true;
@@ -1224,12 +1277,17 @@ async function chooseRetirement(
     }
     // A drain binds to the registration's release tag, so one without it can't be retired safely.
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
+    if (spare && (runner.activityGeneration !== spare.generation || matches[0]!.id !== spare.agentId ||
+        spareFinish(matches[0]!, now) !== spare.finished)) return step.finish("deferred", "stale-surplus");
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.
     const status = await deps.buildkite.getAgentStatus(matches[0]!).catch(() => null);
     if (!status || status.paused) continue;
     if (status.activity.kind === "idle") candidates.push({ runner, registration: matches[0]! });
     else if (status.activity.kind === "busy") busy.push({ runner, registration: matches[0]! });
   }
+  // A pause, a busy agent or missing identity invalidates this particular idle proof.
+  // Never reuse it if the same registration becomes available again between passes.
+  if (spare && !candidates.length) return step.finish("deferred", "stale-surplus");
   if (!candidates.length && !(shutdown && busy.length)) {
     return step.later(now + pollMs, coolingDown ? "pool-power-drain-backoff" : "no-idle-runner");
   }
@@ -1247,7 +1305,10 @@ async function chooseRetirement(
   if (shutdown) candidates.push(...busy.sort(compare));
   // Take the best runner that can be bound; one whose identity can't be read is left untouched.
   for (const { runner } of candidates) {
-    const bound = await bindRetirement(step, runner, shutdown);
+    const bound = await bindRetirement(step, runner, shutdown, deadline);
+    if (spare && (deadline - deps.now() < minSpareWindowMs || typeof bound !== "string" && bound.plan.agentId !== spare.agentId)) {
+      return step.finish("deferred", "stale-surplus");
+    }
     if (bound === "absent") {
       const nextAt = deps.now();
       await step.commit({
@@ -1527,7 +1588,7 @@ function successorWorking(deps: EngineDependencies, state: EngineState, runnerId
 async function continueRetirement(step: Stepper, progress: RetireProgress): Promise<AdvanceResult> {
   const { deps, state } = step;
   const finished = state.operation.finishedAt !== null;
-  const target = state.operation.target as { shutdown?: boolean; recoveryLane?: string; fleetStop?: boolean };
+  const target = state.operation.target as { shutdown?: boolean; recoveryLane?: string; fleetStop?: boolean; spare?: Spare };
   const stillOwned = async () => progress.retirement.plan.poolId === state.pool.poolId &&
     await ownsRunnerApp(deps.store, progress.retirement.plan).catch(() => false);
   const shutdown = progress.retirement.plan.shutdown === true || (target.shutdown === true && target.recoveryLane === "idle");
@@ -1717,6 +1778,8 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       const { command } = decision;
       // A superseded operation sends no new pause or delete; it still releases its own pause.
       if ((deps.now() >= state.operation.deadline || holdReleased) && command.kind !== "resume-agent") return skip("superseded");
+      const sparePause = command.kind === "pause-agent" && target.spare;
+      if (sparePause && effectiveDeadline - deps.now() < minSpareWindowMs) return skip("stale-surplus");
       // Re-read the providers just before sending: the same decision must still follow.
       const fresh = await observeDrain(deps, state, progress.retirement);
       const recheck = advanceRetirement(progress.retirement, input(fresh));
@@ -1746,6 +1809,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // Check the lease after every read, which can outlast it; a new holder reads the proposal back. A
       // shutdown's pause or delete also needs its hold, read in the same statement as the lease so a release
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
+      let dispatchDeadline = effectiveDeadline;
       if (progress.rollbackDigest !== undefined && command.kind !== "resume-agent") {
         const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest).catch(() => null);
         if (!check) return skip("budget-unknown");
@@ -1760,12 +1824,16 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       } else {
         const check = await leaseAndFleetStop(deps.store, step.lease, state.pool.poolId, state.operation.id);
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
+        dispatchDeadline = Math.min(dispatchDeadline, check.deadline ?? state.operation.deadline);
         if (command.kind !== "resume-agent" && (deps.now() >= (check.deadline ?? state.operation.deadline) ||
             (check.powerOff && (state.operation.kind === "scale" || state.operation.kind === "replace-runner")))) {
           return skip("superseded");
         }
       }
-      if (deps.now() >= decision.sendBefore) return skip("dispatch-skipped");
+      // The final provider and lease reads can consume the reserve or reveal a shorter deadline.
+      const dispatchAt = deps.now();
+      if (sparePause && dispatchDeadline - dispatchAt < minSpareWindowMs) return skip("stale-surplus");
+      if (dispatchAt >= decision.sendBefore) return skip("dispatch-skipped");
       try {
         if (command.kind === "pause-agent") {
           await deps.buildkiteWrite.pauseAgent(command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });
