@@ -37,10 +37,10 @@ const statusBatchSize = 8;
 type MaybePromise<T> = T | Promise<T>;
 
 export interface LoopDependencies {
+  trimIdleRunners?: boolean;
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand">>;
-  trimIdleRunners?: boolean;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
