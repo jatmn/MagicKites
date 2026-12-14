@@ -126,8 +126,11 @@ queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
 body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
 limit applies. Leave the secret unset to disable the endpoint. After 30 failed
 signature checks from one connection peer in a minute, the endpoint returns
-429 with `Retry-After` until the window resets. A CDN can share a peer address
-across deliveries. Other manager routes have independent limits.
+429 with `Retry-After` until the window resets. If the CDN routes other traffic
+through the same peer address as Buildkite, failed checks on that traffic can
+also block valid Buildkite deliveries for up to a minute. The manager still
+polls every minute, so queued jobs may wait until the next poll for detection.
+Other manager routes have independent limits.
 
 A signed hint wakes the leader immediately if its last pass started at least
 30 seconds ago. Otherwise the hint waits for the rest of that interval. The
