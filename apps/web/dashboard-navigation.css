@@ -43,7 +43,7 @@
 .runner-table small a { color: inherit; text-underline-offset: .15rem; }
 .runner-table .table-wrap { border-radius: 0 0 var(--radius) var(--radius); }
 .runner-table td { vertical-align: middle; }
-#pools-heading a { font-size: .9rem; font-weight: 600; }
+#pools-heading + a { font-size: .9rem; font-weight: 600; }
 .attention-summary {
   display: flex;
   flex-wrap: wrap;
