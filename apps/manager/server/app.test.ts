@@ -64,14 +64,29 @@ test("the rate limiter forgets expired windows and bounds tracked keys", () => {
 
 test("stopping the control loop waits for a stuck pass only as long as it is told", async () => {
   const { ControlLoop } = await import("./loop.ts");
+  const reading = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<never>();
+  const unexpected = async () => { throw new Error("unexpected call during stalled read"); };
   const loop = new ControlLoop({
-    loop: {} as never, holdsLease: () => true, onSubmitted: () => {},
+    loop: {
+      store: {
+        runBatch: () => { reading.resolve(); return stalled.promise; },
+        submitOperation: unexpected,
+      },
+      lease: () => ({ holderId: "leader", fence: 1 }),
+      buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
+      writesEnabled: false, verified: new Set(), now: Date.now,
+    },
+    holdsLease: () => true, onSubmitted: () => {},
   });
-  // A pass that never finishes, as during a provider outage.
-  (loop as unknown as { pass: () => Promise<void> }).pass = () => new Promise(() => {});
   loop.start();
-  await Bun.sleep(5);
-  const started = performance.now();
-  await loop.stop(50);
-  expect(performance.now() - started).toBeLessThan(500);
+  await reading.promise;
+  try {
+    const started = performance.now();
+    await loop.stop(50);
+    expect(performance.now() - started).toBeLessThan(500);
+  } finally {
+    stalled.reject(new Error("store unavailable"));
+    await loop.stop();
+  }
 });
