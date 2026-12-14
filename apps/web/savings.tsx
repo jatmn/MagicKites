@@ -29,7 +29,8 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
   // Align the 30-minute job series with the hourly price buckets.
   const to = Math.floor(Date.now() / 3_600_000) * 3_600_000;
   const week = useReport<AnalyticsDashboardResponse>(`/v1/analytics?from=${to - 7 * 86_400_000}&to=${to}&group=fleet&metrics=cost,idleCost,passed` + scope);
-  const resources = useReport<AnalyticsDashboardResponse>("/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak" + scope, !!pool);
+  const rosterAvailable = pool?.runners != null;
+  const resources = useReport<AnalyticsDashboardResponse>("/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak" + scope, rosterAvailable);
   const data = usage.data;
   const totals = data?.estimate.totals;
   const savedRate = data && activeRateCard(data.rateCards, Date.now());
@@ -40,12 +41,9 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
   const idle = idleSpend(reports?.idleCost);
   const partialIdle = idle && idle.buckets < idle.expected;
   const unit = costPerPass(reports?.cost, reports?.passed);
-  const limited = resources.data?.seriesLimited.length;
-  const cpu = sizing(resources.data?.reports.cpuPeak, pool?.runners, 1000, 100);
-  const ram = sizing(resources.data?.reports.ramPeak, pool?.runners, 1024, 64);
   const extra = parseDollars(overhead);
   const forecast = data?.estimate.forecast;
-  const failed = [usage, week, ...(pool ? [resources] : [])].filter(q => q.isError);
+  const failed = [usage, week, ...(rosterAvailable ? [resources] : [])].filter(q => q.isError);
   return <div className="savings">
     <Card>
       <div className="savings-header"><CardTitle>Runner economics</CardTitle>
@@ -94,13 +92,7 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
     <Card><CardTitle>Runner sizing</CardTitle>
       {!pool ? <p>Select a pool to review individual runner peaks.</p> : <>
         <p>{pool.name} · {pool.region} · last seven days</p>
-        {resources.isPending ? <p role="status">Reading runner peaks…</p> : limited ? <p>Too many runner series for a reliable comparison.</p> :
-          <ul>
-            <li>{cpu ? "CPU peaked at " + Math.ceil(cpu.peak) + " mCPU. Review a " + cpu.suggested + " mCPU limit." : "Insufficient CPU samples."}</li>
-            <li>{ram ? "Memory peaked at " + Math.ceil(ram.peak) + " MiB. Review a " + ram.suggested + " MiB limit." : "Insufficient memory samples."}</li>
-          </ul>}
-        <p className="muted">Suggestions add 25% to peak usage and require six measured intervals for every runner in the pool. Brief spikes may be missed.
-          Compare with pod limits before changing new runners. A lower CPU limit can extend builds.</p>
+        <RunnerSizing runners={pool.runners} pending={resources.isPending} report={resources.data} />
         <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open pool →</a>
       </>}
     </Card>
@@ -116,4 +108,23 @@ export default function Savings({ pools }: { pools: readonly Pool[] }) {
         Check latency and residency before moving a workload.</p>
     </Card>}
   </div>;
+}
+
+export function RunnerSizing({ runners, pending, report }: {
+  runners: Pool["runners"]; pending: boolean; report: AnalyticsDashboardResponse | undefined;
+}) {
+  if (runners === null) return <p role="status">Sizing is paused because the current runner list is unavailable.</p>;
+  if (pending) return <p role="status">Reading runner peaks…</p>;
+  if (!report) return <p>Couldn’t load runner peaks.</p>;
+  if (report.seriesLimited.length) return <p>Too many runner series for a reliable comparison.</p>;
+  const cpu = sizing(report.reports.cpuPeak, runners, 1000, 100);
+  const ram = sizing(report.reports.ramPeak, runners, 1024, 64);
+  return <>
+    <ul>
+      <li>{cpu ? "CPU peaked at " + Math.ceil(cpu.peak) + " mCPU. Review a " + cpu.suggested + " mCPU limit." : "Insufficient CPU samples."}</li>
+      <li>{ram ? "Memory peaked at " + Math.ceil(ram.peak) + " MiB. Review a " + ram.suggested + " MiB limit." : "Insufficient memory samples."}</li>
+    </ul>
+    <p className="muted">Suggestions add 25% to peak usage and require six measured intervals for every runner in the pool. Brief spikes may be missed.
+      Compare with pod limits before changing new runners. A lower CPU limit can extend builds.</p>
+  </>;
 }
