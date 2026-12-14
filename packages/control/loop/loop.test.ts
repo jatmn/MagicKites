@@ -1044,6 +1044,16 @@ test("queue demand wakes from zero, counts only required slots and respects the 
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2, demand: { count: 3 } });
 });
 
+test("an unavailable queue does not hide a simultaneous agent read failure", async () => {
+  const f = await fixture(queuePolicy);
+  f.addRunner();
+  f.deps.buildkite.getAgentStatus = async () => { throw new Error("unavailable"); };
+  f.deps.buildkite.getQueueDemand = async () => { throw new Error("unavailable"); };
+  expect((await runPass(f.deps))[0]?.target).toBe(1);
+  expect((await readAlertFacts(f.store, "*", f.now)).controlFailures).toContainEqual(
+    expect.objectContaining({ observation: "agent-status" }));
+});
+
 test("queue scale-in needs continuous fresh empty buckets and confirmed agent idleness", async () => {
   const f = await fixture(queuePolicy);
   const { agentId } = f.addRunner();

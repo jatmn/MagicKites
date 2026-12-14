@@ -179,6 +179,9 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
 }) {
   const defaults = scalingFields(current.scaling);
+  if (draft.mode && draft.mode !== defaults.mode) {
+    defaults.poolIdleMinutes = draft.mode === "queue" ? "5" : "60";
+  }
   const values = { ...defaults, ...draft };
   const advancedFields = useRef<HTMLDetailsElement>(null);
   const advancedDraft = draft.shutdownQuietMinutes !== undefined || draft.runnerRefreshMinutes !== undefined;

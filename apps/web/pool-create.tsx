@@ -524,7 +524,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
                 {scalingMode === "activity" && field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
                 {/* The defaults fit the smallest pool runner ceiling. */}
                 {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                {field("poolIdleMinutes", { type: "number", min: 1, step: 1, defaultValue: scalingMode === "queue" ? 5 : 60 })}
+                <CreateField key={scalingMode} name="poolIdleMinutes" error={errors.poolIdleMinutes}
+                  type="number" min={1} step={1} defaultValue={scalingMode === "queue" ? 5 : 60} />
               </>}
           </div>
         </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}

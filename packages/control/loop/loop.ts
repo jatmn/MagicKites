@@ -313,7 +313,7 @@ async function passPool(
       now = deps.now();
       schedule = scheduleState(pool, now);
       availability = resolveAvailability(schedule, pool.override, now);
-      if (!queue && availability.open) observed.readFailure = "queue-metrics";
+      if (!queue && availability.open) observed.readFailure ??= "queue-metrics";
     }
     const opening = availability.open && availability.source === "schedule" && schedule !== null &&
       schedule.currentTransition.kind === "open" && now - schedule.currentTransition.at < openingWindowMs;
