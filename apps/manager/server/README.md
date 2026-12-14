@@ -36,7 +36,7 @@ A pod's agent is the single registration on the pool's queue whose `bunny-app-id
 
 Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for logout.
 
-`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token and explicit confirmation of its scope. The manager verifies the cluster, queue ID and key through Buildkite using `read_clusters`. The pool must be empty with no active or unresolved operations. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
+`GET /v1/pools/{id}/configuration` returns the current queue, region, name pattern and revision without the token. A Manager can change the name pattern, and a pool Admin can also change the region, queue or agent token through `PUT`. Queue changes require a new agent token. Both queue changes and token rotations require `confirmedQueueToken: true` and run the [agent token preflight](#agent-token-preflight). The pool must be empty with no active or unresolved operations. A changed name pattern is checked against existing Bunny apps before it is saved. A matching app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. The next runner uses the saved settings. Each save records its actor and changed fields in Activity.
 
 A pool Admin can send `DELETE /v1/pools/{id}` with its current `revision` when `BK_BUNNY_POOL_ARCHIVE=on`. This archives an empty pool with no active or unresolved operations, removes its stored agent credential, and records the actor. Historical data and the old ID are retained. Conflicting revisions, remaining runners or unresolved operations return `409`. This action uses no provider writes.
 
@@ -53,7 +53,7 @@ After the first archive, keep using archive-aware rollback targets even if you t
 | `GET /v1/setup/image-repositories` | Admin, installation-wide | Discover up to 25 repositories in the chosen `registryId`. Specify a `prefix` for public registry searches. |
 | `GET /v1/setup/image-tags` | Admin, installation-wide | List up to 100 choices from the first page of tags for `registryId`, `namespace` and `name`. Operators can type an older tag directly. |
 | `GET /v1/setup/image-digest` | Admin, installation-wide | Read the Linux AMD64 manifest digest for `registryId`, `namespace`, `name` and `tag` using Bunny's configuration suggestions. The editor previews that exact digest before saving it. |
-| `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `managed-linux-%02d`), either `agentToken` or `generateAgentToken: true`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`, and optionally a Fixed or Activity `scalingPolicy`, validated against the ceiling and saved with the first policy revision; a refused field is `400 invalid-field` naming `scalingPolicy.<field>`, and the `201` reports `scalingPolicy` as `saved` or `missing`. Without one the pool only observes until a policy is saved. The token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. Pasted tokens can be saved with writes off. Generation requires writes on and a confirmed Buildkite queue binding, and keeps the generated token server-side. `201`, `409` if the ID exists or the prefix overlaps another pool's. A matching Bunny app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. |
+| `POST /v1/pools` | Admin, installation-wide | `id`, `clusterId` and `queueId` (UUIDs), `queueKey`, `region`, `registryId`, `namePattern` (for example `managed-linux-%02d`), either `agentToken` or `generateAgentToken: true`, `image` (`namespace`, `name`, `tag`, `digest`) and `adminCeiling`, and optionally a Fixed or Activity `scalingPolicy`, validated against the ceiling and saved with the first policy revision; a refused field is `400 invalid-field` naming `scalingPolicy.<field>`, and the `201` reports `scalingPolicy` as `saved` or `missing`. Without one the pool only observes until a policy is saved. The token is sealed with `SECRETS_KEY` and bound to the pool ID. The pool starts at revision 0 with its operating maximum at the ceiling. The manager [checks pasted tokens](#agent-token-preflight) even with provider writes off. Generation requires writes on and a confirmed Buildkite queue binding, and keeps the generated token server-side. `201`, `409` if the ID exists or the prefix overlaps another pool's. A matching Bunny app returns `409 name-pattern-app-conflict` and an unavailable inventory returns `503 app-inventory-unavailable`. |
 | `GET /v1/policies/fleet`, `PUT /v1/policies/fleet` | Read: any installation-wide grant. Write: Admin | `applicationQuota` (the Bunny application quota from the dashboard), `fleetCeiling` and the `revision` the editor read. Every revision is kept with its actor, and every pool's revision advances so an operation computed from the old ceiling is refused. `409` returns the current one. |
 | `POST /v1/pools/{id}/operations` | Manager or Admin for the pool | An `Idempotency-Key` header and `{ "action": "scale", "runners": n, "revision": r }`, `retire-runner` or `replace-runner` with `runnerId`, `pause-agent` with `runnerId` and optional `timeoutMinutes` (default 60), or `resume-agent` with `runnerId`. `202` with `operationId`. Replaying the same key and payload returns the original ID, even after the pool or its limits changed; a different payload under that key or an out-of-date revision is `409`. `403` while writes are off. A scale target above the pool's operating maximum is `422`. A scale-down, retirement or replacement is `409` `retirement-not-verified`, with the missing checks, until `BK_BUNNY_VERIFIED` lists every retirement pilot check. |
 | `GET /v1/pools/{id}/settings` | Anyone with the pool's grant | The schedule, manual override, availability now, next transition, Admin ceiling, operating maximum and scaling policy, with saved values shown as stored and as they apply after clamping. |
@@ -77,6 +77,34 @@ After the first archive, keep using archive-aware rollback targets even if you t
 | `GET /v1/operations/{id}` | Anyone who can see the operation's pool | Phase, error code, whether a provider effect is unresolved, and the next step time. Operations in other pools are `404`. |
 
 While it holds the lease, the server runs a [control-loop pass](../../../packages/control/loop/README.md) every 60 seconds, which turns each pool's schedule, overrides, scaling policy and Buildkite activity into system operations and records the heartbeat. An accepted settings change runs a pass at once. It advances due operations every 5 seconds, and at once after a submission, one provider mutation per step through the [operation engine](../../../packages/control/engine/README.md).
+
+### Agent token preflight
+
+When `POST /v1/pools` or `PUT /v1/pools/{id}/configuration` supplies a pasted
+`agentToken`, the manager checks its identity against the configured Buildkite
+organization, cluster and queue. It uses `read_clusters` to confirm the self-hosted
+queue ID and key and to read any available token restrictions. A token-only
+rotation checks the saved queue. Generation and edits that keep the existing
+token omit this preflight.
+
+Successful saves (`201` for creation, `200` for configuration) include
+`agentTokenPreflight` for pasted tokens. Its `status` is `verified` when the
+manager can confirm identity and restrictions. If the queue is confirmed but
+token details are incomplete or unavailable, `status` is `unverified`. The
+first warning asks the operator to confirm the first runner registers before
+scaling out. For either status, the `warnings` array can flag paused dispatch,
+missing `run_jobs` permission or an IP allow list that must include the runner’s
+outbound IP address.
+
+Preflight failures prevent the save and return `error`, `field` and `message`.
+
+- `422` for rejected credentials (including Buildkite identity responses of
+  `401` or `403`), legacy or unclustered tokens, known expiry or revocation,
+  identity mismatches, denied queue access, or a missing, mismatched or
+  Buildkite-hosted queue.
+- `503 agent-token-queue-unavailable` when the manager cannot verify the queue,
+  or `503 agent-token-preflight-timeout` if the save runs out of time or
+  the request is canceled during preflight.
 
 ## Build and run
 

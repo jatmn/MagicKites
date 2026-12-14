@@ -219,7 +219,11 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
               aria-invalid={errors.agentToken ? true : undefined}
               aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
               onInput={() => setConfirmed(false)} />
-            <span className="muted field-hint" id="runner-configuration-token-hint">Leave blank to keep the current token. Required when changing the queue.</span>
+            <span className="muted field-hint" id="runner-configuration-token-hint">
+              Leave blank to keep the current token. Changing queues requires a new token.
+              On save, the manager checks it against the Buildkite organization, cluster and queue.
+              If it’s unverified, confirm the first runner registers before scaling out.
+            </span>
             {errors.agentToken && <span className="field-error" id="runner-configuration-agentToken-error">{errors.agentToken}</span>}
           </label>}
         </div>
