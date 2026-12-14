@@ -103,9 +103,12 @@ Preflight failures prevent the save and return `error`, `field` and `message`.
   `401` or `403`), legacy or unclustered tokens, known expiry or revocation,
   identity mismatches, denied queue access, or a missing, mismatched or
   Buildkite-hosted queue.
-- `503 agent-token-queue-unavailable` when the manager cannot verify the queue,
-  or `503 agent-token-preflight-timeout` if the save runs out of time or
-  the request is canceled during preflight.
+- `503 agent-token-queue-unavailable` when the manager cannot verify the queue.
+  This can happen when the save deadline interrupts a pending queue lookup.
+- `503 agent-token-preflight-timeout` when the request is canceled during
+  preflight or the manager detects an expired save deadline before starting
+  the check or after a `verified` or `unverified` result. If preflight returns
+  a rejection, its error takes precedence over the deadline.
 
 ## Build and run
 
