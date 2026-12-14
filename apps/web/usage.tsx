@@ -497,9 +497,10 @@ export function createUsage(container: HTMLElement) {
   function render() {
     if (!session) return;
     const lifetime = accessGeneration;
+    const currentEditor = () => active && accessGeneration === lifetime;
     const editor: Editor = {
-      session, active: () => accessGeneration === lifetime,
-      reload: (message, section, unread) => { if (accessGeneration === lifetime) void load(message, false, section, unread); },
+      session, active: currentEditor,
+      reload: (message, section, unread) => { if (currentEditor()) void load(message, false, section, unread); },
       discard: () => { if (accessGeneration === lifetime) dirty = false; },
     };
     root.render(<>
@@ -527,7 +528,7 @@ export function createUsage(container: HTMLElement) {
     unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
 
   async function load(message = "", background = false, section?: Section, unread?: string) {
-    if (background && foreground) return;
+    if (!active || !session || (background && foreground)) return;
     const current = ++request;
     const scope = pool;
     if (!background) {
@@ -542,6 +543,7 @@ export function createUsage(container: HTMLElement) {
         queryKey: ["manager-usage", current],
         queryFn: async ({ signal }) => {
           const data = await fetchJson<UsageResponse>(`/v1/usage?${params}`, signal);
+          signal.throwIfAborted();
           const budgets = await fetchJson<{ budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null);
           return { data, budgets: budgets?.budgets ?? null, pool: scope };
         },
@@ -571,6 +573,12 @@ export function createUsage(container: HTMLElement) {
     }
   }
 
+  function cancelReads() {
+    request++;
+    foreground = 0;
+    queries.removeQueries({ queryKey: ["manager-usage"] });
+  }
+
   function refresh() {
     if (active && !container.hidden && session && !editing()) void load("", true);
   }
@@ -580,8 +588,12 @@ export function createUsage(container: HTMLElement) {
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
-      // A modal left open on a hidden page would keep the next page inert.
-      if (!active) for (const dialog of container.querySelectorAll("dialog[open]")) (dialog as HTMLDialogElement).close();
+      if (!active) {
+        cancelReads();
+        // A modal left open on a hidden page would keep the next page inert.
+        for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
+        dirty = false;
+      }
       if (active && session && !foreground && !editing()) void load();
       else render();
     },
@@ -603,16 +615,14 @@ export function createUsage(container: HTMLElement) {
     },
     hide() {
       clearInterval(timer);
-      request++;
+      cancelReads();
       accessGeneration++;
-      foreground = 0;
       dirty = false;
       session = null;
       report = null;
       status = "";
       notice = null;
       container.hidden = true;
-      queries.removeQueries({ queryKey: ["manager-usage"] });
       root.render(null);
     },
   };

@@ -11,6 +11,8 @@ import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { analyticsDate, analyticsNumber } from "./analytics-model.ts";
 import { Button } from "./ui/button.tsx";
 
+export { analyticsDate, analyticsNumber };
+
 use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, SVGRenderer]);
 type Options = ComposeOption<
   BarSeriesOption | LineSeriesOption | ScatterSeriesOption | DataZoomComponentOption | GridComponentOption |

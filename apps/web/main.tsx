@@ -283,6 +283,10 @@ function renderPage(focus = false) {
   }
   history.setActive(section === "history");
   usage.setActive(section === "usage");
+  // Fleet's critical count and the Activity list share one alert subscription.
+  if (section === "fleet" || section === "activity") {
+    if (data && byId("alerts").hidden) alerts.show();
+  } else if (!byId("alerts").hidden) alerts.hide();
   activity.setEvent(route.section === "activity" ? route.event : undefined);
   if (section === "activity" && data && byId("activity").hidden) activity.show();
   else if (section !== "activity") activity.hide();
@@ -527,10 +531,10 @@ async function poll(force = false) {
         .map((id) => ({ id, name: `${id} (archived)` }))];
     const poolKey = JSON.stringify(historyChoices);
     if (poolKey !== historyPools) {
+      if (historyPools) alerts.refresh();
       historyPools = poolKey;
       history.setPools(historyChoices, session.capabilities.installation.includes("view-usage") || session.capabilities.pool.includes("view-usage"));
       usage.show(session, historyChoices);
-      alerts.show();
     }
     openFleetStream(session);
     accountName.textContent = session.login;
