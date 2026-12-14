@@ -228,17 +228,26 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     return null;
   });
   const results: PoolPassResult[] = [];
-  for (const pool of state.pools) {
-    // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
-    const budget: PoolBudget = budgets?.get(pool.poolId) ??
-      (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
-    try {
-      // A pool's explicit Off hold can drain it even when budget evaluation fails.
-      const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
-      results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits));
-    } catch (error) {
-      if (error instanceof GuardFailedError) return results;
-      results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
+  // Read independent pools in pairs. Decisions, submissions and writes remain
+  // in pool order. Never leave an observation running beyond this pass.
+  for (let offset = 0; offset < state.pools.length; offset += 2) {
+    const pair = state.pools.slice(offset, offset + 2);
+    const reads = await Promise.allSettled(pair.map(async pool =>
+      observe(deps, pool, pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null)));
+    for (const [index, pool] of pair.entries()) {
+      const read = reads[index]!;
+      // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
+      const budget: PoolBudget = budgets?.get(pool.poolId) ??
+        (budgets ? { mayGrow: true, shutdown: false, reason: null } : { mayGrow: false, shutdown: false, reason: "budget-unavailable", unavailable: true });
+      try {
+        // A pool's explicit Off hold can drain it even when budget evaluation fails.
+        const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
+        if (read.status === "rejected") throw read.reason;
+        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value));
+      } catch (error) {
+        if (error instanceof GuardFailedError) return results;
+        results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
+      }
     }
   }
   await recordHeartbeat(deps.store, lease, now).catch((error: unknown) => {
@@ -254,6 +263,7 @@ async function passPool(
   fleetOccupied: number,
   pool: LoopPool,
   budget: PoolBudget,
+  observation: Observed,
 ): Promise<PoolPassResult> {
   const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number } : null;
 
@@ -271,7 +281,8 @@ async function passPool(
   if (pool.poolCeiling === null) policyIssues.push("missing-pool-ceiling");
   if (fleetCeiling === null) policyIssues.push("missing-fleet-ceiling");
 
-  const observed = await observe(deps, pool, previous);
+  const observed = deps.now() - observation.activity.observedAt > poolObservationFreshnessMs
+    ? await observe(deps, pool, previous) : observation;
   let now = deps.now();
   let queue: { at: number; jobs: number; idleSince: number } | undefined;
   const occupied = pool.runners.length;
