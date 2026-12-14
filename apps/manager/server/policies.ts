@@ -8,7 +8,7 @@ import {
   resolveAvailability,
   ScheduleFieldError,
 } from "../../../packages/control/schedule/schedule.ts";
-import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { GuardFailedError, type BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   readPoolEvents, readPoolPolicy, setPoolAvailability, setPoolCapacity, type PoolPolicy,
 } from "../../../packages/control/store/policy.ts";
@@ -251,6 +251,9 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
           });
           return accepted(saved, current)();
         } catch (error) {
+          if (error instanceof GuardFailedError && error.guard === "queue-in-use") {
+            throw new RequestError(422, error.guard, "mode", "Queue scaling requires a dedicated queue. Another pool uses this queue.");
+          }
           if (error instanceof PolicyFieldError) throw new RequestError(400, "invalid-field", error.field, error.message);
           throw error;
         }

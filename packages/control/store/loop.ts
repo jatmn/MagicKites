@@ -32,8 +32,10 @@ export interface LoopRunner {
 export interface LoopPool {
   poolId: string;
   revision: number;
+  clusterId: string;
   queueId: string;
   queueKey: string;
+  sharedQueue: boolean;
   region: string;
   desiredVersion: string;
   scheduleJson: string | null;
@@ -80,7 +82,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         (SELECT count(*) FROM runners WHERE state IN (${occupying})) AS fleetOccupied`,
     },
     {
-      sql: `SELECT pools.pool_id AS poolId, pools.revision, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
+          count(*) OVER (PARTITION BY cluster_id COLLATE NOCASE, queue_id COLLATE NOCASE) AS queueUsers,
           desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
@@ -153,8 +156,10 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     pools: pools!.map((row: BatchRow) => ({
       poolId: String(row.poolId),
       revision: int(row.revision),
+      clusterId: String(row.clusterId),
       queueId: String(row.queueId),
       queueKey: String(row.queueKey),
+      sharedQueue: int(row.queueUsers) > 1,
       region: String(row.region),
       desiredVersion: String(row.desiredVersion),
       scheduleJson: optionalText(row.scheduleJson),

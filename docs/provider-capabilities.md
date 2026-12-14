@@ -45,6 +45,21 @@ The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/sw
 
 Registrations can move between REST pages as agents connect or disconnect during a scan. Use `reconcileAgents(queueId, knownAgentIds)` to check known UUIDs missing from the list. The result keeps queue observations and direct registration checks separate. A direct lookup can report a registration in any connection state, and a 404 is recorded as null. When a rate-limited read returns a `ProviderError` with `retryAfterMs`, the polling caller can use that delay before its next read. [REST rate limits](https://buildkite.com/docs/apis/rest-api/rate-limits) · [GraphQL rate limits](https://buildkite.com/docs/apis/graphql/graphql-resource-limits)
 
+### Queue scaling
+
+The optional Queue policy uses the existing manager token. Each eligible pass reads the
+[REST queue](https://buildkite.com/docs/apis/rest-api/clusters/queues#get-a-queue)
+with `read_clusters`, then queries the matching [ClusterQueue](https://buildkite.com/docs/apis/graphql/schemas/object/clusterqueue)
+node using its GraphQL ID. Verify that the ID, UUID, key, self-hosted status and dispatch
+state match. Advanced queue metrics must be enabled. Check that
+[ClusterQueueMetrics](https://buildkite.com/docs/apis/graphql/schemas/object/clusterqueuemetrics)
+returns a fresh UTC timestamp and nonnegative running and waiting (scheduled) counts
+even when no agents are connected. Confirm an idle bucket, a queued job and a paused
+queue on a disposable pilot. A failed read, paused queue or sample older than three
+minutes holds queue demand and raises an Activity warning. The loop requires advancing
+empty samples before scale-in. [Bunny autoscaling](https://bunny.net/docs/magic-containers/autoscaling)
+responds to CPU, so runner apps retain one replica each and the manager controls app count.
+
 ## Write adapters
 
 `BunnyWriteClient` and `BuildkiteWriteClient` in `packages/providers` send runner mutations. They are separate from the read clients so a component that only observes can't mutate. Each call sends exactly one request on a fresh connection, because Bun resends a request when a reused connection closes before replying. It has a 10-second deadline and never retries. A failed write is a `ProviderWriteError`. Input that fails local validation is rejected before anything is sent, as an `invalid-request` write error. Its `details.uncertain` is true when the request may have taken effect: the connection failed, timed out or was redirected, the provider returned a server error or `408`, an error body names a saved app, a JSON error body that could name one can't be read within 16 KiB, or a success response couldn't be read within 64 KiB. After an uncertain failure, read the resource back before sending the write again. Error bodies are read only to keep validation field names and an app ID, never messages, which can echo submitted values.

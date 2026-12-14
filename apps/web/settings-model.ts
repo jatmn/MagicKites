@@ -65,6 +65,8 @@ export function scheduleFromFields(fields: {
   };
 }
 
+export const queueScalingHint = "For a dedicated queue with Buildkite advanced queue metrics. Start one runner per scheduled or running job, up to the target. After continuous idle time, drain to zero. The next build waits for startup. Missing metrics hold capacity.";
+
 /** Build a scaling policy payload. Refresh left blank means off. */
 export function policyFromFields(fields: {
   mode: string; fixedCount: string; idleMin: string; busyTarget: string; poolIdleMinutes: string;
@@ -83,14 +85,16 @@ export function policyFromFields(fields: {
     const fixed = whole(fields.fixedCount, "fixedCount", 1);
     return "error" in fixed ? fixed : { value: { mode: "fixed", fixedCount: fixed.value, ...common } };
   }
-  const idleMin = whole(fields.idleMin, "idleMin", 1);
+  const queue = fields.mode === "queue";
+  const idleMin = whole(queue ? "1" : fields.idleMin, "idleMin", 1);
   if ("error" in idleMin) return idleMin;
   const busyTarget = whole(fields.busyTarget, "busyTarget", idleMin.value);
   if ("error" in busyTarget) return busyTarget;
   const poolIdle = whole(fields.poolIdleMinutes, "poolIdleMinutes", 1);
   if ("error" in poolIdle) return poolIdle;
   return {
-    value: { mode: "activity", idleMin: idleMin.value, busyTarget: busyTarget.value, poolIdleMinutes: poolIdle.value, ...common },
+    value: { ...queue ? { mode: "queue" } : { mode: "activity", idleMin: idleMin.value },
+      busyTarget: busyTarget.value, poolIdleMinutes: poolIdle.value, ...common },
   };
 }
 

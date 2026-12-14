@@ -331,14 +331,18 @@ export class BuildkiteReadClient {
     return text(queue.key);
   }
 
-  async getQueueSetup(clusterId: string, queueId: string, signal?: AbortSignal) {
+  async #queueNode(clusterId: string, queueId: string, demand: boolean, signal?: AbortSignal) {
     const queue = await this.#getQueue(clusterId, queueId, signal);
     const id = text(queue.graphql_id);
     const envelope = object(await readProviderJson({
       url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetch, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       body: {
-        query: `query QueueSetup($id: ID!) {
+        query: demand ? `query QueueDemand($id: ID!) {
+          node(id: $id) { ... on ClusterQueue {
+            id uuid key hosted dispatchPaused metrics { timestamp waitingJobsCount runningJobsCount }
+          } }
+        }` : `query QueueSetup($id: ID!) {
           node(id: $id) { ... on ClusterQueue { id uuid key hosted dispatchPaused useGithubAppToken } }
         }`,
         variables: { id },
@@ -347,10 +351,27 @@ export class BuildkiteReadClient {
     if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
     const node = object(object(envelope.data).node);
     if (node.id !== id || uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() || node.key !== queue.key ||
-        typeof node.hosted !== "boolean" || typeof node.dispatchPaused !== "boolean" || typeof node.useGithubAppToken !== "boolean") {
+        typeof node.hosted !== "boolean" || typeof node.dispatchPaused !== "boolean") {
       throw new ProviderError("invalid-response");
     }
-    return { key: text(node.key), hosted: node.hosted, dispatchPaused: node.dispatchPaused, useGithubAppToken: node.useGithubAppToken };
+    return { metrics: node.metrics, useGithubAppToken: node.useGithubAppToken, key: text(node.key), hosted: node.hosted, dispatchPaused: node.dispatchPaused };
+  }
+
+  async getQueueSetup(clusterId: string, queueId: string, signal?: AbortSignal) {
+    const { key, hosted, dispatchPaused, useGithubAppToken } = await this.#queueNode(clusterId, queueId, false, signal);
+    if (typeof useGithubAppToken !== "boolean") throw new ProviderError("invalid-response");
+    return { key, hosted, dispatchPaused, useGithubAppToken };
+  }
+
+  async getQueueDemand({ clusterId, queueId, queueKey }: BuildkitePoolQueue, signal?: AbortSignal) {
+    const node = await this.#queueNode(clusterId, queueId, true, signal);
+    if (node.key !== queueKey || node.hosted || node.dispatchPaused) throw new ProviderError("invalid-response");
+    const { timestamp, waitingJobsCount: waiting, runningJobsCount: running } = object(node.metrics);
+    const at = tokenTimestamp(timestamp);
+    if (at == null || typeof waiting !== "number" || typeof running !== "number" ||
+        !Number.isSafeInteger(waiting) || !Number.isSafeInteger(running) || waiting < 0 || running < 0 ||
+        !Number.isSafeInteger(waiting + running)) throw new ProviderError("invalid-response");
+    return { at, jobs: waiting + running };
   }
 
   async getAccessTokenScopes(signal?: AbortSignal): Promise<string[]> {

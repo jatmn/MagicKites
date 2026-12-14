@@ -1024,3 +1024,92 @@ test("a pool without a scaling policy upgrades too, but only idle runners and on
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted" });
   expect(JSON.parse(f.operations()[0]!.target)).toEqual({ runnerId: "runner-1", steady: 1, upgrade: true, digest: nextDigest });
 });
+
+const queuePolicy = { mode: "queue", busyTarget: 3, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null };
+
+test("queue demand wakes from zero, counts only required slots and respects the pool limit", async () => {
+  const f = await fixture(queuePolicy, { ceiling: 2 });
+  let jobs = 0;
+  f.deps.buildkite.getQueueDemand = async ({ clusterId, queueId: id, queueKey }) => {
+    expect([clusterId, id, queueKey]).toEqual(["cluster", queueId, "ci-linux"]);
+    return { at: f.now, jobs };
+  };
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 0 });
+  jobs = 1;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+  expect(f.operations()[0]?.target).toBe('{"runners":1}');
+  f.finishAll();
+  f.addRunner();
+  jobs = 8;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 2, demand: { count: 3 } });
+});
+
+test("an unavailable queue does not hide a simultaneous agent read failure", async () => {
+  const f = await fixture(queuePolicy);
+  f.addRunner();
+  f.deps.buildkite.getAgentStatus = async () => { throw new Error("unavailable"); };
+  f.deps.buildkite.getQueueDemand = async () => { throw new Error("unavailable"); };
+  expect((await runPass(f.deps))[0]?.target).toBe(1);
+  expect((await readAlertFacts(f.store, "*", f.now)).controlFailures).toContainEqual(
+    expect.objectContaining({ observation: "agent-status" }));
+});
+
+test("preexisting pools sharing a queue hold demand until only one remains", async () => {
+  const f = await fixture(queuePolicy);
+  f.observe.run(`INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+    name_pattern, encrypted_agent_token, desired_version)
+    SELECT 'pool-b', org_slug, upper(cluster_id), upper(queue_id), queue_key, region, registry_id,
+      'other-%02d', encrypted_agent_token, desired_version FROM pools WHERE pool_id = 'pool-a'`);
+  f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
+    scaling_json, actor_type, actor_id, changed_at) VALUES ('pool', 'pool-b', 1, 3, 3, ?, 'github', '1234', 1)`,
+    [JSON.stringify(queuePolicy)]);
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs: 1 });
+  expect((await runPass(f.deps)).map(({ target }) => target)).toEqual([0, 0]);
+  expect(f.operations()).toEqual([]);
+  expect((await readAlertFacts(f.store, "*", f.now)).controlFailures?.map(({ observation }) => observation))
+    .toEqual(["shared-queue", "shared-queue"]);
+  f.observe.run("UPDATE pools SET archived_at = 1 WHERE pool_id = 'pool-b'");
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+});
+
+test("queue scale-in needs continuous fresh empty buckets and confirmed agent idleness", async () => {
+  const f = await fixture(queuePolicy);
+  const { agentId } = f.addRunner();
+  let at = f.now;
+  f.deps.buildkite.getQueueDemand = async () => ({ at, jobs: 0 });
+  const pass = async () => (await runPass(f.deps))[0]!;
+  expect((await pass()).target).toBe(1);
+  f.advance(2 * minute);
+  expect((await pass()).target).toBe(1); // same bucket
+  f.advance(2 * minute);
+  expect((await pass()).target).toBe(1); // stale
+  expect((await readAlertFacts(f.store, "*", f.now)).controlFailures).toContainEqual(
+    expect.objectContaining({ observation: "queue-metrics" }));
+  at = f.now;
+  expect((await pass()).target).toBe(1);
+  f.advance(2 * minute);
+  at = f.now;
+  f.status.set(agentId, { busy: "job", paused: false });
+  expect((await pass()).target).toBe(1);
+  f.status.clear();
+  f.advance(minute);
+  at = f.now;
+  expect((await pass()).target).toBe(1);
+  f.advance(2 * minute);
+  at = f.now;
+  expect(await pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  expect(f.operations().map(({ target }) => target)).toEqual(['{"runners":0}']);
+});
+
+test("a schedule close during a queue read prevents a late start", async () => {
+  const schedule = { timeZone: "UTC", weekdays: [1], startMinute: 360, endMinute: 601, openingTarget: 1 };
+  const f = await fixture(queuePolicy, { schedule });
+  f.advance(59_000);
+  f.deps.buildkite.getQueueDemand = async () => {
+    f.advance(2_000);
+    return { at: f.now, jobs: 1 };
+  };
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 0, demand: { reason: "closed" } });
+  expect(f.operations()).toEqual([]);
+});

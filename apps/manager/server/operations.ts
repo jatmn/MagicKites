@@ -450,6 +450,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":
         return reply({ error: created }, 409);
+      case "queue-in-use":
+        throw new RequestError(422, created, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
       case "prefix-overlap":
         // Two pools whose name prefixes overlap could plan the same app name.
         return reply({ error: "name-pattern-overlaps", field: "namePattern" }, 409);
@@ -542,6 +544,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (result === "saved") {
       const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
       return reply({ configuration, podCeiling, agentTokenPreflight });
+    }
+    if (result === "queue-in-use") {
+      throw new RequestError(422, result, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
     }
     return reply({ error: result }, result === "not-found" ? 404 : 409);
   }

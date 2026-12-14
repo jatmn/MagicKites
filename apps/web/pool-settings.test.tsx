@@ -13,7 +13,7 @@ import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
 import { Override, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
-import type { SettingsView } from "./settings-model.ts";
+import { policyFromFields, type SettingsView } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const cleanup: Array<() => void> = [];
@@ -149,4 +149,18 @@ test("clearing a stop on a pool without a scaling policy keeps its result in pla
   expect(shown).toContain(">Saved.</p>");
   expect(shown).not.toContain("Clear stop override");
   expect(renderToStaticMarkup(<Override {...props} reporting={false} />)).toBe("");
+});
+
+test("Queue settings save without a hidden warm minimum and round trip through the manager", async () => {
+  const pool = await poolRoutes(3);
+  const policy = policyFromFields({ mode: "queue", idleMin: "", fixedCount: "", busyTarget: "3",
+    poolIdleMinutes: "5", shutdownQuietMinutes: "0", runnerRefreshMinutes: "" });
+  if ("error" in policy) throw new Error(policy.error);
+  expect((await pool.save("scaling-policy", { revision: (await pool.settings()).policyRevision, policy: policy.value })).status).toBe(200);
+  const current = await pool.settings();
+  expect(current.scaling).toEqual({ mode: "queue", busyTarget: 3, poolIdleMinutes: 5, shutdownQuietMinutes: 0, runnerRefreshMinutes: null });
+  const form = renderToStaticMarkup(<Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(form).toContain("advanced queue metrics");
+  expect(form).not.toMatch(/name="(fixedCount|idleMin)"/);
 });

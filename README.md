@@ -29,7 +29,8 @@ or Testcontainers need a different queue or a remote service.
   artifacts, failure, cancellation, and parallel jobs.
 - **Capacity controls** include Fixed or job-activity scaling, time-zone
   schedules, manual overrides, idle refresh, and pool and fleet limits.
-  Activity scaling uses a warm runner to observe work.
+  Activity scaling keeps a warm runner. [Queue scaling](docs/managed-deployment.md#scale-an-idle-queue-to-zero)
+  can drain to zero and wake on scheduled jobs with Buildkite advanced queue metrics.
 - **Fleet operations** let you create pools, edit drained pool configuration,
   archive empty pools when enabled, pause or resume an agent, retire or replace
   a runner, and pause or drain the managed fleet. Operations persist across browser and
