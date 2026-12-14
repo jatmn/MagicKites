@@ -131,14 +131,14 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
   }
 
   return <form className="settings-form" noValidate onSubmit={(event) => void save(event)}>
-    <p className="form-help">Enter Bunny's current prices in US dollars. Prices are added, never edited: a new rate card applies from its start time.</p>
+    <p className="form-help">Check <a href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving. Saved cards cannot be edited.</p>
     <div className="form-grid">
       <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02" error={errors.cpuCoreHour}
         hint="One CPU core in use for one hour." />
-      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.0005" error={errors.ramBlockHour}
-        hint="64 MB of memory held for one hour. 1 GB is 16 blocks." />
+      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.000313" error={errors.ramBlockHour}
+        hint="Divide the GB-hour price by 16. At $0.005, round up to $0.000313 per block." />
       <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01" error={errors.egressGb}
-        hint="Outbound traffic, per decimal gigabyte, at one rate in every region." />
+        hint="One rate applies to all regions. For a conservative budget, use the highest rate in your fleet." />
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
@@ -154,8 +154,8 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
 /** Every cost figure depends on the rate card, so a missing one is the first thing on the page. */
 function RateCardPrompt({ next, canEdit, add }: { next?: RateCardView; canEdit: boolean; add: () => void }) {
   return <div className="notice call-to-action" data-tone="warning">
-    <p><strong>No rate card is in effect, so usage isn’t priced.</strong>
-      Costs, forecasts and budget spend on this page all use Bunny’s prices from a rate card.
+    <p><strong>Usage isn’t priced yet.</strong>
+      Add a rate card to estimate costs and track budgets.
       {next && ` New prices start ${dateTime.format(next.effectiveFrom)}.`}
       {!canEdit && " An installation Admin can add them."}</p>
     {canEdit && <Button variant="default" onClick={add}>Add rate card</Button>}
@@ -348,7 +348,7 @@ function Budgets({ budgets, pool, editor, notice }: { budgets: BudgetView[] | nu
           edit={() => setEditing(key(budget))} />)}</tbody>
       </table>
     </div>
-      : <p className="muted">No budgets you can see.</p>
+      : <p className="muted">No budgets available.</p>
       : <p className="muted">Budgets are unavailable right now.</p>}
     {open && <BudgetDialog budget={open} editor={editor} close={() => {
       setEditing(null);
@@ -411,6 +411,9 @@ function UsageSummary({ data }: { data: UsageResponse }) {
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
   const priced = totals.pricedMinutes.any > 0;
+  if (coverage === null && provider.monthlyCost === null) {
+    return <p className="muted">No runner measurements for this month.</p>;
+  }
   const cost: [ReactNode, ReactNode] = priced
     ? [formatMicrodollars(totals.cost.total), `${runnerHours(totals.pricedMinutes.any)} priced${totals.unpricedPodMinutes
       ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced` : ""}`]
@@ -494,13 +497,14 @@ export function createUsage(container: HTMLElement) {
   function render() {
     if (!session) return;
     const lifetime = accessGeneration;
+    const currentEditor = () => active && accessGeneration === lifetime;
     const editor: Editor = {
-      session, active: () => accessGeneration === lifetime,
-      reload: (message, section, unread) => { if (accessGeneration === lifetime) void load(message, false, section, unread); },
+      session, active: currentEditor,
+      reload: (message, section, unread) => { if (currentEditor()) void load(message, false, section, unread); },
       discard: () => { if (accessGeneration === lifetime) dirty = false; },
     };
     root.render(<>
-      <CardTitle>Usage</CardTitle>
+      <CardTitle>Runner costs</CardTitle>
       <div className="filters panel-filters">
         <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
           {months.map((month) => <option key={month}>{month}</option>)}
@@ -524,7 +528,7 @@ export function createUsage(container: HTMLElement) {
     unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
 
   async function load(message = "", background = false, section?: Section, unread?: string) {
-    if (background && foreground) return;
+    if (!active || !session || (background && foreground)) return;
     const current = ++request;
     const scope = pool;
     if (!background) {
@@ -539,6 +543,7 @@ export function createUsage(container: HTMLElement) {
         queryKey: ["manager-usage", current],
         queryFn: async ({ signal }) => {
           const data = await fetchJson<UsageResponse>(`/v1/usage?${params}`, signal);
+          signal.throwIfAborted();
           const budgets = await fetchJson<{ budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null);
           return { data, budgets: budgets?.budgets ?? null, pool: scope };
         },
@@ -568,8 +573,14 @@ export function createUsage(container: HTMLElement) {
     }
   }
 
+  function cancelReads() {
+    request++;
+    foreground = 0;
+    queries.removeQueries({ queryKey: ["manager-usage"] });
+  }
+
   function refresh() {
-    if (!container.hidden && session && !editing()) void load("", true);
+    if (active && !container.hidden && session && !editing()) void load("", true);
   }
 
   return {
@@ -577,9 +588,14 @@ export function createUsage(container: HTMLElement) {
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
-      // A modal left open on a hidden page would keep the next page inert.
-      if (!active) for (const dialog of container.querySelectorAll("dialog[open]")) (dialog as HTMLDialogElement).close();
-      render();
+      if (!active) {
+        cancelReads();
+        // A modal left open on a hidden page would keep the next page inert.
+        for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
+        dirty = false;
+      }
+      if (active && session && !foreground && !editing()) void load();
+      else render();
     },
     show(next: EditorSession, choices: typeof pools) {
       const allowed = next.capabilities.installation.includes("view-usage") || next.capabilities.pool.includes("view-usage");
@@ -593,22 +609,20 @@ export function createUsage(container: HTMLElement) {
       if (!months.includes(month)) month = months[0]!;
       if (!pools.some(({ id }) => id === pool)) pool = "";
       container.hidden = false;
-      void load();
+      if (active) void load();
       clearInterval(timer);
       timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
     },
     hide() {
       clearInterval(timer);
-      request++;
+      cancelReads();
       accessGeneration++;
-      foreground = 0;
       dirty = false;
       session = null;
       report = null;
       status = "";
       notice = null;
       container.hidden = true;
-      queries.removeQueries({ queryKey: ["manager-usage"] });
       root.render(null);
     },
   };

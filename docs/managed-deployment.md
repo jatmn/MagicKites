@@ -400,7 +400,7 @@ resuming sign-in. Keep the restriction in place if the check failed.
 1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
    Bunny application quota from the dashboard and a fleet ceiling. The quota
    includes other apps in the same account, including the manager.
-2. Under **Setup**, choose **Create pool**. Choose a Buildkite cluster and
+2. Under **New pool**, choose **Create pool**. Choose a Buildkite cluster and
    self-hosted queue. The manager fills the queue UUID and key together and
    suggests a pool ID and runner name pattern from the queue. You can edit both.
    Choose a Bunny region and registry. If `BK_BUNNY_RELEASE_REGISTRY_ID` was set

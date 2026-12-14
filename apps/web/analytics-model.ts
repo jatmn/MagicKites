@@ -1,5 +1,8 @@
 import type { AnalyticsMetric, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 
+export const analyticsDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+export const analyticsNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+
 function csvField(value: string | number | null) {
   if (typeof value !== "string") return value ?? "";
   // Prevent names supplied by operators or providers from becoming formulas.

@@ -8,7 +8,10 @@ import { SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
 import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
+import { analyticsDate, analyticsNumber } from "./analytics-model.ts";
 import { Button } from "./ui/button.tsx";
+
+export { analyticsDate, analyticsNumber };
 
 use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, SVGRenderer]);
 type Options = ComposeOption<
@@ -16,9 +19,7 @@ type Options = ComposeOption<
   LegendComponentOption | ToolboxComponentOption | TooltipComponentOption
 >;
 
-export const analyticsDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-export const analyticsNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
 const colors = Array.from({ length: 8 }, (_, index) => `var(--analytics-series-${index + 1})`);
 const eventColors = {
   scale: "var(--analytics-series-7)", upgrade: "var(--analytics-series-6)", pause: "var(--analytics-series-3)",

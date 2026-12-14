@@ -28,6 +28,8 @@ test("renders observed usage, resolved runner limits and Bunny's pod ceiling", a
   const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
   const table = renderToStaticMarkup(<RunnerTable rows={containerRows(pools)} pools={pools} completeCoverage
     open={() => {}} state={initialRunnerTableState} onChange={() => {}} />);
+  expect(table).toContain('href="#/pools/pool"');
+  expect(table).not.toContain("All pools");
   expect(table).toContain("0.5 cores");
   expect(table).toContain("Configured 1.25 cores");
   expect(table).toContain("Bunny per pod 2 cores");
@@ -37,6 +39,8 @@ test("renders observed usage, resolved runner limits and Bunny's pod ceiling", a
 
   const pool = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status=""
     actions={{ deleting: new Set(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } }} />);
+  expect(pool).toContain('id="pools-heading">Pool overview</h2>');
+  expect(pool).toContain('<a href="#/pools">← All pools</a>');
   expect(pool).toContain("Pool default 3 cores");
   expect(pool).toContain("Pool default 2 GiB");
   expect(pool).toContain("Bunny per pod 8 cores");

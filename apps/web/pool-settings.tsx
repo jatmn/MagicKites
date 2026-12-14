@@ -85,7 +85,10 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
   const rename = { start: "startMinute", end: "endMinute" };
   const { schedule, settingsVersion } = current;
   const flag = (...fields: string[]) => invalid !== undefined && fields.includes(invalid) ? true : undefined;
-  return <Section title={schedule ? "Schedule" : "Schedule (off: always open unless stopped)"}>
+  const availability = !schedule && <p className="muted">Without a schedule, this pool is open at all hours unless stopped.</p>;
+  if (!schedule && !enabled) return <Section title="Schedule">{availability}</Section>;
+  return <Section title={schedule ? "Schedule" : "Set working hours"}>
+    {availability}
     <form className="settings-form" onSubmit={(event) => {
       const { value, data } = formFields(event);
       if (!enabled) return;
@@ -107,10 +110,12 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
             defaultChecked={schedule ? schedule.weekdays.includes(index + 1) : index < 5} />{name}
         </label>)}
       </fieldset>
-      <label className="field">Opens<input type="time" name="start" disabled={!enabled} aria-invalid={flag("startMinute")}
-        defaultValue={minutesToTime(schedule?.startMinute ?? 480)} /></label>
-      <label className="field">Closes<input type="time" name="end" disabled={!enabled} aria-invalid={flag("endMinute")}
-        defaultValue={minutesToTime(schedule?.endMinute ?? 1080)} /></label>
+      <div className="form-grid">
+        <label className="field">Opens<input type="time" name="start" disabled={!enabled} aria-invalid={flag("startMinute")}
+          defaultValue={minutesToTime(schedule?.startMinute ?? 480)} /></label>
+        <label className="field">Closes<input type="time" name="end" disabled={!enabled} aria-invalid={flag("endMinute")}
+          defaultValue={minutesToTime(schedule?.endMinute ?? 1080)} /></label>
+      </div>
       <NumberField label="Runners at opening" name="openingTarget" disabled={!enabled} min={1} aria-invalid={flag("openingTarget")} defaultValue={schedule?.openingTarget ?? 1} />
       {enabled && <div className="form-footer">
         <Button variant="default" type="submit">Save schedule</Button>
@@ -273,6 +278,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
   const [status, setStatus] = useState<Feedback>({ text: "Loading settings…" });
   const [retry, setRetry] = useState(false);
   const [pending, setPending] = useState(false);
+  const [page, setPage] = useState<"Scaling" | "Schedule" | "Capacity">("Scaling");
   const [formKey, setFormKey] = useState(0);
   const [draft, setDraft] = useState<Draft>({});
   const [conflicting, setConflicting] = useState<Draft | null>(null);
@@ -400,35 +406,45 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
       {!view.scaling && <p className="notice">{view.scalingInvalid
         ? "The saved scaling policy is invalid. Save a valid policy to enable automatic scaling."
         : "No scaling policy is saved. Save one before the control loop can start runners."}</p>}
-      <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
-        message={notify("schedule")} status={statusFor("schedule")} invalid={invalid("schedule")} recheck={recheck("schedule")} />
-      {can("set-manual-override") && <Override current={view} save={save} message={notify("override")} invalid={invalid("override")}
-        status={statusFor("override")} reporting={status.section === "override"} />}
-      <Section title="Capacity">
-        <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
-          value={view.operatingMaximum} enabled={can("set-operating-limit")}
-          onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "operating maximum")}
-          status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")}
-          recheck={recheck("operating-limit")} />
-      </Section>
-      <Scaling current={view} draft={draft} setDraft={setDraft} conflicting={conflicting}
-        reapply={() => {
-          setDraft({ ...conflicting, ...draft });
-          setConflicting(null);
-          setStatus({ text: "Review your reapplied edits before saving.", section: "scaling-policy" });
-        }} enabled={can("edit-scaling-policy")} save={save} message={notify("scaling-policy")} status={statusFor("scaling-policy")}
-        invalid={invalid("scaling-policy")} recheck={recheck("scaling-policy")} />
-      {can("set-capacity-ceiling") && <Section title="Admin">
-        <CapacityField label="Admin ceiling" button="Save ceiling" hint="Lowering it keeps saved targets and applies them clamped."
-          value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "ceiling")}
-          status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} message={notify("ceiling")}
-          recheck={recheck("ceiling")} />
-      </Section>}
-      {view.history.length > 0 && <Section title="Recent settings changes">
+      <div className="settings-pages" role="group" aria-label="Pool settings sections">
+        {(["Scaling", "Schedule", "Capacity"] as const).map((name) =>
+          <Button key={name} aria-pressed={page === name} onClick={() => setPage(name)}>{name}</Button>)}
+      </div>
+      <div hidden={page !== "Scaling"}>
+        <Scaling current={view} draft={draft} setDraft={setDraft} conflicting={conflicting}
+          reapply={() => {
+            setDraft({ ...conflicting, ...draft });
+            setConflicting(null);
+            setStatus({ text: "Review your reapplied edits before saving.", section: "scaling-policy" });
+          }} enabled={can("edit-scaling-policy")} save={save} message={notify("scaling-policy")} status={statusFor("scaling-policy")}
+          invalid={invalid("scaling-policy")} recheck={recheck("scaling-policy")} />
+      </div>
+      <div hidden={page !== "Schedule"}>
+        <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
+          message={notify("schedule")} status={statusFor("schedule")} invalid={invalid("schedule")} recheck={recheck("schedule")} />
+        {can("set-manual-override") && <Override current={view} save={save} message={notify("override")} invalid={invalid("override")}
+          status={statusFor("override")} reporting={status.section === "override"} />}
+      </div>
+      <div hidden={page !== "Capacity"}>
+        <Section title="Capacity">
+          <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
+            value={view.operatingMaximum} enabled={can("set-operating-limit")}
+            onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "operating maximum")}
+            status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")}
+            recheck={recheck("operating-limit")} />
+        </Section>
+        {can("set-capacity-ceiling") && <Section title="Admin">
+          <CapacityField label="Admin ceiling" button="Save ceiling" hint="A lower ceiling limits active targets without changing the saved policy."
+            value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "ceiling")}
+            status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} message={notify("ceiling")}
+            recheck={recheck("ceiling")} />
+        </Section>}
+      </div>
+      {view.history.length > 0 && <details className="dialog-section"><summary>Recent settings changes</summary>
         <ul className="settings-history">{view.history.slice(0, 5).map((event, index) => <li key={index}>
           {dateTime.format(new Date(event.occurredAt))}: {event.kind} changed by {event.actor}
         </li>)}</ul>
-      </Section>}
+      </details>}
       {view.changedBy && <p className="muted">Capacity policy last changed by {view.changedBy}
         {view.changedAt ? ` on ${dateTime.format(new Date(view.changedAt))}` : ""}.</p>}
     </div>}

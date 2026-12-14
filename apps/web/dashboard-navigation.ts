@@ -3,10 +3,10 @@ import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
 export const dashboardSections = [
   { id: "fleet", label: "Fleet" },
   { id: "pools", label: "Pools" },
-  { id: "setup", label: "Setup" },
-  { id: "usage", label: "Usage / Billing" },
+  { id: "setup", label: "New pool" },
   { id: "activity", label: "Activity" },
   { id: "history", label: "Analytics" },
+  { id: "usage", label: "Usage" },
   { id: "releases", label: "Releases" },
   { id: "settings", label: "Settings" },
 ] as const;

@@ -49,10 +49,16 @@ function DashboardShell({ theme }: { theme: Theme }) {
       }}>Skip to dashboard</a>
       <header className="masthead">
         <div className="masthead-content">
-          <div className="brand">
-            <span className="brand-mark" aria-hidden="true"></span>
-            <span>Buildkite Magic Containers</span>
-          </div>
+          <a className="brand" href="#/fleet">
+            <svg width="32" height="36" viewBox="0 0 32 36" fill="none" aria-hidden="true">
+              <path fill="#4ee1be" d="M2 10 23 1l7 13-17 14z" />
+              <path fill="#a5f6dd" d="M2 10 23 1l-5 11z" />
+              <path fill="#14ae9a" d="m13 28 5-16 12 2z" />
+              <path d="M13 27q-1 6-7 6" stroke="#4ee1be" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+            MagicKites
+          </a>
+          <div id="dashboard-navigation" hidden />
           <div className="header-controls">
             <div id="identity" className="identity" hidden>
               <span id="account-name"></span>
@@ -65,11 +71,15 @@ function DashboardShell({ theme }: { theme: Theme }) {
 
       <main id="main" tabIndex={-1}>
         <div className="page-heading">
-          <div>
-            <h1 id="dashboard-page-heading" tabIndex={-1}>Fleet</h1>
+          <h1 id="dashboard-page-heading" tabIndex={-1}>Fleet</h1>
+          <div className="refresh-controls">
             <p id="fleet-update" className="update" hidden></p>
+            <Button id="refresh" hidden>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
+              </svg>Refresh
+            </Button>
           </div>
-          <Button id="refresh" hidden>Refresh</Button>
         </div>
         <p id="notice" className="notice" data-tone="loading" role="status">Checking your session…</p>
         <section id="sign-in" className="sign-in panel" aria-labelledby="sign-in-heading" hidden>

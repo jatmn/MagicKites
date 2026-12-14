@@ -7,6 +7,7 @@ import {
   bytes, compareContainers, containerStatusLabel, cores, count, filterContainers, metricFraction, poolOverview, safeJobUrl,
   type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type RunnerState, type SortField,
 } from "./fleet-model.ts";
+import { dashboardHref } from "./dashboard-navigation.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
@@ -58,26 +59,27 @@ function TotalCard({ title, value, details, chart }: {
 
 export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
   return <>
-    <TotalCard title="Ready managed pods" value={count(values.readyPods)} details={{
+    <TotalCard title="Ready pods" value={count(values.readyPods)} details={{
       "Desired runners": count(values.desiredRunners),
-      "In-flight runners": count(values.inFlightRunners),
+      "In flight": count(values.inFlightRunners),
       ...(values.desiredRunners !== null && values.desiredRunners !== values.inFlightRunners
         ? { Capacity: values.inFlightRunners < values.desiredRunners ? "Below target" : "Above target" } : {}),
-      "Observed runners": count(values.observedRunners),
-      Draining: count(values.drainingRunners),
+      ...(values.observedRunners !== values.inFlightRunners ? { "Observed runners": count(values.observedRunners) } : {}),
+      ...(values.drainingRunners !== 0 ? { Draining: count(values.drainingRunners) } : {}),
     }} />
     <TotalCard title="Connected agents" value={count(values.connectedAgents)}
       chart={<MetricTrack metric="jobs" label="Busy share of connected agents" value={values.busyAgents}
         limit={values.connectedAgents} format={count} />} details={{
-      Busy: count(values.busyAgents), Idle: count(values.idleAgents), Paused: count(values.pausedAgents),
-      "Unregistered pods": count(values.unregisteredPods),
+      Busy: count(values.busyAgents), Idle: count(values.idleAgents),
+      ...(values.pausedAgents !== 0 ? { Paused: count(values.pausedAgents) } : {}),
+      ...(values.unregisteredPods !== 0 ? { "Unregistered pods": count(values.unregisteredPods) } : {}),
     }} />
-    <TotalCard title="Managed CPU in use" value={cores(values.cpuCores)}
+    <TotalCard title="CPU in use" value={cores(values.cpuCores)}
       chart={<MetricTrack metric="cpu" label="Fleet CPU utilization" value={values.cpuCores} limit={values.cpuLimitCores} format={cores} />}
-      details={{ "Bunny CPU allocation": cores(values.cpuLimitCores) }} />
-    <TotalCard title="Managed RAM in use" value={bytes(values.ramBytes)}
+      details={{ "Allocated": cores(values.cpuLimitCores) }} />
+    <TotalCard title="Memory in use" value={bytes(values.ramBytes)}
       chart={<MetricTrack metric="ram" label="Fleet memory utilization" value={values.ramBytes} limit={values.ramLimitBytes} format={bytes} />}
-      details={{ "Bunny RAM allocation": bytes(values.ramLimitBytes) }} />
+      details={{ "Allocated": bytes(values.ramLimitBytes) }} />
   </>;
 }
 
@@ -204,9 +206,8 @@ export function runnerResourceReadings({ pool, runner, pod }: ContainerRow) {
 function RunnerResourceReading({ row, metric }: { row: ContainerRow; metric: "cpu" | "ram" }) {
   const { used, ceiling, configured } = runnerResourceReadings(row)[metric];
   const format = metric === "cpu" ? cores : bytes;
-  return <div className="runner-metric">{format(used)}
-    <small>Configured {configured}</small>
-    <small>Bunny per pod {format(ceiling)}</small>
+  return <div className="runner-metric" title={`Configured ${configured} · Bunny per pod ${format(ceiling)}`}>
+    {format(used)}
     <MetricTrack metric={metric} label={metric === "cpu" ? "Runner CPU utilization" : "Runner memory utilization"}
       value={used} limit={ceiling} format={format} />
   </div>;
@@ -228,8 +229,7 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const busy = agents && agents.every(({ activity }) => activity !== "unknown")
     ? agents.filter(({ activity }) => activity === "busy").length : null;
   return <li className="pool-card">
-    <div className="pool-heading"><h3>{pool.name}</h3><PoolObservation pool={pool} /></div>
-    <p className="muted">{pool.queue} · {pool.region}</p>
+    <div className="pool-heading"><h3>{pool.queue} · {pool.region}</h3><PoolObservation pool={pool} /></div>
     <dl className="pool-details">
       <Stat label="Desired runners">{count(pool.desired)}</Stat>
       <Stat label="In-flight runners">{count(pool.inFlight)}</Stat>
@@ -282,6 +282,7 @@ export function PoolsPanel({ pool, actions, writesEnabled, status }: {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
       <CardTitle id="pools-heading">Pool overview</CardTitle>
+      <a href="#/pools">← All pools</a>
       {writesEnabled === false && <p className="muted">Provider writes are off</p>}
     </div>
     <p className="notice" role="status">{status}</p>
@@ -309,7 +310,7 @@ function AgentState({ row }: { row: ContainerRow }) {
   return <>
     <Badge label={state} tone={stateStyles[state]} />
     {warning && <small>{warning}</small>}
-    <small>{containerStatusLabel(container)}</small>
+    {!container.ready && <small>{containerStatusLabel(container)}</small>}
   </>;
 }
 
@@ -374,7 +375,8 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     const definitions: ColumnDef<ContainerRow>[] = [
       { id: "worker", accessorKey: "worker", header: "Worker", cell: ({ row: { original: row } }) => <>
         <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
-        <small>{row.pool.name} · {row.pod.region}</small><small>{row.container.name}</small>
+        <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
+          {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
       </> },
       { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },
       { id: "job", header: "Current job", enableSorting: false, cell: ({ row }) => <JobContent agent={row.original.agent} /> },
@@ -408,16 +410,16 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
   const labels: Record<Filter, string> = { pool: "Pool", region: "Region", state: "State", release: "Release" };
   return <Card className="runner-table" aria-labelledby="runners-heading">
     <div className="section-heading">
-      <CardTitle id="runners-heading">Runner containers</CardTitle>
+      <CardTitle id="runners-heading">Runners</CardTitle>
       <p className="muted" role="status">{rows.length > 0 || completeCoverage
         ? `${count(visible.length)} of ${count(rows.length)} observed` : "Observations unavailable"}</p>
     </div>
-    <div className="filters">
+    <div className="filters" hidden={!rows.length}>
       <label className="search">Worker name
         <input id="worker-search" ref={search} type="search" placeholder="Search workers" autoComplete="off"
           value={filter.worker} onChange={(event) => setFilter({ ...filter, worker: event.target.value })} />
       </label>
-      {(Object.keys(labels) as Filter[]).map((key) => <label key={key}>{labels[key]}
+      {(Object.keys(labels) as Filter[]).filter((key) => options[key].length > 1 || activeFilter[key]).map((key) => <label key={key}>{labels[key]}
         <select value={activeFilter[key]} onChange={(event) => setFilter({ ...filter, [key]: event.target.value })}>
           <option value="">All {`${key}s`}</option>
           {options[key].map(([value, label]) => <option key={value} value={value}>{label}</option>)}
@@ -439,13 +441,13 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     </div>
     {!visible.length && <div className="empty" role="status">
       <strong>{rows.length ? "No containers match these filters."
-        : completeCoverage ? "No managed runner containers have been observed."
+        : completeCoverage ? "No runners observed."
         : "Container observations are unavailable for some pools."}</strong>
       {rows.length > 0 ? <Button onClick={() => {
         search.current?.focus();
         setFilter(emptyFilters);
       }}>Clear filters</Button>
-        : <p>{completeCoverage ? "Containers appear once a managed runner starts." : "Use Refresh to retry observations."}</p>}
+        : <p>{completeCoverage ? <a href="#/pools">Check pool status and scaling</a> : "Use Refresh to retry observations."}</p>}
     </div>}
   </Card>;
 }
