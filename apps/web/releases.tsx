@@ -116,7 +116,7 @@ export function createReleases(container: HTMLElement) {
     if (changeStatus) messages.push(changeStatus);
     if (loadFailed) messages.push(releasesUnavailable);
     root.render(<>
-      <CardTitle>Releases</CardTitle>
+      <CardTitle>Installed versions</CardTitle>
       <p className="muted" role="status">{messages.join(" ")}</p>
       {view && <ReleaseDetails key={renderKey} view={view} capabilities={session?.capabilities.pool ?? []}
         change={(...args) => void change(...args)} drafts={drafts} />}
@@ -174,6 +174,10 @@ export function createReleases(container: HTMLElement) {
   return {
     show(next: EditorSession) {
       session = next;
+      if (!container.hidden) {
+        this.poll();
+        return;
+      }
       container.hidden = false;
       render();
       void load();

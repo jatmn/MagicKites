@@ -145,6 +145,7 @@ export function createActivity(container: HTMLElement) {
       activity.renderCurrent();
     },
     hide() {
+      if (container.hidden && !selected) return;
       selected = undefined;
       queries.removeQueries({ queryKey: ["manager-activity-event"] });
       activity.hide();

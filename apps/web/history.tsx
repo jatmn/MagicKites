@@ -1,19 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { lazy, Suspense, useId, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   analyticsDimensions, analyticsMetrics, type AnalyticsChoices, type AnalyticsDimension,
   type AnalyticsFilter, type AnalyticsFilters, type AnalyticsMetric, type AnalyticsResponse,
   type AnalyticsDashboardResponse, type AnalyticsSummary, type AnalyticsEvent,
 } from "../../packages/metrics/analytics.ts";
-import { AnalyticsChart, analyticsDate, analyticsNumber } from "./analytics-chart.tsx";
-import { analyticsCsv } from "./analytics-model.ts";
+import { analyticsCsv, analyticsDate, analyticsNumber } from "./analytics-model.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { formatBucket } from "./history-model.ts";
 import { queries, read } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import { formatMicrodollars } from "./usage-model.ts";
-import { CardTitle } from "./ui/card.tsx";
+
+const AnalyticsChart = lazy(() => import("./analytics-chart.tsx")
+  .then(({ AnalyticsChart }) => ({ default: AnalyticsChart }))
+  .catch(() => ({ default: () => <p role="alert">Chart unavailable. Reload the page to retry.</p> })));
 
 const ranges = {
   "5m": "Last 5 minutes", "30m": "Last 30 minutes", "1h": "Last hour", "5h": "Last 5 hours", "12h": "Last 12 hours", "24h": "Last 24 hours", "3d": "Last 3 days",
@@ -144,7 +146,7 @@ function ReportChart({ data, title, unit, stack, link }: {
 }) {
   const separate = data.previous && data.alignment === "native";
   const { previous } = data;
-  return <>
+  return <Suspense fallback={<p role="status">Loading chart…</p>}>
     {separate && <p className="muted">Stored intervals use their original clock boundaries. The periods appear separately so different elapsed intervals are not overlaid.</p>}
     {separate && <p className="muted">Current period</p>}
     <AnalyticsChart data={separate ? { ...data, previous: null } : data} label={title} unit={unit} stacked={stack} link={link} />
@@ -153,7 +155,7 @@ function ReportChart({ data, title, unit, stack, link }: {
       <AnalyticsChart data={{ ...data, ...previous, current: previous.series, previous: null, events: [] }}
         label={`${title}, previous period`} unit={unit} stacked={stack} link={`${link}-previous`} />
     </>}
-  </>;
+  </Suspense>;
 }
 
 function DashboardSummary({ summary, canSeeCost }: { summary: AnalyticsSummary | undefined; canSeeCost: boolean }) {
@@ -334,13 +336,13 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     <p className="muted" role="status">{status}</p>
     {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
-    {ratesMissing && <p>{billing ? "Add a rate card to price measured usage." : <a href="#/usage">Set a rate card in Usage / Billing</a>}</p>}
+    {ratesMissing && <p>{billing ? "Add a rate card to price measured usage." : <a href="#/usage">Add a rate card in Usage</a>}</p>}
     {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
     {!billing && ready && <DashboardSummary summary={summary.data} canSeeCost={canSeeCost} />}
     {ready && shownView === "detail" && <p className="muted">{selected === "providerCost"
       ? "Latest Bunny monthly cost per app in each bucket. These snapshots are separate from rate-card estimates and forecasts."
       : metricCoverage[definition.type]}</p>}
-    {ready && shownView === "overview" && <p className="muted">Charts share the selected range, zoom and hover cursor. A gap means the source did not have enough observations.</p>}
+    {ready && shownView === "overview" && <p className="muted">Gaps indicate missing measurements.</p>}
     {ready && shownView === "jobs" && <p className="muted">{metricCoverage.jobs} Success rate excludes canceled jobs.</p>}
     {ready && shownView === "containers" && <p className="muted">{metricCoverage.lifetime}</p>}
     {ready && shownView === "cost" && <p className="muted">Cumulative measured cost adds priced intervals. Missing intervals are omitted and can make the total incomplete.</p>}
@@ -377,7 +379,7 @@ export function createHistory(container: HTMLElement) {
   let canSeeCost = false;
   function render() {
     if (!pools) return;
-    root.render(<><CardTitle>Analytics</CardTitle><AnalyticsDashboard key={generation} pools={pools} active={active} canSeeCost={canSeeCost} /></>);
+    root.render(<AnalyticsDashboard key={generation} pools={pools} active={active} canSeeCost={canSeeCost} />);
   }
   return {
     setPools(next: readonly PoolChoice[], usage: boolean) {

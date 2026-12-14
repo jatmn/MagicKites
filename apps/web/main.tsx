@@ -4,7 +4,7 @@ import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage, type PoolWithPower, type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs } from "./dialog-view.tsx";
-import { dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
+import { dashboardHref, dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage } from "./dashboard-pages.tsx";
 import { queries, read, resetQueries } from "./queries.ts";
 
@@ -279,18 +279,23 @@ function renderPage(focus = false) {
   const title = pool?.name ?? (section === "pools" && poolId ? "Pool" : dashboardSections.find(({ id }) => id === section)?.label) ?? "Fleet";
   if (heading.textContent !== title) {
     heading.textContent = title;
-    document.title = `${title} · Buildkite Magic Containers`;
+    document.title = `${title} · MagicKites`;
   }
   history.setActive(section === "history");
   usage.setActive(section === "usage");
   activity.setEvent(route.section === "activity" ? route.event : undefined);
+  if (section === "activity" && data && byId("activity").hidden) activity.show();
+  else if (section !== "activity") activity.hide();
+  if (section === "releases" && session && data) releases.show(session);
   navigation.hidden = !section;
-  navigationRoot.render(section ? <DashboardNav route={route} canCreate={canCreate} /> : null);
+  const canSeeUsage = !!session && (session.capabilities.installation.includes("view-usage") || session.capabilities.pool.includes("view-usage"));
+  navigationRoot.render(section ? <DashboardNav route={route} canCreate={canCreate} canSeeUsage={canSeeUsage} /> : null);
   for (const slot of sectionSlots) {
     slot.hidden = !section || slot.dataset.dashboardSection !== section || (section === "pools" && !pool);
   }
   let lead: ReactNode = null;
-  if (section === "fleet" && data) lead = <FleetAttention data={data} canCreate={canCreate} />;
+  if (section === "usage" && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
+  else if (section === "fleet" && data) lead = <FleetAttention data={data} canCreate={canCreate} />;
   else if (section === "pools" && data && !pool) {
     lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} canCreate={canCreate} />;
   } else if (section === "setup" && session) {
@@ -298,7 +303,11 @@ function renderPage(focus = false) {
       openPoolCreation(dialog, session, () => { void poll(true); }, onDismiss)) : undefined;
     lead = <SetupPage create={create} />;
   } else if (section === "settings" && data && session?.capabilities.pool.includes("view-policy")) {
-    lead = <PoolDirectory pools={data.pools} settings canCreate={canCreate} />;
+    lead = <PoolDirectory pools={data.pools} canCreate={canCreate} settings={(pool) => {
+      window.location.hash = dashboardHref({ section: "pools", poolId: pool.id });
+      poolEditors.open(pool.id, (dialog, onDismiss) =>
+        openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss));
+    }} />;
   }
   intro.hidden = lead === null;
   introRoot.render(lead);
@@ -320,7 +329,7 @@ function renderPage(focus = false) {
 function renderRunnerTable() {
   const data = fleetData;
   const pool = visiblePool();
-  const showRunners = data !== null && (route.section === "fleet" || pool !== undefined);
+  const showRunners = data !== null && data.pools.length > 0 && (route.section === "fleet" || pool !== undefined);
   fleet.hidden = !showRunners;
   if (!showRunners) {
     table.render(null);
@@ -420,7 +429,7 @@ function renderFleet(data: FleetResponse) {
   if (currentSession) maintenance.update(currentSession, data.pools, rows);
   fleetData = data;
   poolEditors.retain(new Set(data.pools.map(({ id }) => id)));
-  totals.render(<FleetTotals values={data.totals} />);
+  totals.render(data.pools.length ? <FleetTotals values={data.totals} /> : null);
   renderPage();
 
   if (detail.open && detailKey) {
@@ -432,7 +441,7 @@ function renderFleet(data: FleetResponse) {
       detailHeading.textContent = "Runner container";
     }
   }
-  update.textContent = `Last fetched ${timeShort.format(new Date())}`;
+  update.textContent = `Fleet updated ${timeShort.format(new Date())}`;
   update.hidden = false;
 }
 
@@ -522,9 +531,7 @@ async function poll(force = false) {
       history.setPools(historyChoices, session.capabilities.installation.includes("view-usage") || session.capabilities.pool.includes("view-usage"));
       usage.show(session, historyChoices);
       alerts.show();
-      activity.show();
-      releases.show(session);
-    } else releases.poll();
+    }
     openFleetStream(session);
     accountName.textContent = session.login;
     accountRole.textContent = roleLabels[session.role];
@@ -568,7 +575,7 @@ refresh.addEventListener("click", () => {
   if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
   alerts.refresh();
   activity.refresh();
-  releases.refresh();
+  if (route.section === "releases") releases.refresh();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {

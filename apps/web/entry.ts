@@ -1,4 +1,12 @@
 import { mountDashboard } from "./dashboard-shell.tsx";
 
 mountDashboard();
-await import("./main.tsx");
+try {
+  await import("./main.tsx");
+} catch {
+  const notice = document.getElementById("notice");
+  if (notice) {
+    notice.dataset.tone = "error";
+    notice.textContent = "Dashboard unavailable. Reload the page to retry.";
+  }
+}
