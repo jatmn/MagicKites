@@ -1,4 +1,4 @@
-FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553
+FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553 AS base
 
 ARG RUNNER_RELEASE=dev
 LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
@@ -42,3 +42,10 @@ WORKDIR /home/buildkite-agent
 USER buildkite-agent:buildkite-agent
 ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]
 CMD ["start"]
+
+# BuildKit skips these stages for the default runner.
+FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun-toolchain
+FROM base AS bun-runner
+COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun
+
+FROM base AS runner

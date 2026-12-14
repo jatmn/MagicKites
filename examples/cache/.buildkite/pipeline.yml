@@ -1,0 +1,29 @@
+# Upload with --no-interpolation on a dedicated trusted queue.
+# Configure the store URL in pipeline settings and use a restricted cache registry.
+steps:
+  - label: "Build web bundle"
+    agents:
+      queue: ci-linux
+    command: |
+      set -eu
+      cd apps/web
+      export BUN_INSTALL_CACHE_DIR="$PWD/.cache/bun"
+      config=../../.buildkite/cache.yml
+      if [ -z "${BUILDKITE_AGENT_CACHE_STORE_URL:-}" ]; then
+        bun install --frozen-lockfile
+        bun run build
+        exit 0
+      fi
+      buildkite-agent cache restore --registry trusted-ci --cache-config-file "$config" --name bun_downloads --download-timeout 20s
+      bun install --frozen-lockfile
+      size=$(du -sk "$BUN_INSTALL_CACHE_DIR" | cut -f1)
+      if [ "$size" -le 262144 ]; then
+        buildkite-agent cache save --registry trusted-ci --cache-config-file "$config" --name bun_downloads
+      fi
+      # Only reuse output for an immutable, exact checkout and this pinned toolchain.
+      if [ "$(git rev-parse HEAD)" = "$BUILDKITE_COMMIT" ]; then
+        BUILDKITE_CACHE_RESTORE_DOWNLOAD_TIMEOUT=20s buildkite-agent cache exec --registry trusted-ci --cache-config-file "$config" --name web_dist -- bun run build
+      else
+        bun run build
+      fi
+    artifact_paths: "apps/web/dist/*"
