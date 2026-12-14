@@ -242,8 +242,11 @@ version and digest. Existing pools continue to run their pinned image.
 
 The `shallow` profile replaces `BUILDKITE_GIT_CLONE_FLAGS` with
 `-v --depth=50` and `BUILDKITE_GIT_FETCH_FLAGS` with `-v --prune --depth=50`.
-Use `full` to keep custom flags. Avoid conflicting CLI flags. The `mirror`
-profile requires a writable `$HOME/git-mirrors` directory. Mirrors do not
+The `mirror` profile sets both `BUILDKITE_GIT_CLONE_FLAGS` and
+`BUILDKITE_GIT_CLONE_MIRROR_FLAGS` to `-v` and sets `BUILDKITE_GIT_FETCH_FLAGS`
+to `-v --prune`. Start with a fresh, writable `$HOME/git-mirrors` directory
+if a previous checkout used shallow mirrors. Use `full` to keep
+custom flags. Avoid conflicting CLI or job-level flags. Mirrors do not
 isolate jobs or repositories. Keep unrelated trust domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
 
 ### Bun image and cache example
@@ -259,12 +262,18 @@ docker buildx build --platform linux/amd64 --target bun-runner \
   --tag registry.example.org/ci/runner:0.1.0-bun.1 --load ./runner
 ```
 
+Use a dedicated `trusted-cache` queue in a cluster restricted to trusted
+pipelines. Only allow reviewed revisions to run there, including the step
+that uploads the pipeline. Keep untrusted pull requests on separate runners
+without access to the store URL, credentials or registry. A queue name alone
+cannot enforce this separation.
+
 Copy [the example files](../examples/cache/.buildkite/) to the repository's
 `.buildkite/` directory. This example builds MagicKites' web package. Upload
 with `buildkite-agent pipeline upload --no-interpolation .buildkite/pipeline.yml`.
 The no-store path installs from the lockfile and builds normally. With a store,
 the example requires Buildkite agent 4.9.0 or later for `--download-timeout`.
-The runner pins 4.13.0, which also supports `cache exec` (4.2.1 or later).
+The runner pins 4.13.0.
 
 For [Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache),
 configure a restricted `trusted-ci` registry, a common self-hosted
@@ -273,7 +282,11 @@ builds off this registry and storage prefix. Branch keys only separate entries.
 Use three-day expiry and multipart cleanup on the object store. Rotate the
 cache version when changing build inputs outside Git. The example skips
 dependency uploads above 256 MiB and limits restore downloads to 20 seconds.
-A failed dependency cache save logs a warning and the build continues.
+A failed restore discards partial files and skips further cache requests for
+that job. A failed save logs a warning. Install and build failures still fail
+the job. The example treats `apps/web/dist` and `apps/web/.cache/bun` as
+disposable. A restored bundle must contain a nonempty `dist/index.html` to
+skip installation and compilation.
 
 By default only Bun downloads are cached. The pipeline still publishes the
 web bundle as an artifact. Set `BK_BUNNY_CACHE_WEB_DIST=on` only if jobs

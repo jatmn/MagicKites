@@ -48,6 +48,10 @@ configure_start() {
             export BUILDKITE_GIT_FETCH_FLAGS="-v --prune --depth=50"
             ;;
         mirror)
+            # Use the agent's full-history defaults even if the image inherited shallow flags.
+            export BUILDKITE_GIT_CLONE_FLAGS="-v"
+            export BUILDKITE_GIT_CLONE_MIRROR_FLAGS="-v"
+            export BUILDKITE_GIT_FETCH_FLAGS="-v --prune"
             export BUILDKITE_GIT_MIRRORS_PATH="$HOME/git-mirrors"
             mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH" || fail "could not create Git mirror directory"
             [[ -w $BUILDKITE_GIT_MIRRORS_PATH && -x $BUILDKITE_GIT_MIRRORS_PATH ]] \
