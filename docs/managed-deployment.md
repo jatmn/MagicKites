@@ -436,7 +436,9 @@ resuming sign-in. Keep the restriction in place if the check failed.
      scaling out.
    - **Warnings.** Even a verified token can have an IP allow list. Check that
      it includes the runner container’s outbound IP address. Also check for
-     paused dispatch or a missing **Run jobs** permission.
+     paused dispatch or a missing **Run jobs** permission. When a save completes
+     with warnings, the dashboard groups them with status badges and next steps
+     to review before scaling out.
 
    **Generating a token.** With provider writes on, you can opt in during
    **Create pool**. The manager confirms the queue binding in Buildkite’s
@@ -574,7 +576,10 @@ usage, not its full CPU allocation. A continuously idle 512 MB workload for 720 
 at $0.005 per GB-hour would cost about $1.80 in RAM alone (eight blocks at $0.005/16).
 Weigh that against extra downloads, cache misses and queue delays. The manager stays on.
 The dashboard estimates runner costs and uses one egress rate across regions. Check the
-actual account bill, especially when outbound traffic crosses pricing zones.
+actual account bill, especially when outbound traffic crosses pricing zones. Use
+**Savings** to compare idle spend, egress pricing, and per-runner sizing observations,
+and preview **Economy**, **Balanced**, **Performance**, and **Scheduled** drafts under
+**Settings → Scaling** before applying policy changes.
 
 ## Pilot an upgrade and rollback
 
@@ -659,3 +664,23 @@ reviewing Queue targets. Retirements still require the usual pilot checks.
   still counts against quota until its removal is confirmed. This can delay
   the next create. Replacements and upgrades stay serial.
   Larger windows can spend more if a burst ends before the new agents register.
+
+## Troubleshoot runner telemetry
+
+Managed runners automatically send optional in-pod metrics (memory, memory
+pressure, OOM kills, CPU throttling, builds-directory size, leftover
+executables, and recent job summaries) to `PUBLIC_URL/v1/telemetry` using a
+per-runner bearer token. Telemetry is runner-reported only: scaling, drains,
+budgets, and cost estimates rely on Bunny and Buildkite observations rather than
+runner reports.
+
+If runner-reported details are missing in a container's detail dialog:
+
+- Confirm the runner container can reach `PUBLIC_URL` and that any IP
+  allowlist or Pull Zone rule permits `POST /v1/telemetry` from runner pods.
+- Confirm the CDN forwards `Authorization` and `Content-Type: application/json`
+  unchanged and does not inject a `Cookie` header.
+- Check manager logs for `telemetry-live-pods-error` (returned as `503` while
+  verifying a newly started pod against Bunny's live app overview) and see the
+  [runner telemetry reference](../apps/manager/server/README.md#runner-telemetry)
+  for status codes and limits.
