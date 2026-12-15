@@ -173,8 +173,8 @@ export function computeChartXRange(data: AnalyticsResponse, fullRange: boolean):
   }
   if (!Number.isFinite(earliest) || earliest <= data.from) return { min: data.from, max: data.to };
   const clamped = Math.min(earliest, data.to);
-  const remaining = Math.max(data.width, data.to - clamped);
-  const pad = Math.min(Math.max(data.width, 1), Math.max(data.width, Math.round(remaining * 0.05)));
+  const span = Math.max(data.width, data.to - clamped);
+  const pad = Math.max(data.width, Math.round(span * 0.05));
   const min = Math.max(data.from, Math.min(clamped - pad, data.to - Math.max(data.width, 1)));
   return { min, max: data.to };
 }
@@ -276,7 +276,7 @@ export function buildAnalyticsChartOptions({
         itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
       };
     }
-    if (nonNullCount === 1) {
+    if (nonNullCount <= 2) {
       return {
         ...item,
         type: "scatter" as const,
@@ -284,14 +284,13 @@ export function buildAnalyticsChartOptions({
         symbolSize: isSpark ? 5 : 8,
       };
     }
-    const sparse = nonNullCount <= 2;
     return {
       ...item,
       type: "line" as const,
       connectNulls: false,
       symbol: "circle",
-      symbolSize: sparse ? (isSpark ? 5 : 8) : (isSpark ? 0 : 5),
-      showSymbol: isSpark ? sparse : (sparse || nonNullCount < 40),
+      symbolSize: isSpark ? 0 : 5,
+      showSymbol: !isSpark && nonNullCount < 40,
       lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: isSpark ? 1.75 : (prior ? 1.5 : 2) },
       ...(isSpark ? { areaStyle: { opacity: 0.14 } } : {}),
     };

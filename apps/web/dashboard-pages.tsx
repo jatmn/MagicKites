@@ -1,6 +1,8 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
+import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
 import { commandStripLabels } from "./analytics-labels.ts";
+import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
 import {
   bytes, cores, count, formatDuration, metricFraction, poolLimitEnforcement, poolOverview, type FleetResponse, type Pool,
@@ -133,7 +135,11 @@ export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPaylo
   };
 }
 
-export function collectFleetAttentionItems(data: FleetResponse | null | undefined, alertData: AlertsPayload | undefined): AttentionItem[] {
+export function collectFleetAttentionItems(
+  data: FleetResponse | null | undefined,
+  alertData: AlertsPayload | undefined,
+  summary?: AnalyticsSummary | null,
+): AttentionItem[] {
   const items: AttentionItem[] = [];
   if (alertData) {
     const openAlerts = alertData.alerts
@@ -204,6 +210,42 @@ export function collectFleetAttentionItems(data: FleetResponse | null | undefine
         label: `${n} ${n === 1 ? "runner is" : "runners are"} shutting down`,
         detail: "Fleet",
         href: dashboardHref({ section: "fleet" }),
+      });
+    }
+  }
+  if (summary) {
+    const failedJobs = summary.failedJobs ?? 0;
+    const timedOutJobs = summary.timedOutJobs ?? 0;
+    if (failedJobs > 0 || timedOutJobs > 0) {
+      const label = failedJobs > 0
+        ? `${analyticsNumber.format(failedJobs)} failed ${failedJobs === 1 ? "job" : "jobs"} in range${timedOutJobs > 0 ? ` (${analyticsNumber.format(timedOutJobs)} timed out)` : ""}`
+        : `${analyticsNumber.format(timedOutJobs)} timed-out ${timedOutJobs === 1 ? "job" : "jobs"} in range`;
+      items.push({
+        id: "analytics:failed-jobs",
+        severity: "attention",
+        label,
+        detail: "Jobs",
+        href: dashboardHref({ section: "history", tab: "jobs" }),
+      });
+    }
+    const oomStops = summary.oomKills ?? 0;
+    if (oomStops > 0) {
+      items.push({
+        id: "analytics:memory-limit-hits",
+        severity: "critical",
+        label: `${analyticsNumber.format(oomStops)} ${oomStops === 1 ? "job" : "jobs"} stopped for running out of memory`,
+        detail: "Job health",
+        href: dashboardHref({ section: "history", tab: "resources" }),
+      });
+    }
+    const cpuSlowed = summary.throttledSeconds ?? 0;
+    if (cpuSlowed > 0) {
+      items.push({
+        id: "analytics:cpu-limit-hits",
+        severity: "attention",
+        label: `${formatDurationSeconds(cpuSlowed)} slowed by the CPU limit`,
+        detail: "Job health",
+        href: dashboardHref({ section: "history", tab: "resources" }),
       });
     }
   }

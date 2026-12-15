@@ -11,7 +11,9 @@ import { analyticsTabs } from "./dashboard-navigation.ts";
 import { CommandStrip } from "./dashboard-pages.tsx";
 import { containerRows, runnersToCsv, type FleetResponse } from "./fleet-model.ts";
 import { FleetTotals } from "./fleet-view.tsx";
-import { AnalyticsPanel, ContainerTimes, DashboardSummary, OverviewStatusHeader } from "./history.tsx";
+import {
+  AnalyticsPanel, ContainerTimes, DrilldownKpis, OverviewNeedsAttention, OverviewStatusHeader,
+} from "./history.tsx";
 
 const bannedJargon = /\b(?:ephemeral|egress|p50|p95|oom|throttled|registration|pods?|draining?|observed|in[\s-]+flight)\b/i;
 
@@ -143,7 +145,13 @@ test("no displayed Analytics, Fleet-summary, or CommandStrip label contains bann
 test("rendered Analytics, FleetTotals, and CommandStrip visible text contain zero banned jargon and zero Unknown", () => {
   const renderedSamples = [
     ["OverviewStatusHeader", renderToStaticMarkup(createElement(OverviewStatusHeader, { summary: sampleSummary, fleet: sampleFleet, canSeeCost: true, compare: false }))],
-    ["DashboardSummary", renderToStaticMarkup(createElement(DashboardSummary, { summary: sampleSummary, canSeeCost: true, compare: false }))],
+    ["OverviewNeedsAttention", renderToStaticMarkup(createElement(OverviewNeedsAttention, { fleet: sampleFleet, summary: sampleSummary }))],
+    ["DrilldownKpis(jobs)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "jobs", summary: sampleSummary, reports: {}, containers: undefined, canSeeCost: true, compare: false }))],
+    ["DrilldownKpis(resources)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "resources", summary: sampleSummary, reports: {}, containers: undefined, canSeeCost: true, compare: false }))],
+    ["DrilldownKpis(runners)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "runners", summary: sampleSummary, reports: {}, containers: { observedRunnerHours: 4 }, canSeeCost: true, compare: false }))],
+    ["DrilldownKpis(cost)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "cost", summary: sampleSummary, reports: {}, containers: undefined, canSeeCost: true, compare: false }))],
+    ["DrilldownKpis(regions)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "regions", summary: sampleSummary, reports: {}, containers: undefined, canSeeCost: true, compare: false }))],
+    ["DrilldownKpis(operations)", renderToStaticMarkup(createElement(DrilldownKpis, { tab: "operations", summary: sampleSummary, reports: {}, containers: undefined, canSeeCost: true, compare: false }))],
     ["ContainerTimes", renderToStaticMarkup(createElement(ContainerTimes, { summary: { observedRunnerHours: 4, lifetimeCounts: [1, 0, 0, 0, 0], containersList: [], moreContainers: false } }))],
     ["AnalyticsPanel", renderToStaticMarkup(createElement(AnalyticsPanel, { title: "Runner disk (temporary)", metrics: ["ephemeralStorageBytes"], merged: sampleReport, runnerReported: true, seriesLimited: false, stacked: false, link: "lbl-test" }))],
     ["FleetTotals", renderToStaticMarkup(createElement(FleetTotals, { values: sampleFleet.totals }))],

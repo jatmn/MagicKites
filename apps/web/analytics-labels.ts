@@ -253,6 +253,10 @@ export const analyticsKpiLabels = {
     label: "Alerts",
     tooltip: "Open alerts across visible pools. Opens Activity.",
   },
+  cost: {
+    label: "Cost",
+    tooltip: "Estimated Bunny usage priced by the active rate card for the current UTC month and today.",
+  },
   costToday: {
     label: "Cost today",
     tooltip: "Estimated Bunny usage priced by the active rate card since 00:00 UTC.",

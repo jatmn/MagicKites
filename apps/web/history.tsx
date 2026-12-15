@@ -61,10 +61,11 @@ export function visibleAnalyticsTabs(canSeeCost: boolean) {
   return canSeeCost ? analyticsTabs : analyticsTabs.filter(({ id }) => id !== "cost");
 }
 
-const jobPanels: readonly ChartPanel[] = [
+export const jobPanels: readonly ChartPanel[] = [
   { title: analyticsPanelTitles.jobOutcomes, metrics: ["passed", "failed", "canceled"], stack: true },
   { title: analyticsPanelTitles.timedOutJobs, metrics: ["timedOutJobs"] },
   { title: analyticsPanelTitles.jobDurationWait, metrics: ["duration", "queueWait"] },
+  { title: analyticsPanelTitles.timeUntilReady, metrics: ["registration"], help: metricDisplay.registration.tooltip },
   { title: analyticsPanelTitles.jobSuccessRate, metrics: ["successRate"] },
 ];
 
@@ -164,16 +165,8 @@ function distinctSeriesCount(reports: AnalyticsDashboardResponse["reports"]): nu
   return ids.size;
 }
 
-function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[] {
+export function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[] {
   const tiles: SparkTileSpec[] = [
-    {
-      id: "jobs",
-      title: "Jobs",
-      tab: "jobs",
-      metrics: ["passed", "failed"],
-      unit: "jobs",
-      summaryText: (_r, s) => s ? `${analyticsNumber.format(s.totalJobs ?? 0)} jobs` : "—",
-    },
     {
       id: "cpu",
       title: "CPU",
@@ -200,9 +193,30 @@ function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[] {
       id: "runners",
       title: "Runners",
       tab: "runners",
-      metrics: ["busy", "idle"],
+      metrics: ["running", "starting", "draining"],
       unit: "runners",
       summaryText: (_r, s) => s ? `${analyticsNumber.format(s.containers ?? 0)} active` : "—",
+    },
+    {
+      id: "jobs",
+      title: "Jobs",
+      tab: "jobs",
+      metrics: ["passed", "failed"],
+      unit: "jobs",
+      summaryText: (_r, s) => s ? `${analyticsNumber.format(s.totalJobs ?? 0)} jobs` : "—",
+    },
+    {
+      id: "queueWait",
+      title: "Queue wait",
+      tab: "jobs",
+      metrics: ["queueWait"],
+      unit: "s",
+      summaryText: (r, s) => {
+        const pair = s ? formatDurationPair(s.queueWaitP50Seconds, s.queueWaitP95Seconds) : null;
+        if (pair) return pair;
+        const val = latestPointValue(r.queueWait);
+        return val === null ? "—" : formatDurationSeconds(val);
+      },
     },
   ];
   if (canSeeCost) {
@@ -218,19 +232,6 @@ function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[] {
       },
     });
   }
-  tiles.push({
-    id: "operations",
-    title: "Operations",
-    tab: "operations",
-    metrics: ["scale", "errors"],
-    unit: "operations",
-    summaryText: (r) => {
-      const scaled = sumReportPoints(r.scale);
-      const errs = sumReportPoints(r.errors);
-      if (scaled === null && errs === null) return "—";
-      return `${analyticsNumber.format(scaled ?? 0)} changes · ${analyticsNumber.format(errs ?? 0)} failed`;
-    },
-  });
   return tiles;
 }
 
@@ -367,24 +368,18 @@ export function StatCard({ label, value, empty, valueTitle, help, badges, detail
   const valueClass = empty
     ? "analytics-stat-empty"
     : tone ? `analytics-stat-tone-${tone}` : undefined;
-  const body = <>
-    <dt>
-      <span>{label}</span>
+  return <article className={`analytics-stat-card${href ? " analytics-stat-card-link" : ""}`}>
+    <div className="analytics-stat-label">
+      {href ? <a className="analytics-stat-link" href={href}>{label}</a> : <span>{label}</span>}
       {help && <span className="analytics-help" tabIndex={0} role="img" aria-label={help} title={help}>?</span>}
-    </dt>
-    <dd className="analytics-stat-value">
+    </div>
+    <p className="analytics-stat-value">
       <span className={valueClass} title={valueTitle}
         aria-label={empty && valueTitle ? `${value}, ${valueTitle}` : undefined}>{value}</span>
       {badges}
-    </dd>
-    {detail && <dd className="analytics-stat-detail" title={detail}>{detail}</dd>}
-  </>;
-  if (href) {
-    return <div className="analytics-stat-card analytics-stat-card-link">
-      <a className="analytics-stat-link" href={href}>{body}</a>
-    </div>;
-  }
-  return <div className="analytics-stat-card">{body}</div>;
+    </p>
+    {detail && <p className="analytics-stat-detail" title={detail}>{detail}</p>}
+  </article>;
 }
 
 function formatCostStat(value: number | null, incomplete: boolean): {
@@ -408,6 +403,16 @@ function formatCostStat(value: number | null, incomplete: boolean): {
   return { value: formatMicrodollars(0) };
 }
 
+function formatRunnerStateDetail(totals: FleetResponse["totals"]): string | undefined {
+  const parts: string[] = [];
+  if (totals.busyAgents !== null) parts.push(`${totals.busyAgents} busy`);
+  if (totals.idleAgents !== null) parts.push(`${totals.idleAgents} idle`);
+  if (totals.startingRunners !== null) parts.push(`${totals.startingRunners} starting`);
+  if (totals.drainingRunners !== null) parts.push(`${totals.drainingRunners} shutting down`);
+  if (parts.length > 0) return parts.join(" · ");
+  return totals.readyPods === 0 ? "None active" : undefined;
+}
+
 export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
   summary: AnalyticsSummary | undefined;
   fleet?: FleetResponse | null;
@@ -422,21 +427,17 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
   const health = fleet ? summarizeFleetHealth(fleet, alertData) : null;
 
   const runnerCount = fleet ? fleet.totals.readyPods : (summary ? (summary.containers ?? 0) : null);
-  const runnersDetail = fleet
-    ? (fleet.totals.busyAgents !== null && fleet.totals.idleAgents !== null
-      ? `${fleet.totals.busyAgents} busy · ${fleet.totals.idleAgents} idle`
-      : fleet.totals.readyPods === 0 ? "None active" : undefined)
-    : undefined;
+  const runnersDetail = fleet ? formatRunnerStateDetail(fleet.totals) : undefined;
 
   const queueWaitPair = summary ? formatDurationPair(summary.queueWaitP50Seconds, summary.queueWaitP95Seconds) : null;
   const livePending = fleet && fleet.totals.desiredRunners !== null && fleet.totals.readyPods !== null
     ? Math.max(0, fleet.totals.desiredRunners - fleet.totals.readyPods)
     : null;
-  const queueValue = livePending !== null ? formatDashCount(livePending) : (queueWaitPair ?? "—");
-  const queueEmpty = livePending === null && queueWaitPair === null;
-  const queueDetail = livePending !== null
-    ? (queueWaitPair ? `Wait ${queueWaitPair}` : "No wait in range")
-    : (queueWaitPair ? "Wait for a runner" : undefined);
+  const queueValue = livePending !== null ? formatDashCount(livePending) : "—";
+  const queueEmpty = livePending === null;
+  const queueDetail = queueWaitPair
+    ? `Wait ${queueWaitPair}`
+    : (livePending !== null ? "No wait in range" : undefined);
 
   const totalJobs = summary?.totalJobs ?? 0;
   const jobsDetail = summary && totalJobs > 0
@@ -453,10 +454,18 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
     : undefined;
   const alertsTone = critical > 0 ? "critical" : open > 0 ? "attention" : alertData ? "good" : undefined;
 
-  const todayCost = summary ? formatCostStat(summary.todayCost, summary.todayCostIncomplete) : { value: "—", empty: true, valueTitle: "Loading cost data." };
-  const monthCost = summary ? formatCostStat(summary.monthCost, summary.monthCostIncomplete) : { value: "—", empty: true, valueTitle: "Loading cost data." };
+  const todayCost = summary
+    ? formatCostStat(summary.todayCost, summary.todayCostIncomplete)
+    : { value: "—", empty: true, valueTitle: "Loading cost data." };
+  const monthCost = summary
+    ? formatCostStat(summary.monthCost, summary.monthCostIncomplete)
+    : { value: "—", empty: true, valueTitle: "Loading cost data." };
+  const costBadges = monthCost.badges ?? (todayCost.badges && !monthCost.empty ? todayCost.badges : undefined);
+  const costDetail = summary
+    ? `Today ${todayCost.value} · month to date`
+    : undefined;
 
-  return <dl className="analytics-summary analytics-overview-kpis">
+  return <div className={`analytics-summary analytics-overview-kpis${canSeeCost ? "" : " analytics-overview-kpis-5"}`} role="region" aria-label="Status overview">
     <StatCard
       label={analyticsKpiLabels.fleetHealth.label}
       value={health ? health.label : "—"}
@@ -478,7 +487,7 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
       label={analyticsKpiLabels.queueDepth.label}
       value={queueValue}
       empty={queueEmpty}
-      valueTitle={queueEmpty ? "No pending runners or job wait times in this range." : undefined}
+      valueTitle={queueEmpty ? "Live queue depth is unavailable until fleet status loads." : undefined}
       help={analyticsKpiLabels.queueDepth.tooltip}
       detail={queueDetail}
     />
@@ -501,134 +510,19 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
       detail={alertsDetail}
       href={dashboardHref({ section: "activity" })}
     />
-    {canSeeCost && <>
-      <StatCard
-        label={analyticsKpiLabels.costToday.label}
-        value={todayCost.value}
-        empty={todayCost.empty}
-        valueTitle={todayCost.valueTitle}
-        badges={todayCost.badges}
-        help={analyticsKpiLabels.costToday.tooltip}
-      />
-      <StatCard
-        label={analyticsKpiLabels.costMonth.label}
-        value={monthCost.value}
-        empty={monthCost.empty}
-        valueTitle={monthCost.valueTitle}
-        badges={monthCost.badges}
-        help={analyticsKpiLabels.costMonth.tooltip}
-      />
-    </>}
-  </dl>;
+    {canSeeCost && <StatCard
+      label={analyticsKpiLabels.cost.label}
+      value={monthCost.value}
+      empty={monthCost.empty}
+      valueTitle={monthCost.valueTitle}
+      badges={costBadges}
+      help={analyticsKpiLabels.cost.tooltip}
+      detail={costDetail}
+    />}
+  </div>;
 }
 
-/**
- * Full KPI summary component (plain-language labels, zeros for zero values,
- * em dashes with tooltips for uncomputable ratios/percentiles, partial badge for incomplete cost).
- */
-export function DashboardSummary({ summary, canSeeCost, compare }: {
-  summary: AnalyticsSummary | undefined; canSeeCost: boolean; compare: boolean;
-}) {
-  if (!summary) return null;
-  const prev = compare ? summary.previous ?? null : null;
-  const todayCost = formatCostStat(summary.todayCost, summary.todayCostIncomplete);
-  const monthCost = formatCostStat(summary.monthCost, summary.monthCostIncomplete);
-  const totalJobs = summary.totalJobs ?? 0;
-  const jobBreakdown = totalJobs > 0
-    ? `${summary.passedJobs ?? 0} passed · ${summary.failedJobs ?? 0} failed${summary.timedOutJobs ? ` (${summary.timedOutJobs} timed out)` : ""}${summary.canceledJobs ? ` · ${summary.canceledJobs} canceled` : ""}`
-    : undefined;
-  const durationPair = formatDurationPair(summary.durationP50Seconds, summary.durationP95Seconds);
-  const queueWaitPair = formatDurationPair(summary.queueWaitP50Seconds, summary.queueWaitP95Seconds);
-  const registrationPair = formatDurationPair(summary.registrationP50Seconds, summary.registrationP95Seconds);
-  const idlePct = summary.idleShare == null ? null : summary.idleShare * 100;
-  const prevIdlePct = prev?.idleShare == null ? null : prev.idleShare * 100;
-  const limitHitsText = `${analyticsNumber.format(summary.oomKills ?? 0)} memory · ${formatDurationSeconds(summary.throttledSeconds ?? 0)} CPU`;
-
-  return <dl className="analytics-summary">
-    <StatCard
-      label={analyticsKpiLabels.runningContainers.label}
-      value={analyticsNumber.format(summary.containers ?? 0)}
-      help={analyticsKpiLabels.runningContainers.tooltip}
-    />
-    {canSeeCost && <>
-      <StatCard
-        label={analyticsKpiLabels.costToday.label}
-        value={todayCost.value}
-        empty={todayCost.empty}
-        valueTitle={todayCost.valueTitle}
-        badges={todayCost.badges}
-        help={analyticsKpiLabels.costToday.tooltip}
-      />
-      <StatCard
-        label={analyticsKpiLabels.costMonth.label}
-        value={monthCost.value}
-        empty={monthCost.empty}
-        valueTitle={monthCost.valueTitle}
-        badges={monthCost.badges}
-        help={analyticsKpiLabels.costMonth.tooltip}
-      />
-    </>}
-    <StatCard
-      label={analyticsKpiLabels.jobs.label}
-      value={analyticsNumber.format(totalJobs)}
-      help={analyticsKpiLabels.jobs.tooltip}
-      badges={<DeltaBadge current={summary.totalJobs} previous={prev?.totalJobs} polarity="neutral" />}
-      detail={jobBreakdown}
-    />
-    <StatCard
-      label={analyticsKpiLabels.successRate.label}
-      value={formatPercent(summary.successRate)}
-      empty={summary.successRate == null}
-      valueTitle={summary.successRate == null ? "No non-canceled completed jobs in this range." : undefined}
-      help={analyticsKpiLabels.successRate.tooltip}
-      badges={<DeltaBadge current={summary.successRate} previous={prev?.successRate} polarity="higher-is-better" />}
-    />
-    <StatCard
-      label={analyticsKpiLabels.jobDuration.label}
-      value={durationPair ?? "—"}
-      empty={durationPair === null}
-      valueTitle={durationPair === null ? "No completed jobs in this range." : undefined}
-      help={analyticsKpiLabels.jobDuration.tooltip}
-      badges={<DeltaBadge current={summary.durationP95Seconds} previous={prev?.durationP95Seconds} polarity="lower-is-better" unit="s" />}
-      detail={summary.averageJobSeconds != null ? `Average ${formatDurationSeconds(summary.averageJobSeconds)}` : undefined}
-    />
-    <StatCard
-      label={analyticsKpiLabels.queueWait.label}
-      value={queueWaitPair ?? "—"}
-      empty={queueWaitPair === null}
-      valueTitle={queueWaitPair === null ? "No completed jobs with queue wait times in this range." : undefined}
-      help={analyticsKpiLabels.queueWait.tooltip}
-      badges={<DeltaBadge current={summary.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />}
-    />
-    <StatCard
-      label={analyticsKpiLabels.timeUntilReady.label}
-      value={registrationPair ?? "—"}
-      empty={registrationPair === null}
-      valueTitle={registrationPair === null ? "No new runners connected in this range." : undefined}
-      help={analyticsKpiLabels.timeUntilReady.tooltip}
-      badges={<DeltaBadge current={summary.registrationP95Seconds} previous={prev?.registrationP95Seconds} polarity="lower-is-better" unit="s" />}
-    />
-    <StatCard
-      label={analyticsKpiLabels.timeSpentIdle.label}
-      value={formatPercent(idlePct)}
-      empty={idlePct == null}
-      valueTitle={idlePct == null ? "No runner activity samples in this range." : undefined}
-      help={analyticsKpiLabels.timeSpentIdle.tooltip}
-      badges={<DeltaBadge current={idlePct} previous={prevIdlePct} polarity="lower-is-better" />}
-    />
-    <StatCard
-      label={analyticsKpiLabels.limitHits.label}
-      value={limitHitsText}
-      help={analyticsKpiLabels.limitHits.tooltip}
-      badges={<>
-        <DeltaBadge current={summary.oomKills} previous={prev?.oomKills} polarity="lower-is-better" />
-        <DeltaBadge current={summary.throttledSeconds} previous={prev?.throttledSeconds} polarity="lower-is-better" unit="s" />
-      </>}
-    />
-  </dl>;
-}
-
-function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare }: {
+export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare }: {
   tab: Exclude<AnalyticsTab, "overview">;
   summary: AnalyticsSummary | undefined;
   reports: AnalyticsDashboardResponse["reports"];
@@ -644,7 +538,7 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
       : undefined;
     const durationPair = formatDurationPair(summary?.durationP50Seconds, summary?.durationP95Seconds);
     const queueWaitPair = formatDurationPair(summary?.queueWaitP50Seconds, summary?.queueWaitP95Seconds);
-    return <dl className="analytics-summary analytics-tab-kpis">
+    return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.jobs.label} value={analyticsNumber.format(totalJobs)}
         help={analyticsKpiLabels.jobs.tooltip} detail={jobBreakdown}
         badges={<DeltaBadge current={summary?.totalJobs} previous={prev?.totalJobs} polarity="neutral" />} />
@@ -664,14 +558,14 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
         valueTitle={queueWaitPair === null ? "No completed jobs with queue wait times in this range." : undefined}
         help={analyticsKpiLabels.queueWait.tooltip}
         badges={<DeltaBadge current={summary?.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />} />
-    </dl>;
+    </div>;
   }
   if (tab === "resources") {
     const cpuLatest = latestPointValue(reports.cpuCores);
     const ramLatest = latestPointValue(reports.ramBytes);
     const diskLatest = latestPointValue(reports.ephemeralStorageBytes);
     const limitHitsText = `${analyticsNumber.format(summary?.oomKills ?? 0)} memory · ${formatDurationSeconds(summary?.throttledSeconds ?? 0)} CPU`;
-    return <dl className="analytics-summary analytics-tab-kpis">
+    return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.cpuAverage.label}
         value={cpuLatest === null ? "—" : `${analyticsNumber.format(Math.round(cpuLatest * 100) / 100)} cores`}
         empty={cpuLatest === null}
@@ -689,14 +583,14 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
         help={analyticsKpiLabels.runnerDisk.tooltip} />
       <StatCard label={analyticsKpiLabels.limitHits.label} value={limitHitsText}
         help={analyticsKpiLabels.limitHits.tooltip} />
-    </dl>;
+    </div>;
   }
   if (tab === "runners") {
     const registrationPair = formatDurationPair(summary?.registrationP50Seconds, summary?.registrationP95Seconds);
     const idlePct = summary?.idleShare == null ? null : summary.idleShare * 100;
     const prevIdlePct = prev?.idleShare == null ? null : prev.idleShare * 100;
     const runnerHours = containers ? (containers.observedRunnerHours ?? 0) : null;
-    return <dl className="analytics-summary analytics-tab-kpis">
+    return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.runningContainers.label}
         value={analyticsNumber.format(summary?.containers ?? 0)}
         help={analyticsKpiLabels.runningContainers.tooltip} />
@@ -717,13 +611,13 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
         empty={runnerHours === null}
         valueTitle={runnerHours === null ? "Loading runner hours." : undefined}
         help={analyticsKpiLabels.runnerHours.tooltip} />
-    </dl>;
+    </div>;
   }
   if (tab === "cost") {
     const todayCost = summary ? formatCostStat(summary.todayCost, summary.todayCostIncomplete) : { value: "—", empty: true, valueTitle: "Loading cost data." };
     const monthCost = summary ? formatCostStat(summary.monthCost, summary.monthCostIncomplete) : { value: "—", empty: true, valueTitle: "Loading cost data." };
     const idlePct = summary?.idleShare == null ? null : summary.idleShare * 100;
-    return <dl className="analytics-summary analytics-tab-kpis">
+    return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.costToday.label} value={todayCost.value}
         empty={todayCost.empty} valueTitle={todayCost.valueTitle} badges={todayCost.badges}
         help={analyticsKpiLabels.costToday.tooltip} />
@@ -736,13 +630,13 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
         help={analyticsKpiLabels.timeSpentIdle.tooltip} />
       <StatCard label={analyticsKpiLabels.jobs.label} value={analyticsNumber.format(summary?.totalJobs ?? 0)}
         help={analyticsKpiLabels.jobs.tooltip} />
-    </dl>;
+    </div>;
   }
   if (tab === "regions") {
     const activeRegions = distinctSeriesCount(reports);
     const dataSent = sumReportPoints(reports.outboundBytes);
     const monthCost = summary ? formatCostStat(summary.monthCost, summary.monthCostIncomplete) : { value: "—", empty: true, valueTitle: "Loading cost data." };
-    return <dl className="analytics-summary analytics-tab-kpis">
+    return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.activeRegions.label} value={analyticsNumber.format(activeRegions)}
         help={analyticsKpiLabels.activeRegions.tooltip} />
       <StatCard label={analyticsKpiLabels.runningContainers.label} value={analyticsNumber.format(summary?.containers ?? 0)}
@@ -753,14 +647,14 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
       {canSeeCost && <StatCard label={analyticsKpiLabels.costMonth.label} value={monthCost.value}
         empty={monthCost.empty} valueTitle={monthCost.valueTitle} badges={monthCost.badges}
         help={analyticsKpiLabels.costMonth.tooltip} />}
-    </dl>;
+    </div>;
   }
   // operations
   const scaled = sumReportPoints(reports.scale) ?? 0;
   const succeeded = sumReportPoints(reports.succeeded) ?? 0;
   const deferred = sumReportPoints(reports.deferred) ?? 0;
   const failedAndTimedOut = (sumReportPoints(reports.errors) ?? 0) + (sumReportPoints(reports.timeouts) ?? 0);
-  return <dl className="analytics-summary analytics-tab-kpis">
+  return <div className="analytics-summary analytics-tab-kpis">
     <StatCard label={analyticsKpiLabels.scalingChanges.label} value={analyticsNumber.format(scaled)}
       help={analyticsKpiLabels.scalingChanges.tooltip} />
     <StatCard label={analyticsKpiLabels.completedActions.label} value={analyticsNumber.format(succeeded)}
@@ -770,7 +664,7 @@ function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare 
     <StatCard label={analyticsKpiLabels.failedActions.label} value={analyticsNumber.format(failedAndTimedOut)}
       tone={failedAndTimedOut > 0 ? "attention" : undefined}
       help={analyticsKpiLabels.failedActions.tooltip} />
-  </dl>;
+  </div>;
 }
 
 type ContainerSummary = Pick<AnalyticsSummary, "containersList" | "moreContainers" | "lifetimeCounts" | "observedRunnerHours">;
@@ -778,19 +672,19 @@ type ContainerSummary = Pick<AnalyticsSummary, "containersList" | "moreContainer
 export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
   const ended = summary.lifetimeCounts?.some((count) => count > 0);
   return <div className="analytics-lifetimes">
-    <dl className="analytics-summary analytics-tab-kpis">
+    <div className="analytics-summary analytics-tab-kpis">
       <StatCard
         label={analyticsKpiLabels.runnerHours.label}
         value={analyticsNumber.format(summary.observedRunnerHours ?? 0)}
         help={analyticsKpiLabels.runnerHours.tooltip}
       />
-    </dl>
+    </div>
     <h3>{analyticsPanelTitles.containerLifetime}</h3>
-    {ended ? <dl className="analytics-summary analytics-tab-kpis">
+    {ended ? <div className="analytics-summary analytics-tab-kpis">
       {["Under 5 min", "5–30 min", "30 min–2 h", "2–12 h", "12 h or more"].map((label, index) => (
         <StatCard key={label} label={label} value={analyticsNumber.format(summary.lifetimeCounts![index] ?? 0)} />
       ))}
-    </dl> : <p className="muted">No completed containers in these dates.</p>}
+    </div> : <p className="muted">No completed containers in these dates.</p>}
     <details className="analytics-detail">
       <summary>Uptime by container</summary>
       {summary.containersList?.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Container uptime">
@@ -855,9 +749,18 @@ export function AnalyticsTabs({ activeTab, canSeeCost, onSelectTab }: {
   />;
 }
 
-function OverviewNeedsAttention({ fleet }: { fleet?: FleetResponse | null }) {
+export function OverviewNeedsAttention({ fleet, summary }: {
+  fleet?: FleetResponse | null;
+  summary?: AnalyticsSummary | null;
+}) {
   const alertState = useAlertsSnapshot();
-  const items = collectFleetAttentionItems(fleet, alertState?.data);
+  const alertData = alertState?.data;
+  const items = collectFleetAttentionItems(fleet, alertData, summary);
+  const emptyMessage = !fleet
+    ? "Live pool status is unavailable."
+    : !alertData
+      ? (alertState?.status === "error" ? "Open alerts are unavailable right now." : "Loading live status…")
+      : "All pools and alerts look healthy.";
   return <section className="analytics-attention" aria-label="Needs attention">
     <h3>Needs attention</h3>
     {items.length > 0 ? <ul className="analytics-attention-list">
@@ -866,7 +769,7 @@ function OverviewNeedsAttention({ fleet }: { fleet?: FleetResponse | null }) {
         <a href={item.href} className="analytics-attention-link">{item.label}</a>
         {item.detail && <span className="muted">{item.detail}</span>}
       </li>)}
-    </ul> : <p className="muted">All pools and alerts look healthy.</p>}
+    </ul> : <p className="muted">{emptyMessage}</p>}
   </section>;
 }
 
@@ -1267,7 +1170,7 @@ export function AnalyticsDashboard({
             </a>;
           })}
         </div>}
-        <OverviewNeedsAttention fleet={fleet} />
+        <OverviewNeedsAttention fleet={fleet} summary={summary.data} />
       </>}
 
       {shownTab !== "overview" && ready && <>
@@ -1284,7 +1187,7 @@ export function AnalyticsDashboard({
           {shownTab === "resources" && `${metricCoverage.resources} ${analyticsMetaLabels.gapsNote}.`}
           {shownTab === "runners" && `${metricCoverage.lifetime} ${analyticsMetaLabels.gapsNote}.`}
           {shownTab === "cost" && `${metricCoverage.cost} ${analyticsMetaLabels.gapsNote}.`}
-          {shownTab === "regions" && `Grouped by Bunny region. ${analyticsMetaLabels.gapsNote}.`}
+          {shownTab === "regions" && <>Grouped by Bunny region. {analyticsMetaLabels.gapsNote}.{canSeeCost && <>{" "}<a href={dashboardHref({ section: "savings" })}>Compare regional transfer rates in Savings →</a></>}</>}
           {shownTab === "operations" && `${metricCoverage.operations} ${analyticsMetaLabels.gapsNote}.`}
         </p>
 

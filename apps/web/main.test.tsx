@@ -871,7 +871,14 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
   expect(overviewHtml).toContain("Fleet health");
   expect(overviewHtml).toContain("Needs attention");
   expect(overviewHtml).toContain('class="analytics-spark-tile"');
+  expect(overviewHtml).toContain("Queue wait");
   expect(overviewHtml).not.toContain("Unknown");
+
+  // 2b. Regions tab links to Savings regional transfer comparison.
+  harness.navigate("#/analytics/regions");
+  const regionsHtml = harness.html("history");
+  expect(regionsHtml).toContain('id="analytics-panel-regions"');
+  expect(regionsHtml).toContain('<a href="#/savings">Compare regional transfer rates in Savings →</a>');
 
   // 3. Reloading on #/analytics/jobs restores the Jobs tab from the URL hash.
   harness.navigate("#/analytics/jobs");
