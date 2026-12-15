@@ -13,10 +13,11 @@ import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { setPoolPower } from "../store/policy.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
+import { collectAnalyticsJobs } from "../loop/analytics.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import type { RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
-import { advance, pilotGates, type EngineDependencies } from "./engine.ts";
+import { advance, pilotGates, runnerResourceWeight, type EngineDependencies } from "./engine.ts";
 import { namePrefix, runnerName, validNamePattern } from "./names.ts";
 import { SecretBox } from "./secrets.ts";
 
@@ -3131,4 +3132,196 @@ test("a finish during a spare drain releases the owned pause and keeps the runne
   expect((await run(f, id, false, 40)).at(-1)).toBe("retirement-activity-changed");
   expect(f.calls.resume).toEqual([idle.id]);
   expect(f.calls.remove).toEqual([]);
+});
+
+test("scale-down retires higher-cost idle envelopes first while preserving outdated-release priority and equal-cost tie-breaking", async () => {
+  expect(runnerResourceWeight(undefined)).toBeGreaterThan(runnerResourceWeight({ cpuMillis: 4_000, memoryMiB: 8_192 }));
+  expect(runnerResourceWeight({ cpuMillis: 4_000, memoryMiB: 8_192 }))
+    .toBeGreaterThan(runnerResourceWeight({ cpuMillis: 1_000, memoryMiB: 2_048 }));
+
+  const f = await fixture();
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a", revision: f.store.listPools(["pool-a"])[0]!.revision, actor: "fixture-actor", now: f.now,
+    runnerResources: {
+      limits: { cpuMillis: 1_000, memoryMiB: 2_048 },
+      overrides: [{ slot: 2, cpuMillis: 4_000, memoryMiB: 8_192 }],
+    },
+  })).toBe("saved");
+  const ready = await poolOf(f, 3);
+  const regOf = (appId: string) => f.registrations.find(({ bunnyAppId }) => bunnyAppId === appId)!;
+  // Slot 1 idled longest, slot 3 is highest slot, slot 2 is most recently active but has the largest envelope.
+  regOf(ready[0]!.appId!).lastJobFinishedAt = new Date(f.now - 20 * 60_000).toISOString();
+  regOf(ready[1]!.appId!).lastJobFinishedAt = new Date(f.now - 5 * 60_000).toISOString();
+  regOf(ready[2]!.appId!).lastJobFinishedAt = new Date(f.now - 10 * 60_000).toISOString();
+
+  // First scale-down sheds the expensive slot 2 runner before cheaper slots.
+  const first = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await run(f, first, false, 60)).at(-1)).toBe("done");
+  expect(f.runners().map(({ slot, state }) => [slot, state])).toEqual([[1, "ready"], [2, "deleted"], [3, "ready"]]);
+
+  // Equal-cost remaining slots still break ties by longest idle (slot 1 before slot 3).
+  const second = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await run(f, second, false, 60)).at(-1)).toBe("done");
+  expect(f.runners().map(({ slot, state }) => [slot, state])).toEqual([[1, "deleted"], [2, "deleted"], [3, "ready"]]);
+
+  // Outdated release still takes priority over a larger resource envelope.
+  const f2 = await fixture();
+  expect(await setEmptyPoolConfiguration(f2.store, {
+    poolId: "pool-a", revision: f2.store.listPools(["pool-a"])[0]!.revision, actor: "fixture-actor", now: f2.now,
+    runnerResources: {
+      limits: { cpuMillis: 1_000, memoryMiB: 2_048 },
+      overrides: [{ slot: 2, cpuMillis: 4_000, memoryMiB: 8_192 }],
+    },
+  })).toBe("saved");
+  const r2 = await poolOf(f2, 2);
+  const older = `sha256:${"0".repeat(64)}`;
+  f2.observe.run("UPDATE runners SET release_digest = ? WHERE runner_id = ?", [older, r2[0]!.id]);
+  const getApp = f2.deps.bunny.getApp;
+  f2.deps.bunny.getApp = async (appId) => {
+    const app = await getApp(appId);
+    return appId === r2[0]!.appId
+      ? { ...app, containers: app.containers.map((container) => ({ ...container, imageDigest: older })) }
+      : app;
+  };
+  expect((await advance(f2.deps, await f2.submit("pool-a", "scale", { runners: 1 }))).outcome).toBe("retirement-started");
+  expect(f2.runners().map(({ slot, state }) => [slot, state])).toEqual([[1, "draining"], [2, "ready"]]);
+});
+
+test("deleting a runner keeps uncovered reservations open and stamps released_at once usage covers them", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 300_000 });
+  const ready = await poolOf(f, 2);
+  const openCount = () => (f.observe.query(
+    "SELECT count(*) AS n FROM capacity_reservations WHERE released_at IS NULL",
+  ).get() as { n: number }).n;
+  expect(openCount()).toBe(2);
+
+  // Deleting before coveredThroughMs reaches covered_until keeps the reservation open against double-spend.
+  const retire1 = await f.submit("pool-a", "retire-runner", { runnerId: ready[0]!.id }, ready[0]!.id);
+  expect((await run(f, retire1, false, 60)).at(-1)).toBe("done");
+  expect(openCount()).toBe(2);
+
+  // Advance usage coverage past covered_until on both fleet and pool scopes, then delete the second runner.
+  f.advanceTime(20 * 60_000);
+  const coveredUsage = JSON.stringify({
+    periodStartMs: utcBudgetPeriod(f.now).startMs, coveredThroughMs: f.now,
+    spendMicrodollars: 600_000, complete: true, source: "validated-estimate",
+  });
+  for (const [kind, id] of [["fleet", "*"], ["pool", "pool-a"]] as const) {
+    f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+      VALUES (?, ?, NULL, 0, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET usage_json = excluded.usage_json,
+      evaluated_at = excluded.evaluated_at, version = version + 1`, [kind, id, coveredUsage, f.now]);
+  }
+  const retire2 = await f.submit("pool-a", "retire-runner", { runnerId: ready[1]!.id }, ready[1]!.id);
+  expect((await run(f, retire2, false, 60)).at(-1)).toBe("done");
+  expect(openCount()).toBe(0);
+  const released = f.observe.query("SELECT reserved_at, released_at FROM capacity_reservations").all() as Array<{ reserved_at: number; released_at: number | null }>;
+  expect(released).toHaveLength(2);
+  for (const row of released) {
+    expect(row.released_at).not.toBeNull();
+    expect(row.released_at!).toBeGreaterThanOrEqual(row.reserved_at);
+  }
+});
+
+test("retirement skips redundant readback polls and reuses the step overview during final-usage collection", async () => {
+  const f = await fixture();
+  const [runner] = await poolOf(f, 1);
+  let overviewsDuringFinalUsage = 0;
+  let phaseAtCall = "";
+  const getOverview = f.deps.bunny.getOverview;
+  f.deps.bunny.getOverview = async (appId) => {
+    if (phaseAtCall === "drain") overviewsDuringFinalUsage++;
+    return getOverview(appId);
+  };
+  const id = await f.submit("pool-a", "retire-runner", { runnerId: runner!.id }, runner!.id);
+  const outcomes: string[] = [];
+  for (let step = 0; step < 20; step++) {
+    const row = f.observe.query("SELECT progress_json FROM operations WHERE id = ?").get(id) as { progress_json: string };
+    const progress = JSON.parse(row.progress_json) as { retirement?: { phase?: { kind?: string } }; usage?: unknown };
+    phaseAtCall = progress.retirement?.phase?.kind === "drain" && !progress.usage ? "drain" : "";
+    const result = await advance(f.deps, id);
+    outcomes.push(result.outcome);
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+  expect(outcomes).toEqual([
+    "retirement-started",
+    "pause-agent-sent",
+    "drain-drain",
+    "final-usage-collected",
+    "delete-app-sent",
+    "drain-done",
+    "done",
+  ]);
+  // Only observeDrain called getOverview during the final-usage step — no second duplicate overview request.
+  expect(overviewsDuringFinalUsage).toBe(1);
+});
+
+test("analytics collection skips incomplete agent records and batches all writes into one store round-trip", async () => {
+  const f = await fixture({ poolCeiling: 5, fleetCeiling: 5 });
+  const ready = await poolOf(f, 3);
+  const slot = Math.floor(f.now / 300_000) * 300_000;
+  f.observe.run("UPDATE runners SET created_at = ?", [slot - 600_000]);
+  const analyticsAgents = [
+    ...ready.map((runner, i) => ({
+      runnerId: runner.id, region: "DE",
+      agent: { id: `agent-${i + 1}`, graphqlId: `gql-${i + 1}` },
+    })),
+    // Missing graphqlId should be filtered out before calling Buildkite.
+    { runnerId: ready[0]!.id, region: "DE", agent: { id: "agent-bad", graphqlId: "" } },
+  ];
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`, [slot, JSON.stringify({ analyticsAgents })]);
+  f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)", [
+    slot - 300_000, slot - 300_000,
+    JSON.stringify(ready.map((runner, i) => ({ runnerId: runner.id, agentId: `agent-${i + 1}` }))),
+  ]);
+
+  let batches = 0;
+  const runBatch = f.store.runBatch.bind(f.store);
+  const countedStore = {
+    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+      batches++;
+      return runBatch(statements);
+    },
+  };
+  const fetched: string[] = [];
+  await collectAnalyticsJobs({
+    store: countedStore,
+    lease: () => f.deps.lease(),
+    now: () => slot,
+    buildkite: {
+      getAgentJobs: async (agent) => {
+        fetched.push(agent.id);
+        return {
+          connectedAt: slot - 500_000,
+          complete: true,
+          jobs: agent.id === "agent-1"
+            ? [{ id: "job-1", runnableAt: slot - 400_000, startedAt: slot - 390_000, finishedAt: slot - 350_000, outcome: "passed" }]
+            : [],
+        };
+      },
+    },
+  });
+  expect(fetched).toEqual(["agent-1", "agent-2", "agent-3"]);
+  // 1 slot claim + 1 prune-and-read + 1 single batched write for all 3 agents.
+  expect(batches).toBe(3);
+  expect(f.observe.query("SELECT job_id, runner_id, outcome FROM analytics_jobs").all())
+    .toEqual([{ job_id: "job-1", runner_id: ready[0]!.id, outcome: "passed" }]);
+  expect(f.observe.query("SELECT runner_id FROM analytics_registrations ORDER BY runner_id").all())
+    .toEqual(ready.map(({ id }) => ({ runner_id: id })));
+  expect(f.observe.query("SELECT runner_id, slot FROM analytics_job_reads ORDER BY runner_id").all())
+    .toEqual(ready.map(({ id }) => ({ runner_id: id, slot: slot - 300_000 })));
+
+  // A repeat call in the same slot takes only 1 DB batch and makes 0 provider calls.
+  batches = 0;
+  fetched.length = 0;
+  await collectAnalyticsJobs({
+    store: countedStore,
+    lease: () => f.deps.lease(),
+    now: () => slot + 60_000,
+    buildkite: { getAgentJobs: async () => { fetched.push("unexpected"); return { connectedAt: null, complete: false, jobs: [] }; } },
+  });
+  expect(batches).toBe(1);
+  expect(fetched).toEqual([]);
 });

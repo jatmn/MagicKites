@@ -381,3 +381,23 @@ test("a shutdown drain pauses a busy runner, keeps the pause while its job runs,
   const usage = finalUsage({ collectedAt: start + 41_000, activityGeneration: 1 });
   mutation(step(drained, evidence(start + 42_000, { agent: { pause }, scope: { generation: 3 } }), { usage }), "delete-app");
 });
+
+test("mutation readback wakes directly at readAfter + 1 instead of polling before evidence is eligible", () => {
+  const { decision, pause } = proposePause();
+  const readAfter = decision.sendBefore + decision.timeoutMs;
+  // Early readback before readAfter jumps straight to readAfter + 1.
+  expect(step(decision.state, evidence(start + 2_000, { agent: { pause } }))).toEqual({
+    kind: "wait", reason: "mutation-readback", nextAt: readAfter + 1,
+  });
+  // Exactly at readAfter also wakes 1ms later instead of sleeping a full poll interval.
+  expect(step(decision.state, evidence(readAfter, { agent: { pause } }))).toEqual({
+    kind: "wait", reason: "mutation-readback", nextAt: readAfter + 1,
+  });
+  // At readAfter + 1, the pause observation is accepted immediately.
+  expect(transition(step(decision.state, evidence(readAfter + 1, { agent: { pause } }))).phase)
+    .toMatchObject({ kind: "drain", pause: { confirmedAt: readAfter + 1 } });
+  // Past readAfter without confirmation, normal 5-second polling resumes.
+  expect(step(decision.state, evidence(readAfter + 1))).toEqual({
+    kind: "wait", reason: "mutation-readback", nextAt: readAfter + 5_001,
+  });
+});
