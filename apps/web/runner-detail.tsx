@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Badge, formatUsage, JobLink, LocalTime, runnerResourceReadings, Stat, stateStyles } from "./fleet-view.tsx";
-import { bytes, cores, count, downloadTextFile, formatDuration, type ContainerRow } from "./fleet-model.ts";
+import { formatUsage, JobLink, LifecycleBadge, LocalTime, runnerResourceReadings, Stat } from "./fleet-view.tsx";
+import {
+  bytes, cores, count, displayAgent, downloadTextFile, formatDuration, resolveRowLifecycle, type ContainerRow,
+} from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -219,19 +221,24 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
 }
 
 export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: boolean }) {
-  const { pool, runner, pod, agent, container } = row;
-  const agentState = pod.agent === "unknown" ? "Unknown" : row.state;
+  const { pool, runner, pod, container } = row;
+  const lifecycle = resolveRowLifecycle(row);
+  const agent = displayAgent(row);
   const currentJob = agent?.job;
   const { cpu, ram } = runnerResourceReadings(row);
 
   const sections = [
-    section("Buildkite agent", [
-      ["Status", <Badge label={agentState} tone={stateStyles[agentState]} />],
-      ["Activity", agent?.activity === "busy" ? "Busy" : agent?.activity === "idle" ? "Idle" : "Unknown"],
-      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "idle" ? "No current job" : "Unknown"],
+    section("Lifecycle & Buildkite agent", [
+      ["Status", <LifecycleBadge lifecycle={lifecycle} />],
+      ...(lifecycle.detail ? [["Status detail", lifecycle.detail] as [string, ReactNode]] : []),
+      ...(lifecycle.stale && lifecycle.lastSeenAt !== null
+        ? [["Last observed state", <LocalTime value={lifecycle.lastSeenAt} />] as [string, ReactNode]] : []),
+      ["Manager state", runner.state],
+      ["Activity", agent?.activity === "busy" ? "Running job" : agent?.activity === "idle" ? "Idle" : lifecycle.state === "Unknown" ? "Unknown" : "Not active"],
+      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "busy" ? "Job details unavailable" : lifecycle.state === "Unknown" ? "Unknown" : "No current job"],
       ["Job started", currentJob?.startedAt ? <><LocalTime value={currentJob.startedAt} /> ({formatDuration(Date.now() - currentJob.startedAt)})</> : <LocalTime value={null} />],
       ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
-      ["Agent ID", agent?.id ?? "Unknown"],
+      ["Agent ID", agent?.id ?? "Not registered"],
     ]),
     section("Pod resources", [
       ["CPU used / Bunny pod maximum", formatUsage(cpu.used, cpu.ceiling, cores)],
@@ -243,11 +250,11 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
     ]),
     section("Container", [
       ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
-      ["Pod state", pod.status], ["Container status", container.status ?? (container.ready ? "Ready" : "Unready")],
+      ["Pod state", pod.status || "Not created yet"], ["Container status", container.status ?? (container.ready ? "Ready" : pod.id ? "Unready" : "Not created yet")],
       ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
       ["First seen", <LocalTime value={pod.firstSeenAt} />], ["Pool last observed", <LocalTime value={pool.lastObservedAt} />],
       ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
-      ["Runner ID", runner.id], ["Pod ID", pod.id], ["Container", container.name], ["Container ID", container.id],
+      ["Runner ID", runner.id], ["Pod ID", pod.id || "Not assigned"], ["Container", container.name], ["Container ID", container.id || "Not assigned"],
     ]),
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
     ...(pod.reported ? [section("Reported by the runner", [
@@ -262,5 +269,5 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   ];
-  return <>{sections}{viewLogs && <RunnerLogs runnerId={runner.id} pod={pod.id} container={container.name} />}</>;
+  return <>{sections}{viewLogs && pod.id !== "" && <RunnerLogs runnerId={runner.id} pod={pod.id} container={container.name} />}</>;
 }

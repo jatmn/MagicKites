@@ -350,3 +350,64 @@ test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilizat
     ramBytes: 512, ramLimitBytes: 0, ramUtilizationRatio: null,
   });
 });
+
+test("projects sanitized lastKnownAgent and lastKnownRunners during provider outages without altering totals", async () => {
+  const stalePod = {
+    ...pod,
+    agent: "unknown" as const,
+    lastKnownAgent: {
+      observedAt: now - 40_000,
+      agent: {
+        ...agent,
+        job: { ...job, webUrl: "javascript:alert(1)" },
+      },
+    },
+  };
+  const buildkiteOutagePool: PoolSnapshot = {
+    ...allowedPool,
+    queueAgents: null,
+    current: { runners: [{ ...runner, pods: [stalePod] }], agentsReadable: false },
+  };
+  const bunnyOutagePool: PoolSnapshot = {
+    ...unavailable,
+    id: "pool-d",
+    lastObservedAt: now - 30_000,
+    lastKnownRunners: [{ ...runner, pods: [{ ...pod, agent }] }],
+  };
+
+  const response = await fixture({ allPools: true }, [buildkiteOutagePool, bunnyOutagePool]).read("/v1/fleet");
+  isPrivate(response, 200);
+  const text = await response.text();
+  const data = JSON.parse(text);
+  expect(data.totals).toMatchObject({
+    observedPools: 1, totalPools: 2, observedRunners: null, connectedAgents: null,
+  });
+  expect(data.pools[0]).toMatchObject({
+    status: "observed",
+    agentsReadable: false,
+    runners: [{
+      pods: [{
+        agent: "unknown",
+        lastKnownAgent: {
+          observedAt: now - 40_000,
+          agent: { id: agent.id, activity: "busy", job: { id: job.id, webUrl: null } },
+        },
+      }],
+    }],
+  });
+  expect(data.pools[0].lastKnownRunners).toBeUndefined();
+  expect(data.pools[1]).toMatchObject({
+    id: "pool-d",
+    status: "unknown",
+    observed: null,
+    runners: null,
+    lastObservedAt: now - 30_000,
+    lastKnownRunners: [{
+      id: runner.id,
+      pods: [{ id: pod.id, agent: { id: agent.id, job: { webUrl: job.webUrl } } }],
+    }],
+  });
+  for (const hidden of ["fixture-private-token", "internal note", "private script", "private job output"]) {
+    expect(text).not.toContain(hidden);
+  }
+});

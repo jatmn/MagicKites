@@ -44,6 +44,11 @@ interface PoolRefresh {
   pending: Promise<void>;
 }
 
+interface LastKnownAgent {
+  readonly agent: Exclude<AgentSnapshot, "unknown" | null>;
+  readonly observedAt: number;
+}
+
 interface PoolObservation {
   pool: PoolRecord;
   storeRead: number;
@@ -51,6 +56,8 @@ interface PoolObservation {
   refresh: PoolRefresh | null;
   result: { attempt: number; completedAt: number; current: PoolSnapshot["current"] } | null;
   lastObservedAt: number | null;
+  lastKnownCurrent: PoolSnapshot["current"];
+  lastKnownAgents: Map<string, LastKnownAgent>;
   registrations: ReadonlyMap<string, string>;
   registrationRead?: { queue: QueueRead; result: NonNullable<PoolObservation["result"]>; pending: Promise<void> };
 }
@@ -81,6 +88,7 @@ const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lo
 const observationLifetimeMs = 60_000;
 const queueStatusBatchSize = 8;
 const overviewConcurrency = 6;
+const maxLastKnownAgents = 256;
 
 function createLimiter(limit: number) {
   let active = 0;
@@ -436,6 +444,7 @@ export function createFleetReader(sources: FleetSources) {
       const result = { attempt, completedAt, current: { runners } };
       observation.result = result;
       observation.lastObservedAt = completedAt;
+      observation.lastKnownCurrent = result.current;
       if (observation.attempt !== attempt) return;
       if (queueReads.get(queueIdentity(pool)) === queue) {
         observation.registrations = registrations;
@@ -464,16 +473,44 @@ export function createFleetReader(sources: FleetSources) {
     const sameQueue = observation?.pool.queueId === pool.queueId && observation.pool.queueKey === pool.queueKey;
     if (!observation || !sameQueue || !sameRunnerInputs(observation.pool.runners, pool.runners)) {
       const registrations = new Map<string, string>();
+      const lastKnownAgents = new Map<string, LastKnownAgent>();
+      let lastKnownCurrent: PoolSnapshot["current"] = null;
       if (sameQueue && observation) {
         const apps = new Set(pool.runners.map(({ appId }) => appId));
         for (const [key, id] of observation.registrations) {
           if (apps.has(key.slice(0, key.indexOf("/")))) registrations.set(key, id);
         }
+        for (const [key, known] of observation.lastKnownAgents) {
+          if (apps.has(key.slice(0, key.indexOf("/")))) lastKnownAgents.set(key, known);
+        }
+        if (observation.lastKnownCurrent) {
+          const prevByRunner = new Map(observation.lastKnownCurrent.runners.map((runner) => [runner.id, runner]));
+          const prevAppByRunner = new Map(observation.pool.runners.map((runner) => [runner.runnerId, runner.appId]));
+          lastKnownCurrent = {
+            runners: pool.runners.map((runner) => {
+              const prev = prevByRunner.get(runner.runnerId);
+              const sameApp = prev !== undefined && prevAppByRunner.get(runner.runnerId) === runner.appId;
+              return {
+                id: runner.runnerId,
+                name: runner.plannedName,
+                state: runner.state,
+                ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
+                release: sameApp ? prev.release : "",
+                digest: runner.releaseDigest,
+                ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
+                pods: sameApp ? prev.pods : [],
+              };
+            }),
+          };
+        }
       }
       // Detach both cached and pending results from the old store inputs.
       observation = {
         pool, storeRead, attempt: 0, refresh: null, result: null,
-        lastObservedAt: observation?.lastObservedAt ?? null, registrations,
+        lastObservedAt: observation?.lastObservedAt ?? null,
+        lastKnownCurrent,
+        lastKnownAgents,
+        registrations,
       };
       observations.set(pool.poolId, observation);
     } else {
@@ -537,9 +574,16 @@ export function createFleetReader(sources: FleetSources) {
     return pending;
   }
 
-  function projectContainers(pool: PoolRecord, observed: PoolSnapshot["current"], queue: QueueRead): PoolSnapshot["current"] {
+  function projectContainers(
+    pool: PoolRecord,
+    observed: PoolSnapshot["current"],
+    queue: QueueRead,
+    observation: PoolObservation,
+    isLiveCurrent: boolean,
+  ): PoolSnapshot["current"] {
     const { agents, directReads } = queue;
     if (!observed) return null;
+    const observedAt = queue.completedAt ?? now();
     const matches = new Map<string, ObservedAgent | null>();
     for (const entry of agents?.values() ?? []) {
       const { bunnyAppId, bunnyPodId } = entry.registration;
@@ -548,20 +592,44 @@ export function createFleetReader(sources: FleetSources) {
       matches.set(key, matches.has(key) ? null : entry);
     }
     const appIds = new Map(pool.runners.map(({ runnerId, appId }) => [runnerId, appId]));
+    const liveKeys = new Set<string>();
     const runners = observed.runners.map((runner) => {
       const appId = appIds.get(runner.id);
       const releases = new Set<string | null>();
       const pods = runner.pods.map((pod) => {
         const key = appId ? podKey(appId, pod.id) : null;
+        if (key) liveKeys.add(key);
         const entry = key ? matches.get(key) : undefined;
         const direct = key ? directReads.get(key) : undefined;
         const unconfirmed = direct && (direct.failed > direct.confirmed || [...direct.pending].some((version) => version > direct.confirmed));
         const unavailable = entry ? !entry.direct && !entry.detailed : unconfirmed;
         const agent: AgentSnapshot = entry?.snapshot ?? "unknown";
+        let lastKnownAgent: LastKnownAgent | undefined;
+        if (key) {
+          if (entry && !unavailable) {
+            if (observation.lastKnownAgents.has(key)) observation.lastKnownAgents.delete(key);
+            else if (observation.lastKnownAgents.size >= maxLastKnownAgents) {
+              const oldest = observation.lastKnownAgents.keys().next().value;
+              if (oldest !== undefined) observation.lastKnownAgents.delete(oldest);
+            }
+            observation.lastKnownAgents.set(key, { agent: entry.snapshot, observedAt });
+          } else if (entry && unavailable) {
+            const cached = observation.lastKnownAgents.get(key);
+            if (cached) lastKnownAgent = cached;
+          } else if (entry === undefined) {
+            if (agents === null || unconfirmed) {
+              const cached = observation.lastKnownAgents.get(key);
+              if (cached) lastKnownAgent = cached;
+            } else if (isLiveCurrent) {
+              observation.lastKnownAgents.delete(key);
+            }
+          }
+        }
         releases.add(entry?.registration.runnerRelease ?? null);
         return {
           ...pod,
           agent,
+          ...(lastKnownAgent ? { lastKnownAgent } : {}),
           ...(entry === null ? { agentAmbiguous: true } : {}),
           ...(unavailable ? { agentStatusUnavailable: true } : {}),
         };
@@ -569,6 +637,11 @@ export function createFleetReader(sources: FleetSources) {
       const [release] = releases;
       return { ...runner, release: releases.size === 1 && release ? release : "", pods };
     });
+    if (isLiveCurrent) {
+      for (const key of observation.lastKnownAgents.keys()) {
+        if (!liveKeys.has(key)) observation.lastKnownAgents.delete(key);
+      }
+    }
     return { runners, agentsReadable: agents !== null };
   }
 
@@ -628,11 +701,11 @@ export function createFleetReader(sources: FleetSources) {
     const pendingQueues = new Set(reads.map(({ queue }) => queue.pending));
     const [snapshots] = await Promise.all([
       Promise.all(reads.map(async ({ observation, pool, queue }) => ({
-        pool, queue, ...await current(observation, pool, queue),
+        observation, pool, queue, ...await current(observation, pool, queue),
       }))),
       waitForObservation(Promise.all(pendingQueues)),
     ]);
-    return snapshots.map(({ pool, queue, current: observed, lastObservedAt }) => {
+    return snapshots.map(({ observation, pool, queue, current: observed, lastObservedAt }) => {
       const agents = queue.agents;
       const appIds = new Set(pool.runners.map(({ appId }) => appId));
       const queueAgents: QueueAgentSnapshot[] | null = agents ? [...agents.values()]
@@ -641,6 +714,10 @@ export function createFleetReader(sources: FleetSources) {
           ...snapshot, podId: registration.bunnyPodId, region: registration.bunnyRegion,
           managed: registration.bunnyAppId !== null && appIds.has(registration.bunnyAppId),
         })) : null;
+      const projectedCurrent = projectContainers(pool, observed, queue, observation, true);
+      const lastKnown = projectedCurrent === null && observation.lastKnownCurrent !== null && lastObservedAt !== null
+        ? projectContainers(pool, observation.lastKnownCurrent, queue, observation, false)
+        : null;
       return {
         id: pool.poolId,
         revision: pool.revision,
@@ -652,7 +729,8 @@ export function createFleetReader(sources: FleetSources) {
         power: { off: pool.powerOff === true, remaining: pool.runners.length },
         lastObservedAt,
         queueAgents,
-        current: projectContainers(pool, observed, queue),
+        ...(lastKnown ? { lastKnownRunners: lastKnown.runners } : {}),
+        current: projectedCurrent,
       };
     });
   };

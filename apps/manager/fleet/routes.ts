@@ -39,6 +39,11 @@ interface ContainerSnapshot {
   readonly exitCode: number | null;
 }
 
+interface LastKnownAgentSnapshot {
+  readonly agent: AgentSnapshot;
+  readonly observedAt: number;
+}
+
 interface PodSnapshot {
   readonly id: string;
   readonly region: string;
@@ -47,6 +52,8 @@ interface PodSnapshot {
   readonly containers: readonly ContainerSnapshot[];
   /** Null means the lookup confirmed that the pod has no registration. */
   readonly agent: AgentSnapshot | "unknown" | null;
+  /** Last confirmed Buildkite agent observation when live Buildkite reads briefly fail. */
+  readonly lastKnownAgent?: LastKnownAgentSnapshot;
   /** True when more than one registration claims the pod, so none can be attributed to it. */
   readonly agentAmbiguous?: boolean;
   /** A registration matched this pod in the queue, but its live status could not be read. */
@@ -102,6 +109,8 @@ export interface PoolSnapshot {
   readonly lastObservedAt: number | null;
   /** Null means the queue list was unavailable, including when no managed runners exist. */
   readonly queueAgents: readonly QueueAgentSnapshot[] | null;
+  /** Last observed runners kept for stale display when Bunny is briefly unavailable. */
+  readonly lastKnownRunners?: readonly RunnerSnapshot[];
   readonly current: {
     readonly runners: readonly RunnerSnapshot[];
     /** Whether Buildkite's queue list was read for this observation; false during a Buildkite outage. */
@@ -175,6 +184,12 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
       id, name, ...(status === undefined ? {} : { status }), ready, restarts, exitCode,
     })),
     agent: agent === null || agent === "unknown" ? agent : projectAgent(agent),
+    ...(pod.lastKnownAgent ? {
+      lastKnownAgent: {
+        agent: projectAgent(pod.lastKnownAgent.agent),
+        observedAt: pod.lastKnownAgent.observedAt,
+      },
+    } : {}),
     ...(pod.agentAmbiguous ? { agentAmbiguous: true } : {}),
     ...(pod.agentStatusUnavailable ? { agentStatusUnavailable: true } : {}),
     cpuCores: pod.cpuCores,
@@ -215,6 +230,13 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
       release, digest, ...(resourceLimits ? { resourceLimits } : {}),
       pods: pods.map((pod) => projectPod(pod, reported)),
     })) ?? null,
+    ...(pool.current === null && pool.lastKnownRunners ? {
+      lastKnownRunners: pool.lastKnownRunners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits }) => ({
+        id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
+        release, digest, ...(resourceLimits ? { resourceLimits } : {}),
+        pods: pods.map((pod) => projectPod(pod, reported)),
+      })),
+    } : {}),
   };
 }
 

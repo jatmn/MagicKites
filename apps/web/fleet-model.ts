@@ -11,7 +11,37 @@ type Container = Pod["containers"][number];
 type Agent = Exclude<Pod["agent"], "unknown" | null>;
 export type Job = NonNullable<Agent["job"]>;
 
-export type RunnerState = "Busy" | "Idle" | "Connected" | "Paused" | "Draining" | "Offline" | "Not registered" | "Unknown";
+export type RunnerState =
+  | "Queued"
+  | "Creating container"
+  | "Pulling image"
+  | "Booting"
+  | "Registering with Buildkite"
+  | "Idle"
+  | "Running job"
+  | "Draining"
+  | "Stopped"
+  | "Failed"
+  | "Unknown";
+
+export type LifecycleTone = "good" | "active" | "attention" | "inactive" | "critical" | "";
+
+export interface RunnerLifecycle {
+  state: RunnerState;
+  label: string;
+  tone: LifecycleTone;
+  detail: string | null;
+  stale: boolean;
+  lastSeenAt: number | null;
+}
+
+export interface LifecycleInput {
+  pool: Pick<Pool, "status" | "agentsReadable" | "lastObservedAt" | "power">;
+  runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">;
+  pod: Pick<Pod, "id" | "status" | "agent" | "agentAmbiguous" | "agentStatusUnavailable" | "lastKnownAgent" | "containers">;
+  container: Pick<Container, "id" | "status" | "ready" | "restarts" | "exitCode">;
+  bunnyStaleAt?: number | null;
+}
 
 export interface ContainerRow {
   key: string;
@@ -22,33 +52,283 @@ export interface ContainerRow {
   agent: Agent | null;
   container: Container;
   state: RunnerState;
+  lifecycle?: RunnerLifecycle;
 }
 
-function runnerState(runner: Runner, pod: Pod): RunnerState {
-  if (runner.state === "draining") return "Draining";
-  const agent = pod.agent;
-  if (agent === "unknown") return "Unknown";
-  if (!agent) return "Not registered";
-  if (agent.connection === "offline") return "Offline";
-  if (agent.connection === "unknown") return "Unknown";
-  if (agent.paused) return "Paused";
-  switch (agent.activity) {
-    case "busy": return "Busy";
-    case "idle": return "Idle";
-    default: return "Connected";
+const imagePullErrorPattern = /errimagepull|imagepullbackoff|invalidimagename|imageinspecterror|pull.*(?:fail|err)/i;
+const crashLoopPattern = /crashloop/i;
+const oomPattern = /\boom(?:killed)?\b/i;
+const failureStatusPattern = /\b(?:fail(?:ed)?|error|evicted|unschedulable|dead|unhealthy|createcontainer(?:config)?error|runcontainererror|backoff)\b/i;
+const stoppedStatusPattern = /^(?:stopped|exited|terminated|succeeded|completed|off|suspended|inactive)$/i;
+const pullingStatusPattern = /pull/i;
+const creatingStatusPattern = /creating|pending|scheduling|deploying|provisioning|waiting/i;
+const bootingStatusPattern = /starting|booting|initializing|init|restarting/i;
+const unknownStatusPattern = /^(?:unknown)?$/i;
+
+export function formatStaleLifecycleLabel(state: RunnerState, lastSeenAt: number, now: number): string {
+  const age = formatDuration(Math.max(0, now - lastSeenAt));
+  return `${state}, last seen ${age} ago`;
+}
+
+function classifyFailureStatus(status: string | undefined): string | null {
+  const raw = status?.trim();
+  if (!raw) return null;
+  if (imagePullErrorPattern.test(raw)) return `Image pull failed (${raw})`;
+  if (crashLoopPattern.test(raw)) return raw;
+  if (oomPattern.test(raw)) return `Out of memory (${raw})`;
+  if (failureStatusPattern.test(raw)) return raw;
+  return null;
+}
+
+function describeFailure(
+  runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">,
+  pod: Pick<Pod, "status">,
+  container: Pick<Container, "status" | "ready" | "exitCode">,
+): string | null {
+  if (runner.upgradeRegistrationTimedOut) return "Buildkite registration timed out";
+  if (runner.state === "deleted" || runner.state === "stopped") return null;
+  const containerFailure = classifyFailureStatus(container.status);
+  if (containerFailure) return containerFailure;
+  const podFailure = classifyFailureStatus(pod.status);
+  if (podFailure) return podFailure;
+  if (!container.ready && container.exitCode !== null && container.exitCode !== 0) {
+    return container.exitCode === 137
+      ? "Exited with code 137 (OOM killed)"
+      : `Exited with code ${container.exitCode}`;
   }
+  return null;
 }
 
-export function containerRows(pools: readonly Pool[]): ContainerRow[] {
-  return pools.flatMap((pool) => (pool.runners ?? []).flatMap((runner) => runner.pods.flatMap((pod) => {
-    const agent = pod.agent === "unknown" ? null : pod.agent;
-    return pod.containers.map((container) => ({
-      key: `${pool.id}\0${runner.id}\0${pod.id}\0${container.id}`,
-      worker: agent?.name ?? runner.name,
-      state: runnerState(runner, pod),
-      pool, runner, pod, agent, container,
-    }));
-  })));
+function stoppedStatus(podStatus: string, containerStatus: string | undefined): string | null {
+  const containerRaw = containerStatus?.trim();
+  if (containerRaw && stoppedStatusPattern.test(containerRaw)) return containerRaw;
+  const podRaw = podStatus.trim();
+  if (podRaw && stoppedStatusPattern.test(podRaw)) return podRaw;
+  return null;
+}
+
+export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now()): RunnerLifecycle {
+  const { pool, runner, pod, container } = input;
+  const bunnyStaleAt = input.bunnyStaleAt ?? null;
+  const liveAgent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
+  const useStaleAgent = pod.lastKnownAgent != null && (
+    pod.agent === "unknown" ||
+    (liveAgent !== null && pod.agentStatusUnavailable === true && liveAgent.activity === "unknown")
+  );
+  const effectiveAgent = useStaleAgent ? pod.lastKnownAgent!.agent : liveAgent;
+  const agentStaleAt = useStaleAgent ? pod.lastKnownAgent!.observedAt : null;
+
+  let state: RunnerState;
+  let tone: LifecycleTone;
+  let detail: string | null = null;
+
+  const failure = describeFailure(runner, pod, container);
+  const cleanStop = stoppedStatus(pod.status, container.status);
+  const combinedStatus = container.status?.trim() || pod.status.trim();
+
+  if (failure) {
+    state = "Failed";
+    tone = "critical";
+    detail = failure;
+  } else if (runner.state === "draining") {
+    state = "Draining";
+    tone = "attention";
+    if (effectiveAgent?.activity === "busy" || effectiveAgent?.job) detail = "Finishing current job";
+    else if (effectiveAgent?.paused) detail = "Agent paused";
+    else if (pod.agentAmbiguous) detail = "Multiple registrations claim this pod";
+    else if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Buildkite status unavailable";
+    else if (pod.agent === "unknown" && !effectiveAgent) detail = "Agent registration unknown";
+  } else if (effectiveAgent?.connection === "connected" && effectiveAgent.paused === true) {
+    state = "Draining";
+    tone = "attention";
+    detail = effectiveAgent.activity === "busy" || effectiveAgent.job
+      ? "Agent paused · finishing current job"
+      : "Agent paused";
+  } else if (runner.state === "deleted" || runner.state === "stopped" || runner.state === "orphaned") {
+    state = "Stopped";
+    tone = "inactive";
+    detail = runner.state === "orphaned" ? "Orphaned runner" : null;
+  } else if (runner.state === "deleting") {
+    state = "Stopped";
+    tone = "inactive";
+    detail = "Deleting container";
+  } else if (cleanStop) {
+    state = "Stopped";
+    tone = "inactive";
+    detail = cleanStop;
+  } else if (pool.power?.off === true && !pod.id && !effectiveAgent) {
+    state = "Stopped";
+    tone = "inactive";
+    detail = "Pool powered off";
+  } else if (effectiveAgent?.connection === "connected") {
+    if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
+      state = "Running job";
+      tone = "active";
+      if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Buildkite status unavailable";
+    } else if (effectiveAgent.activity === "idle") {
+      state = "Idle";
+      tone = "good";
+    } else {
+      state = "Idle";
+      tone = "attention";
+      detail = pod.agentStatusUnavailable ? "Buildkite status unavailable" : null;
+    }
+  } else if (combinedStatus && pullingStatusPattern.test(combinedStatus)) {
+    state = "Pulling image";
+    tone = "active";
+  } else if (combinedStatus && creatingStatusPattern.test(combinedStatus)) {
+    state = "Creating container";
+    tone = "active";
+  } else if (combinedStatus && bootingStatusPattern.test(combinedStatus)) {
+    state = "Booting";
+    tone = "active";
+  } else if (!pod.id && !pod.status.trim()) {
+    if (runner.state === "creating") {
+      state = "Queued";
+      tone = "inactive";
+      detail = "Waiting for Bunny container";
+    } else if (runner.state === "starting") {
+      state = "Creating container";
+      tone = "active";
+      detail = "Waiting for Bunny pod";
+    } else {
+      state = "Unknown";
+      tone = "";
+      detail = "Not yet observed by Bunny or Buildkite";
+    }
+  } else if (!container.ready) {
+    if (unknownStatusPattern.test(combinedStatus) && runner.state !== "creating" && runner.state !== "starting") {
+      state = "Unknown";
+      tone = "";
+    } else {
+      state = "Booting";
+      tone = "active";
+      if (container.status && !unknownStatusPattern.test(container.status.trim())) {
+        detail = container.status.trim();
+      }
+    }
+  } else if (effectiveAgent?.connection === "offline") {
+    if (runner.state === "starting" || runner.state === "creating") {
+      state = "Registering with Buildkite";
+      tone = "active";
+      detail = "Waiting for agent connection";
+    } else {
+      state = "Stopped";
+      tone = "attention";
+      detail = "Buildkite agent offline";
+    }
+  } else if (pod.agentAmbiguous) {
+    state = "Registering with Buildkite";
+    tone = "attention";
+    detail = "Multiple registrations claim this pod";
+  } else if (pod.agent === "unknown" && pool.agentsReadable === false) {
+    state = "Registering with Buildkite";
+    tone = "attention";
+    detail = "Buildkite unreachable";
+  } else {
+    state = "Registering with Buildkite";
+    const starting = runner.state === "starting" || runner.state === "creating";
+    tone = starting ? "active" : "attention";
+    detail = starting ? null : "Waiting for Buildkite agent registration";
+  }
+
+  const staleAt = bunnyStaleAt !== null && agentStaleAt !== null
+    ? Math.min(bunnyStaleAt, agentStaleAt)
+    : (bunnyStaleAt ?? agentStaleAt);
+
+  if (staleAt !== null) {
+    const outageDetail = bunnyStaleAt !== null && agentStaleAt !== null
+      ? "Bunny and Buildkite temporarily unreachable"
+      : bunnyStaleAt !== null
+      ? "Bunny temporarily unreachable"
+      : pod.agentStatusUnavailable
+      ? "Buildkite status temporarily unreachable"
+      : "Buildkite temporarily unreachable";
+    return {
+      state,
+      label: formatStaleLifecycleLabel(state, staleAt, now),
+      tone: tone === "critical" ? "critical" : "attention",
+      detail: detail ?? outageDetail,
+      stale: true,
+      lastSeenAt: staleAt,
+    };
+  }
+
+  return {
+    state,
+    label: state,
+    tone,
+    detail,
+    stale: false,
+    lastSeenAt: null,
+  };
+}
+
+export function resolveRowLifecycle(row: ContainerRow, now = Date.now()): RunnerLifecycle {
+  if (row.lifecycle) return row.lifecycle;
+  const bunnyStaleAt = row.pool.runners === null && row.pool.lastObservedAt !== null ? row.pool.lastObservedAt : null;
+  return describeRunnerLifecycle({
+    pool: row.pool, runner: row.runner, pod: row.pod, container: row.container, bunnyStaleAt,
+  }, now);
+}
+
+export function displayAgent(row: ContainerRow): Agent | null {
+  if (row.agent) return row.agent;
+  return resolveRowLifecycle(row).stale ? row.pod.lastKnownAgent?.agent ?? null : null;
+}
+
+export function containerRows(pools: readonly Pool[], now = Date.now()): ContainerRow[] {
+  return pools.flatMap((pool) => {
+    const isBunnyStale = pool.runners === null && (pool.lastKnownRunners?.length ?? 0) > 0 && pool.lastObservedAt !== null;
+    const runners = pool.runners ?? (isBunnyStale ? pool.lastKnownRunners! : []);
+    const bunnyStaleAt = isBunnyStale ? pool.lastObservedAt : null;
+    return runners.flatMap((runner) => {
+      if (runner.pods.length === 0) {
+        const pod: Pod = {
+          id: "",
+          region: pool.region,
+          firstSeenAt: null,
+          status: "",
+          containers: [],
+          agent: null,
+          cpuCores: null,
+          cpuLimitCores: null,
+          ramBytes: null,
+          ramLimitBytes: null,
+          ephemeralBytes: null,
+          ephemeralLimitBytes: null,
+          egressBytesPerSecond: null,
+          reported: null,
+        };
+        const container: Container = { id: "", name: "runner", ready: false, restarts: null, exitCode: null };
+        const lifecycle = describeRunnerLifecycle({ pool, runner, pod, container, bunnyStaleAt }, now);
+        return [{
+          key: `${pool.id}\0${runner.id}\0\0`,
+          worker: runner.name,
+          state: lifecycle.state,
+          lifecycle,
+          pool, runner, pod, agent: null, container,
+        }];
+      }
+      return runner.pods.flatMap((pod) => {
+        const agent = pod.agent === "unknown" ? null : pod.agent;
+        const containers = pod.containers.length > 0
+          ? pod.containers
+          : [{ id: "", name: "runner", ...(pod.status ? { status: pod.status } : {}), ready: false, restarts: null, exitCode: null }];
+        return containers.map((container) => {
+          const lifecycle = describeRunnerLifecycle({ pool, runner, pod, container, bunnyStaleAt }, now);
+          const shownAgent = agent ?? (lifecycle.stale ? pod.lastKnownAgent?.agent ?? null : null);
+          return {
+            key: `${pool.id}\0${runner.id}\0${pod.id}\0${container.id}`,
+            worker: shownAgent?.name ?? runner.name,
+            state: lifecycle.state,
+            lifecycle,
+            pool, runner, pod, agent, container,
+          };
+        });
+      });
+    });
+  });
 }
 
 export function containerStatusLabel({ ready, status }: Container): string {
@@ -149,14 +429,20 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
 }
 
 export function rowNeedsAttention(row: ContainerRow): boolean {
-  return row.state === "Paused" || row.state === "Offline" || row.state === "Not registered" || row.state === "Unknown" ||
-    !row.container.ready || Boolean(row.pod.agentStatusUnavailable || row.pod.agentAmbiguous) ||
+  const lifecycle = resolveRowLifecycle(row);
+  return lifecycle.state === "Failed" || lifecycle.state === "Unknown" || lifecycle.stale ||
+    (lifecycle.state === "Registering with Buildkite" && row.runner.state !== "starting" && row.runner.state !== "creating") ||
+    (lifecycle.state === "Stopped" && lifecycle.tone === "attention") ||
+    (row.pod.id !== "" && !row.container.ready &&
+      lifecycle.state !== "Stopped" && lifecycle.state !== "Creating container" &&
+      lifecycle.state !== "Pulling image" && lifecycle.state !== "Booting") ||
+    Boolean(row.pod.agentStatusUnavailable || row.pod.agentAmbiguous) ||
     rowHealthBadges(row).length > 0;
 }
 
 export function matchesQuickStatus(row: ContainerRow, quickStatus: QuickStatusFilter | undefined): boolean {
   switch (quickStatus) {
-    case "busy": return row.state === "Busy";
+    case "busy": return row.state === "Running job";
     case "idle": return row.state === "Idle";
     case "draining": return row.state === "Draining";
     case "attention": return rowNeedsAttention(row);
@@ -167,8 +453,9 @@ export function matchesQuickStatus(row: ContainerRow, quickStatus: QuickStatusFi
 export function matchesSearch(row: ContainerRow, rawQuery: string): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
+  const shownAgent = displayAgent(row);
   return row.worker.toLowerCase().includes(query) ||
-    (row.agent?.job?.label ?? "").toLowerCase().includes(query) ||
+    (shownAgent?.job?.label ?? "").toLowerCase().includes(query) ||
     row.pod.id.toLowerCase().includes(query) ||
     row.runner.id.toLowerCase().includes(query) ||
     row.pool.name.toLowerCase().includes(query) ||
@@ -244,17 +531,30 @@ export function formatDuration(ms: number): string {
 
 export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
   if (a === b) return true;
+  const aLife = resolveRowLifecycle(a);
+  const bLife = resolveRowLifecycle(b);
   return a.key === b.key &&
     a.worker === b.worker &&
     a.state === b.state &&
+    aLife.state === bLife.state &&
+    aLife.tone === bLife.tone &&
+    aLife.detail === bLife.detail &&
+    aLife.stale === bLife.stale &&
+    aLife.lastSeenAt === bLife.lastSeenAt &&
     a.pool.id === b.pool.id &&
     a.pool.name === b.pool.name &&
+    a.pool.status === b.pool.status &&
+    a.pool.agentsReadable === b.pool.agentsReadable &&
+    a.pool.lastObservedAt === b.pool.lastObservedAt &&
     a.pool.podCeiling.cpuMillis === b.pool.podCeiling.cpuMillis &&
     a.pool.podCeiling.memoryBytes === b.pool.podCeiling.memoryBytes &&
+    a.runner.state === b.runner.state &&
+    a.runner.upgradeRegistrationTimedOut === b.runner.upgradeRegistrationTimedOut &&
     a.runner.release === b.runner.release &&
     a.runner.resourceLimits?.cpuMillis === b.runner.resourceLimits?.cpuMillis &&
     a.runner.resourceLimits?.memoryMiB === b.runner.resourceLimits?.memoryMiB &&
     a.pod.id === b.pod.id &&
+    a.pod.status === b.pod.status &&
     a.pod.region === b.pod.region &&
     a.pod.firstSeenAt === b.pod.firstSeenAt &&
     a.pod.cpuCores === b.pod.cpuCores &&
@@ -266,11 +566,17 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     (a.pod.agent === "unknown") === (b.pod.agent === "unknown") &&
     a.pod.agentAmbiguous === b.pod.agentAmbiguous &&
     a.pod.agentStatusUnavailable === b.pod.agentStatusUnavailable &&
+    a.pod.lastKnownAgent?.observedAt === b.pod.lastKnownAgent?.observedAt &&
+    a.pod.lastKnownAgent?.agent.connection === b.pod.lastKnownAgent?.agent.connection &&
+    a.pod.lastKnownAgent?.agent.activity === b.pod.lastKnownAgent?.agent.activity &&
+    a.pod.lastKnownAgent?.agent.paused === b.pod.lastKnownAgent?.agent.paused &&
+    a.pod.lastKnownAgent?.agent.job?.id === b.pod.lastKnownAgent?.agent.job?.id &&
     a.pod.containers.length === b.pod.containers.length &&
     a.container.name === b.container.name &&
     a.container.ready === b.container.ready &&
     a.container.status === b.container.status &&
     a.container.restarts === b.container.restarts &&
+    a.container.exitCode === b.container.exitCode &&
     a.agent?.activity === b.agent?.activity &&
     a.agent?.job?.id === b.agent?.job?.id &&
     a.agent?.job?.label === b.agent?.job?.label &&

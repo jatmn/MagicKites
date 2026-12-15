@@ -3,9 +3,11 @@ import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternal
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
-  bytes, containerStatusLabel, cores, count, downloadTextFile, formatDuration, metricFraction, poolOverview,
-  rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
-  type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type QuickStatusFilter, type RunnerState, type SortField,
+  bytes, containerStatusLabel, cores, count, displayAgent, downloadTextFile, formatDuration,
+  formatStaleLifecycleLabel, metricFraction, poolOverview, resolveRowLifecycle, rowHealthBadges,
+  rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
+  type ContainerRow, type Filters, type FleetResponse, type Job, type LifecycleTone, type Pool,
+  type QuickStatusFilter, type RunnerLifecycle, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Button } from "./ui/button.tsx";
@@ -39,12 +41,21 @@ function subscribeClock(listener: () => void) {
 }
 
 export function useSecondClock(): number {
-  return useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
+  return useSyncExternalStore(subscribeClock, () => clockNow, () => Date.now());
 }
 
-export const stateStyles: Record<RunnerState, string> = {
-  Busy: "active", Idle: "good", Connected: "good", Paused: "attention",
-  Draining: "attention", Offline: "inactive", "Not registered": "attention", Unknown: "",
+export const stateStyles: Record<RunnerState, LifecycleTone> = {
+  Queued: "inactive",
+  "Creating container": "active",
+  "Pulling image": "active",
+  Booting: "active",
+  "Registering with Buildkite": "active",
+  Idle: "good",
+  "Running job": "active",
+  Draining: "attention",
+  Stopped: "inactive",
+  Failed: "critical",
+  Unknown: "",
 };
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
@@ -128,15 +139,34 @@ export function JobLink({ job }: { job: Job }) {
     : job.label || "Job label unavailable";
 }
 
-function JobContent({ agent }: { agent: Pick<NonNullable<ContainerRow["agent"]>, "job" | "activity"> | null }) {
+function StaleLifecycleBadge({ lifecycle }: { lifecycle: RunnerLifecycle }) {
+  const now = useSecondClock();
+  const label = lifecycle.lastSeenAt !== null
+    ? formatStaleLifecycleLabel(lifecycle.state, lifecycle.lastSeenAt, now)
+    : lifecycle.label;
+  const tone = lifecycle.tone ? `${lifecycle.tone} stale` : "stale";
+  return <Badge label={label} tone={tone} title={lifecycle.detail ?? undefined} />;
+}
+
+export function LifecycleBadge({ lifecycle }: { lifecycle: RunnerLifecycle }) {
+  if (lifecycle.stale && lifecycle.lastSeenAt !== null) {
+    return <StaleLifecycleBadge lifecycle={lifecycle} />;
+  }
+  return <Badge label={lifecycle.label} tone={lifecycle.tone} title={lifecycle.detail ?? undefined} />;
+}
+
+function JobContent({ agent, lifecycle }: {
+  agent: Pick<NonNullable<ContainerRow["agent"]>, "job" | "activity"> | null;
+  lifecycle?: RunnerLifecycle;
+}) {
   if (agent?.job) {
     return <span className="job-cell">
       <JobLink job={agent.job} />
       {agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
     </span>;
   }
-  if (agent?.activity === "busy") return "Job details unavailable";
-  if (agent?.activity === "idle") return "No current job";
+  if (agent?.activity === "busy" || lifecycle?.state === "Running job") return "Job details unavailable";
+  if (agent?.activity === "idle" || (lifecycle && lifecycle.state !== "Unknown")) return "No current job";
   return "Job status unavailable";
 }
 
@@ -144,10 +174,16 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
   return <section className="queue-agents">
     <h4>Buildkite agents without a managed container</h4>
     <ul>{agents.map((agent) => {
-      const state = agent.paused ? "Paused" : agent.activity === "busy" ? "Busy" : agent.activity === "idle" ? "Idle" : "Connected";
+      const label = agent.paused ? "Draining"
+        : agent.activity === "busy" || agent.job ? "Running job"
+        : agent.activity === "idle" ? "Idle"
+        : "Connected";
+      const tone: LifecycleTone = agent.paused ? "attention"
+        : agent.activity === "busy" || agent.job ? "active"
+        : "good";
       const location = [agent.podId && `Pod ${agent.podId}`, agent.region && `Region ${agent.region}`].filter(Boolean);
       return <li key={agent.id}>
-        <strong>{agent.name}</strong><Badge label={state} tone={stateStyles[state]} />
+        <strong>{agent.name}</strong><Badge label={label} tone={tone} />
         {!agent.managed && <Badge label="Unmanaged" />}
         <small className="muted">{location.length ? location.join(" · ") : "Pod and region unavailable"}</small>
         <small className="muted">{agent.managed
@@ -388,23 +424,26 @@ function choiceNames(values: Iterable<string>): Choice[] {
 }
 
 function AgentState({ row }: { row: ContainerRow }) {
-  const { pod, state, container } = row;
-  const warning = pod.agentStatusUnavailable ? "Buildkite status unavailable"
-    : pod.agentAmbiguous ? "Multiple registrations claim this pod"
-    : state === "Draining" && pod.agent === "unknown" ? "Agent registration unknown" : null;
+  const { pod, container } = row;
+  const lifecycle = resolveRowLifecycle(row);
   const health = rowHealthBadges(row);
+  const showContainerStatus = pod.id !== "" && !container.ready &&
+    lifecycle.state !== "Failed" && lifecycle.state !== "Stopped" &&
+    lifecycle.state !== "Pulling image" && lifecycle.state !== "Creating container" && lifecycle.state !== "Booting";
   return <>
     <div className="state-badges">
-      <Badge label={state} tone={stateStyles[state]} />
+      <LifecycleBadge lifecycle={lifecycle} />
       {health.map((badge) => <Badge key={badge.kind} label={badge.label} tone={badge.tone} title={badge.title} />)}
     </div>
-    {warning && <small>{warning}</small>}
-    {!container.ready && <small>{containerStatusLabel(container)}</small>}
+    {lifecycle.detail && <small>{lifecycle.detail}</small>}
+    {showContainerStatus && <small>{containerStatusLabel(container)}</small>}
   </>;
 }
 
 const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; open: (row: ContainerRow) => void }) {
   const resources = runnerResourceReadings(row);
+  const lifecycle = resolveRowLifecycle(row);
+  const shownAgent = displayAgent(row);
   return <tr data-row-key={row.key}>
     <td>
       <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
@@ -415,7 +454,7 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
       </small>
     </td>
     <td><AgentState row={row} /></td>
-    <td><JobContent agent={row.agent} /></td>
+    <td><JobContent agent={shownAgent} lifecycle={lifecycle} /></td>
     <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
     <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
     <td>{row.runner.release || "Unknown"}</td>
@@ -502,7 +541,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     let draining = 0;
     let attention = 0;
     for (const row of rows) {
-      if (row.state === "Busy") busy++;
+      if (row.state === "Running job") busy++;
       else if (row.state === "Idle") idle++;
       else if (row.state === "Draining") draining++;
       if (rowNeedsAttention(row)) attention++;
@@ -526,7 +565,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     {rows.length > 0 && <div className="quick-filters" role="group" aria-label="Quick runner status filter">
       {([
         ["", "All", quickCounts.all],
-        ["busy", "Busy", quickCounts.busy],
+        ["busy", "Running job", quickCounts.busy],
         ["idle", "Idle", quickCounts.idle],
         ["draining", "Draining", quickCounts.draining],
         ["attention", "Attention", quickCounts.attention],
