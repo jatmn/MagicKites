@@ -315,6 +315,14 @@ test("pauses and resumes one registration with a finite timeout", async () => {
   expect(seen).toHaveLength(4);
 });
 
+test("pauses an agent indefinitely when timeoutInMinutes is omitted for operator intake pause", async () => {
+  const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
+  const client = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
+  await client.pauseAgent(agentId, { note: "magickites:intake-paused" });
+  expect(seen).toHaveLength(1);
+  expect(seen[0]?.body).toEqual({ note: "magickites:intake-paused" });
+});
+
 test.each([
   [agentId, { note: "", timeoutInMinutes: 5 }],
   [agentId, { note: "op", timeoutInMinutes: 0 }],

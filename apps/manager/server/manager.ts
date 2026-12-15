@@ -352,6 +352,7 @@ export function createManager(parts: ManagerParts) {
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
   let invalidateActivity = () => {};
+  let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
   const bunnyRotationRunbookPath = "docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
@@ -498,6 +499,7 @@ export function createManager(parts: ManagerParts) {
     } : undefined,
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
+    onPass: () => syncPausedIntake(),
     onStatisticsObservation: (observation) => {
       updatePermissionFromLive(
         observation.check,
@@ -652,6 +654,7 @@ export function createManager(parts: ManagerParts) {
     onChanged: () => { invalidateActivity(); },
     log: parts.log,
   });
+  syncPausedIntake = async () => { await jobs.syncPausedIntake(); };
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
     readPools, readPodCeiling, readQueueSummaries: jobs.readQueueSummaries, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,

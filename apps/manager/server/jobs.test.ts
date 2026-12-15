@@ -131,6 +131,8 @@ async function createTestHarness(options: {
   pools?: PoolSnapshot[];
   live?: BuildkiteLiveJobsSnapshot;
   inPlaceReorder?: boolean;
+  requeueFail?: boolean;
+  listLiveJobs?: (opts?: { signal?: AbortSignal }) => Promise<BuildkiteLiveJobsSnapshot>;
   nowMs?: number;
   thresholdSeconds?: number;
 } = {}) {
@@ -226,6 +228,7 @@ async function createTestHarness(options: {
   const calls = {
     canceled: [] as Array<{ pipelineSlug: string; buildNumber: number; jobId: string }>,
     pausedAgents: [] as string[],
+    pauseRequests: [] as Array<{ agentId: string; note: string; timeoutInMinutes?: number }>,
     resumedAgents: [] as string[],
     reprioritized: [] as BuildkiteReprioritizeRequest[],
     retried: [] as BuildkiteRetryRequest[],
@@ -235,6 +238,7 @@ async function createTestHarness(options: {
   };
 
   let inPlaceReorder = options.inPlaceReorder ?? true;
+  let requeueFail = options.requeueFail ?? false;
 
   const grants = new GitHubGrants(options.grants ?? "100:admin:*,200:manager:pool-a,300:read-only:*");
   const route = createJobsRoutes({
@@ -261,10 +265,13 @@ async function createTestHarness(options: {
       job: null,
     } : null,
     buildkite: {
-      listLiveJobs: async () => liveSnapshot,
+      listLiveJobs: options.listLiveJobs ?? (async () => liveSnapshot),
     },
     buildkiteWrite: {
-      pauseAgent: async (agentId) => { calls.pausedAgents.push(agentId); },
+      pauseAgent: async (agentId, req) => {
+        calls.pausedAgents.push(agentId);
+        calls.pauseRequests.push({ agentId, note: req.note, timeoutInMinutes: req.timeoutInMinutes });
+      },
       resumeAgent: async (agentId) => { calls.resumedAgents.push(agentId); },
       cancelJob: async (ref) => { calls.canceled.push({ pipelineSlug: ref.pipelineSlug, buildNumber: ref.buildNumber, jobId: ref.jobId }); },
       reprioritizeJob: async (req): Promise<BuildkiteReprioritizeResult> => {
@@ -275,6 +282,15 @@ async function createTestHarness(options: {
             priority: req.priority,
             fallbackUsed: false,
             reason: "Provider cannot reprioritize queued job in place.",
+          };
+        }
+        if (!inPlaceReorder && requeueFail) {
+          return {
+            status: "requeue-failed",
+            priority: req.priority,
+            fallbackUsed: true,
+            canceled: true,
+            reason: "conflict",
           };
         }
         return {
@@ -348,6 +364,7 @@ async function createTestHarness(options: {
     get,
     post,
     setInPlaceReorder: (v: boolean) => { inPlaceReorder = v; },
+    setRequeueFail: (v: boolean) => { requeueFail = v; },
     advance: (ms: number) => { currentTime += ms; },
   };
 }
@@ -591,5 +608,253 @@ test("oldest-wait threshold surfaces a queue-wait-high alert in computeAlerts", 
     severity: "warning",
     poolId: "pool-a",
     link: "#/jobs?pool=pool-a",
+    eventFingerprint: "queue-wait:pool-a:300",
   });
+
+  // Advancing wait time keeps the exact same fingerprint so sustained waits do not reopen dismissed alerts.
+  h.advance(120_000);
+  h.route.invalidateCache();
+  const laterSummaries = await h.route.readQueueSummaries({ allPools: true });
+  const laterAlerts = computeAlerts({
+    pools: h.pools,
+    facts: { heartbeatAt: 1_700_000_710_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1000 },
+    budgets: [],
+    queueSummaries: laterSummaries,
+    now: 1_700_000_720_000,
+  });
+  expect(laterAlerts.find((a) => a.kind === "queue-wait-high")?.eventFingerprint).toBe("queue-wait:pool-a:300");
+});
+
+test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-replace, reorder, retry, and retry-build", async () => {
+  const poolBRunningId = "00000000-0000-4000-8000-000000005001";
+  const poolBFailedId = "00000000-0000-4000-8000-000000005002";
+  const agentBId = "00000000-0000-4000-8000-000000002099";
+  const nowMs = 1_700_000_600_000;
+
+  const h = await createTestHarness({
+    nowMs,
+    pools: [
+      makePoolSnapshot({ id: "pool-a", name: "Linux CI", queue: "ci-linux" }),
+      makePoolSnapshot({
+        id: "pool-b",
+        name: "GPU CI",
+        queue: "ci-gpu",
+        inFlight: 1,
+        effectiveOperatingMaximum: 2,
+        queueAgents: [{
+          id: agentBId,
+          name: "gpu-01",
+          connection: "connected",
+          activity: "busy",
+          paused: false,
+          job: { id: poolBRunningId, label: "GPU run", startedAt: nowMs - 60_000, webUrl: null },
+          podId: "pod-b1",
+          region: "DE",
+          managed: true,
+        }],
+        current: {
+          agentsReadable: true,
+          runners: [{
+            id: "runner-b1",
+            name: "gpu-01",
+            state: "ready",
+            release: "0.2.0",
+            digest: null,
+            pods: [{
+              id: "pod-b1",
+              region: "DE",
+              firstSeenAt: nowMs - 100_000,
+              status: "running",
+              containers: [{ id: "cb-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+              agent: {
+                id: agentBId,
+                name: "gpu-01",
+                connection: "connected",
+                activity: "busy",
+                paused: false,
+                job: { id: poolBRunningId, label: "GPU run", startedAt: nowMs - 60_000, webUrl: null },
+              },
+              cpuCores: 1, cpuLimitCores: 4, ramBytes: 1024 ** 3, ramLimitBytes: 8 * 1024 ** 3,
+              ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+            }],
+          }],
+        },
+      }),
+    ],
+    live: {
+      running: [
+        makeJob({ id: runningJobId, label: "Unit tests", state: "running", agentId: agentAId, agentName: "ci-01", startedAt: nowMs - 90_000 }),
+        makeJob({ id: poolBRunningId, label: "GPU run", state: "running", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], agentId: agentBId, agentName: "gpu-01", startedAt: nowMs - 60_000 }),
+      ],
+      waiting: [
+        makeJob({ id: waitingJob1Id, label: "Lint", priority: 10, queuedAt: nowMs - 400_000 }),
+        makeJob({ id: poolBJobId, label: "GPU train", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], queuedAt: nowMs - 30_000 }),
+        makeJob({ id: unmatchedJobId, label: "macOS build", queue: "ci-macos", agentQueryRules: ["queue=ci-macos"], queuedAt: nowMs - 50_000 }),
+      ],
+      recentFailed: [
+        makeJob({ id: failedJob1Id, buildNumber: 11, label: "Integration", state: "failed", queue: "ci-linux", agentQueryRules: ["queue=ci-linux"], finishedAt: nowMs - 30_000 }),
+        makeJob({ id: poolBFailedId, buildNumber: 11, label: "GPU test", state: "failed", queue: "ci-gpu", agentQueryRules: ["queue=ci-gpu"], finishedAt: nowMs - 20_000 }),
+      ],
+    },
+  });
+
+  // Pool-a manager (200) spoofs poolId: "pool-a" against pool-b jobs -> ALL 5 actions MUST fail with 404!
+  expect((await h.post("/v1/jobs/cancel", {
+    jobId: poolBRunningId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a",
+  }, 200)).status).toBe(404);
+  expect((await h.post("/v1/jobs/cancel-and-replace", {
+    jobId: poolBRunningId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", runnerId: "runner-1",
+  }, 200)).status).toBe(404);
+  expect((await h.post("/v1/jobs/reorder", {
+    jobId: poolBJobId, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top",
+  }, 200)).status).toBe(404);
+  expect((await h.post("/v1/jobs/retry", {
+    jobId: poolBFailedId, pipelineSlug: "app", buildNumber: 11, poolId: "pool-a",
+  }, 200)).status).toBe(404);
+  expect((await h.post("/v1/jobs/retry-build", {
+    pipelineSlug: "app", buildNumber: 11, poolId: "pool-a", jobIds: [poolBFailedId],
+  }, 200)).status).toBe(404);
+  expect(h.calls.canceled).toEqual([]);
+  expect(h.calls.reprioritized).toEqual([]);
+  expect(h.calls.retried).toEqual([]);
+  expect(h.calls.retriedBuilds).toEqual([]);
+
+  // Multi-pool build #11 retry-build by pool-a manager ONLY retries pool-a's job, never pool-b's job!
+  const multiBuildRes = await h.post("/v1/jobs/retry-build", {
+    pipelineSlug: "app", buildNumber: 11,
+  }, 200);
+  expect(multiBuildRes.status).toBe(200);
+  expect(h.calls.retriedBuilds).toHaveLength(1);
+  expect(h.calls.retriedBuilds[0]?.jobIds).toEqual([failedJob1Id]);
+
+  // Unmatched jobs reject cleanly (404 for pool-scoped manager, 422 for all-pool admin).
+  expect((await h.post("/v1/jobs/cancel", {
+    jobId: unmatchedJobId, pipelineSlug: "app", buildNumber: 12,
+  }, 200)).status).toBe(404);
+  expect((await h.post("/v1/jobs/cancel", {
+    jobId: unmatchedJobId, pipelineSlug: "app", buildNumber: 12,
+  }, 100)).status).toBe(422);
+});
+
+test("intake pause omits 60-minute expiry and automatically pauses newly connected agents in paused pools", async () => {
+  const newAgentId = "00000000-0000-4000-8000-000000002055";
+  const h = await createTestHarness();
+
+  const pauseRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
+  expect(pauseRes.status).toBe(200);
+  expect(h.calls.pauseRequests).toEqual([
+    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: undefined },
+  ]);
+
+  // Simulate a new unpaused agent connecting to pool-a while intake is paused.
+  const poolA = h.pools[0]!;
+  h.pools[0] = {
+    ...poolA,
+    queueAgents: [
+      ...(poolA.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
+      {
+        id: newAgentId,
+        name: "ci-02",
+        connection: "connected",
+        activity: "idle",
+        paused: false,
+        job: null,
+        podId: "pod-2",
+        region: "DE",
+        managed: true,
+      },
+    ],
+  };
+
+  const synced = await h.route.syncPausedIntake();
+  expect(synced).toEqual([newAgentId]);
+  expect(h.calls.pauseRequests.at(-1)).toEqual({
+    agentId: newAgentId,
+    note: "magickites:intake-paused",
+    timeoutInMinutes: undefined,
+  });
+});
+
+test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-threshold and drives computeAlerts", async () => {
+  const h = await createTestHarness({ thresholdSeconds: 300 });
+
+  // Read-only forbidden (403), cross-pool manager 404.
+  expect((await h.post("/v1/jobs/wait-threshold", { poolId: "pool-a", thresholdSeconds: 600 }, 300)).status).toBe(403);
+  expect((await h.post("/v1/jobs/wait-threshold", { poolId: "pool-b", thresholdSeconds: 600 }, 200)).status).toBe(404);
+
+  // Raise pool-a threshold to 600s (> 400s wait) -> alert clears.
+  const updateRes = await h.post("/v1/jobs/wait-threshold", { poolId: "pool-a", thresholdSeconds: 600 }, 200);
+  expect(updateRes.status).toBe(200);
+  expect(await updateRes.json()).toEqual({ poolId: "pool-a", oldestWaitAlertThresholdSeconds: 600 });
+
+  const jobsAfter = await (await h.get("/v1/jobs?pool=pool-a", 200)).json() as JobsSnapshot;
+  expect(jobsAfter.pools[0]?.oldestWaitAlertThresholdSeconds).toBe(600);
+  expect(jobsAfter.pools[0]?.waitThresholdExceeded).toBe(false);
+
+  const summaries = await h.route.readQueueSummaries({ allPools: true });
+  const alerts = computeAlerts({
+    pools: h.pools,
+    facts: { heartbeatAt: 1_700_000_590_000, overdue: [], registration: [], quotaHold: false, databaseBytes: 1000 },
+    budgets: [],
+    queueSummaries: summaries,
+    now: 1_700_000_600_000,
+  });
+  expect(alerts.find((a) => a.kind === "queue-wait-high" && a.poolId === "pool-a")).toBeUndefined();
+
+  const activity = await readActivity(h.store, ["pool-a"]);
+  expect(activity.some((e) => e.action === "set-wait-threshold")).toBe(true);
+});
+
+test("reorder cancel-and-requeue partial failure returns structured 502 and records audit entry", async () => {
+  const h = await createTestHarness({ inPlaceReorder: false, requeueFail: true });
+  const res = await h.post("/v1/jobs/reorder", {
+    jobId: waitingJob3Id, pipelineSlug: "app", buildNumber: 12, poolId: "pool-a", direction: "top", allowFallback: true,
+  }, 200);
+  expect(res.status).toBe(502);
+  expect(await res.json()).toMatchObject({
+    error: "reorder-requeue-failed",
+    canceled: true,
+    oldPosition: 3,
+    newPosition: 1,
+  });
+  const activity = await readActivity(h.store, ["pool-a"]);
+  const entry = activity.find((e) => e.action === "reorder-job");
+  expect(entry?.operation?.target).toMatchObject({ canceled: true, requeueFailed: true });
+});
+
+test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {
+  let resolveFetch!: (value: BuildkiteLiveJobsSnapshot) => void;
+  let receivedSignal: AbortSignal | undefined;
+  let callsCount = 0;
+  const h = await createTestHarness({
+    listLiveJobs: (opts) => {
+      callsCount++;
+      receivedSignal = opts?.signal;
+      return new Promise<BuildkiteLiveJobsSnapshot>((resolve) => {
+        resolveFetch = resolve;
+      });
+    },
+  });
+
+  const acA = new AbortController();
+  const reqA = h.route(new Request("https://ci.example.test/v1/jobs", {
+    headers: { "X-Test-User": "100" },
+    signal: acA.signal,
+  }));
+  const reqB = h.route(new Request("https://ci.example.test/v1/jobs", {
+    headers: { "X-Test-User": "100" },
+  }));
+
+  // Let both callers attach to the shared in-flight fetch, then abort caller A.
+  await Bun.sleep(10);
+  acA.abort();
+  expect(receivedSignal?.aborted).toBe(false);
+
+  resolveFetch(h.liveSnapshot);
+  const [resA, resB] = await Promise.all([reqA, reqB]);
+  expect(callsCount).toBe(1);
+  expect(resA.status).toBe(503);
+  expect(resB.status).toBe(200);
+  const bodyB = await resB.json() as JobsSnapshot;
+  expect(bodyB.running).toHaveLength(1);
 });

@@ -167,7 +167,10 @@ export interface JobsRoutesOptions {
 }
 
 export const defaultOldestWaitAlertThresholdSeconds = 300;
+const minOldestWaitAlertThresholdSeconds = 30;
+const maxOldestWaitAlertThresholdSeconds = 86_400;
 const liveCacheTtlMs = 5_000;
+const liveReadTimeoutMs = 5_000;
 const hour = 3_600_000;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const poolIdPattern = /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/;
@@ -467,9 +470,11 @@ function synthesizeRunningFromFleet(
  */
 export function createJobsRoutes(options: JobsRoutesOptions) {
   const now = options.now ?? Date.now;
-  const thresholdSeconds = options.oldestWaitAlertThresholdSeconds ?? defaultOldestWaitAlertThresholdSeconds;
+  const defaultThresholdSeconds = options.oldestWaitAlertThresholdSeconds ?? defaultOldestWaitAlertThresholdSeconds;
   const intakePaused = new Map<string, boolean>();
-  let intakeLoaded = false;
+  const waitThresholds = new Map<string, number>();
+  const pausingAgents = new Set<string>();
+  let settingsLoaded = false;
   let cachedLiveJobs: { value: BuildkiteLiveJobsSnapshot; expiresAt: number } | null = null;
   let liveJobsInFlight: Promise<BuildkiteLiveJobsSnapshot> | null = null;
 
@@ -477,27 +482,99 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     cachedLiveJobs = null;
   }
 
-  async function ensureIntakeLoaded(): Promise<void> {
-    if (intakeLoaded) return;
+  function thresholdForPool(poolId: string): number {
+    return waitThresholds.get(poolId) ?? defaultThresholdSeconds;
+  }
+
+  async function ensureSettingsLoaded(): Promise<void> {
+    if (settingsLoaded) return;
     try {
-      const [rows] = await options.store.runBatch([{
-        sql: `SELECT o.pool_id AS poolId, o.kind
-          FROM operations AS o
-          WHERE o.kind IN ('pause-intake', 'resume-intake')
-            AND o.rowid = (
-              SELECT o2.rowid FROM operations AS o2
-              WHERE o2.pool_id = o.pool_id AND o2.kind IN ('pause-intake', 'resume-intake')
-              ORDER BY coalesce(o2.activity_at, o2.finished_at, o2.next_at) DESC, o2.rowid DESC
-              LIMIT 1
-            )`,
-      }]);
-      for (const row of rows ?? []) {
+      const [intakeRows, thresholdRows] = await options.store.runBatch([
+        {
+          sql: `SELECT o.pool_id AS poolId, o.kind
+            FROM operations AS o
+            WHERE o.kind IN ('pause-intake', 'resume-intake')
+              AND o.rowid = (
+                SELECT o2.rowid FROM operations AS o2
+                WHERE o2.pool_id = o.pool_id AND o2.kind IN ('pause-intake', 'resume-intake')
+                ORDER BY coalesce(o2.activity_at, o2.finished_at, o2.next_at) DESC, o2.rowid DESC
+                LIMIT 1
+              )`,
+        },
+        {
+          sql: `SELECT o.pool_id AS poolId, json_extract(o.target_json, '$.thresholdSeconds') AS thresholdSeconds
+            FROM operations AS o
+            WHERE o.kind = 'set-wait-threshold'
+              AND o.rowid = (
+                SELECT o2.rowid FROM operations AS o2
+                WHERE o2.pool_id = o.pool_id AND o2.kind = 'set-wait-threshold'
+                ORDER BY coalesce(o2.activity_at, o2.finished_at, o2.next_at) DESC, o2.rowid DESC
+                LIMIT 1
+              )`,
+        },
+      ]);
+      for (const row of intakeRows ?? []) {
         intakePaused.set(String(row.poolId), String(row.kind) === "pause-intake");
       }
-      intakeLoaded = true;
+      for (const row of thresholdRows ?? []) {
+        const value = Number(row.thresholdSeconds);
+        if (Number.isSafeInteger(value) && value >= minOldestWaitAlertThresholdSeconds && value <= maxOldestWaitAlertThresholdSeconds) {
+          waitThresholds.set(String(row.poolId), value);
+        }
+      }
+      settingsLoaded = true;
     } catch {
       // If schema isn't ready yet or query fails, retry on next read.
     }
+  }
+
+  function collectConnectedAgents(pool: PoolSnapshot): Array<{ id: string; paused: boolean | null }> {
+    const byId = new Map<string, boolean | null>();
+    for (const agent of pool.queueAgents ?? []) {
+      if (agent.connection === "connected") byId.set(agent.id, agent.paused);
+    }
+    for (const runner of pool.current?.runners ?? []) {
+      for (const pod of runner.pods) {
+        const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
+        if (agent && agent.connection === "connected" && !byId.has(agent.id)) {
+          byId.set(agent.id, agent.paused);
+        }
+      }
+    }
+    return [...byId.entries()].map(([id, paused]) => ({ id, paused }));
+  }
+
+  /**
+   * Ensure newly connected unpaused agents in any intake-paused pool are paused without expiry.
+   * Called from the control loop pass and on live queue reads.
+   */
+  async function syncPausedIntake(poolsOverride?: readonly PoolSnapshot[]): Promise<string[]> {
+    await ensureSettingsLoaded();
+    if (!options.writesEnabled || !options.buildkiteWrite.pauseAgent) return [];
+    const pausedPoolIds = [...intakePaused.entries()].filter(([, paused]) => paused).map(([poolId]) => poolId);
+    if (pausedPoolIds.length === 0) return [];
+    const pools = poolsOverride
+      ? poolsOverride.filter((pool) => intakePaused.get(pool.id) === true)
+      : await options.readPools({ poolIds: pausedPoolIds }).catch(() => [] as readonly PoolSnapshot[]);
+    const pausedNow: string[] = [];
+    for (const pool of pools) {
+      if (intakePaused.get(pool.id) !== true) continue;
+      for (const agent of collectConnectedAgents(pool)) {
+        if (agent.paused === true || pausingAgents.has(agent.id)) continue;
+        pausingAgents.add(agent.id);
+        try {
+          await options.buildkiteWrite.pauseAgent(agent.id, { note: "magickites:intake-paused" });
+          pausedNow.push(agent.id);
+        } catch (error) {
+          if (!(error instanceof ProviderWriteError && error.kind === "conflict")) {
+            options.log?.("jobs-intake-sync-error", { poolId: pool.id, error: error instanceof Error ? error.name : "unknown" });
+          }
+        } finally {
+          pausingAgents.delete(agent.id);
+        }
+      }
+    }
+    return pausedNow;
   }
 
   async function recordAudit(
@@ -547,21 +624,46 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     ]);
   }
 
-  async function readLiveJobs(signal?: AbortSignal, force = false): Promise<BuildkiteLiveJobsSnapshot | null> {
+  function raceCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (!signal) return promise;
+    if (signal.aborted) return Promise.reject(new RequestError(503, "jobs-unavailable"));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new RequestError(503, "jobs-unavailable"));
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(value);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  async function readLiveJobs(callerSignal?: AbortSignal, force = false): Promise<BuildkiteLiveJobsSnapshot | null> {
     if (!options.buildkite.listLiveJobs) return null;
     const time = now();
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
     }
-    if (!force && liveJobsInFlight) return liveJobsInFlight;
-    const promise = options.buildkite.listLiveJobs({ signal }).then((snapshot) => {
-      cachedLiveJobs = { value: snapshot, expiresAt: now() + liveCacheTtlMs };
-      return snapshot;
-    }).finally(() => {
-      if (liveJobsInFlight === promise) liveJobsInFlight = null;
-    });
-    liveJobsInFlight = promise;
-    return promise;
+    let shared = !force ? liveJobsInFlight : null;
+    if (!shared) {
+      // Detach the shared provider fetch from any individual caller's AbortSignal so one disconnect
+      // never aborts concurrent viewers sharing the same in-flight read.
+      const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
+      const promise = options.buildkite.listLiveJobs({ signal: internalSignal }).then((snapshot) => {
+        cachedLiveJobs = { value: snapshot, expiresAt: now() + liveCacheTtlMs };
+        return snapshot;
+      }).finally(() => {
+        if (liveJobsInFlight === promise) liveJobsInFlight = null;
+      });
+      if (!force) liveJobsInFlight = promise;
+      shared = promise;
+    }
+    return raceCallerSignal(shared, callerSignal);
   }
 
   async function buildSnapshot(
@@ -569,13 +671,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     access: { githubUserId: number; pools: "*" | readonly string[] },
     optionsFilter?: { poolId?: string; signal?: AbortSignal; force?: boolean },
   ): Promise<JobsSnapshot> {
-    await ensureIntakeLoaded();
+    await ensureSettingsLoaded();
     const poolScope = "allPools" in scope ? "*" as const : scope.poolIds;
     const [pools, budgets, live] = await Promise.all([
       options.readPools(scope),
       readBudgets(options.store, poolScope).catch(() => null),
       readLiveJobs(optionsFilter?.signal, optionsFilter?.force),
     ]);
+    // Pause any newly connected unpaused agents in pools whose intake is paused.
+    void syncPausedIntake(pools).catch(() => {});
 
     const time = now();
     const allowedPools = new Set(pools.map((pool) => pool.id));
@@ -715,7 +819,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           oldestWaitSeconds = oldestWaitSeconds === null ? job.waitSeconds : Math.max(oldestWaitSeconds, job.waitSeconds);
         }
       }
-      const paused = intakePaused.get(pool.id) === true;
+      const paused = intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool);
+      const poolThreshold = thresholdForPool(pool.id);
       const effectiveMax = pool.effectiveOperatingMaximum ?? null;
       const canStartRunner = options.writesEnabled &&
         pool.power?.off !== true &&
@@ -730,8 +835,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         queueDepth: poolWaiting.length,
         oldestWaitSeconds,
         intakePaused: paused,
-        oldestWaitAlertThresholdSeconds: thresholdSeconds,
-        waitThresholdExceeded: oldestWaitSeconds !== null && oldestWaitSeconds >= thresholdSeconds,
+        oldestWaitAlertThresholdSeconds: poolThreshold,
+        waitThresholdExceeded: oldestWaitSeconds !== null && oldestWaitSeconds >= poolThreshold,
         canStartRunner,
         inFlight: pool.inFlight,
         effectiveOperatingMaximum: effectiveMax,
@@ -764,7 +869,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     scope: { allPools: true } | { poolIds: readonly string[] },
   ): Promise<ReadonlyMap<string, PoolQueueAlertSummary>> {
     if (!options.buildkite.listLiveJobs) return new Map();
-    await ensureIntakeLoaded();
+    await ensureSettingsLoaded();
     const [pools, live] = await Promise.all([
       options.readPools(scope),
       readLiveJobs().catch(() => null),
@@ -779,8 +884,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         queue: pool.queue,
         queueDepth: 0,
         oldestWaitSeconds: null,
-        intakePaused: intakePaused.get(pool.id) === true,
-        oldestWaitAlertThresholdSeconds: thresholdSeconds,
+        intakePaused: intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool),
+        oldestWaitAlertThresholdSeconds: thresholdForPool(pool.id),
       });
     }
     for (const job of live.waiting) {
@@ -802,7 +907,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     grant: GrantSummary,
     poolId: string | null,
     capability: Capability,
-  ): void {
+  ): string {
     if (poolId !== null) {
       if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId })) {
         throw new RequestError(404, "not-found");
@@ -810,36 +915,66 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (!options.grants.allows(user.githubUserId, capability, { kind: "pool", poolId })) {
         throw new RequestError(403, "forbidden");
       }
-      return;
+      return poolId;
     }
-    // Unmatched jobs (no pool) require all-pool manager/admin access.
+    // Unmatched jobs belong to no MagicKites-managed pool: pool-scoped callers get 404,
+    // and all-pool callers are refused cleanly so every mutation has a durable pool audit trail.
     if (grant.pools !== "*") throw new RequestError(404, "not-found");
     if (!options.grants.allows(user.githubUserId, "pause-fleet", { kind: "installation" })) {
       throw new RequestError(403, "forbidden");
     }
+    throw new RequestError(422, "unmatched-job", undefined, "This job does not match any MagicKites-managed pool. Manage it directly in Buildkite.");
   }
 
-  async function resolvePoolForJobRef(
-    explicitPoolId: string | null,
-    jobId: string,
-    scope: { allPools: true } | { poolIds: readonly string[] },
-  ): Promise<{ poolId: string | null; job: BuildkiteLiveJob | null; allWaiting: BuildkiteLiveJob[] }> {
-    const [pools, live] = await Promise.all([
-      options.readPools(scope),
-      readLiveJobs(undefined, true).catch(() => null),
+  /**
+   * Always derive the real owning pool from live Buildkite state. Never trust a caller-supplied
+   * poolId for authorization; if supplied, it must match the derived pool or the request fails 404.
+   */
+  async function resolveAuthoritativeJob(
+    request: {
+      jobId: string;
+      pipelineSlug: string;
+      buildNumber: number;
+      explicitPoolId: string | null;
+      buckets: readonly ("running" | "waiting" | "recentFailed")[];
+      signal?: AbortSignal;
+    },
+  ): Promise<{
+    job: BuildkiteLiveJob;
+    poolId: string | null;
+    runnerId: string | null;
+    allPools: readonly PoolSnapshot[];
+    live: BuildkiteLiveJobsSnapshot;
+  }> {
+    const [allPools, live] = await Promise.all([
+      options.readPools({ allPools: true }),
+      readLiveJobs(request.signal, true),
     ]);
-    const allJobs = [...(live?.running ?? []), ...(live?.waiting ?? []), ...(live?.recentFailed ?? [])];
-    const found = allJobs.find((item) => item.id === jobId) ?? null;
-    if (explicitPoolId) {
-      return { poolId: explicitPoolId, job: found, allWaiting: live?.waiting ?? [] };
-    }
+    if (!live) throw new RequestError(503, "jobs-unavailable");
+    const candidates: BuildkiteLiveJob[] = [];
+    for (const bucket of request.buckets) candidates.push(...live[bucket]);
+    const found = candidates.find((item) =>
+      item.id === request.jobId &&
+      item.pipelineSlug === request.pipelineSlug &&
+      item.buildNumber === request.buildNumber,
+    );
     if (!found) {
-      return { poolId: null, job: null, allWaiting: live?.waiting ?? [] };
+      throw new RequestError(404, "job-not-found", undefined, "The requested job was not found in live Buildkite state.");
     }
     const matched = found.state === "running"
-      ? findRunnerForJob(found, pools, options.reported).pool
-      : matchPoolForJob(found, pools);
-    return { poolId: matched?.id ?? null, job: found, allWaiting: live?.waiting ?? [] };
+      ? findRunnerForJob(found, allPools, options.reported)
+      : { pool: matchPoolForJob(found, allPools) ?? findRunnerForJob(found, allPools, options.reported).pool, runnerId: null };
+    const derivedPoolId = matched.pool?.id ?? null;
+    if (request.explicitPoolId !== null && request.explicitPoolId !== derivedPoolId) {
+      throw new RequestError(404, "not-found");
+    }
+    return {
+      job: found,
+      poolId: derivedPoolId,
+      runnerId: matched.runnerId,
+      allPools,
+      live,
+    };
   }
 
   async function handleCancel(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
@@ -848,15 +983,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
     const buildNumber = positiveInt(body, "buildNumber");
     const explicitPoolId = optionalPoolId(body);
-    const scope = grant.pools === "*" ? { allPools: true as const } : { poolIds: grant.pools };
-    const resolved = await resolvePoolForJobRef(explicitPoolId, jobId, scope);
-    authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
+    const resolved = await resolveAuthoritativeJob({
+      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["running", "waiting"], signal: request.signal,
+    });
+    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     if (!options.buildkiteWrite.cancelJob) throw new RequestError(503, "jobs-write-unavailable");
 
     const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
       ? body.graphqlId.trim()
-      : resolved.job?.graphqlId ?? null;
+      : resolved.job.graphqlId;
     try {
       await options.buildkiteWrite.cancelJob({ pipelineSlug, buildNumber, jobId, graphqlId }, request.signal);
     } catch (error) {
@@ -868,13 +1004,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const label = typeof body.label === "string" && body.label.trim()
       ? body.label.trim().slice(0, 200)
-      : resolved.job?.label ?? jobId;
-    await recordAudit(user, resolved.poolId, "cancel-job", {
+      : resolved.job.label;
+    await recordAudit(user, poolId, "cancel-job", {
       jobId, pipelineSlug, buildNumber, label, replaceRunner: false,
     });
     invalidateCache();
     options.onChanged?.();
-    return reply({ canceled: true, jobId, poolId: resolved.poolId });
+    return reply({ canceled: true, jobId, poolId });
   }
 
   async function handleCancelAndReplace(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
@@ -882,9 +1018,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const jobId = textField(body, "jobId", uuidPattern);
     const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
     const buildNumber = positiveInt(body, "buildNumber");
-    const poolId = textField(body, "poolId", poolIdPattern);
+    const requestedPoolId = textField(body, "poolId", poolIdPattern);
     const runnerId = textField(body, "runnerId", runnerIdPattern);
-    authorizePoolAction(user, grant, poolId, "replace-runner");
+    const resolved = await resolveAuthoritativeJob({
+      jobId, pipelineSlug, buildNumber, explicitPoolId: requestedPoolId, buckets: ["running"], signal: request.signal,
+    });
+    if (resolved.runnerId !== null && resolved.runnerId !== runnerId) {
+      throw new RequestError(404, "not-found");
+    }
+    const poolId = authorizePoolAction(user, grant, resolved.poolId, "replace-runner");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     const missing = missingPilotGates(options.verified);
     if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
@@ -893,7 +1035,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const policy = await readPoolPolicy(options.store, poolId);
     if (!policy) return reply({ error: "not-found" }, 404);
 
-    const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim() ? body.graphqlId.trim() : null;
+    const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
+      ? body.graphqlId.trim()
+      : resolved.job.graphqlId;
     try {
       await options.buildkiteWrite.cancelJob({ pipelineSlug, buildNumber, jobId, graphqlId }, request.signal);
     } catch (error) {
@@ -928,7 +1072,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }, submission.status === "not_found" ? 404 : 409);
     }
 
-    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : jobId;
+    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : resolved.job.label;
     await recordAudit(user, poolId, "cancel-job", {
       jobId, pipelineSlug, buildNumber, label, replaceRunner: true, runnerId, operationId: submission.operationId,
     });
@@ -1001,12 +1145,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     // Best-effort pause or resume connected agents in this pool so live intake reflects the operator's choice.
     const pools = await options.readPools({ poolIds: [poolId] }).catch(() => [] as readonly PoolSnapshot[]);
     const pool = pools.find((entry) => entry.id === poolId);
-    const connectedAgents = (pool?.queueAgents ?? []).filter((agent) => agent.connection === "connected");
+    const connectedAgents = pool ? collectConnectedAgents(pool) : [];
     const affectedAgents: string[] = [];
     for (const agent of connectedAgents) {
       try {
         if (paused && options.buildkiteWrite.pauseAgent) {
-          await options.buildkiteWrite.pauseAgent(agent.id, { note: "magickites:intake-paused", timeoutInMinutes: 60 });
+          // Omit timeoutInMinutes so operator intake pause does not silently lapse after 60 minutes.
+          await options.buildkiteWrite.pauseAgent(agent.id, { note: "magickites:intake-paused" });
           affectedAgents.push(agent.id);
         } else if (!paused && options.buildkiteWrite.resumeAgent) {
           await options.buildkiteWrite.resumeAgent(agent.id);
@@ -1019,7 +1164,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }
     }
 
-    await ensureIntakeLoaded();
+    await ensureSettingsLoaded();
     intakePaused.set(poolId, paused);
     await recordAudit(user, poolId, paused ? "pause-intake" : "resume-intake", {
       poolId,
@@ -1029,6 +1174,34 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     invalidateCache();
     options.onChanged?.();
     return reply({ poolId, intakePaused: paused, affectedAgents });
+  }
+
+  async function handleWaitThreshold(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+    const body = await readJson(request);
+    const poolId = textField(body, "poolId", poolIdPattern);
+    const rawThreshold = body.thresholdSeconds;
+    if (
+      typeof rawThreshold !== "number" ||
+      !Number.isSafeInteger(rawThreshold) ||
+      rawThreshold < minOldestWaitAlertThresholdSeconds ||
+      rawThreshold > maxOldestWaitAlertThresholdSeconds
+    ) {
+      throw new RequestError(400, "invalid-field", "thresholdSeconds");
+    }
+    authorizePoolAction(user, grant, poolId, "edit-scaling-policy");
+    const policy = await readPoolPolicy(options.store, poolId);
+    if (!policy) return reply({ error: "not-found" }, 404);
+
+    await ensureSettingsLoaded();
+    const previousThresholdSeconds = thresholdForPool(poolId);
+    waitThresholds.set(poolId, rawThreshold);
+    await recordAudit(user, poolId, "set-wait-threshold", {
+      poolId,
+      thresholdSeconds: rawThreshold,
+      previousThresholdSeconds,
+    });
+    options.onChanged?.();
+    return reply({ poolId, oldestWaitAlertThresholdSeconds: rawThreshold });
   }
 
   async function handleReorder(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
@@ -1042,23 +1215,15 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
     const allowFallback = body.allowFallback === true;
     const explicitPoolId = optionalPoolId(body);
-    const scope = grant.pools === "*" ? { allPools: true as const } : { poolIds: grant.pools };
-    const [pools, live] = await Promise.all([
-      options.readPools(scope),
-      readLiveJobs(request.signal, true),
-    ]);
-    if (!live) throw new RequestError(503, "jobs-unavailable");
-
-    const foundJob = live.waiting.find((item) => item.id === jobId);
-    if (!foundJob) return reply({ error: "job-not-found", message: "This job is no longer waiting in the queue." }, 404);
-    const matchedPool = matchPoolForJob(foundJob, pools);
-    const poolId = explicitPoolId ?? matchedPool?.id ?? null;
-    authorizePoolAction(user, grant, poolId, "pause-agent");
+    const resolved = await resolveAuthoritativeJob({
+      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["waiting"], signal: request.signal,
+    });
+    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     if (!options.buildkiteWrite.reprioritizeJob) throw new RequestError(503, "jobs-write-unavailable");
 
-    const sameQueueJobs = live.waiting.filter((item) => {
-      const itemPool = matchPoolForJob(item, pools);
+    const sameQueueJobs = resolved.live.waiting.filter((item) => {
+      const itemPool = matchPoolForJob(item, resolved.allPools);
       return (itemPool?.id ?? null) === poolId;
     });
     const calc = computeReorderTarget(sameQueueJobs, jobId, direction);
@@ -1075,7 +1240,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
       ? body.graphqlId.trim()
-      : foundJob.graphqlId;
+      : resolved.job.graphqlId;
     const result = await options.buildkiteWrite.reprioritizeJob({
       pipelineSlug,
       buildNumber,
@@ -1096,7 +1261,35 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }, 409);
     }
 
-    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : foundJob.label;
+    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : resolved.job.label;
+    if (result.status === "requeue-failed") {
+      await recordAudit(user, poolId, "reorder-job", {
+        jobId,
+        newJobId: null,
+        pipelineSlug,
+        buildNumber,
+        label,
+        direction,
+        oldPosition: calc.oldPosition,
+        newPosition: calc.newPosition,
+        priority: result.priority,
+        fallbackUsed: true,
+        canceled: true,
+        requeueFailed: true,
+        reason: result.reason ?? "requeue-failed",
+      }, "requeue-failed");
+      invalidateCache();
+      options.onChanged?.();
+      return reply({
+        error: "reorder-requeue-failed",
+        canceled: true,
+        message: "The waiting job was canceled, but Buildkite refused to requeue it at the new priority. Retry the canceled job from Recent failed & canceled jobs.",
+        oldPosition: calc.oldPosition,
+        newPosition: calc.newPosition,
+        targetPriority: calc.targetPriority,
+      }, 502);
+    }
+
     await recordAudit(user, poolId, "reorder-job", {
       jobId,
       newJobId: result.newJobId ?? null,
@@ -1129,15 +1322,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const buildNumber = positiveInt(body, "buildNumber");
     const highPriority = body.highPriority === true;
     const explicitPoolId = optionalPoolId(body);
-    const scope = grant.pools === "*" ? { allPools: true as const } : { poolIds: grant.pools };
-    const resolved = await resolvePoolForJobRef(explicitPoolId, jobId, scope);
-    authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
+    const resolved = await resolveAuthoritativeJob({
+      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["recentFailed"], signal: request.signal,
+    });
+    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     if (!options.buildkiteWrite.retryJob) throw new RequestError(503, "jobs-write-unavailable");
 
     let priority = 0;
     if (highPriority) {
-      const highestWaiting = resolved.allWaiting.reduce((max, item) => Math.max(max, item.priority), 0);
+      const highestWaiting = resolved.live.waiting.reduce((max, item) => Math.max(max, item.priority), 0);
       priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
     }
 
@@ -1151,11 +1345,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const label = typeof body.label === "string" && body.label.trim()
       ? body.label.trim().slice(0, 200)
-      : resolved.job?.label ?? jobId;
+      : resolved.job.label;
     const failureReason = typeof body.failureReason === "string" && body.failureReason.trim()
       ? body.failureReason.trim().slice(0, 200)
-      : resolved.job?.failureReason ?? null;
-    await recordAudit(user, resolved.poolId, "retry-job", {
+      : resolved.job.failureReason;
+    await recordAudit(user, poolId, "retry-job", {
       originalJobId: jobId,
       newJobId: retried.jobId,
       newJobUrl: retried.webUrl,
@@ -1183,9 +1377,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     if (!options.buildkiteWrite.retryFailedJobsInBuild) throw new RequestError(503, "jobs-write-unavailable");
 
-    const scope = grant.pools === "*" ? { allPools: true as const } : { poolIds: grant.pools };
-    const [pools, live] = await Promise.all([
-      options.readPools(scope),
+    const [allPools, live] = await Promise.all([
+      options.readPools({ allPools: true }),
       readLiveJobs(request.signal, true),
     ]);
     if (!live) throw new RequestError(503, "jobs-unavailable");
@@ -1200,16 +1393,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       (requestedIds === null || requestedIds.has(job.id)),
     );
 
-    const authorizedJobs: Array<{ job: BuildkiteLiveJob; poolId: string | null }> = [];
+    const authorizedJobs: Array<{ job: BuildkiteLiveJob; poolId: string }> = [];
     for (const job of matching) {
-      const pool = matchPoolForJob(job, pools);
-      const poolId = explicitPoolId ?? pool?.id ?? null;
-      if (poolId !== null) {
-        if (!options.grants.allows(user.githubUserId, "pause-agent", { kind: "pool", poolId })) continue;
-      } else {
-        if (grant.pools !== "*" || !options.grants.allows(user.githubUserId, "pause-fleet", { kind: "installation" })) continue;
-      }
-      authorizedJobs.push({ job, poolId });
+      // Derive each job's real owning pool independently; never substitute explicitPoolId.
+      const derivedPool = matchPoolForJob(job, allPools) ?? findRunnerForJob(job, allPools, options.reported).pool;
+      const derivedPoolId = derivedPool?.id ?? null;
+      if (derivedPoolId === null) continue;
+      if (explicitPoolId !== null && derivedPoolId !== explicitPoolId) continue;
+      if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: derivedPoolId })) continue;
+      if (!options.grants.allows(user.githubUserId, "pause-agent", { kind: "pool", poolId: derivedPoolId })) continue;
+      authorizedJobs.push({ job, poolId: derivedPoolId });
     }
     if (authorizedJobs.length === 0) {
       return reply({ error: "no-retryable-jobs", message: "No authorized failed or canceled jobs found for this build." }, 404);
@@ -1288,6 +1481,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           return await handleStartRunner(request, user, grant);
         case "/v1/jobs/intake":
           return await handleIntake(request, user, grant);
+        case "/v1/jobs/wait-threshold":
+          return await handleWaitThreshold(request, user, grant);
         case "/v1/jobs/reorder":
           return await handleReorder(request, user, grant);
         case "/v1/jobs/retry":
@@ -1305,5 +1500,5 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
   }
 
-  return Object.assign(route, { readQueueSummaries, invalidateCache });
+  return Object.assign(route, { readQueueSummaries, invalidateCache, syncPausedIntake });
 }

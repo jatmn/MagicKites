@@ -124,9 +124,10 @@ export interface BuildkiteReprioritizeRequest extends BuildkiteJobRef {
 }
 
 export interface BuildkiteReprioritizeResult {
-  status: "reprioritized" | "unsupported-in-place";
+  status: "reprioritized" | "unsupported-in-place" | "requeue-failed";
   priority: number;
   fallbackUsed: boolean;
+  canceled?: boolean;
   newJobId?: string;
   newJobUrl?: string | null;
   reason?: string;
@@ -746,31 +747,76 @@ export class BuildkiteReadClient {
   /**
    * Read active (running & waiting/scheduled) and recent failed/canceled command jobs
    * using minimal `read_builds` REST scope without leaking deployment identifiers.
+   * Paginates bounded pages for scheduled & running builds so >30 scheduled builds
+   * still surface the true oldest waiting job.
    */
-  async listLiveJobs(options: { signal?: AbortSignal; limit?: number } = {}): Promise<BuildkiteLiveJobsSnapshot> {
-    const limit = Math.max(1, Math.min(options.limit ?? 30, 50));
-    const readBuilds = async (states: readonly string[], perPage: number): Promise<unknown[]> => {
+  async listLiveJobs(options: { signal?: AbortSignal; limit?: number; maxScheduledPages?: number } = {}): Promise<BuildkiteLiveJobsSnapshot> {
+    const limit = Math.max(1, Math.min(options.limit ?? pageSize, pageSize));
+    const maxScheduledPages = Math.max(1, Math.min(options.maxScheduledPages ?? 5, 10));
+    const nextBuildsPage = (link: string | null, request: URL, currentPage: number, maxPages: number): number | null => {
+      if (!link || currentPage >= maxPages) return null;
+      let nextHref: string | undefined;
+      const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+      for (const [, href, parameters] of links) {
+        const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
+        const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+        const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
+        if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
+        if (nextHref !== undefined) throw new ProviderError("invalid-response");
+        nextHref = href;
+      }
+      if (nextHref === undefined) return null;
+      let target: URL;
+      try {
+        target = new URL(nextHref, request);
+      } catch {
+        throw new ProviderError("invalid-response");
+      }
+      const pages = target.searchParams.getAll("page");
+      const page = Number(pages[0]);
+      if (
+        target.origin !== request.origin ||
+        target.pathname !== request.pathname ||
+        target.username || target.password || target.hash ||
+        pages.length !== 1 ||
+        page !== currentPage + 1 ||
+        page > maxPages
+      ) {
+        throw new ProviderError("invalid-response");
+      }
+      return page;
+    };
+
+    const readBuildsPaged = async (states: readonly string[], perPage: number, maxPages: number): Promise<unknown[]> => {
       const url = new URL(`/v2/organizations/${this.#organization}/builds`, restOrigin);
       for (const state of states) url.searchParams.append("state[]", state);
       url.searchParams.set("per_page", String(perPage));
-      const data = await readProviderJson({
-        url,
-        headers: this.#headers,
-        fetch: this.#fetch,
-        signal: options.signal,
-        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-      });
-      if (!Array.isArray(data)) throw new ProviderError("invalid-response");
-      return data;
+      const all: unknown[] = [];
+      let page: number | null = 1;
+      while (page !== null) {
+        url.searchParams.set("page", String(page));
+        const { data, headers } = await readProviderResponse({
+          url,
+          headers: this.#headers,
+          fetch: this.#fetch,
+          signal: options.signal,
+          getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        });
+        if (!Array.isArray(data)) throw new ProviderError("invalid-response");
+        all.push(...data);
+        page = nextBuildsPage(headers.get("Link"), url, page, maxPages);
+      }
+      return all;
     };
 
-    const [activeBuilds, recentBuilds] = await Promise.all([
-      readBuilds(["running", "scheduled"], limit),
-      readBuilds(["failed", "canceled"], Math.min(limit, 20)).catch(() => [] as unknown[]),
+    const [runningBuilds, scheduledBuilds, recentBuilds] = await Promise.all([
+      readBuildsPaged(["running"], limit, Math.min(maxScheduledPages, 3)),
+      readBuildsPaged(["scheduled"], limit, maxScheduledPages),
+      readBuildsPaged(["failed", "canceled"], Math.min(limit, 30), 1).catch(() => [] as unknown[]),
     ]);
 
     const seen = new Map<string, BuildkiteLiveJob>();
-    for (const rawBuild of [...activeBuilds, ...recentBuilds]) {
+    for (const rawBuild of [...runningBuilds, ...scheduledBuilds, ...recentBuilds]) {
       if (typeof rawBuild !== "object" || rawBuild === null || Array.isArray(rawBuild)) continue;
       const build = rawBuild as Record<string, unknown>;
       const buildId = typeof build.id === "string" && uuidPattern.test(build.id) ? build.id : null;
@@ -1253,8 +1299,8 @@ export class BuildkiteReadClient {
 export interface PauseRequest {
   /** Identifies the owning operation so a later read can attribute the pause. */
   note: string;
-  /** Buildkite accepts 1 to 10,080 minutes and defaults to 5. Always send one. */
-  timeoutInMinutes: number;
+  /** Buildkite accepts 1 to 10,080 minutes. Omit for an indefinite operator intake pause. */
+  timeoutInMinutes?: number;
 }
 
 /**
@@ -1318,11 +1364,12 @@ export class BuildkiteWriteClient {
   async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
     if (
       typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
-      !Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080
+      (timeoutInMinutes !== undefined && (!Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080))
     ) {
       throw invalidWrite();
     }
-    await this.#send(agentId, "pause", { note, timeout_in_minutes: timeoutInMinutes });
+    const body = timeoutInMinutes === undefined ? { note } : { note, timeout_in_minutes: timeoutInMinutes };
+    await this.#send(agentId, "pause", body);
   }
 
   async resumeAgent(agentId: string): Promise<void> {
@@ -1463,20 +1510,30 @@ export class BuildkiteWriteClient {
           };
         }
         await this.cancelJob(request, signal);
-        const requeued = await this.retryJob({
-          pipelineSlug: request.pipelineSlug,
-          buildNumber: request.buildNumber,
-          jobId: request.jobId,
-          priority: request.priority,
-          highPriority: request.priority > 0,
-        }, signal);
-        return {
-          status: "reprioritized",
-          priority: request.priority,
-          fallbackUsed: true,
-          newJobId: requeued.jobId,
-          newJobUrl: requeued.webUrl,
-        };
+        try {
+          const requeued = await this.retryJob({
+            pipelineSlug: request.pipelineSlug,
+            buildNumber: request.buildNumber,
+            jobId: request.jobId,
+            priority: request.priority,
+            highPriority: request.priority > 0,
+          }, signal);
+          return {
+            status: "reprioritized",
+            priority: request.priority,
+            fallbackUsed: true,
+            newJobId: requeued.jobId,
+            newJobUrl: requeued.webUrl,
+          };
+        } catch (requeueError) {
+          return {
+            status: "requeue-failed",
+            priority: request.priority,
+            fallbackUsed: true,
+            canceled: true,
+            reason: requeueError instanceof ProviderWriteError ? requeueError.kind : "requeue-failed",
+          };
+        }
       }
       throw error;
     }

@@ -911,6 +911,25 @@ test("listLiveJobs returns running, priority-sorted waiting, and recent failed/c
             agent: { id: firstId, name: "ci-linux-01" },
           },
           {
+            id: "00000000-0000-4000-8000-000000000299",
+            type: "waiter",
+            state: "waiting",
+          },
+        ],
+      }]);
+    }
+    if (states.includes("scheduled")) {
+      return Response.json([{
+        id: buildA,
+        number: 42,
+        web_url: "https://buildkite.com/runner-pilot/app/builds/42",
+        pipeline: {
+          slug: "app",
+          name: "App CI",
+          repository: "https://token-secret@github.com/acme/app.git",
+        },
+        jobs: [
+          {
             id: waitLowId,
             type: "script",
             name: "Lint",
@@ -927,11 +946,6 @@ test("listLiveJobs returns running, priority-sorted waiting, and recent failed/c
             agent_query_rules: ["queue=ci-linux"],
             priority: 10,
             runnable_at: "2026-12-15T10:02:00Z",
-          },
-          {
-            id: "00000000-0000-4000-8000-000000000299",
-            type: "waiter",
-            state: "waiting",
           },
         ],
       }]);
@@ -1106,4 +1120,64 @@ test("retryJob and retryFailedJobsInBuild support normal and high priority retri
   });
 
   expect(bodies).toEqual([{ priority: 100 }, null, null]);
+});
+
+test("listLiveJobs paginates scheduled builds to find the true oldest waiting job", async () => {
+  const build1 = "00000000-0000-4000-8000-000000000601";
+  const build2 = "00000000-0000-4000-8000-000000000602";
+  const newerJob = "00000000-0000-4000-8000-000000000701";
+  const oldestJob = "00000000-0000-4000-8000-000000000702";
+  const scheduledPages: string[] = [];
+
+  await withFixture((request) => {
+    const url = new URL(request.url);
+    const states = url.searchParams.getAll("state[]");
+    if (!states.includes("scheduled")) return Response.json([]);
+    const page = url.searchParams.get("page") ?? "1";
+    scheduledPages.push(page);
+    if (page === "1") {
+      const nextUrl = `${restOrigin}/v2/organizations/${organization}/builds?state[]=scheduled&per_page=100&page=2`;
+      return Response.json([{
+        id: build1, number: 100, web_url: "https://buildkite.com/runner-pilot/app/builds/100",
+        pipeline: { slug: "app", name: "App CI" },
+        jobs: [{
+          id: newerJob, type: "script", name: "Newer queued", state: "scheduled",
+          agent_query_rules: ["queue=ci-linux"], priority: 0, runnable_at: "2026-12-15T10:10:00Z",
+        }],
+      }], { headers: { Link: `<${nextUrl}>; rel="next"` } });
+    }
+    return Response.json([{
+      id: build2, number: 99, web_url: "https://buildkite.com/runner-pilot/app/builds/99",
+      pipeline: { slug: "app", name: "App CI" },
+      jobs: [{
+        id: oldestJob, type: "script", name: "Oldest queued", state: "scheduled",
+        agent_query_rules: ["queue=ci-linux"], priority: 0, runnable_at: "2026-12-15T09:00:00Z",
+      }],
+    }]);
+  }, async (client) => {
+    const snapshot = await client.listLiveJobs();
+    expect(scheduledPages).toEqual(["1", "2"]);
+    expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
+  });
+});
+
+test("reprioritizeJob returns structured requeue-failed status when fallback cancel succeeds but retry fails", async () => {
+  await withWriteFixture((request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/priority")) return Response.json({ message: "Not found" }, { status: 404 });
+    if (url.pathname.endsWith("/cancel")) return new Response(null, { status: 204 });
+    if (url.pathname.endsWith("/retry")) return Response.json({ message: "Unprocessable" }, { status: 422 });
+    return new Response(null, { status: 500 });
+  }, async (client) => {
+    const result = await client.reprioritizeJob({
+      pipelineSlug: "app", buildNumber: 42, jobId, priority: 20, allowFallback: true,
+    });
+    expect(result).toEqual({
+      status: "requeue-failed",
+      priority: 20,
+      fallbackUsed: true,
+      canceled: true,
+      reason: "conflict",
+    });
+  });
 });

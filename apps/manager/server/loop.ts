@@ -30,6 +30,8 @@ export interface ControlLoopOptions {
   onSubmitted(): void;
   /** Called when live metrics or cost collection succeeds or encounters 403 forbidden. */
   onStatisticsObservation?: (observation: StatisticsObservation) => void;
+  /** Optional post-pass hook (e.g. syncing paused pool intake onto newly connected agents). */
+  onPass?: () => Promise<void> | void;
   intervalMs?: number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
 }
@@ -119,6 +121,11 @@ export class ControlLoop {
       });
     }
     if (results.some(({ outcome }) => outcome === "submitted")) this.#options.onSubmitted();
+    if (this.#options.onPass) {
+      await Promise.resolve(this.#options.onPass()).catch((error: unknown) => {
+        this.#options.log?.("loop-hook-error", { error: error instanceof Error ? error.name : "unknown" });
+      });
+    }
     // Metrics and cost sampling each run as one job at a time, outside the pass and apart from each
     // other, so a slow cost read never holds up metrics. Their writes are fenced by the lease like the pass's.
     // Extra demand passes should not multiply expensive chart reads.

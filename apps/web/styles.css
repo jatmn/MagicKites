@@ -1820,6 +1820,21 @@ a.meta-pill:hover { border-color: var(--accent); color: var(--accent); }
 .jobs-pool-name:hover { text-decoration: underline; }
 .jobs-pool-sub { margin: .15rem 0 0; font-size: .8rem; }
 .jobs-pool-stats { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+.jobs-threshold-control {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  font-size: .8rem;
+  color: var(--muted);
+}
+.jobs-threshold-control select {
+  border: 1px solid var(--field-border);
+  border-radius: .38rem;
+  padding: .2rem .45rem;
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: .8rem;
+}
 .jobs-heading-badges { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
 .jobs-table { width: 100%; border-collapse: collapse; font-size: .86rem; }
 .jobs-table th, .jobs-table td { text-align: left; padding: .55rem .6rem; border-bottom: 1px solid var(--border); vertical-align: middle; }

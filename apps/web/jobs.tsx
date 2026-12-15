@@ -162,6 +162,16 @@ function sessionForSend(session: JobsSession) {
   };
 }
 
+const waitThresholdChoices = [
+  { seconds: 60, label: "1m" },
+  { seconds: 120, label: "2m" },
+  { seconds: 300, label: "5m" },
+  { seconds: 600, label: "10m" },
+  { seconds: 900, label: "15m" },
+  { seconds: 1_800, label: "30m" },
+  { seconds: 3_600, label: "1h" },
+] as const;
+
 function PoolQueueCard({
   pool,
   session,
@@ -169,6 +179,7 @@ function PoolQueueCard({
   busyKey,
   onStartRunner,
   onToggleIntake,
+  onSetWaitThreshold,
 }: {
   pool: PoolQueueSummaryView;
   session: JobsSession | null;
@@ -176,11 +187,14 @@ function PoolQueueCard({
   busyKey: string | null;
   onStartRunner: (pool: PoolQueueSummaryView) => void;
   onToggleIntake: (pool: PoolQueueSummaryView, paused: boolean) => void;
+  onSetWaitThreshold: (pool: PoolQueueSummaryView, thresholdSeconds: number) => void;
 }) {
   const canScale = writesEnabled && canManagePoolJobs(session, pool.poolId, "scale");
   const canPause = writesEnabled && canManagePoolJobs(session, pool.poolId, pool.intakePaused ? "resume-agent" : "pause-agent");
+  const canEditThreshold = canManagePoolJobs(session, pool.poolId, "edit-scaling-policy");
   const startBusy = busyKey === `start:${pool.poolId}`;
   const intakeBusy = busyKey === `intake:${pool.poolId}`;
+  const thresholdBusy = busyKey === `threshold:${pool.poolId}`;
   const startDisabled = !canScale || !pool.canStartRunner || busyKey !== null;
   const startTooltip = !writesEnabled
     ? "Provider writes are off"
@@ -190,6 +204,7 @@ function PoolQueueCard({
         ? "Pool is already at its maximum runners or turned off"
         : `Start a runner now in ${pool.poolName}`;
   const intakeLabel = pool.intakePaused ? `Resume intake for ${pool.poolName}` : `Pause intake for ${pool.poolName}`;
+  const hasCurrentChoice = waitThresholdChoices.some((c) => c.seconds === pool.oldestWaitAlertThresholdSeconds);
 
   return <article className="jobs-pool-card">
     <div className="jobs-pool-card-head">
@@ -227,6 +242,26 @@ function PoolQueueCard({
       />}
       {pool.intakePaused && <Badge label="Intake paused" tone="attention" />}
     </div>
+    <label className="jobs-threshold-control">
+      <span>Wait alert</span>
+      <select
+        aria-label={`Oldest wait alert threshold for ${pool.poolName}`}
+        value={String(pool.oldestWaitAlertThresholdSeconds)}
+        disabled={!canEditThreshold || thresholdBusy || busyKey !== null}
+        onChange={(event) => {
+          const next = Number(event.target.value);
+          if (Number.isSafeInteger(next) && next !== pool.oldestWaitAlertThresholdSeconds) {
+            onSetWaitThreshold(pool, next);
+          }
+        }}
+      >
+        {!hasCurrentChoice && <option value={String(pool.oldestWaitAlertThresholdSeconds)}>
+          {formatWaitSeconds(pool.oldestWaitAlertThresholdSeconds)}
+        </option>}
+        {waitThresholdChoices.map(({ seconds, label }) =>
+          <option key={seconds} value={String(seconds)}>{label}</option>)}
+      </select>
+    </label>
   </article>;
 }
 
@@ -355,6 +390,24 @@ export function JobsPanel({
     });
   }
 
+  async function executeSetWaitThreshold(pool: PoolQueueSummaryView, thresholdSeconds: number) {
+    if (!session) return;
+    await runAction(`threshold:${pool.poolId}`, async () => {
+      const res = await send("/v1/jobs/wait-threshold", sessionForSend(session), "POST", {
+        poolId: pool.poolId,
+        thresholdSeconds,
+      });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({
+        message: `Updated oldest-wait alert threshold for ${pool.poolName} to ${formatWaitSeconds(thresholdSeconds)}.`,
+      });
+      onMutated?.();
+    });
+  }
+
   async function executeReorder(job: WaitingJobView, direction: "up" | "down" | "top", allowFallback = false) {
     if (!session) return;
     await runAction(`reorder:${job.id}`, async () => {
@@ -382,7 +435,13 @@ export function JobsPanel({
         }
       }
       if (!res.ok) {
-        setFeedback({ message: await failure(res), tone: "error" });
+        const problem = await res.json().catch(() => null) as { message?: string; canceled?: boolean } | null;
+        if (problem?.canceled && problem.message) {
+          setFeedback({ message: problem.message, tone: "error" });
+          onMutated?.();
+          return;
+        }
+        setFeedback({ message: problem?.message ?? await failure(res), tone: "error" });
         return;
       }
       const body = await res.json().catch(() => null) as { oldPosition?: number; newPosition?: number; fallbackUsed?: boolean } | null;
@@ -523,6 +582,7 @@ export function JobsPanel({
             busyKey={busyKey}
             onStartRunner={(p) => void executeStartRunner(p)}
             onToggleIntake={(p, paused) => void executeToggleIntake(p, paused)}
+            onSetWaitThreshold={(p, seconds) => void executeSetWaitThreshold(p, seconds)}
           />)}
       </div>
     </section>}
@@ -547,7 +607,7 @@ export function JobsPanel({
           <tbody>
             {scoped.running.map((job) => {
               const extUrl = safeExternalJobUrl(job.webUrl);
-              const canCancel = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+              const canCancel = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
               const canReplace = data.writesEnabled &&
                 data.missingRetirementChecks.length === 0 &&
                 Boolean(job.poolId && job.runnerId) &&
@@ -646,7 +706,7 @@ export function JobsPanel({
             {scoped.waiting.map((job) => {
               const extUrl = safeExternalJobUrl(job.webUrl);
               const bucketSize = waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1;
-              const canManage = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+              const canManage = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
               const atTop = job.position <= 1;
               const atBottom = job.position >= bucketSize;
               return <tr key={job.id}>
@@ -734,7 +794,7 @@ export function JobsPanel({
       </div>
       {failedGroups.length === 0 ? <p className="muted">No recent failed or canceled jobs.</p> : <div className="failed-build-groups">
         {failedGroups.map((group) => {
-          const canRetryBuild = data.writesEnabled && group.jobs.some((j) => canManagePoolJobs(session, j.poolId, "pause-agent"));
+          const canRetryBuild = data.writesEnabled && group.jobs.some((j) => j.poolId !== null && canManagePoolJobs(session, j.poolId, "pause-agent"));
           return <div key={group.key} className="failed-build-group">
             <div className="failed-build-head">
               <div>
@@ -775,7 +835,7 @@ export function JobsPanel({
                   {group.jobs.map((job) => {
                     const extUrl = safeExternalJobUrl(job.webUrl);
                     const retriedUrl = safeExternalJobUrl(job.retriedInJobUrl);
-                    const canRetry = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+                    const canRetry = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
                     return <tr key={job.id}>
                       <td>
                         <div className="job-title-cell">

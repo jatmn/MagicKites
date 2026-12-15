@@ -6,6 +6,7 @@ import { dashboardHref, parseDashboardRoute, resolveGoShortcut } from "./dashboa
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import type { ContainerRow, Pool } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
+import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
 import { IconButton, JobsPanel } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
@@ -202,6 +203,8 @@ test("JobsPanel renders running jobs, waiting queue, recent failed retries, and 
   }
   // Destructive cancel & replace controls use danger styling.
   expect(html).toContain("icon-button-danger");
+  // Per-pool oldest-wait threshold selector is rendered and accessible.
+  expect(html).toContain('aria-label="Oldest wait alert threshold for Linux CI"');
 });
 
 test("IconButton renders accessible anchor for external links and accessible button for actions", () => {
@@ -336,4 +339,43 @@ test("navigation routes and activity formatting support #/jobs, pool query param
       lastOutcome: "ok",
     },
   })).toBe("Reordered job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.");
+
+  expect(describeActivity({
+    at: 2,
+    kind: "operation",
+    poolId: "pool-a",
+    actor: "github:100",
+    action: "set-wait-threshold",
+    operation: {
+      id: "op-2",
+      phase: "done",
+      reason: "api",
+      target: { poolId: "pool-a", thresholdSeconds: 600 },
+      errorCode: null,
+      finished: true,
+      uncertain: false,
+      lastOutcome: "ok",
+    },
+  })).toBe("Set queue wait alert threshold to 10m on pool pool-a, started by GitHub user 100.");
+});
+
+test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue depth and oldest wait scoped by pool", () => {
+  const liveQueue = summarizeLiveQueue([samplePoolSummary], "pool-a");
+  expect(liveQueue).toEqual({ queueDepth: 2, oldestWaitSeconds: 420, waitThresholdExceeded: true });
+  const overviewHtml = renderToStaticMarkup(
+    <OverviewStatusHeader summary={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
+  );
+  expect(overviewHtml).toContain("Queue depth");
+  expect(overviewHtml).toContain(">2<");
+  expect(overviewHtml).toContain("Oldest wait 7m");
+  expect(overviewHtml).toContain("Over threshold");
+  expect(overviewHtml).toContain('href="#/jobs"');
+  expect(overviewHtml.toLowerCase()).not.toContain("ceiling");
+
+  const jobsTabHtml = renderToStaticMarkup(
+    <DrilldownKpis tab="jobs" summary={undefined} reports={{}} containers={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
+  );
+  expect(jobsTabHtml).toContain("2 waiting · oldest 7m");
+  expect(jobsTabHtml).toContain("Over threshold");
+  expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");
 });

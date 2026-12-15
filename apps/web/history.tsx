@@ -24,6 +24,7 @@ import {
 import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { formatBucket } from "./history-model.ts";
+import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import { TabBar } from "./ui/tabs.tsx";
@@ -413,11 +414,38 @@ function formatRunnerStateDetail(totals: FleetResponse["totals"]): string | unde
   return totals.readyPods === 0 ? "None active" : undefined;
 }
 
-export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
+export interface LiveQueueStats {
+  queueDepth: number;
+  oldestWaitSeconds: number | null;
+  waitThresholdExceeded: boolean;
+}
+
+export function summarizeLiveQueue(
+  queueSummaries: readonly PoolQueueSummaryView[] | undefined,
+  poolFilter?: string,
+): LiveQueueStats | undefined {
+  if (!queueSummaries) return undefined;
+  const scoped = poolFilter ? queueSummaries.filter((pool) => pool.poolId === poolFilter) : queueSummaries;
+  if (scoped.length === 0) return { queueDepth: 0, oldestWaitSeconds: null, waitThresholdExceeded: false };
+  let queueDepth = 0;
+  let oldestWaitSeconds: number | null = null;
+  let waitThresholdExceeded = false;
+  for (const pool of scoped) {
+    queueDepth += pool.queueDepth;
+    if (pool.oldestWaitSeconds !== null) {
+      oldestWaitSeconds = oldestWaitSeconds === null ? pool.oldestWaitSeconds : Math.max(oldestWaitSeconds, pool.oldestWaitSeconds);
+    }
+    if (pool.waitThresholdExceeded) waitThresholdExceeded = true;
+  }
+  return { queueDepth, oldestWaitSeconds, waitThresholdExceeded };
+}
+
+export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, liveQueue }: {
   summary: AnalyticsSummary | undefined;
   fleet?: FleetResponse | null;
   canSeeCost: boolean;
   compare: boolean;
+  liveQueue?: LiveQueueStats;
 }) {
   const alertState = useAlertsSnapshot();
   const alertData = alertState?.data;
@@ -430,14 +458,26 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
   const runnersDetail = fleet ? formatRunnerStateDetail(fleet.totals) : undefined;
 
   const queueWaitPair = summary ? formatDurationPair(summary.queueWaitP50Seconds, summary.queueWaitP95Seconds) : null;
-  const livePending = fleet && fleet.totals.desiredRunners !== null && fleet.totals.readyPods !== null
-    ? Math.max(0, fleet.totals.desiredRunners - fleet.totals.readyPods)
-    : null;
+  const livePending = liveQueue !== undefined
+    ? liveQueue.queueDepth
+    : (fleet && fleet.totals.desiredRunners !== null && fleet.totals.readyPods !== null
+      ? Math.max(0, fleet.totals.desiredRunners - fleet.totals.readyPods)
+      : null);
   const queueValue = livePending !== null ? formatDashCount(livePending) : "—";
   const queueEmpty = livePending === null;
-  const queueDetail = queueWaitPair
-    ? `Wait ${queueWaitPair}`
-    : (livePending !== null ? "No wait in range" : undefined);
+  const queueTone = liveQueue?.waitThresholdExceeded
+    ? "critical"
+    : liveQueue && liveQueue.queueDepth > 0 ? "attention" : undefined;
+  const queueBadges = liveQueue?.waitThresholdExceeded
+    ? <Badge tone="critical" label="Over threshold" />
+    : undefined;
+  const queueDetail = liveQueue
+    ? (liveQueue.oldestWaitSeconds !== null
+      ? `Oldest wait ${formatWaitSeconds(liveQueue.oldestWaitSeconds)}`
+      : (queueWaitPair ? `Wait ${queueWaitPair}` : "No jobs waiting"))
+    : (queueWaitPair
+      ? `Wait ${queueWaitPair}`
+      : (livePending !== null ? "No wait in range" : undefined));
 
   const totalJobs = summary?.totalJobs ?? 0;
   const jobsDetail = summary && totalJobs > 0
@@ -487,9 +527,12 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
       label={analyticsKpiLabels.queueDepth.label}
       value={queueValue}
       empty={queueEmpty}
+      tone={queueTone}
+      badges={queueBadges}
       valueTitle={queueEmpty ? "Live queue depth is unavailable until fleet status loads." : undefined}
       help={analyticsKpiLabels.queueDepth.tooltip}
       detail={queueDetail}
+      href={liveQueue !== undefined ? dashboardHref({ section: "jobs" }) : undefined}
     />
     <StatCard
       label={analyticsKpiLabels.jobs.label}
@@ -522,13 +565,14 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare }: {
   </div>;
 }
 
-export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare }: {
+export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare, liveQueue }: {
   tab: Exclude<AnalyticsTab, "overview">;
   summary: AnalyticsSummary | undefined;
   reports: AnalyticsDashboardResponse["reports"];
   containers: ContainerSummary | undefined;
   canSeeCost: boolean;
   compare: boolean;
+  liveQueue?: LiveQueueStats;
 }) {
   const prev = compare ? summary?.previous ?? null : null;
   if (tab === "jobs") {
@@ -557,7 +601,15 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
         empty={queueWaitPair === null}
         valueTitle={queueWaitPair === null ? "No completed jobs with queue wait times in this range." : undefined}
         help={analyticsKpiLabels.queueWait.tooltip}
-        badges={<DeltaBadge current={summary?.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />} />
+        detail={liveQueue
+          ? (liveQueue.oldestWaitSeconds !== null
+            ? `${analyticsNumber.format(liveQueue.queueDepth)} waiting · oldest ${formatWaitSeconds(liveQueue.oldestWaitSeconds)}`
+            : `${analyticsNumber.format(liveQueue.queueDepth)} waiting now`)
+          : undefined}
+        badges={<>
+          <DeltaBadge current={summary?.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />
+          {liveQueue?.waitThresholdExceeded && <Badge tone="critical" label="Over threshold" />}
+        </>} />
     </div>;
   }
   if (tab === "resources") {
@@ -775,7 +827,7 @@ export function OverviewNeedsAttention({ fleet, summary }: {
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
 export function AnalyticsDashboard({
-  pools, active, billing, canSeeCost, tab: controlledTab, onSelectTab, fleet,
+  pools, active, billing, canSeeCost, tab: controlledTab, onSelectTab, fleet, queueSummaries,
 }: {
   pools: readonly PoolChoice[];
   active: boolean;
@@ -784,6 +836,7 @@ export function AnalyticsDashboard({
   tab?: AnalyticsTab;
   onSelectTab?: (tab: AnalyticsTab) => void;
   fleet?: FleetResponse | null;
+  queueSummaries?: readonly PoolQueueSummaryView[];
 }) {
   const link = useId();
   const filterBarId = useId();
@@ -1141,10 +1194,15 @@ export function AnalyticsDashboard({
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
     {ratesMissing && <p><a href="#/usage">Add a rate card in Usage</a></p>}
     {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
-
     <div role="tabpanel" id={`analytics-panel-${shownTab}`} aria-labelledby={`analytics-tab-${shownTab}`} className="analytics-tab-panel">
       {shownTab === "overview" && ready && <>
-        <OverviewStatusHeader summary={summary.data} fleet={fleet} canSeeCost={canSeeCost} compare={compare} />
+        <OverviewStatusHeader
+          summary={summary.data}
+          fleet={fleet}
+          canSeeCost={canSeeCost}
+          compare={compare}
+          liveQueue={summarizeLiveQueue(queueSummaries, filters.pool)}
+        />
         {active && !series.isError && <div className="analytics-spark-grid" aria-label="Trend previews">
           {sparkSpecs.map((spec) => {
             const merged = mergeChartReports(spec.metrics, reports, []);
@@ -1181,6 +1239,7 @@ export function AnalyticsDashboard({
           containers={containers.data}
           canSeeCost={canSeeCost}
           compare={compare}
+          liveQueue={summarizeLiveQueue(queueSummaries, filters.pool)}
         />
         <p className="muted analytics-coverage-note">
           {shownTab === "jobs" && `${metricCoverage.jobs} Success rate excludes canceled jobs. ${analyticsMetaLabels.gapsNote}.`}
@@ -1283,6 +1342,7 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
   const root = (options?.createContainerRoot ?? createRoot)(container);
   let generation = 0;
   let pools: readonly PoolChoice[] | null = null;
+  let queueSummaries: readonly PoolQueueSummaryView[] | undefined;
   let active = false;
   let canSeeCost = false;
   let tab: AnalyticsTab = "overview";
@@ -1309,6 +1369,7 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
       tab={tab}
       onSelectTab={selectTab}
       fleet={fleet}
+      queueSummaries={queueSummaries}
     />);
   }
   return {
@@ -1328,6 +1389,10 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
       fleet = next;
       if (active) render();
     },
+    setQueueSummaries(next: readonly PoolQueueSummaryView[] | undefined) {
+      queueSummaries = next;
+      if (active) render();
+    },
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
@@ -1338,6 +1403,7 @@ export function createHistory(container: HTMLElement, options?: CreateHistoryOpt
       pools = null;
       fleet = null;
       tab = "overview";
+      queueSummaries = undefined;
       container.hidden = true;
       root.render(null);
       queries.removeQueries({ queryKey: ["manager-history"] });

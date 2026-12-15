@@ -229,6 +229,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       },
       onData: (next) => {
         jobsData = next;
+        historyView?.setQueueSummaries(next?.pools);
         if (fleetData && !signedOut) {
           renderPools();
           if (route.section === "pools" || route.section === "fleet") renderPage();
@@ -285,6 +286,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   function syncHistoryPools(session: Session) {
     if (!historyView || !historyChoicesState) return;
     const canUsage = hasUsageAccess(session);
+    historyView.setQueueSummaries(jobsData?.pools);
     if (historyShownPools === historyPools && historyShownUsage === canUsage) return;
     historyShownPools = historyPools;
     historyShownUsage = canUsage;
@@ -861,7 +863,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (releasesView) releasesView.show(session);
       else ensureReleases();
     }
-    if (section && session && (section === "jobs" || section === "pools" || section === "fleet") && document.getElementById("jobs")) {
+    if (section && session && (section === "jobs" || section === "pools" || section === "fleet" || section === "history") && document.getElementById("jobs")) {
       if (jobsView) {
         jobsView.setSession(session);
         if (section === "jobs") jobsView.setPoolFilter(route.section === "jobs" ? (route.poolId ?? "") : "");

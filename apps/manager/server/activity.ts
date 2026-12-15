@@ -501,7 +501,7 @@ export function computeAlerts(input: {
         poolId: pool.id,
         poolName: pool.name,
         link: `#/jobs?pool=${encodeURIComponent(pool.id)}`,
-        eventFingerprint: `queue-wait:${Math.floor(queueSummary.oldestWaitSeconds / 60)}`,
+        eventFingerprint: `queue-wait:${pool.id}:${queueSummary.oldestWaitAlertThresholdSeconds}`,
         message: `${pool.name} has ${queueSummary.queueDepth} waiting ${queueSummary.queueDepth === 1 ? "job" : "jobs"} (oldest waiting ${waitMin}m, threshold ${thresholdMin}m).`,
       });
     }

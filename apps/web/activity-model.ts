@@ -323,7 +323,8 @@ export function describeActivity(entry: ActivityView): string {
   if (entry.kind === "operation" && entry.operation) {
     const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure, refusedRunner } = entry.operation;
     if (entry.action === "cancel-job" || entry.action === "reorder-job" || entry.action === "retry-job" ||
-        entry.action === "retry-build" || entry.action === "pause-intake" || entry.action === "resume-intake") {
+        entry.action === "retry-build" || entry.action === "pause-intake" || entry.action === "resume-intake" ||
+        entry.action === "set-wait-threshold") {
       const detail = typeof target === "object" && target !== null ? target as Record<string, unknown> : {};
       const label = typeof detail.label === "string" && detail.label ? detail.label : typeof detail.jobId === "string" ? detail.jobId : "job";
       if (entry.action === "cancel-job") {
@@ -332,7 +333,9 @@ export function describeActivity(entry: ActivityView): string {
       if (entry.action === "reorder-job") {
         const fromPos = typeof detail.oldPosition === "number" ? `#${detail.oldPosition}` : "";
         const toPos = typeof detail.newPosition === "number" ? `#${detail.newPosition}` : "";
-        const fallback = detail.fallbackUsed === true ? " (cancel and requeue)" : "";
+        const fallback = detail.requeueFailed === true
+          ? " (canceled, requeue failed)"
+          : detail.fallbackUsed === true ? " (cancel and requeue)" : "";
         return `Reordered job ${label}${fromPos && toPos ? ` from ${fromPos} to ${toPos}` : ""}${fallback} on ${where}, started by ${who(entry.actor)}.`;
       }
       if (entry.action === "retry-job") {
@@ -347,6 +350,11 @@ export function describeActivity(entry: ActivityView): string {
       }
       if (entry.action === "pause-intake") {
         return `Paused pool intake on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "set-wait-threshold") {
+        const seconds = typeof detail.thresholdSeconds === "number" ? detail.thresholdSeconds : null;
+        const duration = seconds !== null ? formatDuration(seconds * 1_000) : "updated threshold";
+        return `Set queue wait alert threshold to ${duration} on ${where}, started by ${who(entry.actor)}.`;
       }
       return `Resumed pool intake on ${where}, started by ${who(entry.actor)}.`;
     }
