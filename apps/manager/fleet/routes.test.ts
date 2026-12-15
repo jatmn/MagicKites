@@ -91,8 +91,9 @@ test("includes only server-scoped pools in the fleet totals and strips private f
   expect(data.totals).toMatchObject({
     desiredRunners: 2, inFlightRunners: 1, observedRunners: 1, observedPools: 1, totalPools: 1,
     readyPods: 1, connectedAgents: 1, busyAgents: 1, idleAgents: 0, pausedAgents: 0,
-    drainingRunners: 0, unregisteredPods: 0, cpuCores: 1, cpuLimitCores: 2,
-    ramBytes: 0, ramLimitBytes: 1_024,
+    startingRunners: 0, drainingRunners: 0, unregisteredPods: 0, totalRestarts: 0,
+    cpuCores: 1, cpuLimitCores: 2, cpuUtilizationRatio: 0.5,
+    ramBytes: 0, ramLimitBytes: 1_024, ramUtilizationRatio: 0, egressBytesPerSecond: null,
   });
   expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
   expect(data.pools[0].runners[0].pods[0].agent.job.webUrl).toBe(job.webUrl);
@@ -216,4 +217,105 @@ test("returns private empty and sanitized error responses", async () => {
   const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
   isPrivate(response, 503);
   expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+});
+
+test("counts only connected queue agents and excludes offline and unknown entries from agent totals", async () => {
+  const pool: PoolSnapshot = {
+    ...allowedPool,
+    queueAgents: [
+      queueAgent,
+      { ...queueAgent, id: "reg-idle", connection: "connected", activity: "idle", paused: true },
+      { ...queueAgent, id: "reg-offline", connection: "offline", activity: "unknown", paused: null },
+      { ...queueAgent, id: "reg-unknown", connection: "unknown", activity: "unknown", paused: null },
+    ],
+  };
+  const { read } = fixture({ allPools: true }, [pool]);
+  const data = await (await read("/v1/fleet")).json();
+  expect(data.totals).toMatchObject({
+    connectedAgents: 2, busyAgents: 1, idleAgents: 1, pausedAgents: 1,
+  });
+});
+
+test("computes startingRunners, totalRestarts, egressBytesPerSecond and utilization ratios while respecting RBAC and missing readings", async () => {
+  const busyPod = {
+    ...pod, id: "pod-1",
+    containers: [
+      { id: "c-1", name: "runner", ready: true, restarts: 2, exitCode: null },
+      { id: "c-2", name: "sidecar", ready: true, restarts: 1, exitCode: null },
+    ],
+    cpuCores: 1.5, cpuLimitCores: 2, ramBytes: 512, ramLimitBytes: 1_024, egressBytesPerSecond: 120,
+  };
+  const startingPod = {
+    ...pod, id: "pod-2",
+    containers: [{ id: "c-3", name: "runner", ready: false, restarts: 0, exitCode: null }],
+    cpuCores: 0.5, cpuLimitCores: 2, ramBytes: 256, ramLimitBytes: 1_024, egressBytesPerSecond: 80,
+  };
+  const scopedPool: PoolSnapshot = {
+    ...allowedPool,
+    current: {
+      runners: [
+        { ...runner, id: "runner-1", state: "ready", pods: [busyPod] },
+        { ...runner, id: "runner-2", state: "starting", pods: [startingPod] },
+        { ...runner, id: "runner-3", state: "creating", pods: [] },
+      ],
+    },
+  };
+  const hiddenPool: PoolSnapshot = {
+    ...privatePool,
+    current: {
+      runners: [
+        {
+          ...runner, id: "runner-hidden", state: "starting",
+          pods: [{
+            ...pod, id: "pod-hidden",
+            containers: [{ id: "c-h", name: "runner", ready: true, restarts: 99, exitCode: null }],
+            cpuCores: 8, cpuLimitCores: 8, ramBytes: 4_096, ramLimitBytes: 4_096, egressBytesPerSecond: 9_999,
+          }],
+        },
+      ],
+    },
+  };
+
+  // Pool-scoped viewer sees only their authorized pool's KPIs (creating and starting both count toward startingRunners).
+  const scoped = await (await fixture({ poolIds: ["pool-a"] }, [scopedPool, hiddenPool]).read("/v1/fleet")).json();
+  expect(scoped.totals).toMatchObject({
+    observedRunners: 3, startingRunners: 2, drainingRunners: 0, readyPods: 1, totalRestarts: 3,
+    cpuCores: 2, cpuLimitCores: 4, cpuUtilizationRatio: 0.5,
+    ramBytes: 768, ramLimitBytes: 2_048, ramUtilizationRatio: 0.375,
+    egressBytesPerSecond: 200,
+  });
+
+  // Missing container restarts, missing egress, or incomplete pool observations stay null rather than zero.
+  const partialPod = {
+    ...startingPod,
+    containers: [{ id: "c-3", name: "runner", ready: true, restarts: null, exitCode: null }],
+    egressBytesPerSecond: null,
+  };
+  const partialPool: PoolSnapshot = {
+    ...scopedPool,
+    current: { runners: [{ ...runner, state: "starting", pods: [busyPod, partialPod] }] },
+  };
+  const partial = await (await fixture({ allPools: true }, [partialPool]).read("/v1/fleet")).json();
+  expect(partial.totals).toMatchObject({
+    startingRunners: 1, totalRestarts: null, egressBytesPerSecond: null,
+    cpuUtilizationRatio: 0.5, ramUtilizationRatio: 0.375,
+  });
+
+  // Incomplete fleet observation nulls all derived pod/runner KPIs.
+  const incomplete = await (await fixture({ allPools: true }, [scopedPool, unavailable]).read("/v1/fleet")).json();
+  expect(incomplete.totals).toMatchObject({
+    startingRunners: null, totalRestarts: null, egressBytesPerSecond: null,
+    cpuUtilizationRatio: null, ramUtilizationRatio: null,
+  });
+
+  // Zero limits leave utilization ratios null instead of dividing by zero.
+  const zeroLimitPool: PoolSnapshot = {
+    ...allowedPool,
+    current: { runners: [{ ...runner, pods: [{ ...busyPod, cpuLimitCores: 0, ramLimitBytes: 0 }] }] },
+  };
+  const zeroLimit = await (await fixture({ allPools: true }, [zeroLimitPool]).read("/v1/fleet")).json();
+  expect(zeroLimit.totals).toMatchObject({
+    cpuCores: 1.5, cpuLimitCores: 0, cpuUtilizationRatio: null,
+    ramBytes: 512, ramLimitBytes: 0, ramUtilizationRatio: null,
+  });
 });

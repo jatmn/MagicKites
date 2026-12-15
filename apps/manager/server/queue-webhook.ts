@@ -1,9 +1,16 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { RateLimiter } from "./app.ts";
 
+type WakeEvent = "job.scheduled" | "job.finished";
+
+const decoder = new TextDecoder();
+const wakeThrottleMs = 15_000;
+
 /** A delivery can request observation. Its payload never supplies capacity or provider identifiers. */
 export function queueWebhook(secret: string, now: () => number, wake: () => void) {
-  let nextWake = 0;
+  // Keep independent throttle windows per event type so a job.finished arriving shortly after
+  // job.scheduled still wakes the control loop to start idle timers without waiting for the 60s poll.
+  const nextWake: Record<WakeEvent, number> = { "job.scheduled": 0, "job.finished": 0 };
   const seen = new Map<string, number>();
   const failures = new RateLimiter(30, 60_000, now);
   return async (request: Request, peer: string): Promise<Response> => {
@@ -33,17 +40,17 @@ export function queueWebhook(secret: string, now: () => number, wake: () => void
     if (!timingSafeEqual(expected, Buffer.from(match[2]!, "hex"))) return deny();
     let event: unknown;
     try {
-      event = JSON.parse(new TextDecoder().decode(bytes))?.event;
+      event = JSON.parse(decoder.decode(bytes))?.event;
     } catch {
       return reply(400);
     }
-    if (event !== "job.scheduled") return reply(204);
+    if (event !== "job.scheduled" && event !== "job.finished") return reply(204);
     for (const [key, expires] of seen) if (expires < time) seen.delete(key);
     if (seen.has(match[2]!)) return reply(204);
     if (seen.size >= 1024) seen.delete(seen.keys().next().value!);
     seen.set(match[2]!, issued + 300_000);
-    if (time >= nextWake) {
-      nextWake = time + 15_000;
+    if (time >= nextWake[event]) {
+      nextWake[event] = time + wakeThrottleMs;
       wake();
     }
     return reply(202);

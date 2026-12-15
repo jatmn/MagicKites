@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { preview, readScheduled } from "./stacks-preview.ts";
+import { preview, readScheduled, runStacksPreview } from "./stacks-preview.ts";
 
 const options = { queue: "linux", queueId: "abcde123-0000-4000-8000-000000000000", slots: 1, tags: ["os=linux"] };
 const job = { id: "22222222-0000-4000-8000-000000000000", agent_query_rules: ["os=linux", "queue=linux"] };
@@ -74,4 +74,74 @@ test("live preview accepts only 200 and never retries a failed read", async () =
     await expect(read).rejects.toMatchObject({ status });
     expect(calls).toBe(1);
   }
+});
+
+test("CLI preserves default output and emits structured --json diagnostics for file, live, and error runs", async () => {
+  const baseArgs = ["--queue", options.queue, "--queue-id", options.queueId, "--slots", "2", "--tag", "os=linux"];
+  const invoke = async (args: string[], env: Record<string, string | undefined> = {}, fetcher?: Parameters<typeof runStacksPreview>[3]) => {
+    const out: string[] = [];
+    const warn: string[] = [];
+    const err: string[] = [];
+    const code = await runStacksPreview(args, env, {
+      out: line => out.push(line),
+      warn: line => warn.push(line),
+      err: line => err.push(line),
+      readFile: async () => page,
+    }, fetcher);
+    return { code, out: out.join("\n"), warn, err };
+  };
+
+  // Default file mode prints the raw preview JSON without envelope.
+  const plainFile = await invoke([...baseArgs, "--file", "sample.json"]);
+  expect(plainFile.code).toBe(0);
+  expect(plainFile.warn).toEqual([]);
+  expect(plainFile.err).toEqual([]);
+  expect(JSON.parse(plainFile.out)).toMatchObject({ mode: "preview", observed: 2, eligible: 1, proposedSlots: 1 });
+
+  // --json file mode emits structured diagnostic envelope.
+  const jsonFile = await invoke([...baseArgs, "--file", "sample.json", "--json"]);
+  expect(jsonFile.code).toBe(0);
+  expect(jsonFile.warn).toEqual([]);
+  expect(jsonFile.err).toEqual([]);
+  expect(JSON.parse(jsonFile.out)).toEqual({
+    ok: true,
+    exitCode: 0,
+    warnings: [],
+    preview: { mode: "preview", paused: false, morePages: true, observed: 2, eligible: 1, unmatched: 1, proposedSlots: 1 },
+  });
+
+  // --json live mode includes the live warning inside JSON instead of stderr and never leaks the token or job IDs.
+  const token = "fixture-secret-stack-token";
+  const jsonLive = await invoke(
+    [...baseArgs, "--stack", "pilot", "--json"],
+    { BUILDKITE_STACK_AGENT_TOKEN: token },
+    async () => Response.json(page),
+  );
+  expect(jsonLive.code).toBe(0);
+  expect(jsonLive.warn).toEqual([]);
+  expect(jsonLive.err).toEqual([]);
+  expect(jsonLive.out).not.toContain(token);
+  expect(jsonLive.out).not.toContain(job.id);
+  expect(JSON.parse(jsonLive.out)).toMatchObject({
+    ok: true,
+    exitCode: 0,
+    warnings: [expect.stringContaining("Connected")],
+    preview: { mode: "preview", observed: 2, eligible: 1, proposedSlots: 1 },
+  });
+
+  // --json failure mode emits structured JSON error with exit code 1.
+  const jsonErr = await invoke([...baseArgs, "--json"]);
+  expect(jsonErr.code).toBe(1);
+  expect(jsonErr.err).toEqual([]);
+  expect(JSON.parse(jsonErr.out)).toMatchObject({
+    ok: false,
+    exitCode: 1,
+    error: "invalid-request",
+  });
+
+  // Default failure mode writes plain error to stderr and nothing to stdout.
+  const plainErr = await invoke([...baseArgs]);
+  expect(plainErr.code).toBe(1);
+  expect(plainErr.out).toBe("");
+  expect(plainErr.err.join("\n")).toContain("Stacks preview failed (invalid-request)");
 });

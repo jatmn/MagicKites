@@ -65,26 +65,54 @@ export async function readScheduled(stack: string, options: Options, token: stri
   return preview(page, options);
 }
 
-if (import.meta.main) {
+export interface StacksPreviewIo {
+  out?: (message: string) => void;
+  warn?: (message: string) => void;
+  err?: (message: string) => void;
+  readFile?: (path: string) => Promise<unknown>;
+}
+
+const liveWarning = "A live preview can mark the Buildkite queue Connected even when no runners are available.";
+
+export async function runStacksPreview(
+  args: string[],
+  environment: Record<string, string | undefined> = process.env,
+  io: StacksPreviewIo = {},
+  request: ProviderFetch = globalThis.fetch,
+): Promise<number> {
+  const out = io.out ?? console.log;
+  const warn = io.warn ?? console.warn;
+  const err = io.err ?? console.error;
+  const readFile = io.readFile ?? ((path: string) => Bun.file(path).json());
+  const wantsJson = args.includes("--json");
   try {
-    const { values } = parseArgs({ options: {
+    const { values } = parseArgs({ args, options: {
       queue: { type: "string" }, "queue-id": { type: "string" }, slots: { type: "string" },
       tag: { type: "string", multiple: true }, stack: { type: "string" }, file: { type: "string" },
+      json: { type: "boolean", default: false },
     } });
     const options = {
       queue: values.queue ?? "", queueId: values["queue-id"] ?? "",
       slots: Number(values.slots || NaN), tags: values.tag ?? [],
     };
     if (!!values.stack === !!values.file) throw new ProviderError("invalid-request");
-    if (values.stack) {
-      console.warn("A live preview can mark the Buildkite queue Connected even when no runners are available.");
-    }
+    const warnings = values.stack ? [liveWarning] : [];
+    if (values.stack && !values.json) warn(liveWarning);
     const result = values.file
-      ? preview(await Bun.file(values.file).json(), options)
-      : await readScheduled(values.stack!, options, process.env.BUILDKITE_STACK_AGENT_TOKEN ?? "");
-    console.log(JSON.stringify(result, null, 2));
+      ? preview(await readFile(values.file), options)
+      : await readScheduled(values.stack!, options, environment.BUILDKITE_STACK_AGENT_TOKEN ?? "", request);
+    out(JSON.stringify(values.json ? { ok: true, exitCode: 0, warnings, preview: result } : result, null, 2));
+    return 0;
   } catch (error) {
-    console.error("Stacks preview failed (" + providerErrorKind(error) + "). See tools/README.md.");
-    process.exitCode = 1;
+    const kind = providerErrorKind(error);
+    const message = "Stacks preview failed (" + kind + "). See tools/README.md.";
+    if (wantsJson) {
+      out(JSON.stringify({ ok: false, exitCode: 1, error: kind, message }, null, 2));
+    } else {
+      err(message);
+    }
+    return 1;
   }
 }
+
+if (import.meta.main) process.exitCode = await runStacksPreview(process.argv.slice(2), process.env);

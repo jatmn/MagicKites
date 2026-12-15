@@ -53,11 +53,29 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 /** A scope as the caller may see it: policy, hold, the usage it was last judged with and its standing now. */
 function present(stored: StoredBudget, fleet: StoredBudget, now: number, history: Awaited<ReturnType<typeof readBudgetEvents>>) {
   const standing = describeBudget(stored, now);
+  const limit = stored.policy.limitMicrodollars;
+  const currentUsage = stored.usage !== null &&
+    stored.usage.periodStartMs === standing.period.startMs &&
+    stored.usage.complete === true &&
+    Number.isSafeInteger(stored.usage.spendMicrodollars) &&
+    stored.usage.spendMicrodollars >= 0
+    ? stored.usage : null;
+  // Effective spend combines complete current-period measured spend with active in-flight runner reservations.
+  const effectiveSpend = currentUsage !== null ? currentUsage.spendMicrodollars + stored.reservedMicrodollars : null;
+  const utilizationRatio = limit !== null && limit > 0 && effectiveSpend !== null ? effectiveSpend / limit : null;
+  // Nonnegative microdollars remaining under the configured limit (distinct from headroomMicrodollars,
+  // which also subtracts policy reserveMicrodollars and is null in warn mode or 0 during holds/stale usage).
+  // Two-step subtraction keeps intermediate arithmetic within safe integers, matching evaluateBudget.
+  const remainingMicrodollars = limit !== null && currentUsage !== null
+    ? Math.max(0, Math.max(0, limit - currentUsage.spendMicrodollars) - stored.reservedMicrodollars)
+    : null;
+  const holdFromPriorPeriod = stored.hold !== null && stored.hold.periodStartMs < standing.period.startMs;
   return {
     scope: stored.scope.kind === "fleet" ? { kind: "fleet" } : { kind: "pool", poolId: stored.scope.id },
     policy: stored.policy,
     hold: stored.hold,
     holdGeneration: stored.holdGeneration,
+    holdFromPriorPeriod,
     usage: stored.usage,
     evaluatedAt: stored.evaluatedAt,
     reservedMicrodollars: stored.reservedMicrodollars,
@@ -66,6 +84,8 @@ function present(stored: StoredBudget, fleet: StoredBudget, now: number, history
     usageStatus: standing.usageStatus,
     warning: standing.warning,
     headroomMicrodollars: standing.headroomMicrodollars,
+    utilizationRatio,
+    remainingMicrodollars,
     // True when the policy would latch a hold now; the next control-loop pass latches it.
     exhausted: stored.hold === null && standing.hold !== null,
     history,

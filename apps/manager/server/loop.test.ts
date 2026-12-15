@@ -50,3 +50,71 @@ test("a pending cost-sampling round doesn't hold up metric collection", async ()
   expect(costReads).toBe(1);
   await loop.stop(20);
 });
+
+test("overlapping start, wake and kick never overlap a running pass, coalesce into one follow-up, and stop clears timers", async () => {
+  let active = 0;
+  let maxActive = 0;
+  let passLoads = 0;
+  const started = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const loop = new ControlLoop({
+    loop: {
+      store: {
+        runBatch: async (statements) => {
+          const isLoad = statements[0]?.sql.includes("fleetOccupied") ?? false;
+          if (isLoad) passLoads++;
+          active++;
+          maxActive = Math.max(maxActive, active);
+          try {
+            if (isLoad && passLoads === 1) {
+              started.resolve();
+              await gate.promise;
+            } else if (isLoad && passLoads === 2) {
+              secondStarted.resolve();
+            }
+            return statements.map((statement, index) =>
+              index === 0 && statement.sql.includes("fleetOccupied") ? [{ fleetCeiling: null, fleetOccupied: 0 }] : []);
+          } finally {
+            active--;
+          }
+        },
+        submitOperation: async () => ({ status: "lease_lost" as const }),
+      },
+      lease: () => ({ holderId: "a", fence: 1 }),
+      buildkite: { listAgents: async () => [], getAgentStatus: async () => { throw new Error("unused"); } },
+      writesEnabled: false,
+      verified: new Set(),
+      now: () => 1_000_000,
+    },
+    holdsLease: () => true,
+    onSubmitted: () => {},
+  });
+
+  loop.start();
+  await started.promise;
+
+  // Overlapping start(), wake(), and repeated kick() while a pass is in flight must never overlap runPass.
+  loop.start();
+  loop.wake();
+  loop.kick();
+  loop.kick();
+  await Bun.sleep(10);
+  expect(maxActive).toBe(1);
+  expect(passLoads).toBe(1);
+
+  // Releasing the first pass runs exactly one coalesced follow-up pass.
+  gate.resolve();
+  await secondStarted.promise;
+  await Bun.sleep(15);
+  expect(maxActive).toBe(1);
+  expect(passLoads).toBe(2);
+
+  // After stop(), pending timers are cleared and further start/wake/kick calls do not schedule work.
+  await loop.stop(50);
+  loop.start();
+  loop.wake();
+  loop.kick();
+  await Bun.sleep(15);
+  expect(passLoads).toBe(2);
+});
