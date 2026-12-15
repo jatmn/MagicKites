@@ -3,7 +3,9 @@ import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts"
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { agentTokenPreflightHint, PoolTokenWarnings } from "./pool-token-warnings.tsx";
+import {
+  agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
+} from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits, type RunnerResourceOverride,
@@ -38,10 +40,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const nextRow = useRef(0);
   const [status, setStatus] = useState("Loading configuration…");
   const [pending, setPending] = useState(false);
-  const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
+  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
+  const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
+  const markFormDirty = () => {
+    formRef.current?.querySelector("input")?.dispatchEvent(new Event("change", { bubbles: true }));
+  };
   const can = (capability: string) => session.capabilities.pool.includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
@@ -134,8 +140,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (response.ok) {
         const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
         if (!active()) return;
-        const warnings = result?.agentTokenPreflight?.warnings;
-        if (warnings?.length) setSavedWarnings(warnings);
+        const warnings = preflightWarningDetails(result?.agentTokenPreflight);
+        if (warnings.length) setSavedWarnings(warnings);
         else dismiss();
         onSaved();
         return;
@@ -174,13 +180,14 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
 
   if (savedWarnings.length) return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration saved</DialogHeading>
-    <PoolTokenWarnings warnings={savedWarnings} />
+    <PoolTokenWarnings warningDetails={savedWarnings} />
   </>;
 
   return <>
-    <DialogHeading id={heading} close={dismiss}>Runner configuration · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss} disabled={pending}>Runner configuration · {poolId}</DialogHeading>
     {!(loaded && current) && <p className="notice" role="status">{status}</p>}
-    {loaded && current && <form className="settings-form" onSubmit={(event) => void save(event)} onInvalid={({ target }) => {
+    {loaded && current && <form ref={formRef} className="settings-form" data-busy={pending ? "true" : undefined}
+      onSubmit={(event) => void save(event)} onInvalid={({ target }) => {
       // The browser refuses constrained fields before submit runs, so record its message beside each one.
       if (!(target instanceof HTMLInputElement)) return;
       const { name, validationMessage } = target;
@@ -195,7 +202,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!Object.values(next).some(Boolean)) setStatus((shown) => shown === reviewFields ? "" : shown);
     }}>
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
-      <fieldset className="form-group">
+      <fieldset className="form-group" disabled={pending}>
         <legend>Runner placement</legend>
         <div className="form-grid">
           {input("Runner name pattern", "namePattern", can("set-runner-name-pattern"))}
@@ -220,12 +227,17 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
             <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
               isOverride inheritedLimits={poolLimits} />
           </div>
-          <Button variant="destructive" onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
+          <Button variant="destructive" onClick={() => {
+            markFormDirty();
+            setOverrideRows((rows) => rows.filter((row) => row.key !== key));
+          }}>Remove override</Button>
         </fieldset>)}
-        <Button disabled={overrideRows.length >= maxRunnerSlot}
-          onClick={() => setOverrideRows([...overrideRows, { key: nextRow.current++ }])}>Add runner override</Button>
+        <Button disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
+          markFormDirty();
+          setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);
+        }}>Add runner override</Button>
       </fieldset>}
-      <fieldset className="form-group">
+      <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>
         <div className="form-grid">
           {input("Buildkite cluster UUID", "clusterId", can("change-pool-queue"), true)}

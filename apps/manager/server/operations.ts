@@ -620,12 +620,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const { action: kind, ...target } = action;
     const requestHash = sha256(JSON.stringify([kind, target, user.githubUserId]));
     // An authorized replay returns its original operation before today's limits apply.
-    const [prior, capacity] = action.action === "scale"
-      ? await Promise.all([
-        findOperationByKey(options.store, poolId, key),
-        readPoolCapacity(options.store, poolId),
-      ])
-      : [await findOperationByKey(options.store, poolId, key), null];
+    const prior = await findOperationByKey(options.store, poolId, key);
     if (prior) {
       return prior.requestHash === requestHash
         ? reply({ operationId: prior.id, replayed: true }, 202)
@@ -633,10 +628,11 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     let retires = action.action === "retire-runner" || action.action === "replace-runner";
     if (action.action === "scale") {
-      const maximum = Math.min(capacity!.ceiling ?? 0, capacity!.operatingMaximum ?? capacity!.ceiling ?? 0);
+      const capacity = await readPoolCapacity(options.store, poolId);
+      const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
       // A request above the pool's limits is refused, never clamped.
       if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
-      retires = action.runners < capacity!.occupied;
+      retires = action.runners < capacity.occupied;
     }
     // Retirement deletes apps, so it stays unavailable until the operator records every retirement pilot check.
     const missing = retires ? missingPilotGates(options.verified) : [];

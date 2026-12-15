@@ -502,11 +502,19 @@ test("allows all-queue access and warns about paused dispatch, job permissions a
       ...preflightScope, allow_all_queues: true, allowed_queue_ids: [], permissions: [], allowed_ip_addresses: "fake-allow-list",
     }),
   });
-  expect(await run()).toEqual({ status: "verified", warnings: [
-    expect.stringContaining("dispatch is paused"),
-    expect.stringContaining("run_jobs"),
-    expect.stringContaining("egress"),
-  ] });
+  expect(await run()).toEqual({
+    status: "verified",
+    warnings: [
+      expect.stringContaining("dispatch is paused"),
+      expect.stringContaining("run_jobs"),
+      expect.stringContaining("egress"),
+    ],
+    warningDetails: [
+      { code: "queue-dispatch-paused", message: expect.stringContaining("dispatch is paused") },
+      { code: "token-missing-run-jobs", message: expect.stringContaining("run_jobs") },
+      { code: "token-ip-allow-list", message: expect.stringContaining("egress") },
+    ],
+  });
 });
 
 test.each(["0.0.0.0/0", " 0.0.0.0/0, 0.0.0.0/0 "])("omits the egress warning for unrestricted IPv4 (%s)", async (allowed) => {
@@ -562,7 +570,37 @@ test.each([403, 404])("marks token scope HTTP %i as not verifiable", async (stat
   expect(await run()).toMatchObject({
     status: "unverified",
     warnings: expect.arrayContaining([expect.stringContaining("could not verify the agent token’s restrictions")]),
+    warningDetails: [
+      { code: "token-unverified", message: expect.stringContaining("first runner registration") },
+      { code: "token-unverified", message: expect.stringContaining("could not verify the agent token’s restrictions") },
+    ],
   });
+});
+
+test("emits stable warningDetails codes aligned 1-to-1 with every preflight warning", async () => {
+  const unverifiedIdentity = preflightFixture({
+    identity: () => new Response(null, { status: 503 }),
+    queue: () => Response.json({ ...preflightQueueEntry, dispatch_paused: true }),
+  });
+  const unverifiedResult = await unverifiedIdentity.run();
+  expect(unverifiedResult).toEqual({
+    status: "unverified",
+    warnings: [
+      expect.stringContaining("first runner registration"),
+      expect.stringContaining("dispatch is paused"),
+      expect.stringContaining("could not verify the agent token’s identity"),
+      expect.stringContaining("could not verify the agent token’s restrictions"),
+    ],
+    warningDetails: [
+      { code: "token-unverified", message: expect.stringContaining("first runner registration") },
+      { code: "queue-dispatch-paused", message: expect.stringContaining("dispatch is paused") },
+      { code: "token-unverified", message: expect.stringContaining("could not verify the agent token’s identity") },
+      { code: "token-unverified", message: expect.stringContaining("could not verify the agent token’s restrictions") },
+    ],
+  });
+  if (unverifiedResult.status !== "rejected") {
+    expect(unverifiedResult.warningDetails?.map(({ message }) => message)).toEqual(unverifiedResult.warnings);
+  }
 });
 
 test("queue scaling reads only matched, unpaused self-hosted queue metrics", async () => {

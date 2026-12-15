@@ -265,9 +265,21 @@ export interface BuildkitePoolQueue {
   queueKey: string;
 }
 
+export type AgentTokenWarningCode =
+  | "token-unverified"
+  | "token-missing-run-jobs"
+  | "queue-dispatch-paused"
+  | "token-ip-allow-list";
+
+export interface AgentTokenWarningDetail {
+  code: AgentTokenWarningCode;
+  message: string;
+}
+
 export interface AgentTokenPreflight {
   status: "verified" | "unverified";
   warnings: string[];
+  warningDetails?: AgentTokenWarningDetail[];
 }
 
 type AgentTokenRejection = {
@@ -514,13 +526,16 @@ export class BuildkiteReadClient {
       return tokenRejection("agent-token-queue-unavailable", "The manager could not verify that the selected Buildkite queue is self-hosted.", "queueId");
     }
 
-    const warnings: string[] = [];
-    if (queue.dispatchPaused === true) warnings.push("Job dispatch is paused for the selected Buildkite queue.");
+    const warningDetails: AgentTokenWarningDetail[] = [];
+    const warn = (code: AgentTokenWarningCode, message: string) => {
+      warningDetails.push({ code, message });
+    };
+    if (queue.dispatchPaused === true) warn("queue-dispatch-paused", "Job dispatch is paused for the selected Buildkite queue.");
     const id = identityField(identity?.uuid, uuidPattern);
     const identityVerified = !!(id && organization && cluster && clusterTokenTypes.test(tokenType) &&
       (identityQueueId == null || identityQueueId === "" || tokenQueueId) &&
       (identityQueueKey == null || identityQueueKey === "" || tokenQueueKey));
-    if (!identityVerified) warnings.push("The manager could not verify the agent token’s identity with Buildkite.");
+    if (!identityVerified) warn("token-unverified", "The manager could not verify the agent token’s identity with Buildkite.");
 
     let scopeVerified = false;
     if (id) {
@@ -552,20 +567,31 @@ export class BuildkiteReadClient {
         const permissions = Array.isArray(scope.permissions) && scope.permissions.every((value) => typeof value === "string")
           ? scope.permissions : null;
         if (permissions && !permissions.includes("run_jobs")) {
-          warnings.push("The Buildkite agent token lacks the run_jobs permission.");
+          warn("token-missing-run-jobs", "The Buildkite agent token lacks the run_jobs permission.");
         }
         const ipAllowList = typeof scope.allowed_ip_addresses === "string" ? scope.allowed_ip_addresses.trim() : "";
         if (ipAllowList && !ipAllowList.split(/[\s,]+/).includes("0.0.0.0/0")) {
-          warnings.push("The runner container’s egress must be inside the Buildkite agent token’s IP allow list.");
+          warn("token-ip-allow-list", "The runner container’s egress must be inside the Buildkite agent token’s IP allow list.");
         }
         scopeVerified = (scope.allow_all_queues === true || allowedQueues !== null) && permissions !== null &&
           revokedAt !== undefined && accessRevokedAt !== undefined && expiresAt !== undefined &&
           (scope.allowed_ip_addresses == null || typeof scope.allowed_ip_addresses === "string");
       }
     }
-    if (!scopeVerified) warnings.push("The manager could not verify the agent token’s restrictions with Buildkite.");
-    if (identityVerified && scopeVerified) return { status: "verified", warnings };
-    return { status: "unverified", warnings: [registrationWarning, ...warnings] };
+    if (!scopeVerified) warn("token-unverified", "The manager could not verify the agent token’s restrictions with Buildkite.");
+    if (identityVerified && scopeVerified) {
+      const warnings = warningDetails.map(({ message }) => message);
+      return warningDetails.length ? { status: "verified", warnings, warningDetails } : { status: "verified", warnings };
+    }
+    const allDetails: AgentTokenWarningDetail[] = [
+      { code: "token-unverified", message: registrationWarning },
+      ...warningDetails,
+    ];
+    return {
+      status: "unverified",
+      warnings: allDetails.map(({ message }) => message),
+      warningDetails: allDetails,
+    };
   }
 
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */

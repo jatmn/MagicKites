@@ -70,7 +70,7 @@ configure_start() {
     append_bunny_tag bunny-app-id BUNNYNET_MC_APPID
     append_bunny_tag bunny-pod-id BUNNYNET_MC_PODID
     append_bunny_tag bunny-region BUNNYNET_MC_REGION
-    IFS= read -r runner_release < /etc/buildkite-agent/runner-release || [[ -n $runner_release ]]
+    IFS= read -r runner_release < /etc/buildkite-agent/runner-release || [[ -f /etc/buildkite-agent/runner-release && -r /etc/buildkite-agent/runner-release ]] || fail "missing runner-release metadata"
     tags="${tags:+$tags,}runner-release=$runner_release"
 
     export BUILDKITE_AGENT_NAME="${BUILDKITE_AGENT_NAME:-bunny-%random}"
