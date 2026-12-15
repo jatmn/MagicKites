@@ -181,3 +181,71 @@ test("budget usage scales measured spend up for missing minutes and is complete 
   expect(budgetUsageOf(totals(0, 0, 0), period, from + hour, true, false)).toMatchObject({ complete: true, source: "unverified" });
   expect(budgetUsageOf(totals(0, 0, 0), period, from + hour, false, true).complete).toBe(false);
 });
+
+test("prices multi-day multi-pod multi-region buckets accurately across unsorted and duplicate rate cards", () => {
+  // 10 days + 15m, 12 pods across 3 pools and 2 regions, 3 rate cards (unsorted, plus a duplicate effectiveFrom that loses to the earlier entry).
+  const numDays = 10;
+  const through = from + numDays * day + 15 * minute;
+  const rateCards: UsageRateCard[] = [
+    { effectiveFrom: from + 6 * day, cpuCoreHour: 50_000, ramBlockHour: 3_000, egressGb: 30_000 },
+    { effectiveFrom: from + 3 * day, cpuCoreHour: 30_000, ramBlockHour: 2_000, egressGb: 20_000 },
+    { effectiveFrom: from, cpuCoreHour: 20_000, ramBlockHour: 1_000, egressGb: 10_000 },
+    { effectiveFrom: from + 3 * day, cpuCoreHour: 999_999, ramBlockHour: 999_999, egressGb: 999_999 },
+  ];
+  const buckets: UsageBucket[] = [];
+  const pods = [];
+  const regions = ["DE", "US"] as const;
+  const pools = ["pool-a", "pool-b", "pool-c"] as const;
+
+  for (let p = 0; p < 12; p++) {
+    const podId = `pod-${p}`;
+    const poolId = pools[p % pools.length]!;
+    const region = regions[p % regions.length]!;
+    pods.push({ podId, poolId, region, activeFrom: from, activeUntil: through });
+    // Hourly buckets for all 10 full days (leave hour 0 of day 0 missing on pod-0 to test gap accounting).
+    for (let h = 0; h < numDays * 24; h++) {
+      if (p === 0 && h === 0) continue;
+      const start = from + h * hour;
+      buckets.push(
+        { podId, poolId, region, metric: "cpuCores", tier: "hourly", bucketStart: start, average: 1, expectedMinutes: 60, completeMinutes: 60 },
+        { podId, poolId, region, metric: "ramBytes", tier: "hourly", bucketStart: start, average: ramBlockBytes, total: 60, expectedMinutes: 60, completeMinutes: 60 },
+        { podId, poolId, region, metric: "outboundBytes", tier: "hourly", bucketStart: start, average: 1e9 / 60, expectedMinutes: 60, completeMinutes: 60 },
+      );
+    }
+    // Three five-minute buckets (15m = 0.25h per pod) in the partial hour after day 10.
+    for (let f = 0; f < 3; f++) {
+      const start = from + numDays * day + f * 5 * minute;
+      buckets.push(
+        { podId, poolId, region, metric: "cpuCores", tier: "five-minute", bucketStart: start, average: 1, expectedMinutes: 5, completeMinutes: 5 },
+        { podId, poolId, region, metric: "ramBytes", tier: "five-minute", bucketStart: start, average: ramBlockBytes, total: 5, expectedMinutes: 5, completeMinutes: 5 },
+        { podId, poolId, region, metric: "outboundBytes", tier: "five-minute", bucketStart: start, average: 1e9 / 60, expectedMinutes: 5, completeMinutes: 5 },
+      );
+    }
+  }
+
+  const estimate = estimateUsage({ buckets, pods, rateCards, from, through, periodEnd });
+  // 12 pods * (10*24*60 + 15) = 172_980 expected pod-minutes; 60 missing on pod-0 hour 0.
+  expect(estimate.totals.expectedPodMinutes).toBe(12 * (numDays * 24 * 60 + 15));
+  expect(estimate.totals.completePodMinutes).toBe(12 * (numDays * 24 * 60 + 15) - 60);
+  expect(estimate.complete).toBe(false);
+  expect(estimate.pools.map(({ poolId }) => poolId)).toEqual(["pool-a", "pool-b", "pool-c"]);
+  expect(estimate.regions.map(({ region }) => region)).toEqual(["DE", "US"]);
+  expect(estimate.days).toHaveLength(numDays + 1);
+
+  // Per-hour unit cost (1 core, 1 RAM block, 1 GB egress):
+  // Days 0..2: 20k + 1k + 10k = 31k/hr (3*24*12 - 1 = 863 pod-hours)
+  // Days 3..5: 30k + 2k + 20k = 52k/hr (3*24*12 = 864 pod-hours)
+  // Days 6..9 + 15m: 50k + 3k + 30k = 83k/hr (4*24*12 + 12*(15/60) = 1155 pod-hours)
+  const expectedCpu = 863 * 20_000 + 864 * 30_000 + 1155 * 50_000;
+  const expectedRam = 863 * 1_000 + 864 * 2_000 + 1155 * 3_000;
+  const expectedEgress = 863 * 10_000 + 864 * 20_000 + 1155 * 30_000;
+  expect(estimate.totals.cost).toEqual({
+    cpu: expectedCpu,
+    ram: expectedRam,
+    egress: expectedEgress,
+    total: expectedCpu + expectedRam + expectedEgress,
+  });
+  // Sum of region and pool totals equals overall total.
+  expect(estimate.regions.reduce((sum, r) => sum + r.cost.total, 0)).toBe(estimate.totals.cost.total);
+  expect(estimate.pools.reduce((sum, p) => sum + p.cost.total, 0)).toBe(estimate.totals.cost.total);
+});

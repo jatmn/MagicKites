@@ -52,11 +52,16 @@ const capabilityPolicy = {
 export type Capability = keyof typeof capabilityPolicy;
 
 const capabilities = Object.keys(capabilityPolicy) as Capability[];
+const accountIdPattern = /^[1-9]\d*$/;
+const poolIdPattern = /^[^,*:\s\x00-\x1f\x7f]+$/;
 
 export interface GrantSummary {
-  role: Role;
-  pools: "*" | string[];
-  capabilities: { pool: Capability[]; installation: Capability[] };
+  readonly role: Role;
+  readonly pools: "*" | readonly string[];
+  readonly capabilities: {
+    readonly pool: readonly Capability[];
+    readonly installation: readonly Capability[];
+  };
 }
 
 interface Grant {
@@ -70,12 +75,24 @@ function fitsRoleAndScope(role: Role, capability: Capability, kind: Authorizatio
   return roleRank[role] >= roleRank[minimumRole] && (scope === "either" || scope === kind);
 }
 
+const emptyCapabilities: readonly Capability[] = Object.freeze([]);
+const poolCapabilitiesByRole: Record<Role, readonly Capability[]> = {
+  "read-only": Object.freeze(capabilities.filter((c) => fitsRoleAndScope("read-only", c, "pool"))),
+  manager: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("manager", c, "pool"))),
+  admin: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("admin", c, "pool"))),
+};
+const installationCapabilitiesByRole: Record<Role, readonly Capability[]> = {
+  "read-only": Object.freeze(capabilities.filter((c) => fitsRoleAndScope("read-only", c, "installation"))),
+  manager: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("manager", c, "installation"))),
+  admin: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("admin", c, "installation"))),
+};
+
 function isRole(value: string | undefined): value is Role {
   return value !== undefined && Object.hasOwn(roleRank, value);
 }
 
 function isPoolId(value: unknown): value is string {
-  return typeof value === "string" && /^[^,*:\s\x00-\x1f\x7f]+$/.test(value);
+  return typeof value === "string" && poolIdPattern.test(value);
 }
 
 /**
@@ -88,16 +105,21 @@ function isPoolId(value: unknown): value is string {
  */
 export class GitHubGrants {
   readonly #accounts = new Map<number, Grant>();
+  readonly #summaries = new Map<number, GrantSummary>();
+  readonly #hasInstallationAdmin: boolean;
 
   constructor(config: string | undefined) {
-    if (!config?.trim()) return;
+    if (!config?.trim()) {
+      this.#hasInstallationAdmin = false;
+      return;
+    }
 
     for (const [index, entry] of config.split(",").entries()) {
       const [rawId, role, poolId, extra] = entry.trim().split(":");
       const id = Number(rawId);
       if (
         rawId === undefined ||
-        !/^[1-9]\d*$/.test(rawId) ||
+        !accountIdPattern.test(rawId) ||
         !Number.isSafeInteger(id) ||
         !isRole(role) ||
         (poolId !== "*" && !isPoolId(poolId)) ||
@@ -118,10 +140,26 @@ export class GitHubGrants {
       if (poolId === "*") grant.allPools = true;
       else grant.poolIds.add(poolId);
     }
+
+    let hasAdmin = false;
+    for (const [id, grant] of this.#accounts) {
+      if (grant.role === "admin" && grant.allPools) hasAdmin = true;
+      const pools: "*" | readonly string[] = grant.allPools ? "*" : Object.freeze([...grant.poolIds]);
+      const summaryCapabilities = Object.freeze({
+        pool: poolCapabilitiesByRole[grant.role],
+        installation: grant.allPools ? installationCapabilitiesByRole[grant.role] : emptyCapabilities,
+      });
+      this.#summaries.set(id, Object.freeze({
+        role: grant.role,
+        pools,
+        capabilities: summaryCapabilities,
+      }));
+    }
+    this.#hasInstallationAdmin = hasAdmin;
   }
 
   hasInstallationAdmin(): boolean {
-    return this.#accounts.values().some(({ role, allPools }) => role === "admin" && allPools);
+    return this.#hasInstallationAdmin;
   }
 
   roleFor(accountId: number): Role | null {
@@ -148,19 +186,21 @@ export class GitHubGrants {
   }
 
   summarize(accountId: number): GrantSummary | null {
-    const grant = this.#accounts.get(accountId);
-    if (!grant) return null;
-    return {
-      role: grant.role,
-      pools: grant.allPools ? "*" : [...grant.poolIds],
-      capabilities: {
-        pool: capabilities.filter((capability) => fitsRoleAndScope(grant.role, capability, "pool")),
-        installation: this.capabilitiesFor(accountId, { kind: "installation" }),
-      },
-    };
+    return this.#summaries.get(accountId) ?? null;
   }
 
   capabilitiesFor(accountId: number, scope: AuthorizationScope): Capability[] {
-    return capabilities.filter((capability) => this.allows(accountId, capability, scope));
+    const grant = this.#accounts.get(accountId);
+    if (!grant) return [];
+    switch (scope.kind) {
+      case "installation":
+        return grant.allPools ? [...installationCapabilitiesByRole[grant.role]] : [];
+      case "pool":
+        return isPoolId(scope.poolId) && (grant.allPools || grant.poolIds.has(scope.poolId))
+          ? [...poolCapabilitiesByRole[grant.role]]
+          : [];
+      default:
+        return [];
+    }
   }
 }

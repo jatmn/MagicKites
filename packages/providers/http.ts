@@ -68,6 +68,8 @@ interface ReadOptions {
 const attemptTimeoutMs = 5_000;
 const totalTimeoutMs = 16_000;
 const attempts = 3;
+const digitsPattern = /^\d+$/;
+const textDecoder = new TextDecoder();
 
 function statusKind(status: number): ProviderErrorKind {
   switch (status) {
@@ -87,12 +89,46 @@ function statusKind(status: number): ProviderErrorKind {
 function retryAfterDelayMs(header: string | null): number | undefined {
   if (header === null) return undefined;
   const value = header.trim();
-  if (/^\d+$/.test(value)) {
+  if (digitsPattern.test(value)) {
     const delayMs = Number(value) * 1_000;
     return Number.isSafeInteger(delayMs) ? delayMs : undefined;
   }
   const retryDate = Date.parse(value);
   if (Number.isFinite(retryDate)) return Math.max(0, retryDate - Date.now());
+}
+
+/**
+ * Drain a small unread response body to EOF without decoding or retaining bytes so
+ * HTTP keep-alive connections can be reused cleanly; cancel oversized or aborted streams.
+ */
+async function drainBody(response: Response, limit = maxErrorBodyBytes, signal?: AbortSignal): Promise<void> {
+  const body = response.body;
+  if (!body || response.bodyUsed) return;
+  const contentLength = response.headers.get("Content-Length");
+  if (signal?.aborted || (contentLength !== null && Number(contentLength) > limit)) {
+    await body.cancel().catch(() => {});
+    return;
+  }
+  const reader = body.getReader();
+  const onAbort = () => { void reader.cancel().catch(() => {}); };
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => {});
+        return;
+      }
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
 }
 
 export async function readProviderResponse(options: ReadOptions): Promise<{ data: unknown; headers: Headers }> {
@@ -101,8 +137,9 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
   headers.set("Accept", "application/json");
   const body = options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers.set("Content-Type", "application/json");
+  const method = body === undefined ? "GET" : "POST";
 
-  let failure = new ProviderError("unavailable");
+  let failure: ProviderError | undefined;
   for (let attempt = 0; attempt < attempts; attempt++) {
     const timeLeft = Math.floor(end - performance.now());
     if (timeLeft <= 0 || options.signal?.aborted) break;
@@ -112,7 +149,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
     let response: Response | undefined;
     try {
       response = await options.fetch(options.url, {
-        method: body === undefined ? "GET" : "POST",
+        method,
         redirect: "error",
         headers,
         body,
@@ -132,24 +169,29 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       response = undefined;
     }
 
-    let retryAfterMs = retryAfterDelayMs(response?.headers.get("Retry-After") ?? null);
+    let retryAfterMs: number | undefined;
     if (response) {
       const kind = statusKind(response.status);
-      if (kind === "rate-limited") {
-        retryAfterMs ??= options.getRateLimitDelayMs?.(response.headers);
+      if (kind === "rate-limited" || kind === "unavailable") {
+        retryAfterMs = retryAfterDelayMs(response.headers.get("Retry-After"));
+        if (kind === "rate-limited") {
+          retryAfterMs ??= options.getRateLimitDelayMs?.(response.headers);
+        }
       }
       let providerCode: string | undefined;
       if (options.errorCode?.status === response.status) {
-        const checked = await readErrorBody(response);
+        const checked = await readErrorBody(response, signal);
         if (checked !== "unreadable") providerCode = options.errorCode.read(checked.body);
       } else {
-        // Some provider responses contain credentials. Only parse explicitly selected bodies.
-        void response.body?.cancel().catch(() => {});
+        // Some provider responses contain credentials. Drain without decoding or retaining bytes.
+        await drainBody(response, maxErrorBodyBytes, signal);
       }
       failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
     }
 
-    if (options.retry === false || options.signal?.aborted || (failure.kind !== "unavailable" && failure.kind !== "rate-limited")) break;
+    const currentFailure = failure ?? new ProviderError("unavailable");
+    failure = currentFailure;
+    if (options.retry === false || options.signal?.aborted || (currentFailure.kind !== "unavailable" && currentFailure.kind !== "rate-limited")) break;
     const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
     try {
@@ -159,7 +201,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       break;
     }
   }
-  throw options.signal?.aborted ? new ProviderError("unavailable") : failure;
+  throw options.signal?.aborted || !failure ? new ProviderError("unavailable") : failure;
 }
 
 export async function readProviderJson(options: ReadOptions): Promise<unknown> {
@@ -216,24 +258,35 @@ async function readBoundedJson(response: Response, limit: number): Promise<unkno
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > limit) {
-      void reader.cancel().catch(() => {});
-      throw new RangeError("Provider response body is too large");
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) {
+        await reader.cancel().catch(() => {});
+        throw new RangeError("Provider response body is too large");
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
-  const text = new TextDecoder().decode(Buffer.concat(chunks));
+  if (size === 0) return undefined;
+  const bytes = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
+  const text = textDecoder.decode(bytes);
   return text === "" ? undefined : JSON.parse(text);
 }
 
 /** A JSON error body, or `unreadable` when one was declared but couldn't be read in full. */
-async function readErrorBody(response: Response): Promise<{ body: unknown } | "unreadable"> {
+async function readErrorBody(
+  response: Response,
+  signal?: AbortSignal,
+  keepalive = true,
+): Promise<{ body: unknown } | "unreadable"> {
   if (!response.headers.get("Content-Type")?.includes("json")) {
-    void response.body?.cancel().catch(() => {});
+    if (keepalive) await drainBody(response, maxErrorBodyBytes, signal);
+    else await response.body?.cancel().catch(() => {});
     return { body: undefined };
   }
   return readBoundedJson(response, maxErrorBodyBytes).then((body) => ({ body }), () => "unreadable" as const);
@@ -256,6 +309,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
 
   if (options.signal?.aborted) throw new ProviderWriteError("unavailable", undefined, { uncertain: false });
   const timeout = AbortSignal.timeout(options.timeoutMs ?? writeTimeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let response: Response;
   try {
     response = await options.fetch(options.url, {
@@ -266,7 +320,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
       keepalive: false,
       headers,
       body,
-      signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+      signal,
     });
   } catch {
     throw new ProviderWriteError("unavailable", undefined, { uncertain: true });
@@ -274,7 +328,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
 
   if (response.ok) {
     if (response.status === 204 || response.headers.get("Content-Length") === "0") {
-      void response.body?.cancel().catch(() => {});
+      await response.body?.cancel().catch(() => {});
       return { status: response.status, data: undefined };
     }
     try {
@@ -288,8 +342,8 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
 
   const kind = options.classify?.(response.status) ?? statusKind(response.status);
   const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
-  const error = options.inspectError ? await readErrorBody(response) : { body: undefined };
-  if (!options.inspectError) void response.body?.cancel().catch(() => {});
+  const error = options.inspectError ? await readErrorBody(response, signal, false) : { body: undefined };
+  if (!options.inspectError) await response.body?.cancel().catch(() => {});
   const { uncertain: providerUncertain, ...details } =
     options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
   // A server error or request timeout says nothing about whether the write

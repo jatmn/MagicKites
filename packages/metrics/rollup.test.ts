@@ -235,3 +235,61 @@ test("bounds elapsed minute history separately from displayed edge minutes", () 
     to: to + minute,
   }).points).toEqual(points);
 });
+
+test("aggregates many pods and minutes with mixed sources and revisions in deterministic order", () => {
+  const pods: PodHistory[] = Array.from({ length: 8 }, (_, index) => ({
+    podId: `pod-${index}`,
+    poolId: "allowed",
+    region: index % 2 === 0 ? "DE" : "US",
+    workerName: `worker-${index}`,
+    activeFrom: base,
+    activeUntil: base + 60 * minute,
+  }));
+  const samples: PodMinute[] = [];
+  for (let m = 0; m < 60; m++) {
+    for (let p = 0; p < pods.length; p++) {
+      const pod = pods[p]!;
+      // Bucket 0 (minutes 0-4): bunny-minute only; Bucket 1 (5-9): buildkite-minute only;
+      // Bucket 2 (10-14): mixed sources; Bucket 3 (15-19): missing (no samples); Rest: bunny-minute with revision.
+      if (m >= 15 && m < 20) continue;
+      const source = m < 5 ? "bunny-minute"
+        : m < 10 ? "buildkite-minute"
+        : m < 15 ? (p % 2 === 0 ? "bunny-minute" : "buildkite-minute")
+        : "bunny-minute";
+      if (m >= 20) {
+        // Older stale revision superseded by newer revision.
+        samples.push(sample(pod, m, 999, { metric: "outboundBytes", source: "buildkite-minute", fetchedAt: base + (m + 1) * minute }));
+        samples.push(sample(pod, m, p + 1, { metric: "outboundBytes", source, fetchedAt: base + (m + 2) * minute }));
+      } else {
+        samples.push(sample(pod, m, p + 1, { metric: "outboundBytes", source }));
+      }
+    }
+  }
+  const result = rollupMinuteSeries(query({
+    metric: "outboundBytes",
+    pods,
+    samples,
+    bucketMilliseconds: 5 * minute,
+    from: base,
+    to: base + 60 * minute,
+    now: base + 120 * minute,
+  }));
+  // Sum of 1..8 = 36 per minute, 5 minutes per bucket = 180 total.
+  expect(result.pods).toHaveLength(8);
+  expect(result.points).toHaveLength(12);
+  expect(result.points[0]).toMatchObject({ average: 36, peak: 36, total: 180, sources: ["bunny-minute"], completeMinutes: 5 });
+  expect(result.points[1]).toMatchObject({ average: 36, peak: 36, total: 180, sources: ["buildkite-minute"], completeMinutes: 5 });
+  expect(result.points[2]).toMatchObject({ average: 36, peak: 36, total: 180, sources: ["buildkite-minute", "bunny-minute"], completeMinutes: 5 });
+  expect(result.points[3]).toMatchObject({ average: null, peak: null, total: null, sources: [], completeMinutes: 0, expectedPodMinutes: 40 });
+  expect(result.points[4]).toMatchObject({ average: 36, peak: 36, total: 180, sources: ["bunny-minute"], completeMinutes: 5 });
+  // Reversed sample order produces identical output.
+  expect(rollupMinuteSeries(query({
+    metric: "outboundBytes",
+    pods,
+    samples: samples.toReversed(),
+    bucketMilliseconds: 5 * minute,
+    from: base,
+    to: base + 60 * minute,
+    now: base + 120 * minute,
+  }))).toEqual(result);
+});
