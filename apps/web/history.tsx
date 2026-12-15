@@ -21,7 +21,7 @@ import {
 import {
   collectFleetAttentionItems, formatDashCount, summarizeFleetHealth, useAlertsSnapshot,
 } from "./dashboard-pages.tsx";
-import { summarizeFleetSizes, type FleetResponse } from "./fleet-model.ts";
+import type { FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { formatBucket } from "./history-model.ts";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
@@ -566,42 +566,39 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, live
   </div>;
 }
 
-function formatRunnersBySizeSummary(fleet?: FleetResponse | null, report?: AnalyticsResponse): { value: string; detail?: string } {
-  if (fleet) {
-    const sized = summarizeFleetSizes(fleet.pools);
-    if (sized.counts.length > 0) {
-      return {
-        value: sized.summary,
-        detail: `${sized.counts.length} ${sized.counts.length === 1 ? "size" : "sizes"} active`,
-      };
-    }
-  }
-  if (report && report.current.length > 0) {
-    const latest: Array<{ label: string; count: number }> = [];
-    for (const series of report.current) {
-      let lastVal: number | null = null;
-      for (let i = series.points.length - 1; i >= 0; i--) {
-        const v = series.points[i]!.value;
-        if (v !== null) {
-          lastVal = v;
-          break;
-        }
-      }
-      if (lastVal !== null && lastVal > 0) {
-        latest.push({ label: series.label, count: Math.round(lastVal * 10) / 10 });
+function formatRunnersBySizeSummary(report?: AnalyticsResponse): { value: string; empty?: boolean; detail?: string } {
+  if (!report) return { value: "—", empty: true };
+  if (report.current.length === 0) return { value: "None in range" };
+  const latest: Array<{ label: string; count: number }> = [];
+  const peaks: Array<{ label: string; count: number }> = [];
+  for (const series of report.current) {
+    let lastVal: number | null = null;
+    let peakVal = 0;
+    for (let i = series.points.length - 1; i >= 0; i--) {
+      const v = series.points[i]!.value;
+      if (v !== null) {
+        if (lastVal === null) lastVal = v;
+        if (v > peakVal) peakVal = v;
       }
     }
-    if (latest.length > 0) {
-      return {
-        value: latest.map(({ label, count }) => `${analyticsNumber.format(count)} × ${label.split(" · ")[0]}`).join(", "),
-        detail: `${latest.length} ${latest.length === 1 ? "size" : "sizes"} in range`,
-      };
+    if (lastVal !== null && lastVal > 0) {
+      latest.push({ label: series.label, count: Math.round(lastVal * 10) / 10 });
+    }
+    if (peakVal > 0) {
+      peaks.push({ label: series.label, count: Math.round(peakVal * 10) / 10 });
     }
   }
-  return { value: "None active" };
+  const chosen = latest.length > 0 ? latest : peaks;
+  if (chosen.length > 0) {
+    return {
+      value: chosen.map(({ label, count }) => `${analyticsNumber.format(count)} × ${label.split(" · ")[0]}`).join(", "),
+      detail: `${chosen.length} ${chosen.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
+    };
+  }
+  return { value: "None in range" };
 }
 
-export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare, liveQueue, fleet, runnersBySize }: {
+export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare, liveQueue, runnersBySize }: {
   tab: Exclude<AnalyticsTab, "overview">;
   summary: AnalyticsSummary | undefined;
   reports: AnalyticsDashboardResponse["reports"];
@@ -680,7 +677,7 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
     const idlePct = summary?.idleShare == null ? null : summary.idleShare * 100;
     const prevIdlePct = prev?.idleShare == null ? null : prev.idleShare * 100;
     const runnerHours = containers ? (containers.observedRunnerHours ?? 0) : null;
-    const sizeSummary = formatRunnersBySizeSummary(fleet, runnersBySize);
+    const sizeSummary = formatRunnersBySizeSummary(runnersBySize);
     const totalJobs = summary?.totalJobs ?? 0;
     const jobsDetail = summary && totalJobs > 0
       ? `${summary.passedJobs ?? 0} passed · ${summary.failedJobs ?? 0} failed`
@@ -691,6 +688,7 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
         help={analyticsKpiLabels.runningContainers.tooltip} />
       <StatCard label={analyticsKpiLabels.runnersBySize.label}
         value={sizeSummary.value}
+        empty={sizeSummary.empty}
         detail={sizeSummary.detail}
         help={analyticsKpiLabels.runnersBySize.tooltip} />
       <StatCard label={analyticsKpiLabels.jobsRun.label}

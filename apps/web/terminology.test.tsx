@@ -84,8 +84,10 @@ test("operator-facing UI components and messages use maximum wording instead of 
   };
   const detailHtml = renderToStaticMarkup(<RunnerDetail row={row} viewLogs={false} />);
   expect(visibleText(detailHtml).toLowerCase()).not.toContain("ceiling");
-  expect(detailHtml).toContain("CPU used / Bunny pod maximum");
-  expect(detailHtml).toContain("RAM used / Bunny pod maximum");
+  expect(detailHtml).toContain("CPU used / Configured limit");
+  expect(detailHtml).toContain("Memory used / Configured limit");
+  expect(detailHtml).not.toContain("CPU used / Bunny pod maximum");
+  expect(detailHtml).not.toContain("RAM used / Bunny pod maximum");
 
   for (const [mode, expectedLabel] of [
     ["supervisor", "Enforced (in-container supervisor)"],

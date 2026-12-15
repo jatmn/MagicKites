@@ -84,6 +84,7 @@ export interface PoolPeriodJobs {
   readonly jobsRun: number;
   readonly passed: number;
   readonly failed: number;
+  readonly canceled?: number;
 }
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
@@ -466,6 +467,7 @@ function projectPool(
       jobsRun: jobRecord ? jobRecord.jobsRun : null,
       passed: jobRecord ? jobRecord.passed : null,
       failed: jobRecord ? jobRecord.failed : null,
+      canceled: jobRecord ? (jobRecord.canceled ?? 0) : null,
       runningNow: jobsRunningNow,
     },
     runners: pool.current?.runners.map(projectRunner) ?? null,
@@ -503,10 +505,14 @@ function makeFleet(
   let cpuLimitCores: number | null = 0;
   let ramBytes: number | null = 0;
   let ramLimitBytes: number | null = 0;
-  let configuredCpuCores: number | null = 0;
-  let configuredRamBytes: number | null = 0;
-  let anyConfiguredCpuPod = false;
-  let anyConfiguredRamPod = false;
+  let configuredCpuCores = 0;
+  let configuredUsedCpuCores: number | null = 0;
+  let configuredCpuRunners = 0;
+  let unconfiguredCpuRunners = 0;
+  let configuredRamBytes = 0;
+  let configuredUsedRamBytes: number | null = 0;
+  let configuredRamRunners = 0;
+  let unconfiguredRamRunners = 0;
   let egressBytesPerSecond: number | null = 0;
   let target: number | null = 0;
   let positiveTargets = 0;
@@ -549,10 +555,20 @@ function makeFleet(
         cpuLimitCores = addKnown(cpuLimitCores, pod.cpuLimitCores);
         ramBytes = addKnown(ramBytes, pod.ramBytes);
         ramLimitBytes = addKnown(ramLimitBytes, pod.ramLimitBytes);
-        if (runnerCpuLimit !== null) anyConfiguredCpuPod = true;
-        configuredCpuCores = addKnown(configuredCpuCores, runnerCpuLimit);
-        if (runnerRamLimit !== null) anyConfiguredRamPod = true;
-        configuredRamBytes = addKnown(configuredRamBytes, runnerRamLimit);
+        if (runnerCpuLimit !== null) {
+          configuredCpuRunners++;
+          configuredCpuCores += runnerCpuLimit;
+          configuredUsedCpuCores = addKnown(configuredUsedCpuCores, pod.cpuCores);
+        } else {
+          unconfiguredCpuRunners++;
+        }
+        if (runnerRamLimit !== null) {
+          configuredRamRunners++;
+          configuredRamBytes += runnerRamLimit;
+          configuredUsedRamBytes = addKnown(configuredUsedRamBytes, pod.ramBytes);
+        } else {
+          unconfiguredRamRunners++;
+        }
         egressBytesPerSecond = addKnown(egressBytesPerSecond, pod.egressBytesPerSecond);
       }
     }
@@ -590,12 +606,15 @@ function makeFleet(
   const finalCpuLimitCores = hasObserved ? cpuLimitCores : null;
   const finalRamBytes = hasObserved ? ramBytes : null;
   const finalRamLimitBytes = hasObserved ? ramLimitBytes : null;
-  const finalConfiguredCpuCores = hasObserved && anyConfiguredCpuPod ? configuredCpuCores : null;
-  const finalConfiguredRamBytes = hasObserved && anyConfiguredRamPod ? configuredRamBytes : null;
+  const finalConfiguredCpuCores = hasObserved && configuredCpuRunners > 0 ? configuredCpuCores : null;
+  const finalConfiguredUsedCpuCores = hasObserved && configuredCpuRunners > 0 ? configuredUsedCpuCores : null;
+  const finalConfiguredRamBytes = hasObserved && configuredRamRunners > 0 ? configuredRamBytes : null;
+  const finalConfiguredUsedRamBytes = hasObserved && configuredRamRunners > 0 ? configuredUsedRamBytes : null;
 
   let totalJobsRun = 0;
   let totalJobsPassed = 0;
   let totalJobsFailed = 0;
+  let totalJobsCanceled = 0;
   const periodJobsKnown = periodJobs !== undefined && periodJobs !== null;
   if (periodJobsKnown) {
     for (const pool of pools) {
@@ -604,6 +623,7 @@ function makeFleet(
         totalJobsRun += counts.jobsRun;
         totalJobsPassed += counts.passed;
         totalJobsFailed += counts.failed;
+        totalJobsCanceled += counts.canceled ?? 0;
       }
     }
   }
@@ -632,20 +652,27 @@ function makeFleet(
       jobsRun: periodJobsKnown ? totalJobsRun : null,
       jobsPassed: periodJobsKnown ? totalJobsPassed : null,
       jobsFailed: periodJobsKnown ? totalJobsFailed : null,
+      jobsCanceled: periodJobsKnown ? totalJobsCanceled : null,
       cpuCores: finalCpuCores,
       cpuLimitCores: finalCpuLimitCores,
       cpuUtilizationRatio: finalCpuCores !== null && finalCpuLimitCores !== null && finalCpuLimitCores > 0
         ? finalCpuCores / finalCpuLimitCores : null,
+      configuredUsedCpuCores: finalConfiguredUsedCpuCores,
       configuredCpuCores: finalConfiguredCpuCores,
-      configuredCpuUtilizationRatio: finalCpuCores !== null && finalConfiguredCpuCores !== null && finalConfiguredCpuCores > 0
-        ? finalCpuCores / finalConfiguredCpuCores : null,
+      configuredCpuUtilizationRatio: finalConfiguredUsedCpuCores !== null && finalConfiguredCpuCores !== null && finalConfiguredCpuCores > 0
+        ? finalConfiguredUsedCpuCores / finalConfiguredCpuCores : null,
+      configuredCpuRunners,
+      unconfiguredCpuRunners,
       ramBytes: finalRamBytes,
       ramLimitBytes: finalRamLimitBytes,
       ramUtilizationRatio: finalRamBytes !== null && finalRamLimitBytes !== null && finalRamLimitBytes > 0
         ? finalRamBytes / finalRamLimitBytes : null,
+      configuredUsedRamBytes: finalConfiguredUsedRamBytes,
       configuredRamBytes: finalConfiguredRamBytes,
-      configuredRamUtilizationRatio: finalRamBytes !== null && finalConfiguredRamBytes !== null && finalConfiguredRamBytes > 0
-        ? finalRamBytes / finalConfiguredRamBytes : null,
+      configuredRamUtilizationRatio: finalConfiguredUsedRamBytes !== null && finalConfiguredRamBytes !== null && finalConfiguredRamBytes > 0
+        ? finalConfiguredUsedRamBytes / finalConfiguredRamBytes : null,
+      configuredRamRunners,
+      unconfiguredRamRunners,
       egressBytesPerSecond: hasObserved ? egressBytesPerSecond : null,
     },
     pools: pools.map((pool) => projectPool(pool, podCeiling, reported, period, periodJobs)),
@@ -666,10 +693,17 @@ export type FleetTotalsPayload = OptionalKeys<
   | "jobsRun"
   | "jobsPassed"
   | "jobsFailed"
+  | "jobsCanceled"
+  | "configuredUsedCpuCores"
   | "configuredCpuCores"
   | "configuredCpuUtilizationRatio"
+  | "configuredCpuRunners"
+  | "unconfiguredCpuRunners"
+  | "configuredUsedRamBytes"
   | "configuredRamBytes"
   | "configuredRamUtilizationRatio"
+  | "configuredRamRunners"
+  | "unconfiguredRamRunners"
 >;
 
 export type ProjectedPoolPayload = OptionalKeys<RawProjectedPool, "counts" | "jobs">;

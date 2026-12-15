@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readAnalyticsValues } from "./analytics";
 import { readAllPodMinutes, readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { recordJobResources } from "./telemetry";
 import {
-  readRateCardHistory, readRateCards, retireRateCard, saveRateCard, syncBuiltinRateCard,
+  readRateCardHistory, readRateCards, readUsagePeriodInputs, retireRateCard, saveRateCard, syncBuiltinRateCard,
 } from "./usage";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -130,7 +131,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }, { version: 24, applied_at: 1_100 }]);
   });
 });
 
@@ -144,7 +145,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }]);
   });
 });
 
@@ -504,7 +505,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -883,6 +884,95 @@ test("saveRateCard and retireRateCard preserve full history and audit events, an
       { kind: "rate-card-replaced", actorType: "github", actorId: "43" },
       { kind: "rate-card-retired", actorType: "github", actorId: "44" },
       { kind: "default-rate-card-updated", actorType: "system", actorId: "manager" },
+    ]);
+  });
+});
+
+test("migration 024 backfills size_label on runners, analytics_jobs, and analytics_samples and reports unconfigured history as Unknown", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 10_000)!;
+    // Apply migrations 1..23 directly so we can seed pre-024 historical rows.
+    for (const entry of migrations.filter((m) => m.version < 24)) {
+      observe.run(entry.sql);
+      observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", [entry.version, 1_000]);
+    }
+    seedPools(observe);
+
+    const insertRunner = observe.query(`
+      INSERT INTO runners (
+        runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+        state, create_request_key, created_at, resource_limits_json
+      ) VALUES (?, 'pool-a', ?, ?, ?, 'sha256:${"a".repeat(64)}', '0.1.0', 'ready', ?, 1000, ?)
+    `);
+    insertRunner.run("r-slim", 1, "ci-1", "app-1", "k1", JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 }));
+    insertRunner.run("r-std", 2, "ci-2", "app-2", "k2", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }));
+    insertRunner.run("r-large", 3, "ci-3", "app-3", "k3", JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 }));
+    insertRunner.run("r-xl", 4, "ci-4", "app-4", "k4", JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 }));
+    insertRunner.run("r-custom", 5, "ci-5", "app-5", "k5", JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 }));
+    insertRunner.run("r-legacy-cores", 6, "ci-6", "app-6", "k6", JSON.stringify({ cpuCores: 3, memoryMiB: 6_144 }));
+    insertRunner.run("r-null", 7, "ci-7", "app-7", "k7", null);
+
+    const slot = 300_000;
+    observe.run(`
+      INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome)
+      VALUES
+        ('j-std', 'r-std', 'pool-a', 'DE', 300000, 360000, 'passed'),
+        ('j-null', 'r-null', 'pool-a', 'DE', 300000, 360000, 'passed')
+    `);
+    observe.run(`
+      INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
+      VALUES
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?)
+    `, [
+      slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
+      slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
+    ]);
+
+    // Now apply migration 024 via the normal migration path.
+    expect(first.applyMigrations(lease)).toBe(true);
+
+    const runnerLabels = observe.query("SELECT runner_id AS id, size_label AS label FROM runners ORDER BY slot").all();
+    expect(runnerLabels).toEqual([
+      { id: "r-slim", label: "Slim · 1 vCPU / 5 GiB" },
+      { id: "r-std", label: "Standard · 2 vCPU / 8 GiB" },
+      { id: "r-large", label: "Large · 4 vCPU / 16 GiB" },
+      { id: "r-xl", label: "XL · 8 vCPU / 32 GiB" },
+      { id: "r-custom", label: "Custom · 1.25 vCPU / 512 MiB" },
+      { id: "r-legacy-cores", label: "Custom · 3 vCPU / 6 GiB" },
+      { id: "r-null", label: null },
+    ]);
+
+    const jobLabels = observe.query("SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id").all();
+    expect(jobLabels).toEqual([
+      { id: "j-null", label: null },
+      { id: "j-std", label: "Standard · 2 vCPU / 8 GiB" },
+    ]);
+
+    const sampleLabels = observe.query("SELECT slot, size_label AS label FROM analytics_samples ORDER BY slot").all();
+    expect(sampleLabels).toEqual([
+      { slot, label: "Standard · 2 vCPU / 8 GiB" },
+      { slot: slot + 300_000, label: null },
+    ]);
+
+    // Analytics & usage queries report NULL historical size_label as 'Unknown' (never 'Default').
+    const analyticsSizes = await readAnalyticsValues(
+      first,
+      { pools: "*", group: "size", filters: {} },
+      { from: slot, to: slot + 600_000, bucketMilliseconds: 300_000, readTier: "five-minute", native: true, now: slot + 600_000 },
+      "passed",
+    );
+    expect(analyticsSizes.map(({ id, value }) => [id, value]).sort()).toEqual([
+      ["Standard · 2 vCPU / 8 GiB", 1],
+      ["Unknown", 1],
+    ]);
+
+    const usageInputs = await readUsagePeriodInputs(first, {
+      poolIds: "*", from: slot, end: slot + 600_000, now: slot + 600_000,
+    });
+    expect(usageInputs.jobs.map(({ size, jobs }) => [size, jobs]).sort()).toEqual([
+      ["Standard · 2 vCPU / 8 GiB", 1],
+      ["Unknown", 1],
     ]);
   });
 });

@@ -265,18 +265,32 @@ test("DrilldownKpis populated state renders numeric stats, compact job breakdown
         ...activeFleet,
         pools: [{
           ...activeFleet.pools[0]!,
+          // Deliberately different from the range-scoped analytics series to prove the KPI uses the selected range, not live fleet.
           runners: [
-            { id: "r1", name: "ci-1", state: "ready", release: "1.0", digest: null, sizeLabel: "Slim · 1 vCPU / 5 GiB", pods: [] },
-            { id: "r2", name: "ci-2", state: "ready", release: "1.0", digest: null, sizeLabel: "Standard · 2 vCPU / 8 GiB", pods: [] },
-            { id: "r3", name: "ci-3", state: "ready", release: "1.0", digest: null, sizeLabel: "Standard · 2 vCPU / 8 GiB", pods: [] },
+            { id: "r99", name: "ci-99", state: "ready", release: "1.0", digest: null, sizeLabel: "XL · 8 vCPU / 32 GiB", pods: [] },
           ],
         }],
+      }}
+      runnersBySize={{
+        from: 0,
+        to: 3_600_000,
+        width: 300_000,
+        source: "stored",
+        current: [
+          { id: "Slim · 1 vCPU / 5 GiB", label: "Slim · 1 vCPU / 5 GiB", points: [{ at: 0, to: 300_000, value: 1, samples: 1 }] },
+          { id: "Standard · 2 vCPU / 8 GiB", label: "Standard · 2 vCPU / 8 GiB", points: [{ at: 0, to: 300_000, value: 2, samples: 1 }] },
+        ],
+        previous: null,
+        events: [],
+        moreEvents: false,
+        rateCardMissing: false,
       }}
     />,
   );
   expect(runnersHtml).toContain(">3</span>");
   expect(runnersHtml).toContain("Runners by size");
   expect(runnersHtml).toContain("1 × Slim, 2 × Standard");
+  expect(runnersHtml).not.toContain("1 × XL");
   expect(runnersHtml).toContain("Jobs run");
   expect(runnersHtml).toContain("9 passed · 1 failed");
   expect(runnersHtml).toContain(">6 s / 18 s</span>");

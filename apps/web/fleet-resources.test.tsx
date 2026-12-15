@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { containerRows, sameRunnerRow, selectRows, type FleetResponse } from "./fleet-model.ts";
 import { dashboardHref, parseDashboardRoute } from "./dashboard-navigation.ts";
-import { collectFleetAttentionItems, FleetAttention, PoolDirectory, summarizeFleetHealth } from "./dashboard-pages.tsx";
+import { collectFleetAttentionItems, CommandStrip, FleetAttention, PoolDirectory, summarizeFleetHealth } from "./dashboard-pages.tsx";
 import { FleetTotals, initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
@@ -765,4 +765,79 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   expect(layoutHtml).toContain("$2.50/mo per runner");
   expect(layoutHtml).toContain("Total pod CPU (9 cores across runner + extra containers) exceeds the per-pod maximum (8 cores).");
   expect(layoutHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
+});
+
+test("FleetTotals & CommandStrip display partial configured-limit coverage, canceled jobs, and no busy-share meter on Jobs card", async () => {
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readJobCounts: async () => new Map([["pool-configured", { jobsRun: 15, passed: 10, failed: 2, canceled: 3 }]]),
+    readPools: async () => [
+      {
+        id: "pool-configured", revision: 1, name: "Configured", queue: "ci-cfg", region: "DE",
+        desired: 1, inFlight: 1, lastObservedAt: Date.now(), queueAgents: [],
+        resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        current: {
+          runners: [{
+            id: "r1", name: "ci-1", state: "ready", release: "1.0.0", digest: null,
+            resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+            pods: [{
+              id: "p1", region: "DE", firstSeenAt: null, status: "running", agent: null,
+              cpuCores: 1.5, cpuLimitCores: 8, ramBytes: 4 * 2 ** 30, ramLimitBytes: 32 * 2 ** 30,
+              ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+              containers: [{ id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+            }],
+          }],
+        },
+      },
+      {
+        id: "pool-unconfigured", revision: 1, name: "Unconfigured", queue: "ci-uncfg", region: "DE",
+        desired: 1, inFlight: 1, lastObservedAt: Date.now(), queueAgents: [],
+        current: {
+          runners: [{
+            id: "r2", name: "ci-2", state: "ready", release: "1.0.0", digest: null,
+            pods: [{
+              id: "p2", region: "DE", firstSeenAt: null, status: "running", agent: null,
+              cpuCores: 3.0, cpuLimitCores: 8, ramBytes: 12 * 2 ** 30, ramLimitBytes: 32 * 2 ** 30,
+              ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+              containers: [{ id: "c2", name: "runner", ready: true, restarts: 0, exitCode: null }],
+            }],
+          }],
+        },
+      },
+    ],
+  });
+
+  const fleet = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const totalsHtml = renderToStaticMarkup(<FleetTotals values={fleet.totals} period="24h" onPeriodChange={() => {}} />);
+  expect(totalsHtml).toContain("1.5 cores / 2 cores (75%)");
+  expect(totalsHtml).toContain("4 GiB / 8 GiB (50%)");
+  expect(totalsHtml).toContain("over 1 of 2 runners (1 without limit)");
+  expect(totalsHtml).toContain("Canceled");
+  expect(totalsHtml).not.toContain('data-metric="jobs"');
+
+  const stripHtml = renderToStaticMarkup(<CommandStrip data={fleet} />);
+  expect(stripHtml).toContain("75%");
+  expect(stripHtml).toContain("50%");
+  expect(stripHtml).toContain("over 1 of 2 runners (1 without limit)");
+
+  const poolHtml = renderToStaticMarkup(<PoolsPanel pool={fleet.pools[0]!} status="" period="24h"
+    actions={{ deleting: new Set(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } }} />);
+  expect(poolHtml).toContain("10 passed, 2 failed, 3 canceled");
+
+  // RunnerDetail matches Fleet/Pool configured-limit rules for both configured and unconfigured pools.
+  const rows = containerRows(fleet.pools);
+  const configuredDetail = renderToStaticMarkup(<RunnerDetail row={rows[0]!} viewLogs={false} />);
+  expect(configuredDetail).toContain("CPU used / Configured limit");
+  expect(configuredDetail).toContain("Memory used / Configured limit");
+  expect(configuredDetail).toContain("1.5 cores / 2 cores (75%)");
+  expect(configuredDetail).toContain("4 GiB / 8 GiB (50%)");
+  expect(configuredDetail).not.toContain("Bunny pod maximum");
+
+  const unconfiguredDetail = renderToStaticMarkup(<RunnerDetail row={rows[1]!} viewLogs={false} />);
+  expect(unconfiguredDetail).toContain("CPU used / Configured limit");
+  expect(unconfiguredDetail).toContain("Memory used / Configured limit");
+  expect(unconfiguredDetail).toContain("No limit set");
+  expect(unconfiguredDetail).not.toContain("Bunny pod maximum");
+  expect(unconfiguredDetail).not.toContain("<meter");
 });

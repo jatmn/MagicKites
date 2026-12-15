@@ -3864,7 +3864,7 @@ test("analytics scopes every dimension, estimate, comparison and historic Activi
   expect(choices).toEqual({
     pool: [{ id: "pool-a", label: "pool-a" }], region: [{ id: "DE", label: "DE" }],
     release: [{ id: "1.2.3", label: "1.2.3" }], runner: [{ id: "runner-a", label: "ci-01 · pool-a" }],
-    size: [{ id: "Default", label: "Default" }],
+    size: [{ id: "Unknown", label: "Unknown" }],
   });
   const values = async (metric: string, options = "") => {
     const data = await report(`metric=${metric}&from=${start}&to=${now}&${options}`);
@@ -4831,4 +4831,30 @@ test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 with
   f.providers.agents = async () => [registration()];
   const recovered = await (await f.send("/v1/fleet", { headers: { Cookie: session } })).json();
   expect(recovered.pools[0].providerAuthErrors).toBeUndefined();
+});
+
+test("isolates period job count query failures so GET /v1/fleet still succeeds with jobsRun null", async () => {
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => logged.push({ event, detail }) });
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+
+  const origRunBatch = f.parts.store.runBatch;
+  f.parts.store.runBatch = (statements) => {
+    if (statements.some((s) => s.sql.includes("FROM analytics_jobs"))) {
+      return Promise.reject(new Error("analytics_jobs corrupted"));
+    }
+    return origRunBatch(statements);
+  };
+
+  const res = await f.send("/v1/fleet?period=24h", { headers: { Cookie: session } });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.pools.length).toBeGreaterThan(0);
+  expect(body.totals.jobsRun).toBeNull();
+  expect(body.pools[0].jobs.jobsRun).toBeNull();
+  expect(logged).toContainEqual(expect.objectContaining({
+    event: "fleet-period-jobs-unavailable",
+  }));
 });

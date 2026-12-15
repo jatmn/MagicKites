@@ -304,8 +304,17 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     : "Busy / Idle / Connected runners";
   const configuredCpu = totals.configuredCpuCores ?? null;
   const configuredRam = totals.configuredRamBytes ?? null;
-  const cpuText = formatPercent(totals.cpuCores, configuredCpu);
-  const ramText = formatPercent(totals.ramBytes, configuredRam);
+  const cpuUsed = configuredCpu !== null ? (totals.configuredUsedCpuCores ?? totals.cpuCores) : totals.cpuCores;
+  const ramUsed = configuredRam !== null ? (totals.configuredUsedRamBytes ?? totals.ramBytes) : totals.ramBytes;
+  const cpuText = formatPercent(cpuUsed, configuredCpu);
+  const ramText = formatPercent(ramUsed, configuredRam);
+  const formatLimitCoverage = (configuredCount?: number, unconfiguredCount?: number): string | null => {
+    if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0) return null;
+    const total = configuredCount + unconfiguredCount;
+    return `over ${count(configuredCount)} of ${count(total)} runners (${count(unconfiguredCount)} without limit)`;
+  };
+  const cpuCoverage = formatLimitCoverage(totals.configuredCpuRunners, totals.unconfiguredCpuRunners);
+  const ramCoverage = formatLimitCoverage(totals.configuredRamRunners, totals.unconfiguredRamRunners);
   const shuttingDownValue = formatDashCount(totals.drainingRunners);
   const unreporting = totals.unreportingPools ?? Math.max(0, totals.totalPools - totals.observedPools);
 
@@ -323,18 +332,20 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetCpu}</span>
       <strong className={`command-kpi-value${cpuText === "—" ? " command-kpi-empty" : ""}`}
-        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : undefined}>
+        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : (cpuCoverage ?? undefined)}>
         {cpuText}
       </strong>
-      <MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={totals.cpuCores} limit={configuredCpu} format={cores} />
+      {cpuCoverage && <small className="muted">{cpuCoverage}</small>}
+      <MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={cpuUsed} limit={configuredCpu} format={cores} />
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetRam}</span>
       <strong className={`command-kpi-value${ramText === "—" ? " command-kpi-empty" : ""}`}
-        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : undefined}>
+        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : (ramCoverage ?? undefined)}>
         {ramText}
       </strong>
-      <MetricTrack metric="ram" label="Fleet RAM utilization against configured limit" value={totals.ramBytes} limit={configuredRam} format={bytes} />
+      {ramCoverage && <small className="muted">{ramCoverage}</small>}
+      <MetricTrack metric="ram" label="Fleet RAM utilization against configured limit" value={ramUsed} limit={configuredRam} format={bytes} />
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.shuttingDown}</span>

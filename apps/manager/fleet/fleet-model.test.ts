@@ -87,8 +87,11 @@ test("retains unmanaged queue agents and measures pool usage strictly against co
   expect(poolOverview({ ...pool, runners: [runner], queueAgents: [managed, unmanaged] })).toMatchObject({
     agentsWithoutContainer: [unmanaged], cpuCores: 0, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
     poolSize: null,
-    runnersBySize: { counts: [{ label: "Default", shortName: "Default", count: 1 }], summary: "1 × Default" },
+    runnersBySize: { counts: [{ label: "No limit", shortName: "No limit", count: 1 }], summary: "1 × No limit" },
   });
+  // JSON export also strictly reports configured limits (null when unset), never Bunny pod maximums.
+  const exported = JSON.parse(runnersToJson(containerRows([{ ...pool, runners: [runner] }])));
+  expect(exported[0]).toMatchObject({ size: "No limit", cpuLimitCores: null, ramLimitBytes: null });
   // With configured resourceLimits, poolOverview computes limits from configured values, not Bunny's pod maximum.
   const configuredPool = {
     ...pool,

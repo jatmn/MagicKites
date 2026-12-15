@@ -159,16 +159,25 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
   const jobsNow = values.jobsRunningNow ?? values.busyAgents;
   const configuredCpu = values.configuredCpuCores ?? null;
   const configuredRam = values.configuredRamBytes ?? null;
-  const cpuRatio = values.cpuCores !== null && configuredCpu !== null && configuredCpu > 0
-    ? values.cpuCores / configuredCpu : null;
-  const ramRatio = values.ramBytes !== null && configuredRam !== null && configuredRam > 0
-    ? values.ramBytes / configuredRam : null;
+  const cpuUsedForLimit = configuredCpu !== null ? (values.configuredUsedCpuCores ?? values.cpuCores) : values.cpuCores;
+  const ramUsedForLimit = configuredRam !== null ? (values.configuredUsedRamBytes ?? values.ramBytes) : values.ramBytes;
+  const cpuRatio = cpuUsedForLimit !== null && configuredCpu !== null && configuredCpu > 0
+    ? cpuUsedForLimit / configuredCpu : null;
+  const ramRatio = ramUsedForLimit !== null && configuredRam !== null && configuredRam > 0
+    ? ramUsedForLimit / configuredRam : null;
   const cpuSummary = configuredCpu !== null
-    ? formatUsage(values.cpuCores, configuredCpu, cores)
+    ? formatUsage(cpuUsedForLimit, configuredCpu, cores)
     : dashCores(values.cpuCores);
   const ramSummary = configuredRam !== null
-    ? formatUsage(values.ramBytes, configuredRam, bytes)
+    ? formatUsage(ramUsedForLimit, configuredRam, bytes)
     : dashBytes(values.ramBytes);
+  const formatLimitCoverage = (configuredCount?: number, unconfiguredCount?: number): string | null => {
+    if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0) return null;
+    const total = configuredCount + unconfiguredCount;
+    return `over ${count(configuredCount)} of ${count(total)} runners (${count(unconfiguredCount)} without limit)`;
+  };
+  const cpuCoverage = formatLimitCoverage(values.configuredCpuRunners, values.unconfiguredCpuRunners);
+  const ramCoverage = formatLimitCoverage(values.configuredRamRunners, values.unconfiguredRamRunners);
 
   return <>
     <TotalCard
@@ -191,33 +200,34 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
       headerExtra={onPeriodChange ? <FleetPeriodPicker period={period} onChange={onPeriodChange} /> : undefined}
       value={dashCount(values.jobsRun)}
       valueTitle={values.jobsRun == null ? "Completed job count is unavailable right now." : undefined}
-      chart={<MetricTrack metric="jobs" label="Busy share of connected runners" value={values.busyAgents}
-        limit={values.connectedAgents} format={count} />}
       details={{
         [fleetSummaryLabels.jobsRunningNow]: dashCount(jobsNow),
         ...(values.jobsPassed != null ? { Passed: dashCount(values.jobsPassed) } : {}),
         ...(values.jobsFailed != null ? { Failed: dashCount(values.jobsFailed) } : {}),
+        ...(values.jobsCanceled != null && values.jobsCanceled > 0 ? { Canceled: dashCount(values.jobsCanceled) } : {}),
         [fleetSummaryLabels.connectedRunners]: dashCount(values.connectedAgents),
       }}
     />
     <TotalCard
       title={fleetSummaryLabels.cpuInUse}
       value={cpuSummary}
-      valueTitle={zeroReporting ? commandStripLabels.noPoolsReportingTooltip : undefined}
+      valueTitle={zeroReporting ? commandStripLabels.noPoolsReportingTooltip : (cpuCoverage ?? undefined)}
       badge={<LimitAttentionBadge ratio={cpuRatio} metric="cpu" />}
-      chart={<MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={values.cpuCores} limit={configuredCpu} format={cores} />}
+      chart={<MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={cpuUsedForLimit} limit={configuredCpu} format={cores} />}
       details={{
         [fleetSummaryLabels.allocated]: configuredCpu !== null ? cores(configuredCpu) : fleetSummaryLabels.noLimitSet,
+        ...(cpuCoverage ? { Coverage: cpuCoverage } : {}),
       }}
     />
     <TotalCard
       title={fleetSummaryLabels.memoryInUse}
       value={ramSummary}
-      valueTitle={zeroReporting ? commandStripLabels.noPoolsReportingTooltip : undefined}
+      valueTitle={zeroReporting ? commandStripLabels.noPoolsReportingTooltip : (ramCoverage ?? undefined)}
       badge={<LimitAttentionBadge ratio={ramRatio} metric="ram" />}
-      chart={<MetricTrack metric="ram" label="Fleet memory utilization against configured limit" value={values.ramBytes} limit={configuredRam} format={bytes} />}
+      chart={<MetricTrack metric="ram" label="Fleet memory utilization against configured limit" value={ramUsedForLimit} limit={configuredRam} format={bytes} />}
       details={{
         [fleetSummaryLabels.allocated]: configuredRam !== null ? bytes(configuredRam) : fleetSummaryLabels.noLimitSet,
+        ...(ramCoverage ? { Coverage: ramCoverage } : {}),
       }}
     />
   </>;
@@ -414,10 +424,8 @@ function configuredMemory(mib: number | undefined) {
 }
 
 export function runnerResourceReadings(row: ContainerRow) {
-  const { pool, pod } = row;
+  const { pod } = row;
   const configured = runnerConfiguredLimits(row);
-  const ceilingCpu = pod.cpuLimitCores ?? pool.podCeiling.cpuMillis / 1_000;
-  const ceilingMemory = pod.ramLimitBytes ?? pool.podCeiling.memoryBytes;
   const cpuRatio = pod.cpuCores !== null && configured.cpuCores !== null && configured.cpuCores > 0
     ? pod.cpuCores / configured.cpuCores : null;
   const ramRatio = pod.ramBytes !== null && configured.ramBytes !== null && configured.ramBytes > 0
@@ -426,14 +434,12 @@ export function runnerResourceReadings(row: ContainerRow) {
     cpu: {
       used: pod.cpuCores,
       limit: configured.cpuCores,
-      ceiling: ceilingCpu,
       ratio: cpuRatio,
       configured: configuredCpu(row.runner.resourceLimits?.cpuMillis ?? row.pool.resourceLimits?.cpuMillis),
     },
     ram: {
       used: pod.ramBytes,
       limit: configured.ramBytes,
-      ceiling: ceilingMemory,
       ratio: ramRatio,
       configured: configuredMemory(row.runner.resourceLimits?.memoryMiB ?? row.pool.resourceLimits?.memoryMiB),
     },
@@ -575,7 +581,9 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
         {dash(pool.jobs?.jobsRun)}
         <small>
           {jobsRunningNow !== null ? ` · ${count(jobsRunningNow)} running now` : ""}
-          {pool.jobs?.passed != null && pool.jobs?.failed != null ? ` · ${count(pool.jobs.passed)} passed, ${count(pool.jobs.failed)} failed` : ""}
+          {pool.jobs?.passed != null && pool.jobs?.failed != null
+            ? ` · ${count(pool.jobs.passed)} passed, ${count(pool.jobs.failed)} failed${pool.jobs.canceled ? `, ${count(pool.jobs.canceled)} canceled` : ""}`
+            : ""}
         </small>
       </Stat>
       <Stat label="Queue agents busy / connected"><div className="pool-metric">

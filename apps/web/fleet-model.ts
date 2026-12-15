@@ -366,7 +366,7 @@ function sumReadings(readings: readonly (number | null)[]): number | null {
 }
 
 export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">): string {
-  return row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits) ?? "Default";
+  return row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits) ?? "No limit";
 }
 
 export function runnerConfiguredLimits(row: Pick<ContainerRow, "runner" | "pool">): {
@@ -897,10 +897,10 @@ export function runnersToJson(rows: readonly ContainerRow[]): string {
       release: row.runner.release,
       firstSeenAt: row.pod.firstSeenAt,
       cpuCores: row.pod.cpuCores,
-      cpuLimitCores: configured.cpuCores ?? row.pod.cpuLimitCores,
+      cpuLimitCores: configured.cpuCores,
       configuredCpuLimitCores: configured.cpuCores,
       ramBytes: row.pod.ramBytes,
-      ramLimitBytes: configured.ramBytes ?? row.pod.ramLimitBytes,
+      ramLimitBytes: configured.ramBytes,
       configuredRamLimitBytes: configured.ramBytes,
       ephemeralBytes: row.pod.ephemeralBytes,
       ephemeralLimitBytes: row.pod.ephemeralLimitBytes,

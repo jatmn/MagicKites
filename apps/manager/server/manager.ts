@@ -182,7 +182,7 @@ export function createManager(parts: ManagerParts) {
     let policySummaries = new Map<string, ReturnType<typeof parsePoolPolicySummaries> extends Map<string, infer V> ? V : never>();
     let targetLimit: number | null = null;
     let archivedPools: string[] | undefined;
-    let periodJobs: Map<string, PoolPeriodJobs> | undefined;
+    let periodJobs: Map<string, PoolPeriodJobs> | null | undefined;
     let storeMs = 0;
 
     const observeStart = performance.now();
@@ -203,14 +203,29 @@ export function createManager(parts: ManagerParts) {
       const jobsIndex = period
         ? statements.push(poolPeriodJobCountsStatement(poolScope, jobsTime - fleetPeriodMs[period], jobsTime)) - 1
         : -1;
-      const rows = await parts.store.runBatch(statements);
+      let rows: Awaited<ReturnType<typeof parts.store.runBatch>>;
+      let jobsAvailable = jobsIndex !== -1;
+      try {
+        rows = await parts.store.runBatch(statements);
+      } catch (error) {
+        if (jobsIndex === -1) throw error;
+        // Isolate period job count failures (e.g. broken analytics_jobs) so Fleet still loads.
+        rows = await parts.store.runBatch(statements.slice(0, jobsIndex));
+        jobsAvailable = false;
+        periodJobs = null;
+        parts.log?.("fleet-period-jobs-unavailable", {
+          level: "warn",
+          period: period ?? "24h",
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
       storeMs = performance.now() - storeStart;
 
       facts = parsePoolControlFacts(rows[2]!, rows[3]!);
       policySummaries = parsePoolPolicySummaries(rows[4]!);
       if (capacityIndex !== -1) targetLimit = parseFleetCapacity(rows[capacityIndex]!).fleetCeiling;
       if (archivedIndex !== -1) archivedPools = parseArchivedPools(rows[archivedIndex]!);
-      if (jobsIndex !== -1) periodJobs = parsePoolPeriodJobCounts(rows[jobsIndex]!);
+      if (jobsAvailable) periodJobs = parsePoolPeriodJobCounts(rows[jobsIndex]!);
       return assemblePools(
         rows[0]! as unknown as PoolRecordRow[],
         rows[1]! as unknown as RunnerRecordRow[],

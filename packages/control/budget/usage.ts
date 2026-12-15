@@ -339,7 +339,7 @@ export function estimateUsage(input: {
       group = {
         poolId: bucket.poolId,
         region: bucket.region,
-        size: bucket.size && bucket.size.trim() ? bucket.size : "Default",
+        size: bucket.size && bucket.size.trim() ? bucket.size : "Unknown",
         bucketStart: bucket.bucketStart,
         hourly: isHourly,
         expected: bucket.expectedMinutes,
@@ -433,7 +433,7 @@ export function estimateUsage(input: {
     const start = Math.max(from, Math.floor(pod.activeFrom / (5 * minute)) * 5 * minute);
     const limit = Math.min(through, pod.activeUntil);
     const podGroups = groupsByPod.get(pod.podId);
-    const podSizeLabel = pod.size && pod.size.trim() ? pod.size : "Default";
+    const podSizeLabel = pod.size && pod.size.trim() ? pod.size : "Unknown";
     let podPool: Accumulator | undefined;
     let podPoolSize: Accumulator | undefined;
     let podRegion: Accumulator | undefined;
@@ -461,7 +461,7 @@ export function estimateUsage(input: {
 
   for (const entry of input.jobs ?? []) {
     if (!Number.isFinite(entry.jobs) || entry.jobs <= 0) continue;
-    const size = entry.size && entry.size.trim() ? entry.size : "Default";
+    const size = entry.size && entry.size.trim() ? entry.size : "Unknown";
     totals.jobs += entry.jobs;
     getOrCreate(pools, entry.poolId).jobs += entry.jobs;
     getPoolSize(entry.poolId, size).jobs += entry.jobs;

@@ -562,8 +562,8 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
     readTargetLimit: async () => null,
     readJobCounts: async (_scope, period) => {
       seenPeriods.push(period);
-      if (period === "7d") return new Map([["pool-a", { jobsRun: 55, passed: 50, failed: 5 }]]);
-      return new Map([["pool-a", { jobsRun: 10, passed: 9, failed: 1 }]]);
+      if (period === "7d") return new Map([["pool-a", { jobsRun: 58, passed: 50, failed: 5, canceled: 3 }]]);
+      return new Map([["pool-a", { jobsRun: 12, passed: 9, failed: 1, canceled: 2 }]]);
     },
     readPools: async () => [
       {
@@ -585,18 +585,20 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
   isPrivate(await route(new Request("https://ci.example.test/v1/fleet?period=99d")), 400);
   expect(seenPeriods).toEqual([]);
 
-  // Default period is 24h.
+  // Default period is 24h, and passed + failed + canceled reconciles to jobsRun.
   const defRes = await route(new Request("https://ci.example.test/v1/fleet"));
   isPrivate(defRes, 200);
   const defData = await defRes.json();
   expect(defData.period).toBe("24h");
   expect(defData.totals).toMatchObject({
-    jobsRun: 10, jobsPassed: 9, jobsFailed: 1, jobsRunningNow: 1,
-    configuredCpuCores: 2, configuredCpuUtilizationRatio: 0.75,
-    configuredRamBytes: 8 * 2 ** 30, configuredRamUtilizationRatio: 0.5,
+    jobsRun: 12, jobsPassed: 9, jobsFailed: 1, jobsCanceled: 2, jobsRunningNow: 1,
+    configuredUsedCpuCores: 1.5, configuredCpuCores: 2, configuredCpuUtilizationRatio: 0.75,
+    configuredCpuRunners: 1, unconfiguredCpuRunners: 0,
+    configuredUsedRamBytes: 4 * 2 ** 30, configuredRamBytes: 8 * 2 ** 30, configuredRamUtilizationRatio: 0.5,
+    configuredRamRunners: 1, unconfiguredRamRunners: 0,
   });
   expect(defData.pools[0].jobs).toEqual({
-    period: "24h", jobsRun: 10, passed: 9, failed: 1, runningNow: 1,
+    period: "24h", jobsRun: 12, passed: 9, failed: 1, canceled: 2, runningNow: 1,
   });
   expect(defData.pools[0].runners[0].sizeLabel).toBe("Standard · 2 vCPU / 8 GiB");
 
@@ -605,7 +607,80 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
   isPrivate(weekRes, 200);
   const weekData = await weekRes.json();
   expect(weekData.period).toBe("7d");
-  expect(weekData.totals).toMatchObject({ jobsRun: 55, jobsPassed: 50, jobsFailed: 5 });
-  expect(weekData.pools[0].jobs).toMatchObject({ period: "7d", jobsRun: 55, passed: 50, failed: 5 });
+  expect(weekData.totals).toMatchObject({ jobsRun: 58, jobsPassed: 50, jobsFailed: 5, jobsCanceled: 3 });
+  expect(weekData.pools[0].jobs).toMatchObject({ period: "7d", jobsRun: 58, passed: 50, failed: 5, canceled: 3 });
   expect(seenPeriods).toEqual(["24h", "7d"]);
+});
+
+test("partial configured limits aggregate only configured pods with matched numerators and report unconfigured counts", async () => {
+  const mixedRoute = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [
+      {
+        ...allowedPool,
+        resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        current: {
+          runners: [{
+            ...runner,
+            resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+            pods: [{ ...pod, cpuCores: 1, cpuLimitCores: 8, ramBytes: 4 * 2 ** 30, ramLimitBytes: 32 * 2 ** 30 }],
+          }],
+        },
+      },
+      {
+        ...privatePool,
+        id: "pool-unconfigured",
+        current: {
+          runners: [{
+            ...runner,
+            id: "runner-u",
+            pods: [{ ...pod, id: "pod-u", cpuCores: 3, cpuLimitCores: 8, ramBytes: 12 * 2 ** 30, ramLimitBytes: 32 * 2 ** 30 }],
+          }],
+        },
+      },
+    ],
+  });
+  const mixed = await (await mixedRoute(new Request("https://ci.example.test/v1/fleet"))).json();
+  // Numerator (1 core / 4 GiB) and denominator (2 cores / 8 GiB) cover ONLY the configured runner, never blanking the fleet.
+  expect(mixed.totals).toMatchObject({
+    cpuCores: 4,
+    configuredUsedCpuCores: 1,
+    configuredCpuCores: 2,
+    configuredCpuUtilizationRatio: 0.5,
+    configuredCpuRunners: 1,
+    unconfiguredCpuRunners: 1,
+    ramBytes: 16 * 2 ** 30,
+    configuredUsedRamBytes: 4 * 2 ** 30,
+    configuredRamBytes: 8 * 2 ** 30,
+    configuredRamUtilizationRatio: 0.5,
+    configuredRamRunners: 1,
+    unconfiguredRamRunners: 1,
+  });
+
+  // Only when ZERO observed pods have configured limits do configuredCpuCores / configuredRamBytes become null.
+  const noneRoute = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [{
+      ...privatePool,
+      id: "pool-unconfigured",
+      current: {
+        runners: [{ ...runner, id: "runner-u", pods: [{ ...pod, id: "pod-u", cpuCores: 2, ramBytes: 4 * 2 ** 30 }] }],
+      },
+    }],
+  });
+  const none = await (await noneRoute(new Request("https://ci.example.test/v1/fleet"))).json();
+  expect(none.totals).toMatchObject({
+    configuredUsedCpuCores: null,
+    configuredCpuCores: null,
+    configuredCpuUtilizationRatio: null,
+    configuredCpuRunners: 0,
+    unconfiguredCpuRunners: 1,
+    configuredUsedRamBytes: null,
+    configuredRamBytes: null,
+    configuredRamUtilizationRatio: null,
+    configuredRamRunners: 0,
+    unconfiguredRamRunners: 1,
+  });
 });

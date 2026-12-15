@@ -53,12 +53,12 @@ const rangeArgs = (range: AnalyticsRange) => ({ $from: range.from, $to: range.to
 const runnerColumns = { pool: "r.pool_id", runner: "r.runner_id", size: sizeValue, release: releaseValue };
 const podColumns = { ...runnerColumns, region: "p.region" };
 const runnerRegion = { ...runnerColumns, region: "a.region" };
-const jobColumns = { ...runnerRegion, size: "coalesce(a.size_label, r.size_label, 'Default')" };
+const jobColumns = { ...runnerRegion, size: "coalesce(a.size_label, r.size_label, 'Unknown')" };
 const samplesColumns = {
   ...runnerColumns,
   pool: "a.pool_id",
   region: "coalesce(s.value ->> '$.region', a.region)",
-  size: "coalesce(s.value ->> '$.sizeLabel', a.size_label, r.size_label, 'Default')",
+  size: "coalesce(s.value ->> '$.sizeLabel', a.size_label, r.size_label, 'Unknown')",
 };
 const jobResourceColumns = {
   ...runnerColumns,
@@ -1116,6 +1116,7 @@ export interface PoolPeriodJobCounts {
   readonly jobsRun: number;
   readonly passed: number;
   readonly failed: number;
+  readonly canceled: number;
 }
 
 /** Build the per-pool completed job count statement so callers can batch it with fleet reads. */
@@ -1128,7 +1129,8 @@ export function poolPeriodJobCountsStatement(
     sql: `SELECT pool_id AS poolId,
         count(*) AS jobsRun,
         coalesce(sum(outcome = 'passed'), 0) AS passed,
-        coalesce(sum(outcome IN ('failed', 'soft-failed', 'timed-out')), 0) AS failed
+        coalesce(sum(outcome IN ('failed', 'soft-failed', 'timed-out')), 0) AS failed,
+        coalesce(sum(outcome = 'canceled'), 0) AS canceled
       FROM analytics_jobs
       WHERE finished_at >= $from AND finished_at < $to
         AND ($all = 1 OR pool_id IN (SELECT value FROM json_each($pools)))
@@ -1152,6 +1154,7 @@ export function parsePoolPeriodJobCounts(
       jobsRun: Number(row.jobsRun ?? 0),
       passed: Number(row.passed ?? 0),
       failed: Number(row.failed ?? 0),
+      canceled: Number(row.canceled ?? 0),
     },
   ]));
 }

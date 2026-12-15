@@ -97,7 +97,7 @@ export class AnalyticsLive {
         const [region] = onlyRegion;
         return {
           id: runner.id, region: onlyRegion.size === 1 ? region! : onlyRegion.size === 0 ? pool.region : "", release: runner.release || runner.digest || "",
-          size: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits) ?? "Default",
+          size: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits) ?? "Unknown",
           state: runner.state,
           busy: activity.includes(null) ? null : Number(activity.includes("busy")),
           idle: activity.includes(null) ? null : Number(activity.includes("idle") && !activity.includes("busy")),
