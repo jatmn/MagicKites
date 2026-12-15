@@ -112,7 +112,7 @@ export function parameterNames(sql: string): Set<string> {
 
 export interface SqliteControlStoreOptions {
   busyTimeoutMs?: number;
-  /** SQLite synchronous mode. Defaults to NORMAL; tests may pass OFF to avoid per-commit fsync barriers. */
+  /** Optional SQLite synchronous mode override. Omit to keep SQLite's rollback-journal default (FULL); tests may pass OFF to avoid per-commit fsync barriers. */
   synchronous?: "OFF" | "NORMAL" | "FULL";
 }
 
@@ -124,11 +124,10 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
     this.#clock = clock;
     this.#db = new Database(filename);
     const busyTimeoutMs = options.busyTimeoutMs ?? 250;
-    const synchronous = options.synchronous ?? "NORMAL";
     try {
       this.#db.run("PRAGMA foreign_keys = ON");
       this.#db.run(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`);
-      this.#db.run(`PRAGMA synchronous = ${synchronous}`);
+      if (options.synchronous) this.#db.run(`PRAGMA synchronous = ${options.synchronous}`);
       this.#db.run("PRAGMA temp_store = MEMORY");
       immediate(this.#db, () => this.#db.exec(bootstrap));
     } catch (error) {
