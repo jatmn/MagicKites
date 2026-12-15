@@ -159,7 +159,7 @@ function QueueAgents({ agents }: { agents: NonNullable<Pool["queueAgents"]> }) {
   </section>;
 }
 
-type PoolPowerState = { off: boolean; remaining: number };
+export type PoolPowerState = { off: boolean; remaining: number };
 
 /** The result of a pool power change. Turning on reports the scaling policy stored with the change. */
 export async function powerChangeMessage(response: Response, turningOn: boolean): Promise<string> {
@@ -175,33 +175,71 @@ export async function powerChangeMessage(response: Response, turningOn: boolean)
 export type PoolWithPower = Pool & { power?: PoolPowerState };
 export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: string }>;
 
-interface PowerControls {
+export interface PowerControls {
   changes: PowerChanges;
   allowed: (off: boolean) => boolean;
   change: (pool: PoolWithPower, off: boolean, revision: number) => void;
   gates: FleetResponse["runnerActions"];
 }
 
-function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerControls }) {
+export function poolPowerBlocked(pool: PoolWithPower, gates: FleetResponse["runnerActions"]): string | null {
+  const power = pool.power;
+  if (!power?.off || power.remaining <= 0) return null;
+  if (gates?.writesEnabled === false) return "The manager will drain runners when provider writes are enabled.";
+  if (gates?.missingRetirementChecks.length) return "The manager needs verified retirement checks before it can drain this pool.";
+  return null;
+}
+
+export function PoolPowerSwitch({ pool, controls }: { pool: PoolWithPower; controls?: PowerControls }) {
   const { power, revision } = pool;
   if (!power) return null;
   const { off, remaining } = power;
-  const pending = controls.changes.get(pool.id);
-  const blocked = !off || remaining <= 0 ? null : controls.gates?.writesEnabled === false
-    ? "The manager will drain runners when provider writes are enabled."
-    : controls.gates?.missingRetirementChecks.length ? "The manager needs verified retirement checks before it can drain this pool." : null;
+  const state = !off ? "on" : remaining > 0 ? "draining" : "off";
+  const label = state === "on" ? "On" : state === "draining" ? "Draining" : "Off";
+  const pending = controls?.changes.get(pool.id)?.pending === true;
+  const canToggle = Boolean(controls && revision !== null && controls.allowed(off));
+  const detail = state === "draining"
+    ? `Draining ${remaining} managed ${remaining === 1 ? "runner" : "runners"}`
+    : undefined;
+  const ariaLabel = detail ? `Pool ${pool.name} power (${detail})` : `Pool ${pool.name} power`;
+  return <button
+    type="button"
+    role="switch"
+    aria-checked={!off}
+    aria-label={ariaLabel}
+    aria-busy={pending || undefined}
+    className="pool-power-switch"
+    data-state={state}
+    data-pending={pending ? "true" : undefined}
+    data-readonly={!canToggle ? "true" : undefined}
+    title={detail}
+    disabled={!canToggle || pending}
+    onClick={canToggle && !pending && revision !== null && controls
+      ? () => controls.change(pool, off, revision)
+      : undefined}
+  >
+    <span className="pool-power-track" aria-hidden="true">
+      <span className="pool-power-thumb" />
+    </span>
+    <span className="pool-power-label">{label}</span>
+  </button>;
+}
+
+export function PoolPowerFeedback({ pool, controls }: { pool: PoolWithPower; controls?: PowerControls }) {
+  const blocked = poolPowerBlocked(pool, controls?.gates);
+  const message = controls?.changes.get(pool.id)?.message;
+  if (!blocked && !message) return null;
+  return <>
+    {blocked && <p className="notice pool-power-notice" data-tone="warning">{blocked}</p>}
+    {message && <p className="muted pool-power-status" role="status">{message}</p>}
+  </>;
+}
+
+function PoolPower({ pool, controls }: { pool: PoolWithPower; controls: PowerControls }) {
+  if (!pool.power) return null;
   return <div className="pool-power">
-    <p>{off
-      ? remaining === 0 ? "Pool off. No managed runners remain." : `Pool off. Draining ${remaining} managed ${remaining === 1 ? "runner" : "runners"}.`
-      : "Pool on."}</p>
-    {blocked && <p className="notice" data-tone="warning">{blocked}</p>}
-    {revision !== null && controls.allowed(off) && <>
-      <Button variant={off ? "outline" : "destructive"} aria-label={`Turn pool ${pool.name} ${off ? "on" : "off"}`}
-        disabled={pending?.pending === true} onClick={() => controls.change(pool, off, revision)}>
-        {off ? "Turn pool on" : "Turn pool off"}
-      </Button>
-      <p className="muted" role="status">{pending?.message}</p>
-    </>}
+    <PoolPowerSwitch pool={pool} controls={controls} />
+    <PoolPowerFeedback pool={pool} controls={controls} />
   </div>;
 }
 
@@ -217,8 +255,6 @@ export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolW
   const observed = pool.status === "observed";
   const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Containers observed";
   return <span className="pool-badges">
-    {pool.power?.off && <Badge tone={pool.power.remaining > 0 ? "attention" : "inactive"}
-      label={pool.power.remaining > 0 ? "Draining" : "Off"} />}
     <Badge label={status} tone={observed ? undefined : "attention"} />
     {includeWarnings && pool.control?.policyNotice && <Badge tone="attention" label="Scaling configuration needs attention" />}
     {includeWarnings && pool.control?.inventoryFailure && <Badge tone="critical" label="Bunny inventory read failed" />}

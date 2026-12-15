@@ -4,7 +4,9 @@ import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboa
 import {
   bytes, cores, count, formatDuration, metricFraction, poolOverview, type FleetResponse, type Pool,
 } from "./fleet-model.ts";
-import { Badge, MetricTrack, PoolObservation, useSecondClock } from "./fleet-view.tsx";
+import {
+  Badge, MetricTrack, PoolObservation, PoolPowerFeedback, PoolPowerSwitch, useSecondClock, type PowerControls,
+} from "./fleet-view.tsx";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
@@ -201,7 +203,6 @@ function poolCountSummary(pool: Pool): string {
   const parts = [`${pool.inFlight}/${desired} runners`];
   const { busy, idle } = poolAgentCounts(pool);
   if ((busy ?? 0) > 0 || (idle ?? 0) > 0) parts.push(`${busy ?? 0} busy, ${idle ?? 0} idle`);
-  if (pool.power?.off) parts.push("Powered off");
   return parts.join(" · ");
 }
 
@@ -211,8 +212,8 @@ function poolNeedsAttention(pool: Pool): boolean {
   return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped);
 }
 
-export function PoolDirectory({ pools, settings, canCreate = false, title }: {
-  pools: readonly Pool[]; settings?: (pool: Pool) => void; canCreate?: boolean; title?: string;
+export function PoolDirectory({ pools, settings, power, canCreate = false, title }: {
+  pools: readonly Pool[]; settings?: (pool: Pool) => void; power?: PowerControls; canCreate?: boolean; title?: string;
 }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>("all");
@@ -291,9 +292,11 @@ export function PoolDirectory({ pools, settings, canCreate = false, title }: {
             <PoolObservation pool={pool} includeWarnings />
             {pool.capped && <Badge tone="attention" label={`Capped ${count(pool.capped.maximum)}/${count(pool.capped.requested)}`}
               title={`Scaling asks for ${pool.capped.requested} runners, capped at ${pool.capped.maximum}`} />}
+            <PoolPowerSwitch pool={pool} controls={power} />
             {settings && <Button aria-haspopup="dialog" aria-label={`Settings for ${pool.name}`}
               onClick={() => settings(pool)}>Settings</Button>}
           </div>
+          <PoolPowerFeedback pool={pool} controls={power} />
         </li>;
       })}
     </ul> : <p className="muted">No pools match these filters.</p>) : <p className="muted">No pools are available to this account.{canCreate

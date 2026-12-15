@@ -1,7 +1,8 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage, type PoolWithPower, type RunnerTableState,
+  FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage,
+  type PoolWithPower, type PowerControls, type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
 import {
@@ -592,6 +593,17 @@ export function startDashboard() {
     );
   }
 
+  function poolPowerControls(session: Session | null, data: FleetResponse): PowerControls {
+    return {
+      changes: poolPowerChanges,
+      allowed: (off) => session?.capabilities.pool.includes(off ? "start-pool" : "stop-pool") ?? false,
+      change: (target, off, revision) => {
+        if (session) void changePower(target, off, revision, session);
+      },
+      gates: data.runnerActions,
+    };
+  }
+
   function renderPools() {
     const session = currentSession;
     const data = fleetData;
@@ -608,12 +620,7 @@ export function startDashboard() {
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
       deleting: deletingPools,
-      power: {
-        changes: poolPowerChanges,
-        allowed: (off) => caps.pool.includes(off ? "start-pool" : "stop-pool"),
-        change: (pool, off, revision) => void changePower(pool, off, revision, session),
-        gates: data.runnerActions,
-      },
+      power: poolPowerControls(session, data),
       settings: caps.pool.includes("view-policy")
         ? (pool) => openSettingsDialog(pool, session, pool.id)
         : undefined,
@@ -745,6 +752,7 @@ export function startDashboard() {
     const canViewPolicy = session?.capabilities.pool.includes("view-policy") ?? false;
     const canEditScaling = session?.capabilities.pool.includes("edit-scaling-policy") ?? false;
     const canEditConfig = session ? (session.capabilities.pool.includes("set-runner-resources") || session.capabilities.pool.includes("set-runner-name-pattern")) : false;
+    const powerControls = data ? poolPowerControls(session, data) : undefined;
     let lead: ReactNode = null;
     if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
     else if (section === "savings" && data && session) {
@@ -759,11 +767,13 @@ export function startDashboard() {
       lead = <>
         <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
         {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
+          power={powerControls}
           settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "fleet") : undefined} />}
       </>;
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory
         pools={data.pools} title="Runner pools" canCreate={canCreate}
+        power={powerControls}
         settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "pools") : undefined}
       />;
     } else if (section === "setup" && session) {
@@ -774,7 +784,8 @@ export function startDashboard() {
         create();
       }
     } else if (section === "settings" && data && session && canViewPolicy) {
-      lead = <PoolDirectory pools={data.pools} settings={(target) => openSettingsDialog(target, session, "settings")} />;
+      lead = <PoolDirectory pools={data.pools} power={powerControls}
+        settings={(target) => openSettingsDialog(target, session, "settings")} />;
     }
     if (section !== "setup") autoOpenedSetup = false;
     intro.hidden = lead === null;
@@ -859,7 +870,7 @@ export function startDashboard() {
     if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return;
     const change = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
     poolPowerChanges.set(pool.id, change);
-    renderPools();
+    renderPage();
     try {
       const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
       change.message = await powerChangeMessage(response, off);
@@ -868,7 +879,7 @@ export function startDashboard() {
     } finally {
       if (poolPowerChanges.get(pool.id) === change) {
         change.pending = false;
-        renderPools();
+        renderPage();
         void poll(true);
         activity.refresh();
       }
