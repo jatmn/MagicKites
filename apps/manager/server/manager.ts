@@ -1,8 +1,8 @@
-import { AnalyticsLive } from "./analytics-live.ts";
+import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { createFleetRoutes } from "../fleet/routes.ts";
+import { createFleetRoutes, type PoolSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { readArchivedPools, readFleetCapacity } from "../../../packages/control/store/operations.ts";
@@ -102,6 +102,8 @@ export function createManager(parts: ManagerParts) {
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
   const analyticsLive = new AnalyticsLive();
+  const lastRecordedPool = new Map<string, { stamp: string; current: PoolSnapshot["current"] }>();
+  let lastAllPoolsSignature: string | null = null;
   // One fleet reader, so the dashboard and the alerts share provider observations.
   const observePools = createFleetReader({
     store: parts.store, buildkite: parts.buildkite, now: parts.now,
@@ -119,7 +121,26 @@ export function createManager(parts: ManagerParts) {
       readPoolControlFacts(parts.store, "allPools" in scope ? "*" : scope.poolIds),
     ]);
     const time = now();
-    analyticsLive.record(pools, time, "allPools" in scope);
+    const allPools = "allPools" in scope;
+    const bucket = Math.floor(time / liveAnalyticsBucket) * liveAnalyticsBucket;
+    let shouldRecord = false;
+    const tokens: string[] = [];
+    for (const pool of pools) {
+      const stamp = pool.current && pool.lastObservedAt !== null ? `o:${pool.lastObservedAt}` : `u:${bucket}`;
+      const previous = lastRecordedPool.get(pool.id);
+      if (!previous || previous.stamp !== stamp || previous.current !== pool.current) shouldRecord = true;
+      tokens.push(`${pool.id}=${stamp}`);
+    }
+    const allPoolsSignature = allPools ? (tokens.length ? tokens.join("\0") : `empty:${bucket}`) : null;
+    if (allPools && allPoolsSignature !== lastAllPoolsSignature) shouldRecord = true;
+    if (shouldRecord) {
+      analyticsLive.record(pools, time, allPools);
+      for (const pool of pools) {
+        const stamp = pool.current && pool.lastObservedAt !== null ? `o:${pool.lastObservedAt}` : `u:${bucket}`;
+        lastRecordedPool.set(pool.id, { stamp, current: pool.current });
+      }
+      if (allPools) lastAllPoolsSignature = allPoolsSignature;
+    }
     return pools.map((pool) => {
       const { capacityTarget, ...control } = facts.get(pool.id) ?? {};
       // A changed setting or a late control pass must not show a target for older inputs.
@@ -171,12 +192,16 @@ export function createManager(parts: ManagerParts) {
   const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
+  let invalidateActivity = () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
   async function listInventory(signal?: AbortSignal) {
     const apps = await parts.bunny.listApps(signal);
     inventorySuccesses++;
-    inventoryStartupFailure = null;
+    if (inventoryStartupFailure !== null) {
+      inventoryStartupFailure = null;
+      invalidateActivity();
+    }
     return apps;
   }
   const pump = new OperationPump({
@@ -254,10 +279,10 @@ export function createManager(parts: ManagerParts) {
       createQueueAgentToken: parts.buildkiteWrite.createQueueAgentToken?.bind(parts.buildkiteWrite),
     },
     now,
-    onSubmitted: () => pump.kick(),
-    onFleetCapacityChanged: () => loop.kick(),
-    onFleetStopped: () => loop.kick(),
-    onPoolPowerChanged: () => { pump.kick(); loop.kick(); },
+    onSubmitted: () => { invalidateActivity(); pump.kick(); },
+    onFleetCapacityChanged: () => { invalidateActivity(); loop.kick(); },
+    onFleetStopped: () => { invalidateActivity(); loop.kick(); },
+    onPoolPowerChanged: () => { invalidateActivity(); pump.kick(); loop.kick(); },
     log: parts.log,
   });
   const policies = createPolicyRoutes({
@@ -265,7 +290,7 @@ export function createManager(parts: ManagerParts) {
     grants: config.grants,
     store: parts.store,
     now,
-    onChanged: () => loop.kick(),
+    onChanged: () => { invalidateActivity(); loop.kick(); },
   });
   const metrics = createMetricsRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now, live: analyticsLive,
@@ -276,7 +301,7 @@ export function createManager(parts: ManagerParts) {
   });
   const budgets = createBudgetRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,
-    onChanged: () => loop.kick(),
+    onChanged: () => { invalidateActivity(); loop.kick(); },
   });
   const releaseWatcher = new ReleaseWatcher({
     source: parts.releases ?? new GitHubReleaseClient({ repository: config.releaseRepository ?? "jatmn/MagicKites" }),
@@ -302,6 +327,7 @@ export function createManager(parts: ManagerParts) {
     readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
     collectionFailures: () => loop.collectionFailures(),
   });
+  invalidateActivity = activity.invalidate;
   const app = createManagerApp({
     publicUrl: config.publicUrl,
     auth: (request, peer) => auth.handle(request, () => {
@@ -321,12 +347,30 @@ export function createManager(parts: ManagerParts) {
       livePods: async (appId) => (await parts.bunny.getOverview(appId)).regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     }),
     activity,
-    stream: createStreamRoute({ fleet, activity, intervalMs: parts.streamIntervalMs, log: parts.log }),
+    stream: createStreamRoute({
+      fleet,
+      activity,
+      alerts: activity,
+      async authorize(request) {
+        try {
+          const principal = await auth.readPrincipal(request);
+          const grant = principal && config.grants.summarize(principal.githubUserId);
+          if (!principal || !grant) {
+            return Response.json({ error: "authentication-required" }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
+          }
+          return null;
+        } catch {
+          return Response.json({ error: "fleet-unavailable" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
+        }
+      },
+      intervalMs: parts.streamIntervalMs,
+      log: parts.log,
+    }),
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
       watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
       upgradeSmoke: parts.upgradeSmoke,
-      onChanged: () => loop.kick(),
+      onChanged: () => { invalidateActivity(); loop.kick(); },
     }),
     assets: parts.assets,
     ready: () => lease.schemaReady,

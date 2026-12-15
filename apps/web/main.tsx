@@ -4,8 +4,12 @@ import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage, type PoolWithPower, type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
-import { dashboardHref, dashboardSections, parseDashboardRoute, takeDashboardDestination } from "./dashboard-navigation.ts";
-import { DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage } from "./dashboard-pages.tsx";
+import {
+  dashboardHref, dashboardSections, isShortcutIgnoredTarget, parseDashboardRoute, resolveGoShortcut, takeDashboardDestination,
+} from "./dashboard-navigation.ts";
+import {
+  CommandStrip, DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage, StreamStatusPill, type StreamMode,
+} from "./dashboard-pages.tsx";
 import { queries, read, resetQueries } from "./queries.ts";
 
 import {
@@ -13,7 +17,7 @@ import {
 } from "./fleet-model.ts";
 import { send } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
-import type { ActivityView } from "./activity-model.ts";
+import type { ActivityView, AlertView } from "./activity-model.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -77,12 +81,17 @@ function lazyModule<T>(load: () => Promise<T>): () => Promise<T> {
 }
 
 export function startDashboard() {
-  const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
+  const fleetLiveSections = new Set(["fleet", "pools", "settings", "savings"]);
   const identity = byId("identity");
   const accountName = byId("account-name");
   const accountRole = byId("account-role");
   const signOutButton = byId<HTMLButtonElement>("sign-out");
   const update = byId("fleet-update");
+  const updateRoot = createRoot(update);
+  const commandStrip = byId("command-strip");
+  const commandStripRoot = createRoot(commandStrip);
+  const shortcutsTrigger = byId<HTMLButtonElement>("shortcuts-trigger");
+  const shortcutsDialog = byId<HTMLDialogElement>("shortcuts-dialog");
   const notice = byId("notice");
   const signIn = byId("sign-in");
   const fleet = byId("fleet");
@@ -112,6 +121,7 @@ export function startDashboard() {
 
   let completeCoverage = false;
   let rows: ContainerRow[] = [];
+  let rowsForFleetData: FleetResponse | null = null;
   let detailKey: string | null = null;
   let inFlight: AbortController | null = null;
   let forceNextPoll = false;
@@ -134,6 +144,10 @@ export function startDashboard() {
   let tableMounted = false;
   let introMounted = false;
   let detailMounted = false;
+  let updateMounted = false;
+  let commandStripMounted = false;
+  let streamMode: StreamMode = "polling";
+  let lastFleetUpdateAt: number | null = null;
   let editorOpenSeq = 0;
   let creationOpenSeq = 0;
   const poolEditors = createRouteDialogs(byId<HTMLDialogElement>("settings"));
@@ -270,11 +284,50 @@ export function startDashboard() {
     });
   }
 
+  function ensureRows(): ContainerRow[] {
+    if (fleetData === null) {
+      rows = [];
+      rowsForFleetData = null;
+    } else if (rowsForFleetData !== fleetData) {
+      rows = containerRows(fleetData.pools);
+      rowsForFleetData = fleetData;
+    }
+    return rows;
+  }
+
+  function renderStreamStatus() {
+    if (signedOut || lastFleetUpdateAt === null) {
+      update.hidden = true;
+      if (updateMounted) {
+        updateRoot.render(null);
+        updateMounted = false;
+      }
+      return;
+    }
+    update.hidden = false;
+    updateMounted = true;
+    updateRoot.render(<StreamStatusPill mode={streamMode} updatedAt={lastFleetUpdateAt} />);
+  }
+
+  function renderCommandStrip() {
+    if (!currentSession || !fleetData || signedOut) {
+      commandStrip.hidden = true;
+      if (commandStripMounted) {
+        commandStripRoot.render(null);
+        commandStripMounted = false;
+      }
+      return;
+    }
+    commandStrip.hidden = false;
+    commandStripMounted = true;
+    commandStripRoot.render(<CommandStrip data={fleetData} />);
+  }
+
   function ensureMaintenance() {
     const generation = fleetAccessGeneration;
     void loadMaintenance().then((view) => {
       if (generation !== fleetAccessGeneration || !currentSession || !fleetData) return;
-      if (activeSection() === "settings") view.update(currentSession, fleetData.pools, rows);
+      if (activeSection() === "settings") view.update(currentSession, fleetData.pools, ensureRows());
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "settings") {
         renderNotice("Could not load Fleet maintenance. Reload the page to retry.", "error");
@@ -288,15 +341,29 @@ export function startDashboard() {
     fleetStream = null;
     streamedFleet = null;
     nextStreamAttempt = Date.now() + retryDelay;
+    alerts.setSseActive(false);
+    activity.setSseActive(false);
+    streamMode = retryDelay > 0 || signedOut || document.hidden ? "polling" : "reconnecting";
+    renderStreamStatus();
   }
 
-  function openFleetStream(session: Session) {
+  function openFleetStream(session: Session, skipInitial = false) {
     if (fleetStream || typeof EventSource === "undefined" || Date.now() < nextStreamAttempt) return;
-    const source = new EventSource("/v1/stream?dedupe=1");
+    const source = new EventSource(skipInitial ? "/v1/stream?dedupe=1&skipInitial=1" : "/v1/stream?dedupe=1");
     fleetStream = source;
+    streamMode = "reconnecting";
+    renderStreamStatus();
+    alerts.setSseActive(true);
+    activity.setSseActive(true);
+    const markLive = () => {
+      if (fleetStream !== source || streamMode === "sse") return;
+      streamMode = "sse";
+      renderStreamStatus();
+    };
     const fallback = () => {
       if (fleetStream !== source) return;
       closeFleetStream(60_000);
+      alerts.refresh();
       activity.refresh();
       void poll(true);
     };
@@ -304,12 +371,16 @@ export function startDashboard() {
       clearTimeout(streamTimeout);
       streamTimeout = setTimeout(fallback, 22_000);
     };
+    source.addEventListener("open", markLive);
     source.addEventListener("fleet", (event: MessageEvent<string>) => {
       if (fleetStream !== source) return;
+      markLive();
       try {
         if (fleetData !== null && event.data === lastFleetJson &&
             sameAccess(session, fleetData.access) && sameAccess(currentSession, fleetData.access)) {
-          streamedFleet = { data: fleetData, at: Date.now() };
+          lastFleetUpdateAt = Date.now();
+          streamedFleet = { data: fleetData, at: lastFleetUpdateAt };
+          renderStreamStatus();
           watch();
           return;
         }
@@ -326,27 +397,49 @@ export function startDashboard() {
     });
     source.addEventListener("heartbeat", () => {
       if (fleetStream !== source) return;
-      if (streamedFleet) streamedFleet.at = Date.now();
+      markLive();
+      lastFleetUpdateAt = Date.now();
+      if (streamedFleet) streamedFleet.at = lastFleetUpdateAt;
+      else if (fleetData) streamedFleet = { data: fleetData, at: lastFleetUpdateAt };
+      renderStreamStatus();
       watch();
     });
     source.addEventListener("activity", (event: MessageEvent<string>) => {
       if (fleetStream !== source) return;
+      markLive();
       try {
         const update = JSON.parse(event.data) as { access: FleetAccess; activity: ActivityView[] };
         if (sameAccess(session, update.access) && sameAccess(currentSession, update.access)) activity.receive(update);
       } catch {
         activity.refresh();
       }
+      watch();
     });
     source.addEventListener("activity-unavailable", () => {
       if (fleetStream === source) activity.unavailable("Live Activity updates are unavailable right now.");
+    });
+    source.addEventListener("alerts", (event: MessageEvent<string>) => {
+      if (fleetStream !== source) return;
+      markLive();
+      try {
+        const update = JSON.parse(event.data) as { access?: FleetAccess; alerts: AlertView[] };
+        if (update.access && sameAccess(session, update.access) && sameAccess(currentSession, update.access)) {
+          alerts.receive({ alerts: update.alerts });
+        }
+      } catch {
+        alerts.refresh();
+      }
+      watch();
+    });
+    source.addEventListener("alerts-unavailable", () => {
+      if (fleetStream === source) alerts.unavailable("Live Alert updates are unavailable right now.");
     });
     source.addEventListener("end", fallback);
     source.addEventListener("error", fallback);
     source.addEventListener("rollover", () => {
       if (fleetStream !== source || document.hidden || !sameAccess(currentSession, session)) return;
       closeFleetStream();
-      openFleetStream(session);
+      openFleetStream(session, true);
     });
     watch();
   }
@@ -411,17 +504,19 @@ export function startDashboard() {
     }
     completeCoverage = false;
     rows = [];
+    rowsForFleetData = null;
     fleet.hidden = true;
-    update.hidden = true;
     fleetData = null;
     lastFleetJson = null;
+    lastFleetUpdateAt = null;
     if (totalsMounted) {
       totals.render(null);
       totalsMounted = false;
       lastTotalsData = null;
     }
+    renderCommandStrip();
+    renderStreamStatus();
     renderPage();
-    update.replaceChildren();
   }
 
   function showSignedOut() {
@@ -430,6 +525,8 @@ export function startDashboard() {
     signedOut = true;
     clearFleet();
     refresh.hidden = true;
+    shortcutsTrigger.hidden = true;
+    if (shortcutsDialog.open) shortcutsDialog.close();
     signIn.hidden = false;
     renderNotice();
   }
@@ -610,10 +707,13 @@ export function startDashboard() {
     } else {
       usageView?.setActive(false);
     }
-    // Fleet's critical count and the Activity list share one alert subscription.
-    if (section === "fleet" || section === "activity") {
-      if (data && alertsElement.hidden) alerts.show();
-    } else if (!alertsElement.hidden) alerts.hide();
+    // Keep alerts live across all sections so the nav badge and command strip stay current.
+    if (section && data) {
+      alerts.activate();
+      alerts.setVisible(section === "activity");
+    } else {
+      alerts.hide();
+    }
     activity.setEvent(route.section === "activity" ? route.event : undefined);
     if (section === "activity" && data && activityElement.hidden) activity.show();
     else if (section !== "activity") activity.hide();
@@ -655,9 +755,10 @@ export function startDashboard() {
         applyEconomy={canEditScaling ? (target) => applyEconomyScaling(target, session) : undefined}
       /></Suspense>;
     } else if (section === "fleet" && data) {
+      const fleetRows = ensureRows();
       lead = <>
         <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
-        {data.pools.length > 0 && rows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
+        {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
           settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "fleet") : undefined} />}
       </>;
     } else if (section === "pools" && data && !pool) {
@@ -689,7 +790,7 @@ export function startDashboard() {
         loadFleetCapacity(session);
       }
       if (data) {
-        if (maintenanceView) maintenanceView.update(session, data.pools, rows);
+        if (maintenanceView) maintenanceView.update(session, data.pools, ensureRows());
         else ensureMaintenance();
       }
     }
@@ -721,9 +822,10 @@ export function startDashboard() {
     }
     const poolId = pool?.id;
     const generation = fleetAccessGeneration;
+    const currentRows = ensureRows();
     tableMounted = true;
     table.render(<RunnerTable key={`${generation}\0${poolId ?? ""}`}
-      pools={pool ? [pool] : data.pools} rows={pool ? rows.filter((row) => row.pool.id === pool.id) : rows}
+      pools={pool ? [pool] : data.pools} rows={pool ? currentRows.filter((row) => row.pool.id === pool.id) : currentRows}
       completeCoverage={pool ? pool.status === "observed" : completeCoverage} open={openRunner}
       state={runnerTableStates.get(poolId) ?? initialRunnerTableState} onChange={(state) => {
         if (generation !== fleetAccessGeneration) return;
@@ -802,10 +904,11 @@ export function startDashboard() {
   }
 
   function openRunner(row: ContainerRow) {
-    detailKey = row.key;
-    detailHeading.textContent = row.worker;
+    const latest = ensureRows().find((container) => container.key === row.key) ?? row;
+    detailKey = latest.key;
+    detailHeading.textContent = latest.worker;
     if (runnerDetailBundle) {
-      renderDetail(row);
+      renderDetail(latest);
     } else {
       detailMounted = true;
       detailContent.render(<p role="status">Loading runner details…</p>);
@@ -813,7 +916,7 @@ export function startDashboard() {
       const generation = fleetAccessGeneration;
       void loadRunnerDetail().then(() => {
         if (generation !== fleetAccessGeneration || !detail.open || detailKey !== key) return;
-        const latest = rows.find((container) => container.key === key);
+        const latest = ensureRows().find((container) => container.key === key);
         if (latest) renderDetail(latest);
       }).catch(() => {
         if (generation === fleetAccessGeneration && detail.open && detailKey === key) {
@@ -845,13 +948,23 @@ export function startDashboard() {
   function renderFleet(data: FleetResponse) {
     runnerActionGates = data.runnerActions;
     completeCoverage = data.totals.observedPools === data.totals.totalPools;
-    rows = containerRows(data.pools);
     fleetData = data;
+    rowsForFleetData = null;
+    lastFleetUpdateAt = Date.now();
     poolEditors.retain(new Set([...data.pools.map(({ id }) => id), "fleet", "pools", "savings", "settings"]));
-    renderPage();
+    renderCommandStrip();
+    renderStreamStatus();
+
+    const section = activeSection();
+    if (section !== lastRenderedSection || (section !== null && fleetLiveSections.has(section))) {
+      renderPage();
+    } else if (section !== null) {
+      alerts.activate();
+      alerts.setVisible(section === "activity");
+    }
 
     if (detail.open && detailKey) {
-      const row = rows.find((container) => container.key === detailKey);
+      const row = ensureRows().find((container) => container.key === detailKey);
       if (row) renderDetail(row);
       else {
         detail.close();
@@ -862,8 +975,6 @@ export function startDashboard() {
         detailHeading.textContent = "Runner container";
       }
     }
-    update.textContent = `Fleet updated ${timeShort.format(new Date())}`;
-    update.hidden = false;
   }
 
   function schedule(delay: number) {
@@ -970,14 +1081,15 @@ export function startDashboard() {
       if (data !== fleetData || destination) {
         renderFleet(data);
       } else {
-        update.textContent = `Fleet updated ${timeShort.format(new Date())}`;
-        update.hidden = false;
+        lastFleetUpdateAt = Date.now();
+        renderStreamStatus();
       }
       if (poolsChanged) {
         syncHistoryPools(session);
         syncUsagePools(session);
       }
-      openFleetStream(session);
+      // After a fresh HTTP fleet read, tell SSE to skip the redundant initial fleet frame.
+      openFleetStream(session, !useStreamed);
       accountName.textContent = session.login;
       accountRole.textContent = roleLabels[session.role];
       identity.hidden = false;
@@ -996,10 +1108,11 @@ export function startDashboard() {
     } finally {
       inFlight = null;
       refresh.hidden = signedOut;
+      shortcutsTrigger.hidden = signedOut;
       refresh.removeAttribute("aria-disabled");
       const refreshNow = forceNextPoll || controller.signal.aborted;
       // When SSE is healthy, check session/access on a slower cadence instead of polling every 10s.
-      const nextDelay = refreshNow ? 0 : (fleetStream && streamedFleet ? 60_000 : 10_000);
+      const nextDelay = refreshNow ? 0 : (fleetStream && (streamedFleet || streamMode === "sse") ? 60_000 : 10_000);
       if (!document.hidden && !signedOut) schedule(nextDelay);
     }
   }
@@ -1041,7 +1154,7 @@ export function startDashboard() {
     }
     renderPage(true);
   });
-  refresh.addEventListener("click", () => {
+  function triggerRefresh() {
     void poll(true);
     usageView?.refresh();
     if (route.section === "savings") void queries.invalidateQueries({ queryKey: ["savings"] });
@@ -1053,7 +1166,71 @@ export function startDashboard() {
     alerts.refresh();
     activity.refresh();
     if (route.section === "releases") releasesView?.refresh();
+  }
+
+  function focusActiveSearch() {
+    for (const id of ["worker-search", "pool-search", "activity-search"]) {
+      const input = document.getElementById(id) as HTMLInputElement | null;
+      if (input && input.offsetParent !== null) {
+        input.focus();
+        input.select();
+        return;
+      }
+    }
+  }
+
+  let pendingGo = false;
+  let pendingGoTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearPendingGo = () => {
+    pendingGo = false;
+    clearTimeout(pendingGoTimer);
+    pendingGoTimer = undefined;
+  };
+
+  shortcutsTrigger.addEventListener("click", () => {
+    if (!shortcutsDialog.open) shortcutsDialog.showModal();
   });
+
+  document.addEventListener("keydown", (event) => {
+    if (!currentSession || signedOut || event.ctrlKey || event.metaKey || event.altKey) return;
+    const openDialogElement = document.querySelector("dialog[open]");
+    if (isShortcutIgnoredTarget(event.target as HTMLElement | null, Boolean(openDialogElement))) {
+      clearPendingGo();
+      return;
+    }
+    if (pendingGo) {
+      const targetSection = resolveGoShortcut(event.key);
+      clearPendingGo();
+      if (targetSection) {
+        event.preventDefault();
+        window.location.hash = dashboardHref({ section: targetSection });
+        return;
+      }
+    }
+    if (event.repeat) return;
+    if (event.key === "g" && !event.shiftKey) {
+      pendingGo = true;
+      clearTimeout(pendingGoTimer);
+      pendingGoTimer = setTimeout(clearPendingGo, 1_000);
+      return;
+    }
+    if (event.key === "/") {
+      event.preventDefault();
+      focusActiveSearch();
+      return;
+    }
+    if (event.key === "r" && !event.shiftKey) {
+      event.preventDefault();
+      triggerRefresh();
+      return;
+    }
+    if (event.key === "?") {
+      event.preventDefault();
+      if (!shortcutsDialog.open) shortcutsDialog.showModal();
+    }
+  });
+
+  refresh.addEventListener("click", triggerRefresh);
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       closeFleetStream();

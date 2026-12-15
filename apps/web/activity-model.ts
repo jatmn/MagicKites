@@ -2,6 +2,7 @@
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
+import { csvCell, formatDuration } from "./fleet-model.ts";
 
 export interface AlertView {
   kind: string;
@@ -19,10 +20,119 @@ export interface ActivityView {
   detail?: unknown;
   operation?: {
     id: string; phase: string; reason: string; target: unknown; errorCode: string | null;
-    finished: boolean; uncertain: boolean; lastOutcome: string | null;
+    finished: boolean; uncertain: boolean; startedAt?: number | null; lastOutcome: string | null;
     refusedRunner?: string;
     inventoryFailure?: InventoryFailure;
   };
+}
+
+export type ActivityFilter = "all" | "operation" | "settings" | "budget" | "attention";
+
+export function matchesActivityFilter(entry: ActivityView, filter: ActivityFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "operation") return entry.kind === "operation";
+  if (filter === "settings") return entry.kind === "settings" || entry.kind === "capacity" || entry.kind === "release";
+  if (filter === "budget") return entry.kind === "budget";
+  if (entry.kind === "control-loop") return true;
+  if (entry.kind === "budget" && entry.action === "hold-latched") return true;
+  return entry.kind === "operation" && entry.operation !== undefined && (
+    entry.operation.phase === "needs_attention" ||
+    entry.operation.phase === "deferred" ||
+    entry.operation.errorCode !== null ||
+    entry.operation.inventoryFailure !== undefined
+  );
+}
+
+export function operationDurationMs(entry: ActivityView): number | null {
+  if (entry.kind !== "operation" || typeof entry.operation?.startedAt !== "number") return null;
+  const delta = entry.at - entry.operation.startedAt;
+  return Number.isFinite(delta) && delta >= 0 ? delta : null;
+}
+
+export function formatOperationDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "0s";
+  if (ms < 1_000) return "<1s";
+  return formatDuration(ms);
+}
+
+export function activityCategory(entry: ActivityView): { label: string; tone?: string } {
+  switch (entry.kind) {
+    case "operation": {
+      const op = entry.operation;
+      if (op && (op.phase === "needs_attention" || op.phase === "deferred" || op.errorCode !== null || op.inventoryFailure)) {
+        return { label: "Operation", tone: "attention" };
+      }
+      if (op?.finished && op.phase === "done") return { label: "Operation", tone: "good" };
+      return { label: "Operation", tone: "active" };
+    }
+    case "control-loop":
+      return { label: "Control loop", tone: "attention" };
+    case "settings":
+      return { label: "Settings" };
+    case "capacity":
+      return { label: "Capacity" };
+    case "release":
+      return { label: "Release" };
+    case "budget":
+      return { label: "Budget", tone: entry.action === "hold-latched" ? "critical" : undefined };
+  }
+}
+
+export function filterActivityEntries(
+  entries: readonly ActivityView[],
+  filter: ActivityFilter,
+  rawQuery = "",
+  pool = "",
+): ActivityView[] {
+  const query = rawQuery.trim().toLowerCase();
+  return entries.filter((entry) => {
+    if (!matchesActivityFilter(entry, filter)) return false;
+    if (pool === "__fleet__") {
+      if (entry.poolId !== null) return false;
+    } else if (pool && entry.poolId !== pool) {
+      return false;
+    }
+    if (!query) return true;
+    return describeActivity(entry).toLowerCase().includes(query) ||
+      entry.action.toLowerCase().includes(query) ||
+      entry.actor.toLowerCase().includes(query) ||
+      (entry.poolId ?? "fleet").toLowerCase().includes(query) ||
+      (entry.operation?.id ?? "").toLowerCase().includes(query) ||
+      (entry.operation?.phase ?? "").toLowerCase().includes(query) ||
+      (entry.operation?.errorCode ?? "").toLowerCase().includes(query);
+  });
+}
+
+export function activityToCsv(entries: readonly ActivityView[]): string {
+  const header = ["Timestamp", "Category", "Pool", "Actor", "Action", "DurationMs", "Summary"];
+  const lines = [header.join(",")];
+  for (const entry of entries) {
+    const duration = operationDurationMs(entry);
+    lines.push([
+      new Date(entry.at).toISOString(),
+      entry.kind,
+      entry.poolId ?? "fleet",
+      entry.actor,
+      entry.action,
+      duration,
+      describeActivity(entry),
+    ].map(csvCell).join(","));
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function activityToJson(entries: readonly ActivityView[]): string {
+  return JSON.stringify(entries.map((entry) => ({
+    at: entry.at,
+    timestamp: new Date(entry.at).toISOString(),
+    kind: entry.kind,
+    poolId: entry.poolId,
+    actor: entry.actor,
+    action: entry.action,
+    durationMs: operationDurationMs(entry),
+    summary: describeActivity(entry),
+    ...(entry.operation ? { operation: entry.operation } : {}),
+  })), null, 2);
 }
 
 export function describeInventoryFailure({ kind, retries, status, providerCode }: InventoryFailure): string {

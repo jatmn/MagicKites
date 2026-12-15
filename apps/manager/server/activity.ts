@@ -1,10 +1,12 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
-import type { GitHubGrants } from "../auth/grants.ts";
+import type { GitHubGrants, GrantSummary } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { describeBudget } from "../../../packages/control/budget/admission.ts";
 import { describePolicyIssues } from "../../../packages/control/activity/policy.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import { readActivity, readAlertFacts, readRunnerApp, type AlertFacts } from "../../../packages/control/store/activity.ts";
+import {
+  readActivity, readAlertFacts, readDatabaseBytes, readRunnerApp, type ActivityEntry, type AlertFacts,
+} from "../../../packages/control/store/activity.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
@@ -29,6 +31,11 @@ export interface ActivityRoutesOptions {
 }
 
 const minute = 60_000;
+/** Database size changes slowly; cache the pragma result for five minutes. */
+const databaseBytesTtlMs = 5 * minute;
+/** Short TTL so concurrent SSE viewers with identical grants share one DB read. */
+const scopedCacheTtlMs = 5_000;
+const maxScopedCacheEntries = 64;
 /** The control loop runs every minute; a heartbeat older than this is late. */
 const heartbeatLateMs = 3 * minute;
 /** A pool observed longer ago than this is shown as stale. */
@@ -233,6 +240,32 @@ export function computeAlerts(input: {
   return alerts;
 }
 
+function scopeCacheKey(grant: GrantSummary): string {
+  const pools = grant.pools === "*" ? "*" : [...grant.pools].sort().join("\0");
+  const poolCaps = [...grant.capabilities.pool].sort().join(",");
+  const installCaps = [...grant.capabilities.installation].sort().join(",");
+  return `${grant.role}|${pools}|${poolCaps}|${installCaps}`;
+}
+
+function setBounded<V>(cache: Map<string, V>, key: string, value: V, max = maxScopedCacheEntries) {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= max) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(key, value);
+}
+
+function alertsStateSignature(
+  startupFailure: ProviderFailure | null | undefined,
+  collectionFailures: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>> | undefined,
+): string {
+  const startup = startupFailure ? `${startupFailure.kind}:${startupFailure.status ?? ""}:${startupFailure.providerCode ?? ""}` : "";
+  const metrics = collectionFailures?.metrics.length ? [...collectionFailures.metrics].sort().join(",") : "";
+  const costs = collectionFailures?.costs.length ? [...collectionFailures.costs].sort().join(",") : "";
+  return `${startup}|${metrics}|${costs}`;
+}
+
 /**
  * `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`.
  * Pools outside the caller's grant are left out before anything is read or
@@ -240,6 +273,95 @@ export function computeAlerts(input: {
  */
 export function createActivityRoutes(options: ActivityRoutesOptions) {
   const now = options.now ?? Date.now;
+  let cachedDbBytes: { value: number | null; expiresAt: number } | null = null;
+  let dbBytesInFlight: Promise<number | null> | null = null;
+  const activityCache = new Map<string, { value: ActivityEntry[]; expiresAt: number }>();
+  const activityInFlight = new Map<string, Promise<ActivityEntry[]>>();
+  const alertsCache = new Map<string, { value: Alert[]; expiresAt: number }>();
+  const alertsInFlight = new Map<string, Promise<{ alerts: Alert[]; cacheable: boolean }>>();
+  let generation = 0;
+
+  function invalidate() {
+    generation++;
+    activityCache.clear();
+    alertsCache.clear();
+    activityInFlight.clear();
+    alertsInFlight.clear();
+  }
+
+  function readCachedDatabaseBytes(): Promise<number | null> {
+    const time = now();
+    if (cachedDbBytes && time < cachedDbBytes.expiresAt) return Promise.resolve(cachedDbBytes.value);
+    if (!dbBytesInFlight) {
+      dbBytesInFlight = readDatabaseBytes(options.store).then((value) => {
+        cachedDbBytes = { value, expiresAt: now() + databaseBytesTtlMs };
+        return value;
+      }).finally(() => {
+        dbBytesInFlight = null;
+      });
+    }
+    return dbBytesInFlight;
+  }
+
+  function readScopedActivity(scopeKey: string, poolIds: "*" | readonly string[]): Promise<ActivityEntry[]> {
+    const time = now();
+    const cached = activityCache.get(scopeKey);
+    if (cached && time < cached.expiresAt) return Promise.resolve(cached.value);
+    const pending = activityInFlight.get(scopeKey);
+    if (pending) return pending;
+    const gen = generation;
+    const request = readActivity(options.store, poolIds).then((entries) => {
+      if (gen === generation) {
+        setBounded(activityCache, scopeKey, { value: entries, expiresAt: now() + scopedCacheTtlMs });
+      }
+      return entries;
+    }).finally(() => {
+      if (activityInFlight.get(scopeKey) === request) activityInFlight.delete(scopeKey);
+    });
+    activityInFlight.set(scopeKey, request);
+    return request;
+  }
+
+  function readScopedAlerts(
+    scopeKey: string,
+    poolIds: "*" | readonly string[],
+    deadline: number,
+  ): Promise<Alert[]> {
+    const time = now();
+    const collectionFailures = options.collectionFailures?.();
+    const startupFailure = poolIds === "*" ? options.inventoryStartupFailure?.() : null;
+    const cacheKey = `${scopeKey}#${alertsStateSignature(startupFailure, collectionFailures)}`;
+    const cached = alertsCache.get(cacheKey);
+    if (cached && time < cached.expiresAt) return Promise.resolve(cached.value);
+    const pending = alertsInFlight.get(cacheKey);
+    if (pending) return pending.then(({ alerts }) => alerts);
+    const gen = generation;
+    const request = (async () => {
+      const [pools, rawFacts, databaseBytes, budgets] = await Promise.all([
+        // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
+        withFleetDeadline(deadline - responseReserveMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
+        readAlertFacts(options.store, poolIds, time, { databaseBytes: null }),
+        readCachedDatabaseBytes(),
+        readBudgetDetails(poolIds, deadline),
+      ]);
+      // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
+      const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
+      const alerts = computeAlerts({
+        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, now: time, collectionFailures,
+        inventoryStartupFailure: startupFailure,
+      });
+      // Don't cache degraded alerts when budgets or pool observations failed to load.
+      const cacheable = budgets !== null && pools.every((pool) => pool.current !== null);
+      if (cacheable && gen === generation) {
+        setBounded(alertsCache, cacheKey, { value: alerts, expiresAt: now() + scopedCacheTtlMs });
+      }
+      return { alerts, cacheable };
+    })().finally(() => {
+      if (alertsInFlight.get(cacheKey) === request) alertsInFlight.delete(cacheKey);
+    });
+    alertsInFlight.set(cacheKey, request);
+    return request.then(({ alerts }) => alerts);
+  }
 
   async function readBudgetDetails(poolIds: "*" | readonly string[], deadline: number) {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -317,24 +439,17 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       const logPath = /^\/v1\/runners\/([A-Za-z0-9-]{1,64})\/logs$/.exec(path);
       if (logPath) return await logs(request, user, logPath[1]!);
       const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
+      const scopeKey = scopeCacheKey(grant);
+      const access = { githubUserId: user.githubUserId, pools: poolIds };
       if (path === "/v1/activity") return reply({
-        access: { githubUserId: user.githubUserId, pools: poolIds },
-        activity: await readActivity(options.store, poolIds),
+        access,
+        activity: await readScopedActivity(scopeKey, poolIds),
       });
       if (path === "/v1/alerts") {
-        const time = now();
-        const [pools, facts, budgets] = await Promise.all([
-          // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
-          withFleetDeadline(deadline - responseReserveMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
-          readAlertFacts(options.store, poolIds, time),
-          readBudgetDetails(poolIds, deadline),
-        ]);
-        // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
-        const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
-        return reply({ alerts: computeAlerts({
-          pools, facts, budgets: visible, now: time, collectionFailures: options.collectionFailures?.(),
-          inventoryStartupFailure: poolIds === "*" ? options.inventoryStartupFailure?.() : null,
-        }) });
+        return reply({
+          access,
+          alerts: await readScopedAlerts(scopeKey, poolIds, deadline),
+        });
       }
       return reply({ error: "not-found" }, 404);
     } catch {
@@ -342,7 +457,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     }
   }
 
-  return async function route(request: Request): Promise<Response> {
+  return Object.assign(async function route(request: Request): Promise<Response> {
     const budget = options.alertsBudgetMs ?? alertsBudgetMs;
     const deadline = now() + budget;
     if (new URL(request.url).pathname !== "/v1/alerts") return handle(request, deadline);
@@ -359,5 +474,5 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     } finally {
       clearTimeout(timer);
     }
-  };
+  }, { invalidate });
 }

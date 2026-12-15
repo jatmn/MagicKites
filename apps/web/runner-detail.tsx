@@ -1,8 +1,44 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, formatUsage, JobLink, LocalTime, runnerResourceReadings, Stat, stateStyles } from "./fleet-view.tsx";
-import { bytes, cores, count, type ContainerRow } from "./fleet-model.ts";
+import { bytes, cores, count, formatDuration, type ContainerRow } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
+
+const logWindows = [
+  { id: "15m", label: "Last 15m", ms: 15 * 60_000 },
+  { id: "1h", label: "Last 1h", ms: 60 * 60_000 },
+  { id: "6h", label: "Last 6h", ms: 6 * 60 * 60_000 },
+  { id: "24h", label: "Last 24h", ms: 24 * 60 * 60_000 },
+] as const;
+type LogWindowId = typeof logWindows[number]["id"];
+const logLimits = ["200", "500", "1000"] as const;
+type LogLimit = typeof logLimits[number];
+
+interface LogItem {
+  timestamp: string;
+  pod: string | null;
+  container: string | null;
+  message: string;
+}
+
+interface LogsResponse {
+  items: LogItem[];
+  nextOffset: number | null;
+}
+
+function formatLogLines(items: readonly LogItem[]): string {
+  return items.map(({ timestamp, pod, container, message }) => `${timestamp} ${pod ?? ""} ${container ?? ""} ${message}`).join("\n");
+}
+
+function downloadLogFile(filename: string, text: string) {
+  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 function section(title: string, entries: Array<[string, ReactNode]>) {
   return <section key={title} className="dialog-section">
@@ -15,33 +51,157 @@ function section(title: string, entries: Array<[string, ReactNode]>) {
 function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: string; container: string }) {
   const [message, setMessage] = useState("");
   const [logs, setLogs] = useState<string | null>(null);
+  const [hasLines, setHasLines] = useState(false);
+  const [search, setSearch] = useState("");
+  const [windowId, setWindowId] = useState<LogWindowId>("15m");
+  const [limit, setLimit] = useState<LogLimit>("200");
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [autoTail, setAutoTail] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const hasLinesRef = useRef(false);
+  const nextOffsetRef = useRef<number | null>(null);
+  const anchorRef = useRef<{ from: number; to: number } | null>(null);
   const inFlight = useRef<AbortController | null>(null);
-  useEffect(() => () => inFlight.current?.abort(), []);
-  async function readLogs() {
+  const tailTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+
+  useEffect(() => () => {
+    inFlight.current?.abort();
+    clearInterval(tailTimer.current);
+  }, []);
+
+  const readLogs = useCallback(async (mode: "fresh" | "older" | "tail" = "fresh") => {
+    if (mode === "tail" && document.hidden) return;
     inFlight.current?.abort();
     const controller = new AbortController();
     inFlight.current = controller;
-    setLogs(null);
-    setMessage("Loading logs…");
+    const selectedWindow = logWindows.find((entry) => entry.id === windowId) ?? logWindows[0];
+    let from: number;
+    let to: number;
+    let offset = 0;
+    if (mode === "older" && nextOffsetRef.current !== null && anchorRef.current) {
+      ({ from, to } = anchorRef.current);
+      offset = nextOffsetRef.current;
+    } else {
+      to = Date.now();
+      from = to - selectedWindow.ms;
+      anchorRef.current = { from, to };
+    }
+    setLoading(true);
+    if (mode === "fresh") {
+      setLogs(null);
+      hasLinesRef.current = false;
+      setHasLines(false);
+      nextOffsetRef.current = null;
+      setNextOffset(null);
+      setMessage("Loading logs…");
+    } else if (mode === "older") {
+      setMessage("Loading older logs…");
+    }
     try {
-      const params = new URLSearchParams({ limit: "200", pod, container });
-      const { items } = await fetchJson<{ items: Array<{ timestamp: string; pod: string | null; container: string | null; message: string }> }>(
-        `/v1/runners/${encodeURIComponent(runnerId)}/logs?${params}`, controller.signal);
+      const params = new URLSearchParams({
+        from: String(from),
+        to: String(to),
+        limit,
+        offset: String(offset),
+        pod,
+        container,
+      });
+      const trimmedSearch = search.trim();
+      if (trimmedSearch) params.set("search", trimmedSearch.slice(0, 256));
+      const { items, nextOffset: next } = await fetchJson<LogsResponse>(
+        `/v1/runners/${encodeURIComponent(runnerId)}/logs?${params}`,
+        controller.signal,
+      );
       if (controller.signal.aborted) return;
-      setMessage("");
-      setLogs(items.length
-        ? items.map(({ timestamp, pod, container, message }) => `${timestamp} ${pod ?? ""} ${container ?? ""} ${message}`).join("\n")
-        : "No log lines in the last 15 minutes.");
+      nextOffsetRef.current = next;
+      setNextOffset(next);
+      if (mode === "older") {
+        if (items.length) {
+          const olderText = formatLogLines(items);
+          const alreadyHasLines = hasLinesRef.current;
+          setLogs((current) => current && alreadyHasLines ? `${current}\n${olderText}` : olderText);
+          hasLinesRef.current = true;
+          setHasLines(true);
+          setMessage(`Loaded ${items.length} older ${items.length === 1 ? "line" : "lines"}.`);
+        } else {
+          setMessage("No older log lines in this window.");
+        }
+      } else {
+        setMessage(mode === "tail" ? `Auto-tailing every 5s · updated ${new Date().toLocaleTimeString()}` : "");
+        if (items.length) {
+          setLogs(formatLogLines(items));
+          hasLinesRef.current = true;
+          setHasLines(true);
+        } else {
+          setLogs(`No log lines in ${selectedWindow.label.toLowerCase()}${trimmedSearch ? ` matching "${trimmedSearch}"` : ""}.`);
+          hasLinesRef.current = false;
+          setHasLines(false);
+        }
+      }
     } catch {
       if (!controller.signal.aborted) setMessage("Logs are unavailable right now.");
+    } finally {
+      if (inFlight.current === controller) setLoading(false);
     }
-  }
+  }, [container, limit, pod, runnerId, search, windowId]);
+
+  useEffect(() => {
+    clearInterval(tailTimer.current);
+    if (!autoTail) return;
+    const tick = () => {
+      if (!document.hidden) void readLogs("tail");
+    };
+    tick();
+    tailTimer.current = setInterval(tick, 5_000);
+    const onVisibility = () => {
+      if (!document.hidden) tick();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(tailTimer.current);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [autoTail, readLogs]);
+
   return <section className="dialog-section">
     <h3>Logs</h3>
-    <div className="dashboard-page-actions">
-      <Button onClick={() => void readLogs()}>{logs === null ? "Show recent logs" : "Refresh logs"}</Button>
-      {logs && <Button type="button" onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})}>Copy logs</Button>}
-    </div>
+    <form className="log-controls" onSubmit={(event) => {
+      event.preventDefault();
+      void readLogs("fresh");
+    }}>
+      <label className="log-search">Search
+        <input type="search" value={search} maxLength={256} placeholder="Filter log lines…"
+          onChange={(event) => setSearch(event.target.value)} />
+      </label>
+      <label>Window
+        <select value={windowId} onChange={(event) => setWindowId(event.target.value as LogWindowId)}>
+          {logWindows.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </label>
+      <label>Lines
+        <select value={limit} onChange={(event) => setLimit(event.target.value as LogLimit)}>
+          {logLimits.map((value) => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
+      <label className="field-check log-tail-toggle">
+        <input type="checkbox" checked={autoTail} onChange={(event) => setAutoTail(event.target.checked)} />
+        Auto-tail (5s)
+      </label>
+      <div className="dashboard-page-actions log-actions">
+        <Button type="submit" disabled={loading}>{logs === null ? "Show recent logs" : "Refresh logs"}</Button>
+        {nextOffset !== null && <Button type="button" disabled={loading} onClick={() => {
+          setAutoTail(false);
+          void readLogs("older");
+        }}>Load older</Button>}
+        {hasLines && logs && <>
+          <Button type="button" onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})}>Copy logs</Button>
+          <Button type="button" onClick={() => {
+            downloadLogFile(`${runnerId}-${container}.log`, logs);
+            setMessage("Downloaded log file.");
+          }}>Download .log</Button>
+        </>}
+      </div>
+    </form>
     {message && <p className="muted" role="status">{message}</p>}
     {logs !== null && <pre className="logs">{logs}</pre>}
   </section>;
@@ -58,7 +218,7 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Status", <Badge label={agentState} tone={stateStyles[agentState]} />],
       ["Activity", agent?.activity === "busy" ? "Busy" : agent?.activity === "idle" ? "Idle" : "Unknown"],
       ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "idle" ? "No current job" : "Unknown"],
-      ["Job started", <LocalTime value={currentJob?.startedAt ?? null} />],
+      ["Job started", currentJob?.startedAt ? <><LocalTime value={currentJob.startedAt} /> ({formatDuration(Date.now() - currentJob.startedAt)})</> : <LocalTime value={null} />],
       ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
       ["Agent ID", agent?.id ?? "Unknown"],
     ]),

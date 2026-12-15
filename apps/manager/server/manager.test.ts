@@ -2855,29 +2855,49 @@ test("the stream sends scoped fleet snapshots and operation progress as server-s
   }
   const session = await signIn(f.send);
   expect((await f.send("/v1/stream")).status).toBe(401);
+  expect((await f.send("/v1/stream?dedupe=1&skipInitial=1")).status).toBe(401);
   const response = await f.send("/v1/stream", { headers: { Cookie: session } });
   expect(response.headers.get("Content-Type")).toBe("text/event-stream; charset=utf-8");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   const reader = response.body!.getReader();
-  const { value } = await reader.read();
-  const text = new TextDecoder().decode(value);
-  expect(text.startsWith("event: fleet\ndata: ")).toBe(true);
-  const data = JSON.parse(text.slice("event: fleet\ndata: ".length).trim());
-  expect(data.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
-  expect(data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
-  const readActivity = async () => {
-    const event = new TextDecoder().decode((await reader.read()).value);
-    expect(event).toStartWith("event: activity\ndata: ");
-    return JSON.parse(event.slice("event: activity\ndata: ".length).trim());
+  const decode = new TextDecoder();
+  const nextFrame = async () => {
+    const raw = decode.decode((await reader.read()).value);
+    const [, event, payload] = /^event: ([^\n]+)\ndata: ([^\n]+)\n\n$/.exec(raw) ?? [];
+    return { event, data: payload ? JSON.parse(payload) : null };
   };
-  expect(await readActivity()).toMatchObject({
-    access: data.access,
-    activity: [{ poolId: "pool-a", kind: "operation", operation: { phase: "inspect" } }],
-  });
-  f.observe.run("UPDATE operations SET phase = 'apply' WHERE pool_id = 'pool-a'");
-  expect(new TextDecoder().decode((await reader.read()).value)).toStartWith("event: fleet\n");
-  expect((await readActivity()).activity).toMatchObject([{ poolId: "pool-a", operation: { phase: "apply" } }]);
-  await reader.cancel();
+  try {
+    const first = await nextFrame();
+    expect(first.event).toBe("fleet");
+    expect(first.data.access).toEqual({ githubUserId: 1234, pools: ["pool-a"] });
+    expect(first.data.pools.map(({ id }: { id: string }) => id)).toEqual(["pool-a"]);
+    const initial = new Map<string, any>();
+    for (let i = 0; i < 2; i++) {
+      const frame = await nextFrame();
+      initial.set(frame.event!, frame.data);
+    }
+    expect(initial.get("activity")).toMatchObject({
+      access: first.data.access,
+      activity: [{ poolId: "pool-a", kind: "operation", operation: { phase: "inspect" } }],
+    });
+    expect(initial.get("alerts")).toMatchObject({
+      access: first.data.access,
+      alerts: expect.any(Array),
+    });
+    f.observe.run("UPDATE operations SET phase = 'apply' WHERE pool_id = 'pool-a'");
+    f.advance(5_001);
+    let updatedFleet = false;
+    let updatedActivity: any = null;
+    for (let i = 0; i < 4 && (!updatedFleet || !updatedActivity); i++) {
+      const frame = await nextFrame();
+      if (frame.event === "fleet") updatedFleet = true;
+      if (frame.event === "activity") updatedActivity = frame.data;
+    }
+    expect(updatedFleet).toBe(true);
+    expect(updatedActivity.activity).toMatchObject([{ poolId: "pool-a", operation: { phase: "apply" } }]);
+  } finally {
+    await reader.cancel();
+  }
 });
 
 test("failed Activity reads send a scoped stream warning while fleet updates continue", async () => {
@@ -2897,11 +2917,20 @@ test("failed Activity reads send a scoped stream warning while fleet updates con
   const next = async () => new TextDecoder().decode((await reader.read()).value);
   try {
     expect(await next()).toStartWith("event: fleet\n");
-    expect(await next()).toBe("event: activity-unavailable\ndata: {}\n\n");
+    const firstSecondary = [await next(), await next()];
+    expect(firstSecondary).toContain("event: activity-unavailable\ndata: {}\n\n");
+    expect(firstSecondary.some((frame) => frame.startsWith("event: alerts\n"))).toBe(true);
     expect(logs).toContainEqual(["activity-stream-unavailable", { status: 503 }]);
     failActivity = false;
-    expect(await next()).toStartWith("event: fleet\n");
-    expect(await next()).toStartWith("event: activity\n");
+    let sawFleet = false;
+    let sawActivity = false;
+    for (let i = 0; i < 6 && (!sawFleet || !sawActivity); i++) {
+      const frame = await next();
+      if (frame.startsWith("event: fleet\n")) sawFleet = true;
+      if (frame.startsWith("event: activity\n")) sawActivity = true;
+    }
+    expect(sawFleet).toBe(true);
+    expect(sawActivity).toBe(true);
   } finally {
     await reader.cancel();
   }

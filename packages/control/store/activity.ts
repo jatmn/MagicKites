@@ -30,7 +30,7 @@ export interface ActivityEntry {
 
 const scope = (column: string) => `($all OR ${column} IN (SELECT value FROM json_each($pools)))`;
 const inventoryFailure = "json_extract(o.progress_json, '$.inventoryFailure')";
-const policyNotice = "CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.policyNotice') END";
+const policyNotice = "json_extract(a.snapshot_json, '$.policyNotice')";
 const poolObservations = `
   FROM pool_activity AS a JOIN pools USING (pool_id)
   WHERE archived_at IS NULL AND ${scope("a.pool_id")}`;
@@ -74,14 +74,12 @@ export async function readPoolControlFacts(
   const [observations, failures] = await store.runBatch([
     {
       sql: `SELECT a.pool_id AS poolId, ${policyNotice} AS notice, a.observed_at AS observedAt,
-          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.count') END AS targetCount,
-          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.revision') END AS targetRevision,
-          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.capped.requested') END AS cappedRequested,
-          CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.capacityTarget.capped.maximum') END AS cappedMaximum,
-          CASE WHEN json_valid(a.snapshot_json) THEN
-            json_extract(a.snapshot_json, '$.capacityTarget.budgets.fleet') = ${targetBudgetState("fleet", "'*'")}
-            AND json_extract(a.snapshot_json, '$.capacityTarget.budgets.pool') = ${targetBudgetState("pool", "a.pool_id")}
-          END AS targetBudgetsCurrent
+          json_extract(a.snapshot_json, '$.capacityTarget.count') AS targetCount,
+          json_extract(a.snapshot_json, '$.capacityTarget.revision') AS targetRevision,
+          json_extract(a.snapshot_json, '$.capacityTarget.capped.requested') AS cappedRequested,
+          json_extract(a.snapshot_json, '$.capacityTarget.capped.maximum') AS cappedMaximum,
+          (json_extract(a.snapshot_json, '$.capacityTarget.budgets.fleet') = ${targetBudgetState("fleet", "'*'")}
+            AND json_extract(a.snapshot_json, '$.capacityTarget.budgets.pool') = ${targetBudgetState("pool", "a.pool_id")}) AS targetBudgetsCurrent
         ${poolObservations}`,
       args,
     },
@@ -280,8 +278,25 @@ export interface AlertFacts {
 /** A command sent just before its deadline reads back for up to this long afterwards; only later is it overdue. */
 const readbackGraceMs = 15 * 60_000;
 
+/** The database's size in bytes, or null where it can't be read. */
+export async function readDatabaseBytes(store: BatchRunner): Promise<number | null> {
+  // SQLite and libSQL report pages; a database that refuses the question has no size alert.
+  try {
+    const [size] = await store.runBatch([{ sql: "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()" }]);
+    const bytes = size![0]?.bytes;
+    return typeof bytes === "number" || typeof bytes === "bigint" ? Number(bytes) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** What the alerts need from the store, for the given pools. */
-export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<AlertFacts> {
+export async function readAlertFacts(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+  now: number,
+  options?: { databaseBytes?: number | null },
+): Promise<AlertFacts> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
   const [lease, overdue, quota, registration, controlFailures] = await store.runBatch([
     { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
@@ -313,8 +328,8 @@ export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly
     {
       sql: `SELECT poolId, observation, budget FROM (
           SELECT a.pool_id AS poolId,
-            CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.observationFailure') END AS observation,
-            CASE WHEN json_valid(a.snapshot_json) THEN json_extract(a.snapshot_json, '$.budgetFailure') END AS budget
+            json_extract(a.snapshot_json, '$.observationFailure') AS observation,
+            json_extract(a.snapshot_json, '$.budgetFailure') AS budget
           FROM pool_activity AS a JOIN pools USING (pool_id)
           WHERE archived_at IS NULL AND ${scope("a.pool_id")}
         ) WHERE observation IS NOT NULL OR budget IS NOT NULL`,
@@ -323,15 +338,9 @@ export async function readAlertFacts(store: BatchRunner, poolIds: "*" | readonly
   ]);
   const heartbeat = lease![0]?.at;
   const latest = quota![0];
-  // SQLite and libSQL report pages; a database that refuses the question has no size alert.
-  let databaseBytes: number | null = null;
-  try {
-    const [size] = await store.runBatch([{ sql: "SELECT page_count * page_size AS bytes FROM pragma_page_count(), pragma_page_size()" }]);
-    const bytes = size![0]?.bytes;
-    databaseBytes = typeof bytes === "number" || typeof bytes === "bigint" ? Number(bytes) : null;
-  } catch {
-    databaseBytes = null;
-  }
+  const databaseBytes = options && "databaseBytes" in options
+    ? (options.databaseBytes ?? null)
+    : await readDatabaseBytes(store);
   return {
     heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
     overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),

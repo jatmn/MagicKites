@@ -1,14 +1,56 @@
 import { bytesPerMiB } from "../../packages/control/store/runner-resources.ts";
-import { Component, createRef, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
+import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
-  bytes, containerStatusLabel, cores, count, metricFraction, poolOverview, safeJobUrl, selectRows,
-  type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type RunnerState, type SortField,
+  bytes, containerStatusLabel, cores, count, formatDuration, metricFraction, poolOverview,
+  rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
+  type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type QuickStatusFilter, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+
+const clockListeners = new Set<() => void>();
+let clockNow = Date.now();
+let clockTimer: ReturnType<typeof setInterval> | undefined;
+
+function tickClock() {
+  if (typeof document !== "undefined" && document.hidden) return;
+  clockNow = Date.now();
+  for (const listener of clockListeners) listener();
+}
+
+function subscribeClock(listener: () => void) {
+  clockListeners.add(listener);
+  if (clockListeners.size === 1) {
+    clockNow = Date.now();
+    clockTimer = setInterval(tickClock, 1_000);
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", tickClock);
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size === 0) {
+      clearInterval(clockTimer);
+      clockTimer = undefined;
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", tickClock);
+    }
+  };
+}
+
+export function useSecondClock(): number {
+  return useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
+}
+
+function downloadBlob(filename: string, mime: string, content: string) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 
 export const stateStyles: Record<RunnerState, string> = {
   Busy: "active", Idle: "good", Connected: "good", Paused: "attention",
@@ -22,8 +64,8 @@ export function formatUsage(value: number | null, limit: number | null, format: 
   return value !== null && limit !== null && limit > 0 ? `${formatted} (${percent.format(value / limit)})` : formatted;
 }
 
-export function Badge({ label, tone }: { label: string; tone?: string }) {
-  return <span className={tone ? `badge ${tone}` : "badge"}>{label}</span>;
+export function Badge({ label, tone, title }: { label: string; tone?: string; title?: string }) {
+  return <span className={tone ? `badge ${tone}` : "badge"} title={title}>{label}</span>;
 }
 
 export function LocalTime({ value }: { value: number | null }) {
@@ -35,7 +77,7 @@ export function Stat({ label, children }: { label: string; children: ReactNode }
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-function MetricTrack({ metric, label, value, limit, format }: {
+export function MetricTrack({ metric, label, value, limit, format }: {
   metric: "cpu" | "ram" | "jobs"; label: string; value: number | null; limit: number | null;
   format: (n: number | null) => string;
 }) {
@@ -82,6 +124,13 @@ export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
   </>;
 }
 
+function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
+  const now = useSecondClock();
+  return <span className="elapsed-time" title={new Date(since).toLocaleString()}>
+    {prefix ? `${prefix} ${formatDuration(now - since)}` : formatDuration(now - since)}
+  </span>;
+}
+
 export function JobLink({ job }: { job: Job }) {
   const href = safeJobUrl(job.webUrl);
   return href
@@ -90,7 +139,12 @@ export function JobLink({ job }: { job: Job }) {
 }
 
 function JobContent({ agent }: { agent: Pick<NonNullable<ContainerRow["agent"]>, "job" | "activity"> | null }) {
-  if (agent?.job) return <JobLink job={agent.job} />;
+  if (agent?.job) {
+    return <span className="job-cell">
+      <JobLink job={agent.job} />
+      {agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
+    </span>;
+  }
   if (agent?.activity === "busy") return "Job details unavailable";
   if (agent?.activity === "idle") return "No current job";
   return "Job status unavailable";
@@ -292,8 +346,8 @@ export function PoolsPanel({ pool, actions, writesEnabled, status }: {
   </Card>;
 }
 
-const emptyFilters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
-type Filter = Exclude<keyof Filters, "worker">;
+const emptyFilters: Filters = { worker: "", pool: "", region: "", state: "", release: "", quickStatus: "" };
+type Filter = Exclude<keyof Filters, "worker" | "quickStatus">;
 type Choice = readonly [string, string];
 
 const numericCollator = new Intl.Collator(undefined, { numeric: true });
@@ -311,12 +365,35 @@ function AgentState({ row }: { row: ContainerRow }) {
   const warning = pod.agentStatusUnavailable ? "Buildkite status unavailable"
     : pod.agentAmbiguous ? "Multiple registrations claim this pod"
     : state === "Draining" && pod.agent === "unknown" ? "Agent registration unknown" : null;
+  const health = rowHealthBadges(row);
   return <>
-    <Badge label={state} tone={stateStyles[state]} />
+    <div className="state-badges">
+      <Badge label={state} tone={stateStyles[state]} />
+      {health.map((badge) => <Badge key={badge.kind} label={badge.label} tone={badge.tone} title={badge.title} />)}
+    </div>
     {warning && <small>{warning}</small>}
     {!container.ready && <small>{containerStatusLabel(container)}</small>}
   </>;
 }
+
+const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; open: (row: ContainerRow) => void }) {
+  const resources = runnerResourceReadings(row);
+  return <tr data-row-key={row.key}>
+    <td>
+      <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+      <small>
+        <a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
+        {row.pod.containers.length > 1 && ` · ${row.container.name}`}
+        {row.pod.firstSeenAt !== null && <> · <LiveElapsed since={row.pod.firstSeenAt} prefix="Up" /></>}
+      </small>
+    </td>
+    <td><AgentState row={row} /></td>
+    <td><JobContent agent={row.agent} /></td>
+    <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
+    <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
+    <td>{row.runner.release || "Unknown"}</td>
+  </tr>;
+}, (prev, next) => prev.open === next.open && sameRunnerRow(prev.row, next.row));
 
 type RunnerRowsProps = {
   rows: readonly ContainerRow[];
@@ -345,21 +422,9 @@ class RunnerRows extends Component<RunnerRowsProps> {
 
   render() {
     const { rows, open } = this.props;
-    return <tbody id="containers" ref={this.body}>{rows.map((row) => {
-      const resources = runnerResourceReadings(row);
-      return <tr key={row.key} data-row-key={row.key}>
-        <td>
-          <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
-          <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
-            {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
-        </td>
-        <td><AgentState row={row} /></td>
-        <td><JobContent agent={row.agent} /></td>
-        <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
-        <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
-        <td>{row.runner.release || "Unknown"}</td>
-      </tr>;
-    })}</tbody>;
+    return <tbody id="containers" ref={this.body}>
+      {rows.map((row) => <RunnerRow key={row.key} row={row} open={open} />)}
+    </tbody>;
   }
 }
 
@@ -404,16 +469,50 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     () => selectRows(rows, activeFilter, sort.id, sort.desc ? "descending" : "ascending"),
     [rows, activeFilter, sort.id, sort.desc],
   );
+  const quickCounts = useMemo(() => {
+    let busy = 0;
+    let idle = 0;
+    let draining = 0;
+    let attention = 0;
+    for (const row of rows) {
+      if (row.state === "Busy") busy++;
+      else if (row.state === "Idle") idle++;
+      else if (row.state === "Draining") draining++;
+      if (rowNeedsAttention(row)) attention++;
+    }
+    return { all: rows.length, busy, idle, draining, attention };
+  }, [rows]);
+  const quickStatus: QuickStatusFilter = activeFilter.quickStatus ?? "";
   const labels: Record<Filter, string> = { pool: "Pool", region: "Region", state: "State", release: "Release" };
   return <Card className="runner-table" aria-labelledby="runners-heading">
     <div className="section-heading">
       <CardTitle id="runners-heading">Runners</CardTitle>
-      <p className="muted" role="status">{rows.length > 0 || completeCoverage
-        ? `${count(visible.length)} of ${count(rows.length)} observed` : "Observations unavailable"}</p>
+      <div className="table-heading-actions">
+        <p className="muted" role="status">{rows.length > 0 || completeCoverage
+          ? `${count(visible.length)} of ${count(rows.length)} observed` : "Observations unavailable"}</p>
+        {visible.length > 0 && <div className="export-actions">
+          <Button type="button" variant="outline" onClick={() => downloadBlob("magickites-runners.csv", "text/csv;charset=utf-8", runnersToCsv(visible))}>Export CSV</Button>
+          <Button type="button" variant="outline" onClick={() => downloadBlob("magickites-runners.json", "application/json;charset=utf-8", runnersToJson(visible))}>Export JSON</Button>
+        </div>}
+      </div>
     </div>
+    {rows.length > 0 && <div className="quick-filters" role="group" aria-label="Quick runner status filter">
+      {([
+        ["", "All", quickCounts.all],
+        ["busy", "Busy", quickCounts.busy],
+        ["idle", "Idle", quickCounts.idle],
+        ["draining", "Draining", quickCounts.draining],
+        ["attention", "Attention", quickCounts.attention],
+      ] as const).map(([id, label, total]) =>
+        <button key={id || "all"} type="button" className={`filter-pill${id === "attention" && total > 0 ? " filter-pill-attention" : ""}`}
+          aria-pressed={quickStatus === id}
+          onClick={() => setFilter({ ...filter, quickStatus: id })}>
+          {label} <span className="pill-count">{count(total)}</span>
+        </button>)}
+    </div>}
     <div className="filters" hidden={!rows.length}>
-      <label className="search">Worker name
-        <input id="worker-search" ref={search} type="search" placeholder="Search workers" autoComplete="off"
+      <label className="search">Search runners
+        <input id="worker-search" ref={search} type="search" placeholder="Search worker, job, pod, pool, release…" autoComplete="off"
           value={filter.worker} onChange={(event) => setFilter({ ...filter, worker: event.target.value })} />
       </label>
       {(Object.keys(labels) as Filter[]).filter((key) => options[key].length > 1 || activeFilter[key]).map((key) => <label key={key}>{labels[key]}

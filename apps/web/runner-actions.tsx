@@ -1,7 +1,7 @@
 import type { RunnerActionGates } from "../manager/fleet/routes.ts";
 import type { ContainerRow } from "./fleet-model.ts";
 import { createRoot } from "react-dom/client";
-import { read } from "./queries.ts";
+import { fetchResponse } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -32,8 +32,26 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
   const root = createRoot(panel);
   let show: ((row: ContainerRow, session: EditorSession, gates: RunnerActionGates | undefined) => void) | null = null;
   let renderSelected: (() => void) | null = null;
+  let resumePolling: (() => void) | null = null;
   let selected = "";
   const states = new Map<string, ActionState>();
+  const onVisibilityChange = () => {
+    const state = states.get(selected);
+    if (!state) return;
+    if (document.hidden) {
+      clearTimeout(state.timer);
+      state.timer = undefined;
+    } else if (state.operationId && !state.reading && !state.timer) {
+      resumePolling?.();
+    }
+  };
+  let listeningVisibility = false;
+  const setVisibilityListening = (active: boolean) => {
+    if (active === listeningVisibility || typeof document === "undefined") return;
+    listeningVisibility = active;
+    if (active) document.addEventListener("visibilitychange", onVisibilityChange);
+    else document.removeEventListener("visibilitychange", onVisibilityChange);
+  };
 
   function clear() {
     const state = states.get(selected);
@@ -42,8 +60,10 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       state.timer = undefined;
       if (state.pending === null && state.operationId === null) states.delete(selected);
     }
+    setVisibilityListening(false);
     show = null;
     renderSelected = null;
+    resumePolling = null;
     selected = "";
     panel.hidden = true;
     root.render(null);
@@ -64,7 +84,10 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
       session = latest;
       gates = available;
       render();
-      if (state.operationId && !state.timer) void readProgress(state.operationId);
+      if (state.operationId) {
+        setVisibilityListening(true);
+        if (!state.timer && !document.hidden) void readProgress(state.operationId);
+      }
     }
 
     function render() {
@@ -104,13 +127,14 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
     }
 
     async function readProgress(id: string) {
-      if (!current() || state.operationId !== id || state.reading) return;
+      if (!current() || state.operationId !== id || state.reading || document.hidden) return;
       state.reading = true;
       try {
-        const response = await read(`/v1/operations/${encodeURIComponent(id)}`);
+        const response = await fetchResponse(`/v1/operations/${encodeURIComponent(id)}`);
         if (response.status === 401 || response.status === 403 || response.status === 404) {
           state.message = "This operation is no longer available here.";
           state.operationId = null;
+          setVisibilityListening(false);
           return;
         }
         if (!response.ok) throw new Error("operation-unavailable");
@@ -121,13 +145,14 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
         state.message = `Operation ${phase}${operation.errorCode ? ` (${operation.errorCode})` : ""}.`;
         if (operation.finishedAt !== null && !operation.uncertain) {
           state.operationId = null;
+          setVisibilityListening(false);
           if (states.get(key) === state) onChanged();
         }
       } catch {
         state.message = "Operation accepted. Waiting for a status update…";
       } finally {
         state.reading = false;
-        if (current() && state.operationId === id) {
+        if (current() && state.operationId === id && !document.hidden) {
           state.timer = setTimeout(() => {
             state.timer = undefined;
             void readProgress(id);
@@ -155,6 +180,7 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
           state.operationId = data.operationId;
           state.pending = null;
           state.message = "Operation accepted.";
+          if (current()) setVisibilityListening(true);
           if (states.get(key) === state) onChanged();
           void readProgress(state.operationId);
         } else if (response.status < 500) {
@@ -174,6 +200,9 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
     }
 
     renderSelected = render;
+    resumePolling = () => {
+      if (state.operationId) void readProgress(state.operationId);
+    };
     return update;
   }
 
