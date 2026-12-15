@@ -20,6 +20,7 @@ export class OperationPump {
   #running: Promise<void> | null = null;
   #again = false;
   #nextDelay = 0;
+  #started = false;
   #stopped = false;
 
   constructor({ intervalMs = 5_000, batchSize = 10, ...options }: PumpOptions) {
@@ -27,7 +28,10 @@ export class OperationPump {
   }
 
   start(): void {
-    if (!this.#stopped) this.#schedule(0);
+    if (!this.#stopped) {
+      this.#started = true;
+      this.#schedule(0);
+    }
   }
 
   /** Run a pass now, or right after the current one. */
@@ -43,10 +47,12 @@ export class OperationPump {
 
   /** One pass. Exposed for tests; never overlaps an in-flight scheduled pass. */
   async pass(): Promise<void> {
+    let rearm = this.#started;
     for (;;) {
       if (this.#timer) {
         clearTimeout(this.#timer);
         this.#timer = null;
+        rearm = true;
       }
       if (!this.#running) break;
       await this.#running;
@@ -57,9 +63,10 @@ export class OperationPump {
       await run;
     } finally {
       if (this.#running === run) this.#running = null;
-      if (this.#again && !this.#stopped) {
+      if (!this.#stopped && (this.#again || rearm)) {
+        const again = this.#again;
         this.#again = false;
-        this.#schedule(0);
+        this.#schedule(again ? 0 : this.#nextDelay);
       }
     }
   }

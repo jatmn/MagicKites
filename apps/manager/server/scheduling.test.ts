@@ -166,6 +166,10 @@ test("the pump yields at the batch boundary, follows a near deadline and caps id
     pump.kick();
     await elapse(1);
     expect(reads).toHaveLength(5);
+    await pump.pass();
+    expect(reads).toHaveLength(6);
+    await elapse(30_000);
+    expect(reads).toHaveLength(7);
   } finally {
     await pump.stop();
     jest.useRealTimers();
