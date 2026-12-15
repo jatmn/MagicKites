@@ -103,7 +103,7 @@ function Prices({ card }: { card: RateCardView }) {
   </dl>;
 }
 
-function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Editor }) {
+function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: number; hasExistingCards: boolean; editor: Editor }) {
   const [status, setStatus] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const formRef = useRef<HTMLFormElement>(null);
@@ -158,9 +158,9 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
-      <label><input type="radio" name="start" value="month" defaultChecked />
+      <label><input type="radio" name="start" value="month" defaultChecked={!hasExistingCards} />
         <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
-      <label><input type="radio" name="start" value="hour" />
+      <label><input type="radio" name="start" value="hour" defaultChecked={hasExistingCards} />
         <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
     </fieldset>
     <SaveFooter label="Add rate card" status={status} />
@@ -484,7 +484,7 @@ function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
       setAddingRates(false);
       editor.discard();
     }}>
-      <RateCardForm periodStart={data.period.start} editor={editor} />
+      <RateCardForm periodStart={data.period.start} hasExistingCards={data.rateCards.length > 0} editor={editor} />
     </UsageDialog>}
   </div>;
 }
