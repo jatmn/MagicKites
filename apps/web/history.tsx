@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { lazy, Suspense, useId, useMemo, useState } from "react";
+import { lazy, Suspense, useId, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   analyticsDimensions, analyticsMetrics, isRunnerReportedMetric, type AnalyticsChoices, type AnalyticsDimension,
@@ -8,8 +8,8 @@ import {
 } from "../../packages/metrics/analytics.ts";
 import {
   analyticsCsv, analyticsDate, analyticsJsonReport, analyticsNumber, computeTrendDelta,
-  formatDurationSeconds, formatPercent, formatTrendDelta, hasMeasurements, mergeChartReports,
-  selectEventPanelIndex,
+  formatDurationPair, formatDurationSeconds, formatPercent, formatTrendDelta, hasMeasurements,
+  mergeChartReports, selectEventPanelIndex,
 } from "./analytics-model.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { formatBucket } from "./history-model.ts";
@@ -171,7 +171,10 @@ function ReportChart({ data, title, unit, stack, link }: {
     () => (separate && previous ? { ...data, ...previous, current: previous.series, previous: null, events: [] } : null),
     [data, previous, separate],
   );
-  return <Suspense fallback={<p role="status">Loading chart…</p>}>
+  return <Suspense fallback={<div className="analytics-chart-frame">
+    <div className="history-chart analytics-chart" />
+    <p className="analytics-chart-empty" role="status">Loading chart…</p>
+  </div>}>
     {separate && <p className="muted">Stored intervals use their original clock boundaries. The periods appear separately so different elapsed intervals are not overlaid.</p>}
     {separate && <p className="muted">Current period</p>}
     <AnalyticsChart data={currentData} label={title} unit={unit} stacked={stack} link={link} />
@@ -194,110 +197,157 @@ function DeltaBadge({ current, previous, polarity, unit }: {
   return <span className={`badge ${tone}`}>{formatTrendDelta(delta, unit)} vs prior</span>;
 }
 
-function DashboardSummary({ summary, canSeeCost, compare }: {
+function StatCard({ label, value, empty, valueTitle, help, badges, detail }: {
+  label: string;
+  value: string;
+  empty?: boolean;
+  valueTitle?: string;
+  help?: string;
+  badges?: ReactNode;
+  detail?: string;
+}) {
+  return <div>
+    <dt>
+      <span>{label}</span>
+      {help && <span className="analytics-help" tabIndex={0} role="img" aria-label={help} title={help}>?</span>}
+    </dt>
+    <dd className="analytics-stat-value">
+      <span className={empty ? "analytics-stat-empty" : undefined} title={valueTitle}
+        aria-label={empty && valueTitle ? `${value}, ${valueTitle}` : undefined}>{value}</span>
+      {badges}
+    </dd>
+    {detail && <dd className="analytics-stat-detail" title={detail}>{detail}</dd>}
+  </div>;
+}
+
+export function DashboardSummary({ summary, canSeeCost, compare }: {
   summary: AnalyticsSummary | undefined; canSeeCost: boolean; compare: boolean;
 }) {
   if (!summary) return null;
   const prev = compare ? summary.previous ?? null : null;
-  const show = (value: number | null | undefined, unit = "") => value == null ? "Unknown" : `${analyticsNumber.format(value)}${unit}`;
-  const money = (value: number | null, incomplete: boolean) => value === null ? "Unknown"
-    : `${formatMicrodollars(Math.round(value * 1e6))}${incomplete ? " · partial" : ""}`;
+  const formatCost = (value: number | null, incomplete: boolean): { value: string; empty?: boolean; valueTitle?: string } => {
+    if (value !== null) {
+      const formatted = formatMicrodollars(Math.round(value * 1e6));
+      return incomplete
+        ? { value: `${formatted} · partial`, valueTitle: "Partial cost: some usage is missing measurements or a rate card." }
+        : { value: formatted };
+    }
+    if (incomplete) {
+      return { value: "—", empty: true, valueTitle: "Measured cost unavailable: missing usage measurements or a rate card." };
+    }
+    return { value: formatMicrodollars(0) };
+  };
+  const todayCost = formatCost(summary.todayCost, summary.todayCostIncomplete);
+  const monthCost = formatCost(summary.monthCost, summary.monthCostIncomplete);
   const totalJobs = summary.totalJobs ?? 0;
   const jobBreakdown = totalJobs > 0
     ? `${summary.passedJobs ?? 0} passed · ${summary.failedJobs ?? 0} failed${summary.timedOutJobs ? ` (${summary.timedOutJobs} timed out)` : ""}${summary.canceledJobs ? ` · ${summary.canceledJobs} canceled` : ""}`
-    : "No completed jobs";
+    : undefined;
+  const durationPair = formatDurationPair(summary.durationP50Seconds, summary.durationP95Seconds);
+  const queueWaitPair = formatDurationPair(summary.queueWaitP50Seconds, summary.queueWaitP95Seconds);
+  const registrationPair = formatDurationPair(summary.registrationP50Seconds, summary.registrationP95Seconds);
   const idlePct = summary.idleShare == null ? null : summary.idleShare * 100;
   const prevIdlePct = prev?.idleShare == null ? null : prev.idleShare * 100;
+  const oomText = `${analyticsNumber.format(summary.oomKills ?? 0)} OOM · ${formatDurationSeconds(summary.throttledSeconds ?? 0)}`;
 
   return <dl className="analytics-summary">
-    <div>
-      <dt>Current containers</dt>
-      <dd>{show(summary.containers)}</dd>
-    </div>
+    <StatCard
+      label="Current containers"
+      value={analyticsNumber.format(summary.containers ?? 0)}
+      help="Ready containers currently observed across live pools."
+    />
     {canSeeCost && <>
-      <div>
-        <dt>Today’s measured cost (UTC)</dt>
-        <dd>{money(summary.todayCost, summary.todayCostIncomplete)}</dd>
-      </div>
-      <div>
-        <dt>Month-to-date measured cost</dt>
-        <dd>{money(summary.monthCost, summary.monthCostIncomplete)}</dd>
-      </div>
+      <StatCard
+        label="Today’s measured cost (UTC)"
+        value={todayCost.value}
+        empty={todayCost.empty}
+        valueTitle={todayCost.valueTitle}
+        help="Measured Bunny usage priced by the active rate card since 00:00 UTC."
+      />
+      <StatCard
+        label="Month-to-date measured cost"
+        value={monthCost.value}
+        empty={monthCost.empty}
+        valueTitle={monthCost.valueTitle}
+        help="Measured Bunny usage priced by the active rate card for the current UTC month."
+      />
     </>}
-    <div>
-      <dt>Jobs in range</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{analyticsNumber.format(totalJobs)}</span>
-        <DeltaBadge current={summary.totalJobs} previous={prev?.totalJobs} polarity="neutral" />
-      </dd>
-      <dd className="muted text-xs font-normal mt-1">{jobBreakdown}</dd>
-    </div>
-    <div>
-      <dt>Success rate</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{formatPercent(summary.successRate)}</span>
-        <DeltaBadge current={summary.successRate} previous={prev?.successRate} polarity="higher-is-better" />
-      </dd>
-      <dd className="muted text-xs font-normal mt-1">Excludes canceled jobs</dd>
-    </div>
-    <div>
-      <dt>Job duration (p50 / p95)</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{formatDurationSeconds(summary.durationP50Seconds)} / {formatDurationSeconds(summary.durationP95Seconds)}</span>
-        <DeltaBadge current={summary.durationP95Seconds} previous={prev?.durationP95Seconds} polarity="lower-is-better" unit="s" />
-      </dd>
-      <dd className="muted text-xs font-normal mt-1">Mean {formatDurationSeconds(summary.averageJobSeconds)}</dd>
-    </div>
-    <div>
-      <dt>Queue wait (p50 / p95)</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{formatDurationSeconds(summary.queueWaitP50Seconds)} / {formatDurationSeconds(summary.queueWaitP95Seconds)}</span>
-        <DeltaBadge current={summary.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />
-      </dd>
-    </div>
-    <div>
-      <dt>Registration (p50 / p95)</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{formatDurationSeconds(summary.registrationP50Seconds)} / {formatDurationSeconds(summary.registrationP95Seconds)}</span>
-        <DeltaBadge current={summary.registrationP95Seconds} previous={prev?.registrationP95Seconds} polarity="lower-is-better" unit="s" />
-      </dd>
-    </div>
-    <div>
-      <dt>Idle share</dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{formatPercent(idlePct)}</span>
-        <DeltaBadge current={idlePct} previous={prevIdlePct} polarity="lower-is-better" />
-      </dd>
-      <dd className="muted text-xs font-normal mt-1">Idle &amp; paused runner samples</dd>
-    </div>
-    <div>
-      <dt className="flex flex-wrap items-center justify-between gap-1">
-        <span>OOM / CPU throttle</span>
-        <span className="badge attention">Runner-reported</span>
-      </dt>
-      <dd className="flex flex-wrap items-center gap-2">
-        <span>{summary.oomKills == null && summary.throttledSeconds == null
-          ? "No reports"
-          : `${summary.oomKills == null ? "Unknown" : analyticsNumber.format(summary.oomKills)} OOM · ${summary.throttledSeconds == null ? "Unknown" : formatDurationSeconds(summary.throttledSeconds)}`}</span>
+    <StatCard
+      label="Jobs in range"
+      value={analyticsNumber.format(totalJobs)}
+      help="Completed command jobs visible to Buildkite in the selected range."
+      badges={<DeltaBadge current={summary.totalJobs} previous={prev?.totalJobs} polarity="neutral" />}
+      detail={jobBreakdown}
+    />
+    <StatCard
+      label="Success rate"
+      value={formatPercent(summary.successRate)}
+      empty={summary.successRate == null}
+      valueTitle={summary.successRate == null ? "No non-canceled completed jobs in this range." : undefined}
+      help="Share of non-canceled completed jobs that passed. Excludes canceled jobs."
+      badges={<DeltaBadge current={summary.successRate} previous={prev?.successRate} polarity="higher-is-better" />}
+    />
+    <StatCard
+      label="Job duration (p50 / p95)"
+      value={durationPair ?? "—"}
+      empty={durationPair === null}
+      valueTitle={durationPair === null ? "No completed jobs in this range." : undefined}
+      help="Median and 95th-percentile runtime of completed jobs in this range."
+      badges={<DeltaBadge current={summary.durationP95Seconds} previous={prev?.durationP95Seconds} polarity="lower-is-better" unit="s" />}
+      detail={summary.averageJobSeconds != null ? `Mean ${formatDurationSeconds(summary.averageJobSeconds)}` : undefined}
+    />
+    <StatCard
+      label="Queue wait (p50 / p95)"
+      value={queueWaitPair ?? "—"}
+      empty={queueWaitPair === null}
+      valueTitle={queueWaitPair === null ? "No completed jobs with queue wait times in this range." : undefined}
+      help="Median and 95th-percentile time jobs waited before starting."
+      badges={<DeltaBadge current={summary.queueWaitP95Seconds} previous={prev?.queueWaitP95Seconds} polarity="lower-is-better" unit="s" />}
+    />
+    <StatCard
+      label="Registration (p50 / p95)"
+      value={registrationPair ?? "—"}
+      empty={registrationPair === null}
+      valueTitle={registrationPair === null ? "No runner registrations in this range." : undefined}
+      help="Median and 95th-percentile time from runner creation to first verified Buildkite connection."
+      badges={<DeltaBadge current={summary.registrationP95Seconds} previous={prev?.registrationP95Seconds} polarity="lower-is-better" unit="s" />}
+    />
+    <StatCard
+      label="Idle share"
+      value={formatPercent(idlePct)}
+      empty={idlePct == null}
+      valueTitle={idlePct == null ? "No runner activity samples in this range." : undefined}
+      help="Share of five-minute runner activity samples spent idle or paused."
+      badges={<DeltaBadge current={idlePct} previous={prevIdlePct} polarity="lower-is-better" />}
+    />
+    <StatCard
+      label="OOM / CPU throttle"
+      value={oomText}
+      help="Self-reported by runners (diagnostic only). Never used for billing, scaling, or drains."
+      badges={<>
         <DeltaBadge current={summary.oomKills} previous={prev?.oomKills} polarity="lower-is-better" />
         <DeltaBadge current={summary.throttledSeconds} previous={prev?.throttledSeconds} polarity="lower-is-better" unit="s" />
-      </dd>
-      <dd className="muted text-xs font-normal mt-1">Self-reported by runners (diagnostic only)</dd>
-    </div>
+      </>}
+    />
   </dl>;
 }
 
 type ContainerSummary = Pick<AnalyticsSummary, "containersList" | "moreContainers" | "lifetimeCounts" | "observedRunnerHours">;
 
-function ContainerTimes({ summary }: { summary: ContainerSummary }) {
+export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
   const ended = summary.lifetimeCounts?.some((count) => count > 0);
   return <div className="analytics-lifetimes">
-    <dl className="analytics-summary"><div><dt>Total observed runner-hours in range</dt>
-      <dd>{summary.observedRunnerHours == null ? "Unknown" : analyticsNumber.format(summary.observedRunnerHours)}</dd></div></dl>
+    <dl className="analytics-summary">
+      <StatCard
+        label="Total observed runner-hours in range"
+        value={analyticsNumber.format(summary.observedRunnerHours ?? 0)}
+        help="Sum of observed pod uptime overlapping the selected range."
+      />
+    </dl>
     <h3>Container lifetime distribution</h3>
     {ended ? <dl className="analytics-summary">
       {["Under 5 min", "5–30 min", "30 min–2 h", "2–12 h", "12 h or more"].map((label, index) => (
-        <div key={label}><dt>{label}</dt><dd>{summary.lifetimeCounts![index]}</dd></div>
+        <StatCard key={label} label={label} value={analyticsNumber.format(summary.lifetimeCounts![index] ?? 0)} />
       ))}
     </dl> : <p className="muted">No completed container lifetimes observed for these dates.</p>}
     <details className="analytics-detail">
@@ -311,6 +361,30 @@ function ContainerTimes({ summary }: { summary: ContainerSummary }) {
       {summary.moreContainers && <p className="muted">Showing the 50 longest observed lifetimes. Narrow the filters to inspect other containers.</p>}
     </details>
   </div>;
+}
+
+export function AnalyticsPanel({ title, metrics, stack, merged, runnerReported, seriesLimited, stacked, link }: {
+  title: string;
+  metrics: readonly AnalyticsMetric[];
+  stack?: boolean;
+  merged: AnalyticsResponse | undefined;
+  runnerReported: boolean;
+  seriesLimited: boolean;
+  stacked: boolean;
+  link: string;
+}) {
+  return <section className="analytics-panel" aria-label={title}>
+    <div className="analytics-panel-head">
+      <h3>{title}</h3>
+      <div className="analytics-panel-meta">
+        {runnerReported && <span className="badge attention">Runner-reported</span>}
+        {merged && <span className="muted">{merged.source === "live" ? "Live" : "Stored"} · {formatBucket(merged.width)} bins</span>}
+      </div>
+    </div>
+    {seriesLimited && <p className="muted">Filter the scope or choose a shorter range to see this breakdown.</p>}
+    {merged && <ReportChart data={merged} title={title}
+      unit={analyticsMetrics[metrics[0]!].unit} stack={stacked && !!stack} link={link} />}
+  </section>;
 }
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
@@ -507,7 +581,7 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
         <Button onClick={downloadJson}>Download JSON</Button>
       </>}
     </div>
-    <p className="muted" role="status">{status}</p>
+    <p className="muted analytics-status" role="status">{status}</p>
     {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
     {ratesMissing && <p>{billing ? "Add a rate card to price measured usage." : <a href="#/usage">Add a rate card in Usage</a>}</p>}
@@ -529,24 +603,23 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     {ready && shownView === "containers" && <p className="muted">{metricCoverage.lifetime}</p>}
     {ready && shownView === "cost" && <p className="muted">{metricCoverage.cost} Cumulative measured cost omits missing intervals.</p>}
     {active && detailData && !series.isError && <>
-      {(hasData || detailData.events.length > 0) && <ReportChart data={detailData} title={definition.label} unit={definition.unit} stack={stacked && allowStack} link={link} />}
+      <ReportChart data={detailData} title={definition.label} unit={definition.unit} stack={stacked && allowStack} link={link} />
       <RecentMeasurements data={detailData} />
     </>}
     {active && grid && !series.isError && <div className="analytics-grid">
-      {mergedPanels.map(({ title, metrics, stack, merged, runnerReported }) => {
-        const hasPanel = hasMeasurements(merged);
-        return <section className="analytics-panel" key={title} aria-label={title}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3>{title}</h3>
-            {runnerReported && <span className="badge attention">Runner-reported</span>}
-          </div>
-          {grid.seriesLimited.some((m) => metrics.includes(m)) && <p className="muted">Filter the scope or choose a shorter range to see this breakdown.</p>}
-          {!hasPanel && <p className="muted">No measurements for this range.</p>}
-          {merged && <p className="muted">{merged.source === "live" ? "Live fleet observations" : "Stored history"} · {formatBucket(merged.width)} bins</p>}
-          {merged && (hasPanel || merged.events.length > 0) && <ReportChart data={merged} title={title}
-            unit={analyticsMetrics[metrics[0]!].unit} stack={stacked && !!stack} link={link} />}
-        </section>;
-      })}
+      {mergedPanels.map(({ title, metrics, stack, merged, runnerReported }) => (
+        <AnalyticsPanel
+          key={title}
+          title={title}
+          metrics={metrics}
+          stack={stack}
+          merged={merged}
+          runnerReported={runnerReported}
+          seriesLimited={grid.seriesLimited.some((m) => metrics.includes(m))}
+          stacked={stacked}
+          link={link}
+        />
+      ))}
     </div>}
     {active && shownView === "containers" && containers.data && <ContainerTimes summary={containers.data} />}
     {active && shownView === "containers" && containers.isError && <p className="muted">Container lifetimes are unavailable. <Button onClick={() => void containers.refetch()}>Retry lifetimes</Button></p>}

@@ -33,7 +33,7 @@ export function analyticsCsv(report: AnalyticsResponse, metric: AnalyticsMetric,
 }
 
 export function formatDurationSeconds(seconds: number | null | undefined): string {
-  if (seconds == null || !Number.isFinite(seconds)) return "Unknown";
+  if (seconds == null || !Number.isFinite(seconds)) return "—";
   if (seconds < 60) return `${compactDelta.format(seconds)} s`;
   if (seconds < 3600) {
     const mins = Math.floor(seconds / 60);
@@ -45,8 +45,18 @@ export function formatDurationSeconds(seconds: number | null | undefined): strin
   return mins === 60 ? `${hrs + 1}h` : mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`;
 }
 
+export function formatDurationPair(
+  p50: number | null | undefined,
+  p95: number | null | undefined,
+): string | null {
+  const first = p50 != null && Number.isFinite(p50) ? formatDurationSeconds(p50) : null;
+  const second = p95 != null && Number.isFinite(p95) ? formatDurationSeconds(p95) : null;
+  if (first === null && second === null) return null;
+  return `${first ?? "—"} / ${second ?? "—"}`;
+}
+
 export function formatPercent(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(value)) return "Unknown";
+  if (value == null || !Number.isFinite(value)) return "—";
   return `${compactPercent.format(value)}%`;
 }
 
