@@ -1296,10 +1296,17 @@ export class BuildkiteReadClient {
   }
 }
 
+/** Buildkite's documented maximum pause timeout: 7 days (10,080 minutes). */
+export const MAX_PAUSE_TIMEOUT_MINUTES = 10_080;
+
 export interface PauseRequest {
   /** Identifies the owning operation so a later read can attribute the pause. */
   note: string;
-  /** Buildkite accepts 1 to 10,080 minutes. Omit for an indefinite operator intake pause. */
+  /**
+   * Buildkite accepts 1 to 10,080 minutes (7 days).
+   * Omitting `timeoutInMinutes` retains the agent's existing pause timeout (which defaults to 5 minutes);
+   * pass `MAX_PAUSE_TIMEOUT_MINUTES` and renew before expiry to hold an operator intake pause indefinitely.
+   */
   timeoutInMinutes?: number;
 }
 
@@ -1364,7 +1371,7 @@ export class BuildkiteWriteClient {
   async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
     if (
       typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
-      (timeoutInMinutes !== undefined && (!Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080))
+      (timeoutInMinutes !== undefined && (!Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > MAX_PAUSE_TIMEOUT_MINUTES))
     ) {
       throw invalidWrite();
     }

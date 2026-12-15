@@ -17,15 +17,31 @@ export async function send(path: string, session: EditorSession, method: string,
   });
 }
 
+export interface FailureBody {
+  error?: string;
+  field?: string;
+  message?: string;
+}
+
+/** Format a failed write from its HTTP status and already-parsed JSON body. */
+export function formatFailure(
+  status: number,
+  data: FailureBody | null | undefined,
+  labels: Readonly<Record<string, string>> = {},
+): string {
+  if (status === 409) return "Someone else changed these settings. They have been reloaded.";
+  if (status === 403) return "Your role doesn't allow this change.";
+  const body = data ?? {};
+  const label = body.field && Object.hasOwn(labels, body.field) ? labels[body.field] : undefined;
+  if (body.message) return label ? `${label}: ${body.message}` : body.message;
+  if (body.field) return `Check ${label ?? body.field}.`;
+  return body.error ? `The change was refused (${body.error}).` : "The change couldn't be saved.";
+}
+
 /** A short message for a failed write, naming the field when the server did, by its label when one is given. */
 export async function failure(response: Response, labels: Readonly<Record<string, string>> = {}): Promise<string> {
-  const data = await response.json().catch(() => ({})) as { error?: string; field?: string; message?: string };
-  if (response.status === 409) return "Someone else changed these settings. They have been reloaded.";
-  if (response.status === 403) return "Your role doesn't allow this change.";
-  const label = data.field && Object.hasOwn(labels, data.field) ? labels[data.field] : undefined;
-  if (data.message) return label ? `${label}: ${data.message}` : data.message;
-  if (data.field) return `Check ${label ?? data.field}.`;
-  return data.error ? `The change was refused (${data.error}).` : "The change couldn't be saved.";
+  const data = await response.json().catch(() => ({})) as FailureBody;
+  return formatFailure(response.status, data, labels);
 }
 
 /** The first control a form's constraint check refused, so one status can name it. Later ones in the same check give null. */

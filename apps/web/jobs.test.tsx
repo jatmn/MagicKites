@@ -8,7 +8,7 @@ import type { ContainerRow, Pool } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
 import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
-import { IconButton, JobsPanel } from "./jobs.tsx";
+import { IconButton, JobsPanel, readReorderResponse } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 
 const managerSession: JobsSession = {
@@ -378,4 +378,52 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   expect(jobsTabHtml).toContain("2 waiting · oldest 7m");
   expect(jobsTabHtml).toContain("Over threshold");
   expect(jobsTabHtml.toLowerCase()).not.toContain("ceiling");
+});
+
+test("readReorderResponse reads the response body once and preserves server error codes when message is absent", async () => {
+  // Error response with code but no message MUST preserve server error code (not double-read body).
+  const notFound = await readReorderResponse(Response.json({ error: "job-not-found" }, { status: 404 }));
+  expect(notFound).toEqual({
+    kind: "error",
+    message: "The change was refused (job-not-found).",
+    canceled: false,
+  });
+
+  // Partial cancel-and-requeue failure without message still surfaces error code and canceled flag.
+  const partialFailure = await readReorderResponse(
+    Response.json({ error: "reorder-requeue-failed", canceled: true }, { status: 502 }),
+  );
+  expect(partialFailure).toEqual({
+    kind: "error",
+    message: "The change was refused (reorder-requeue-failed).",
+    canceled: true,
+  });
+
+  // 409 requiring cancel-and-requeue fallback returns confirmation details in a single read.
+  const fallback = await readReorderResponse(
+    Response.json({ requiresFallback: true, message: "Needs requeue", oldPosition: 3, newPosition: 1 }, { status: 409 }),
+  );
+  expect(fallback).toEqual({
+    kind: "requires-fallback",
+    message: "Needs requeue",
+    oldPosition: 3,
+    newPosition: 1,
+  });
+
+  // Non-fallback 409 still formats conflict cleanly in a single read.
+  const conflict = await readReorderResponse(Response.json({ error: "conflict-revision" }, { status: 409 }));
+  expect(conflict).toEqual({
+    kind: "error",
+    message: "Someone else changed these settings. They have been reloaded.",
+    canceled: false,
+  });
+
+  // 200 success preserves position and fallbackUsed in a single read.
+  const ok = await readReorderResponse(Response.json({ oldPosition: 3, newPosition: 1, fallbackUsed: true }));
+  expect(ok).toEqual({
+    kind: "ok",
+    oldPosition: 3,
+    newPosition: 1,
+    fallbackUsed: true,
+  });
 });

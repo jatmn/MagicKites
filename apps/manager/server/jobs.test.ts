@@ -8,17 +8,24 @@ import { pilotGates } from "../../../packages/control/engine/engine.ts";
 import { readActivity } from "../../../packages/control/store/activity.ts";
 import { createPool } from "../../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import type {
-  BuildkiteLiveJob,
-  BuildkiteLiveJobsSnapshot,
-  BuildkiteReprioritizeRequest,
-  BuildkiteReprioritizeResult,
-  BuildkiteRetryBuildResult,
-  BuildkiteRetryRequest,
-  BuildkiteRetryResult,
+import {
+  MAX_PAUSE_TIMEOUT_MINUTES,
+  type BuildkiteLiveJob,
+  type BuildkiteLiveJobsSnapshot,
+  type BuildkiteReprioritizeRequest,
+  type BuildkiteReprioritizeResult,
+  type BuildkiteRetryBuildResult,
+  type BuildkiteRetryRequest,
+  type BuildkiteRetryResult,
 } from "../../../packages/providers/buildkite.ts";
 import { computeAlerts } from "./activity.ts";
-import { classifyWaitingReason, computeReorderTarget, createJobsRoutes, type JobsSnapshot } from "./jobs.ts";
+import {
+  classifyWaitingReason,
+  computeReorderTarget,
+  createJobsRoutes,
+  intakePauseRenewIntervalMs,
+  type JobsSnapshot,
+} from "./jobs.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -736,22 +743,34 @@ test("rejects cross-pool spoofed poolId with 404 across cancel, cancel-and-repla
   }, 100)).status).toBe(422);
 });
 
-test("intake pause omits 60-minute expiry and automatically pauses newly connected agents in paused pools", async () => {
+test("intake pause sends explicit 7-day max timeout, skips steady-state writes, pauses newly connected agents, and renews after 24h", async () => {
   const newAgentId = "00000000-0000-4000-8000-000000002055";
   const h = await createTestHarness();
 
+  // 1. Initial pause sends explicit MAX_PAUSE_TIMEOUT_MINUTES (10,080m = 7 days).
   const pauseRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: true }, 200);
   expect(pauseRes.status).toBe(200);
   expect(h.calls.pauseRequests).toEqual([
-    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: undefined },
+    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
   ]);
 
-  // Simulate a new unpaused agent connecting to pool-a while intake is paused.
+  // Mark agentA as paused in observed fleet state.
   const poolA = h.pools[0]!;
   h.pools[0] = {
     ...poolA,
+    queueAgents: (poolA.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
+  };
+
+  // 2. Immediate steady-state sync emits ZERO redundant Buildkite writes.
+  h.advance(60_000);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(h.calls.pauseRequests).toHaveLength(1);
+
+  // 3. A newly connected unpaused agent is paused with MAX_PAUSE_TIMEOUT_MINUTES while already-paused agentA is skipped.
+  h.pools[0] = {
+    ...h.pools[0]!,
     queueAgents: [
-      ...(poolA.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
+      ...(h.pools[0]!.queueAgents ?? []),
       {
         id: newAgentId,
         name: "ci-02",
@@ -766,13 +785,40 @@ test("intake pause omits 60-minute expiry and automatically pauses newly connect
     ],
   };
 
-  const synced = await h.route.syncPausedIntake();
-  expect(synced).toEqual([newAgentId]);
-  expect(h.calls.pauseRequests.at(-1)).toEqual({
-    agentId: newAgentId,
-    note: "magickites:intake-paused",
-    timeoutInMinutes: undefined,
-  });
+  const syncedNew = await h.route.syncPausedIntake();
+  expect(syncedNew).toEqual([newAgentId]);
+  expect(h.calls.pauseRequests).toEqual([
+    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+    { agentId: newAgentId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+  ]);
+
+  // Mark newAgent as paused; another steady-state pass emits ZERO writes.
+  h.pools[0] = {
+    ...h.pools[0]!,
+    queueAgents: (h.pools[0]!.queueAgents ?? []).map((a) => ({ ...a, paused: true })),
+  };
+  h.advance(60_000);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(h.calls.pauseRequests).toHaveLength(2);
+
+  // 4. After 24h, both paused agents are renewed with MAX_PAUSE_TIMEOUT_MINUTES well before the 7-day expiry.
+  h.advance(intakePauseRenewIntervalMs);
+  const renewed = await h.route.syncPausedIntake();
+  expect(renewed).toEqual([agentAId, newAgentId]);
+  expect(h.calls.pauseRequests.slice(2)).toEqual([
+    { agentId: agentAId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+    { agentId: newAgentId, note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES },
+  ]);
+
+  // Immediate follow-up after renewal emits ZERO writes.
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(h.calls.pauseRequests).toHaveLength(4);
+
+  // 5. Resuming clears intake pause and emits no further pause writes.
+  const resumeRes = await h.post("/v1/jobs/intake", { poolId: "pool-a", paused: false }, 200);
+  expect(resumeRes.status).toBe(200);
+  expect(await h.route.syncPausedIntake()).toEqual([]);
+  expect(h.calls.pauseRequests).toHaveLength(4);
 });
 
 test("per-pool oldest-wait alert threshold persists via POST /v1/jobs/wait-threshold and drives computeAlerts", async () => {
@@ -857,4 +903,50 @@ test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sha
   expect(resB.status).toBe(200);
   const bodyB = await resB.json() as JobsSnapshot;
   expect(bodyB.running).toHaveLength(1);
+});
+
+test("pre-aborted caller skips starting shared live fetch and caller disconnect before fetch failure emits no unhandledRejection", async () => {
+  let rejectFetch!: (error: Error) => void;
+  let callsCount = 0;
+  const h = await createTestHarness({
+    listLiveJobs: () => {
+      callsCount++;
+      return new Promise<BuildkiteLiveJobsSnapshot>((_resolve, reject) => {
+        rejectFetch = reject;
+      });
+    },
+  });
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    // 1. Pre-aborted signal rejects immediately without starting a provider fetch.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const preRes = await h.route(new Request("https://ci.example.test/v1/jobs", {
+      headers: { "X-Test-User": "100" },
+      signal: preAborted.signal,
+    }));
+    expect(preRes.status).toBe(503);
+    expect(callsCount).toBe(0);
+
+    // 2. Caller aborts while shared fetch is in flight, and shared fetch later rejects -> zero unhandledRejection.
+    const midAbort = new AbortController();
+    const pending = h.route(new Request("https://ci.example.test/v1/jobs", {
+      headers: { "X-Test-User": "100" },
+      signal: midAbort.signal,
+    }));
+    await Bun.sleep(10);
+    expect(callsCount).toBe(1);
+    midAbort.abort();
+    const midRes = await pending;
+    expect(midRes.status).toBe(503);
+
+    rejectFetch(new Error("provider-timeout"));
+    await Bun.sleep(20);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

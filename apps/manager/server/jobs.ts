@@ -8,11 +8,12 @@ import type { OperationSubmission, OperationSubmissionResult } from "../../../pa
 import { readPoolCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolPolicy } from "../../../packages/control/store/policy.ts";
 import { bytesPerMiB } from "../../../packages/control/store/runner-resources.ts";
-import type {
-  BuildkiteLiveJob,
-  BuildkiteLiveJobsSnapshot,
-  BuildkiteReadClient,
-  BuildkiteWriteClient,
+import {
+  MAX_PAUSE_TIMEOUT_MINUTES,
+  type BuildkiteLiveJob,
+  type BuildkiteLiveJobsSnapshot,
+  type BuildkiteReadClient,
+  type BuildkiteWriteClient,
 } from "../../../packages/providers/buildkite.ts";
 import { ProviderWriteError } from "../../../packages/providers/http.ts";
 
@@ -172,6 +173,8 @@ const maxOldestWaitAlertThresholdSeconds = 86_400;
 const liveCacheTtlMs = 5_000;
 const liveReadTimeoutMs = 5_000;
 const hour = 3_600_000;
+/** Renew paused intake agents every 24h, well ahead of Buildkite's 7-day (10,080m) pause maximum. */
+export const intakePauseRenewIntervalMs = 24 * hour;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const poolIdPattern = /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/;
 const pipelineSlugPattern = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
@@ -474,6 +477,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   const intakePaused = new Map<string, boolean>();
   const waitThresholds = new Map<string, number>();
   const pausingAgents = new Set<string>();
+  const lastPauseRenewedAt = new Map<string, number>();
+  const pausedPoolAgents = new Map<string, Set<string>>();
   let settingsLoaded = false;
   let cachedLiveJobs: { value: BuildkiteLiveJobsSnapshot; expiresAt: number } | null = null;
   let liveJobsInFlight: Promise<BuildkiteLiveJobsSnapshot> | null = null;
@@ -545,8 +550,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   }
 
   /**
-   * Ensure newly connected unpaused agents in any intake-paused pool are paused without expiry.
-   * Called from the control loop pass and on live queue reads.
+   * Ensure newly connected unpaused agents in any intake-paused pool are paused with Buildkite's
+   * 7-day maximum timeout, and renew already-paused agents every 24h so pauses never lapse while
+   * steady-state passes emit zero redundant Buildkite writes.
    */
   async function syncPausedIntake(poolsOverride?: readonly PoolSnapshot[]): Promise<string[]> {
     await ensureSettingsLoaded();
@@ -556,17 +562,49 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const pools = poolsOverride
       ? poolsOverride.filter((pool) => intakePaused.get(pool.id) === true)
       : await options.readPools({ poolIds: pausedPoolIds }).catch(() => [] as readonly PoolSnapshot[]);
+    const time = now();
     const pausedNow: string[] = [];
     for (const pool of pools) {
       if (intakePaused.get(pool.id) !== true) continue;
-      for (const agent of collectConnectedAgents(pool)) {
-        if (agent.paused === true || pausingAgents.has(agent.id)) continue;
+      const connected = collectConnectedAgents(pool);
+      const connectedIds = new Set(connected.map((agent) => agent.id));
+      const tracked = pausedPoolAgents.get(pool.id) ?? new Set<string>();
+      for (const previousId of [...tracked]) {
+        if (!connectedIds.has(previousId)) {
+          tracked.delete(previousId);
+          lastPauseRenewedAt.delete(previousId);
+        }
+      }
+      pausedPoolAgents.set(pool.id, tracked);
+      for (const agent of connected) {
+        if (pausingAgents.has(agent.id)) continue;
+        const lastRenewed = lastPauseRenewedAt.get(agent.id);
+        const needsPause = agent.paused !== true;
+        const needsRenew = agent.paused === true && (
+          lastRenewed === undefined || time - lastRenewed >= intakePauseRenewIntervalMs
+        );
+        if (!needsPause && !needsRenew) {
+          tracked.add(agent.id);
+          continue;
+        }
         pausingAgents.add(agent.id);
         try {
-          await options.buildkiteWrite.pauseAgent(agent.id, { note: "magickites:intake-paused" });
+          await options.buildkiteWrite.pauseAgent(agent.id, {
+            note: "magickites:intake-paused",
+            timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+          });
+          if (intakePaused.get(pool.id) === true) {
+            lastPauseRenewedAt.set(agent.id, time);
+            tracked.add(agent.id);
+          }
           pausedNow.push(agent.id);
         } catch (error) {
-          if (!(error instanceof ProviderWriteError && error.kind === "conflict")) {
+          if (error instanceof ProviderWriteError && error.kind === "conflict") {
+            if (agent.paused === true && intakePaused.get(pool.id) === true) {
+              lastPauseRenewedAt.set(agent.id, time);
+              tracked.add(agent.id);
+            }
+          } else {
             options.log?.("jobs-intake-sync-error", { poolId: pool.id, error: error instanceof Error ? error.name : "unknown" });
           }
         } finally {
@@ -626,7 +664,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
   function raceCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
     if (!signal) return promise;
-    if (signal.aborted) return Promise.reject(new RequestError(503, "jobs-unavailable"));
+    if (signal.aborted) {
+      promise.catch(() => undefined);
+      return Promise.reject(new RequestError(503, "jobs-unavailable"));
+    }
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(new RequestError(503, "jobs-unavailable"));
       signal.addEventListener("abort", onAbort, { once: true });
@@ -645,6 +686,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
   async function readLiveJobs(callerSignal?: AbortSignal, force = false): Promise<BuildkiteLiveJobsSnapshot | null> {
     if (!options.buildkite.listLiveJobs) return null;
+    if (callerSignal?.aborted) throw new RequestError(503, "jobs-unavailable");
     const time = now();
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
@@ -660,6 +702,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }).finally(() => {
         if (liveJobsInFlight === promise) liveJobsInFlight = null;
       });
+      // Always attach a rejection handler so caller disconnects can never trigger unhandledRejection.
+      promise.catch(() => undefined);
       if (!force) liveJobsInFlight = promise;
       shared = promise;
     }
@@ -1147,11 +1191,26 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const pool = pools.find((entry) => entry.id === poolId);
     const connectedAgents = pool ? collectConnectedAgents(pool) : [];
     const affectedAgents: string[] = [];
+    const time = now();
+    const tracked = paused ? (pausedPoolAgents.get(poolId) ?? new Set<string>()) : pausedPoolAgents.get(poolId);
+    if (paused && tracked) pausedPoolAgents.set(poolId, tracked);
+    if (!paused) {
+      if (tracked) {
+        for (const agentId of tracked) lastPauseRenewedAt.delete(agentId);
+        pausedPoolAgents.delete(poolId);
+      }
+      for (const agent of connectedAgents) lastPauseRenewedAt.delete(agent.id);
+    }
     for (const agent of connectedAgents) {
       try {
         if (paused && options.buildkiteWrite.pauseAgent) {
-          // Omit timeoutInMinutes so operator intake pause does not silently lapse after 60 minutes.
-          await options.buildkiteWrite.pauseAgent(agent.id, { note: "magickites:intake-paused" });
+          // Pass Buildkite's documented 7-day max (omitting timeoutInMinutes retains the 5m default).
+          await options.buildkiteWrite.pauseAgent(agent.id, {
+            note: "magickites:intake-paused",
+            timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES,
+          });
+          lastPauseRenewedAt.set(agent.id, time);
+          tracked?.add(agent.id);
           affectedAgents.push(agent.id);
         } else if (!paused && options.buildkiteWrite.resumeAgent) {
           await options.buildkiteWrite.resumeAgent(agent.id);

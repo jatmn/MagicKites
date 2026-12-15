@@ -19,7 +19,7 @@ import {
   type WaitingJobView,
 } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
-import { failure, send } from "./settings.ts";
+import { failure, formatFailure, send, type FailureBody } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
@@ -150,6 +150,57 @@ function ConfirmationBanner({
       </Button>
     </div>
   </div>;
+}
+
+export type ReorderOutcome =
+  | {
+    kind: "requires-fallback";
+    message?: string;
+    oldPosition?: number;
+    newPosition?: number;
+  }
+  | {
+    kind: "error";
+    message: string;
+    canceled: boolean;
+  }
+  | {
+    kind: "ok";
+    oldPosition?: number;
+    newPosition?: number;
+    fallbackUsed: boolean;
+  };
+
+/** Parse a POST /v1/jobs/reorder response in a single JSON read so server error codes are never lost. */
+export async function readReorderResponse(response: Response): Promise<ReorderOutcome> {
+  const body = await response.json().catch(() => null) as (FailureBody & {
+    requiresFallback?: boolean;
+    canceled?: boolean;
+    oldPosition?: number;
+    newPosition?: number;
+    fallbackUsed?: boolean;
+  }) | null;
+  if (response.status === 409 && body?.requiresFallback) {
+    return {
+      kind: "requires-fallback",
+      message: body.message,
+      oldPosition: body.oldPosition,
+      newPosition: body.newPosition,
+    };
+  }
+  if (!response.ok) {
+    return {
+      kind: "error",
+      message: formatFailure(response.status, body),
+      canceled: body?.canceled === true,
+    };
+  }
+  return {
+    kind: "ok",
+    oldPosition: body?.oldPosition,
+    newPosition: body?.newPosition,
+    fallbackUsed: body?.fallbackUsed === true,
+  };
 }
 
 function sessionForSend(session: JobsSession) {
@@ -421,34 +472,26 @@ export function JobsPanel({
         direction,
         allowFallback,
       });
-      if (res.status === 409) {
-        const body = await res.json().catch(() => null) as { requiresFallback?: boolean; message?: string; oldPosition?: number; newPosition?: number } | null;
-        if (body?.requiresFallback) {
-          setConfirmation({
-            title: "Cancel and requeue to change queue order?",
-            description: `${body.message ?? "Buildkite cannot change the priority of an already-queued job in place."} Moving "${job.label}" from #${body.oldPosition ?? job.position} to #${body.newPosition ?? 1} will cancel the waiting job and requeue it with the new priority.`,
-            confirmLabel: "Cancel and requeue",
-            tone: "danger",
-            execute: () => executeReorder(job, direction, true),
-          });
-          return;
-        }
-      }
-      if (!res.ok) {
-        const problem = await res.json().catch(() => null) as { message?: string; canceled?: boolean } | null;
-        if (problem?.canceled && problem.message) {
-          setFeedback({ message: problem.message, tone: "error" });
-          onMutated?.();
-          return;
-        }
-        setFeedback({ message: problem?.message ?? await failure(res), tone: "error" });
+      const outcome = await readReorderResponse(res);
+      if (outcome.kind === "requires-fallback") {
+        setConfirmation({
+          title: "Cancel and requeue to change queue order?",
+          description: `${outcome.message ?? "Buildkite cannot change the priority of an already-queued job in place."} Moving "${job.label}" from #${outcome.oldPosition ?? job.position} to #${outcome.newPosition ?? 1} will cancel the waiting job and requeue it with the new priority.`,
+          confirmLabel: "Cancel and requeue",
+          tone: "danger",
+          execute: () => executeReorder(job, direction, true),
+        });
         return;
       }
-      const body = await res.json().catch(() => null) as { oldPosition?: number; newPosition?: number; fallbackUsed?: boolean } | null;
+      if (outcome.kind === "error") {
+        setFeedback({ message: outcome.message, tone: "error" });
+        if (outcome.canceled) onMutated?.();
+        return;
+      }
       setFeedback({
-        message: body?.fallbackUsed
-          ? `Canceled and requeued "${job.label}" from #${body.oldPosition ?? job.position} to #${body.newPosition ?? 1}.`
-          : `Moved "${job.label}" from #${body?.oldPosition ?? job.position} to #${body?.newPosition ?? job.position}.`,
+        message: outcome.fallbackUsed
+          ? `Canceled and requeued "${job.label}" from #${outcome.oldPosition ?? job.position} to #${outcome.newPosition ?? 1}.`
+          : `Moved "${job.label}" from #${outcome.oldPosition ?? job.position} to #${outcome.newPosition ?? job.position}.`,
       });
       onMutated?.();
     });

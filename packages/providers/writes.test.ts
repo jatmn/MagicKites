@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { BuildkiteWriteClient } from "./buildkite.ts";
+import { BuildkiteWriteClient, MAX_PAUSE_TIMEOUT_MINUTES } from "./buildkite.ts";
 import { allContainersMatchDigests, BunnyWriteClient, type RunnerAppRequest } from "./bunny.ts";
 import { ProviderWriteError, type ProviderFetch } from "./http.ts";
 
@@ -315,12 +315,14 @@ test("pauses and resumes one registration with a finite timeout", async () => {
   expect(seen).toHaveLength(4);
 });
 
-test("pauses an agent indefinitely when timeoutInMinutes is omitted for operator intake pause", async () => {
+test("sends explicit MAX_PAUSE_TIMEOUT_MINUTES for sustained intake pause and omits timeout_in_minutes only when unset", async () => {
   const { seen, fetch } = fixture(() => new Response(null, { status: 204 }));
   const client = new BuildkiteWriteClient({ organization: "example-org", token: "fixture-token", fetch });
-  await client.pauseAgent(agentId, { note: "magickites:intake-paused" });
-  expect(seen).toHaveLength(1);
-  expect(seen[0]?.body).toEqual({ note: "magickites:intake-paused" });
+  await client.pauseAgent(agentId, { note: "magickites:intake-paused", timeoutInMinutes: MAX_PAUSE_TIMEOUT_MINUTES });
+  await client.pauseAgent(agentId, { note: "magickites:keep-existing-timeout" });
+  expect(seen).toHaveLength(2);
+  expect(seen[0]?.body).toEqual({ note: "magickites:intake-paused", timeout_in_minutes: 10_080 });
+  expect(seen[1]?.body).toEqual({ note: "magickites:keep-existing-timeout" });
 });
 
 test.each([
