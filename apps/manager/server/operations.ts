@@ -72,6 +72,16 @@ const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const setupRegistryId = /^(?:[0-9]{1,20}|dockerhub|github)$/;
 const imageDigestPattern = /^sha256:[0-9a-f]{64}$/;
 const printable = /^[\x21-\x7e]+$/;
+const runnerIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
+const namePatternChars = /^[a-z0-9%-]+$/;
+const regionPattern = /^[A-Za-z0-9-]+$/;
+const runnerDigestPattern = /^[0-9a-f]{64}$/;
+const poolConfigurationPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/;
+const poolPowerPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/power$/;
+const poolPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/;
+const poolOperationsPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/;
+const operationPath = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/;
 const hour = 3_600_000;
 
 class RequestError extends Error {
@@ -161,8 +171,8 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-async function sha256(value: string): Promise<string> {
-  return Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))).toString("hex");
+function sha256(value: string): string {
+  return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 
 type Action =
@@ -179,13 +189,13 @@ function parseAction(body: Record<string, unknown>): Action {
     case "pause-agent":
       return {
         action: "pause-agent",
-        runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/),
+        runnerId: textField(body, "runnerId", runnerIdPattern),
         timeoutMinutes: count(body, "timeoutMinutes", 1, 10_080, 60),
       };
     case "resume-agent":
     case "retire-runner":
     case "replace-runner":
-      return { action: body.action, runnerId: textField(body, "runnerId", /^[A-Za-z0-9_-]{1,128}$/) };
+      return { action: body.action, runnerId: textField(body, "runnerId", runnerIdPattern) };
     default:
       throw new RequestError(400, "invalid-field", "action");
   }
@@ -327,7 +337,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       case "/v1/setup/image-repositories": {
         const params = Object.fromEntries(url.searchParams);
         const registryId = textField(params, "registryId", setupRegistryId);
-        const prefix = params.prefix ? textField(params, "prefix", /^[a-z0-9][a-z0-9./_-]*$/, 100) : "";
+        const prefix = params.prefix ? textField(params, "prefix", imagePrefixPattern, 100) : "";
         const repositories = await setup?.listImageRepositories?.(registryId, prefix, signal).catch(() => null);
         return repositories ? reply({ repositories }) : reply({ error: "image-repositories-unavailable" }, 503);
       }
@@ -366,7 +376,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const body = await readJson(request);
     const image = object(body.image);
     const poolId = textField(body, "id", poolIdPattern, 63);
-    const namePattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
+    const namePattern = textField(body, "namePattern", namePatternChars, 64);
     if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
     const generate = body.generateAgentToken === true;
     if ((body.generateAgentToken !== undefined && typeof body.generateAgentToken !== "boolean") ||
@@ -417,7 +427,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       created = await createPool(options.store, {
         poolId, clusterId, queueId, queueKey, encryptedAgentToken,
         orgSlug: options.organization,
-        region: textField(body, "region", /^[A-Za-z0-9-]+$/, 32),
+        region: textField(body, "region", regionPattern, 32),
         registryId: textField(body, "registryId", printable),
         namePattern,
         desiredVersion: textField(image, "tag", imageTag),
@@ -493,13 +503,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const change: Parameters<typeof setEmptyPoolConfiguration>[1] = { poolId, revision, actor: String(user.githubUserId), now: now() };
     if (Object.hasOwn(body, "namePattern")) {
       require(user, "set-runner-name-pattern", poolId);
-      const pattern = textField(body, "namePattern", /^[a-z0-9%-]+$/, 64);
+      const pattern = textField(body, "namePattern", namePatternChars, 64);
       if (!validNamePattern(pattern)) throw new RequestError(400, "invalid-field", "namePattern");
       change.name = { pattern, prefix: namePrefix(pattern) };
     }
     if (Object.hasOwn(body, "region")) {
       require(user, "set-pool-region", poolId);
-      change.region = textField(body, "region", /^[A-Za-z0-9-]+$/, 32);
+      change.region = textField(body, "region", regionPattern, 32);
     }
     if (Object.hasOwn(body, "queue")) {
       require(user, "change-pool-queue", poolId);
@@ -509,11 +519,13 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         queueKey: textField(queue, "queueKey", queueKeyPattern, 100),
       };
     }
+    let loadedConfiguration: Awaited<ReturnType<typeof readPoolConfiguration>> | undefined;
     if (Object.hasOwn(body, "runnerResources")) {
       require(user, "set-runner-resources", poolId);
       const saved = await readPoolConfiguration(options.store, poolId);
       if (!saved) throw new RequestError(404, "not-found");
       if (saved.revision !== revision) throw new RequestError(409, "revision-conflict");
+      loadedConfiguration = saved;
       // The store checks this revision again when committing the edit.
       change.runnerResources = parseRunnerResources(body.runnerResources, await readPodCeiling(), saved.runnerResources);
     }
@@ -522,7 +534,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-agent-token", poolId);
       if (body.confirmedQueueToken !== true) throw new RequestError(400, "confirm-token-scope", "confirmedQueueToken");
       const token = textField(body, "agentToken", printable, 512);
-      const current = await readPoolConfiguration(options.store, poolId);
+      const current = loadedConfiguration ?? await readPoolConfiguration(options.store, poolId);
       if (!current) throw new RequestError(404, "not-found");
       if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
       const queue = change.queue ?? {
@@ -572,7 +584,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       if (expected.has(id)) throw new RequestError(400, "invalid-field", "pools");
       expected.set(id, {
         revision: count(item, "revision", 0, Number.MAX_SAFE_INTEGER - 1),
-        runnerDigest: textField(item, "runnerDigest", /^[0-9a-f]{64}$/, 64),
+        runnerDigest: textField(item, "runnerDigest", runnerDigestPattern, 64),
       });
     }
     const pools = await options.store.listPools("*");
@@ -606,9 +618,14 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     // Staged writes reject every mutation, an Admin's included.
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     const { action: kind, ...target } = action;
-    const requestHash = await sha256(JSON.stringify([kind, target, user.githubUserId]));
+    const requestHash = sha256(JSON.stringify([kind, target, user.githubUserId]));
     // An authorized replay returns its original operation before today's limits apply.
-    const prior = await findOperationByKey(options.store, poolId, key);
+    const [prior, capacity] = action.action === "scale"
+      ? await Promise.all([
+        findOperationByKey(options.store, poolId, key),
+        readPoolCapacity(options.store, poolId),
+      ])
+      : [await findOperationByKey(options.store, poolId, key), null];
     if (prior) {
       return prior.requestHash === requestHash
         ? reply({ operationId: prior.id, replayed: true }, 202)
@@ -616,11 +633,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     let retires = action.action === "retire-runner" || action.action === "replace-runner";
     if (action.action === "scale") {
-      const capacity = await readPoolCapacity(options.store, poolId);
-      const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
+      const maximum = Math.min(capacity!.ceiling ?? 0, capacity!.operatingMaximum ?? capacity!.ceiling ?? 0);
       // A request above the pool's limits is refused, never clamped.
       if (action.runners > maximum) throw new RequestError(422, "exceeds-operating-maximum", "runners");
-      retires = action.runners < capacity.occupied;
+      retires = action.runners < capacity!.occupied;
     }
     // Retirement deletes apps, so it stays unavailable until the operator records every retirement pilot check.
     const missing = retires ? missingPilotGates(options.verified) : [];
@@ -669,25 +685,39 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   return async function handle(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-    const configuration = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/configuration$/.exec(pathname);
-    const power = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/power$/.exec(pathname);
-    const pool = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})$/.exec(pathname);
-    const submit = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/operations$/.exec(pathname);
-    const operation = /^\/v1\/operations\/([A-Za-z0-9-]{1,64})$/.exec(pathname);
     try {
       if (pathname.startsWith("/v1/setup/")) return await setupRoute(request, url);
-      if (pathname === "/v1/pools" && request.method === "POST") return await createPoolRoute(request);
-      if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
-      if (power) return await poolPowerRoute(request, power[1]!);
-      if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
-      if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
-      if (pathname === "/v1/policies/fleet" && (request.method === "GET" || request.method === "PUT")) {
-        return await fleetPolicyRoute(request);
+      if (pathname === "/v1/pools") {
+        if (request.method === "POST") return await createPoolRoute(request);
+        return reply({ error: "not-found" }, 404);
       }
-      if (submit && request.method === "POST") return await submitRoute(request, submit[1]!);
-      if (operation && request.method === "GET") return await operationRoute(request, operation[1]!);
-      return reply({ error: submit || operation || pathname === "/v1/policies/fleet" ? "method-not-allowed" : "not-found" },
-        submit || operation || pathname === "/v1/policies/fleet" ? 405 : 404);
+      if (pathname === "/v1/fleet/operations") return await fleetOperationsRoute(request);
+      if (pathname === "/v1/policies/fleet") {
+        if (request.method === "GET" || request.method === "PUT") return await fleetPolicyRoute(request);
+        return reply({ error: "method-not-allowed" }, 405);
+      }
+      if (pathname.startsWith("/v1/pools/")) {
+        const configuration = poolConfigurationPath.exec(pathname);
+        if (configuration) return await poolConfigurationRoute(request, configuration[1]!);
+        const power = poolPowerPath.exec(pathname);
+        if (power) return await poolPowerRoute(request, power[1]!);
+        const submit = poolOperationsPath.exec(pathname);
+        if (submit) {
+          if (request.method === "POST") return await submitRoute(request, submit[1]!);
+          return reply({ error: "method-not-allowed" }, 405);
+        }
+        const pool = poolPath.exec(pathname);
+        if (pool && request.method === "DELETE") return await deletePoolRoute(request, pool[1]!);
+        return reply({ error: "not-found" }, 404);
+      }
+      if (pathname.startsWith("/v1/operations/")) {
+        const operation = operationPath.exec(pathname);
+        if (operation) {
+          if (request.method === "GET") return await operationRoute(request, operation[1]!);
+          return reply({ error: "method-not-allowed" }, 405);
+        }
+      }
+      return reply({ error: "not-found" }, 404);
     } catch (error) {
       if (error instanceof RequestError) {
         return reply({ error: error.code, field: error.field, message: error.detail }, error.status);

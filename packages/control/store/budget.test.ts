@@ -88,7 +88,79 @@ test("readBudgetEventsForScopes returns partitioned events for fleet and pool sc
     scope: { kind: "pool", id: "pool-a" }, expectedRevision: 0, mode: "warn", limitMicrodollars: 500,
     reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0, actorId: "1", now: f.now + 10,
   });
-  const byScope = await readBudgetEventsForScopes(f.store, [{ kind: "fleet", id: "*" }, { kind: "pool", id: "pool-a" }]);
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "pool", id: "pool-a" }, expectedRevision: 1, mode: "block", limitMicrodollars: 600,
+    reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0, actorId: "1", now: f.now + 20,
+  });
+  const byScope = await readBudgetEventsForScopes(f.store, [{ kind: "fleet", id: "*" }, { kind: "pool", id: "pool-a" }], 1);
   expect(byScope.get("fleet:*")).toHaveLength(1);
   expect(byScope.get("pool:pool-a")).toHaveLength(1);
+  expect(byScope.get("pool:pool-a")![0]!.at).toBe(f.now + 20);
+  expect((await readBudgetEventsForScopes(f.store, [])).size).toBe(0);
+});
+
+test("readBudgets returns exact policies for empty, single, multi-pool, and wildcard selections", async () => {
+  const f = await fixture();
+  await createPool(f.store, {
+    poolId: "pool-b", orgSlug: "o", clusterId: "c", queueId: "4f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5c", queueKey: "q2", region: "DE",
+    registryId: "1", namePattern: "b-%02d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "1",
+    image: { namespace: "j", name: "r", digest: `sha256:${"b".repeat(64)}` }, adminCeiling: 3, actorId: "1", now: f.now, namePrefix: "b-",
+  });
+  await f.policy(0, 1_000);
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "pool", id: "pool-a" }, expectedRevision: 0, mode: "block", limitMicrodollars: 400,
+    reserveMicrodollars: 50, warningMicrodollars: 300, runnerAllowanceMicrodollars: 0, actorId: "1", now: f.now + 1,
+  });
+
+  const fleetOnly = await readBudgets(f.store, []);
+  expect(fleetOnly.fleet.policy).toMatchObject({ revision: 1, limitMicrodollars: 1_000 });
+  expect(fleetOnly.pools.size).toBe(0);
+
+  const single = await readBudgets(f.store, ["pool-a"]);
+  expect(single.pools.size).toBe(1);
+  expect(single.pools.get("pool-a")!.policy).toMatchObject({
+    revision: 1, mode: "block", limitMicrodollars: 400, reserveMicrodollars: 50, warningMicrodollars: 300,
+  });
+
+  const multi = await readBudgets(f.store, ["pool-a", "pool-b"]);
+  expect([...multi.pools.keys()].sort()).toEqual(["pool-a", "pool-b"]);
+  expect(multi.pools.get("pool-b")!.policy.revision).toBe(0);
+
+  const all = await readBudgets(f.store, "*");
+  expect([...all.pools.keys()].sort()).toEqual(["pool-a", "pool-b"]);
+});
+
+test("recordBudgetEvaluations batches multi-scope writes atomically and rolls back on any version mismatch", async () => {
+  const f = await fixture();
+  await f.policy(0, 1_000);
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "pool", id: "pool-a" }, expectedRevision: 0, mode: "block", limitMicrodollars: 500,
+    reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0, actorId: "1", now: f.now,
+  });
+  const before = await readBudgets(f.store, ["pool-a"]);
+  const hold = {
+    mode: "block" as const, latchedAtMs: f.now, periodStartMs: 0, policyRevision: 1,
+    reason: "exhausted" as const, spendMicrodollars: 500, coveredThroughMs: f.now,
+  };
+  await recordBudgetEvaluations(f.store, f.lease, [
+    { scope: before.fleet.scope, expectedVersion: before.fleet.version, hold: null, holdGeneration: 0, usage: null, latched: false },
+    { scope: before.pools.get("pool-a")!.scope, expectedVersion: before.pools.get("pool-a")!.version, hold, holdGeneration: 1, usage: null, latched: true },
+  ], f.now + 5);
+
+  const after = await readBudgets(f.store, ["pool-a"]);
+  expect(after.fleet.version).toBe(before.fleet.version + 1);
+  expect(after.pools.get("pool-a")!.version).toBe(before.pools.get("pool-a")!.version + 1);
+  expect(after.pools.get("pool-a")!.hold).toEqual(hold);
+  const events = await readBudgetEventsForScopes(f.store, [{ kind: "pool", id: "pool-a" }]);
+  expect(events.get("pool:pool-a")![0]).toMatchObject({ kind: "hold-latched", actor: "system:control-loop" });
+
+  // Stale version on the second scope must abort the entire multi-scope batch.
+  await expect(recordBudgetEvaluations(f.store, f.lease, [
+    { scope: after.fleet.scope, expectedVersion: after.fleet.version, hold: null, holdGeneration: 0, usage: null, latched: false },
+    { scope: after.pools.get("pool-a")!.scope, expectedVersion: before.pools.get("pool-a")!.version, hold: null, holdGeneration: 1, usage: null, latched: false },
+  ], f.now + 10)).rejects.toBeInstanceOf(GuardFailedError);
+
+  const unchanged = await readBudgets(f.store, ["pool-a"]);
+  expect(unchanged.fleet.version).toBe(after.fleet.version);
+  expect(unchanged.pools.get("pool-a")!.version).toBe(after.pools.get("pool-a")!.version);
 });

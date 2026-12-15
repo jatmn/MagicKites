@@ -1,4 +1,4 @@
-import { guard, GuardFailedError, type BatchRunner } from "./batch";
+import { guard, GuardFailedError, type BatchRow, type BatchRunner } from "./batch";
 
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
@@ -50,39 +50,74 @@ export interface PoolPolicy {
 
 const int = (value: unknown) => value === null || value === undefined ? null : Number(value);
 
+const poolPolicySql = `SELECT p.pool_id AS poolId, p.revision, p.schedule_json AS scheduleJson, p.override_kind AS overrideKind,
+    p.override_count AS overrideCount, p.override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
+    p.power_off AS powerOff,
+    c.revision AS policyRevision, c.admin_ceiling AS adminCeiling, c.operating_maximum AS operatingMaximum,
+    c.scaling_json AS scalingJson, c.actor_type || ':' || c.actor_id AS changedBy, c.changed_at AS changedAt
+  FROM pools AS p
+  LEFT JOIN capacity_policy AS c ON c.scope_kind = 'pool' AND c.scope_id = p.pool_id
+    AND c.revision = (SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = p.pool_id)
+  WHERE p.pool_id = $poolId AND p.archived_at IS NULL`;
+
+const poolEventsSql = `SELECT occurredAt, actorType, actorId, kind, beforeJson, afterJson FROM (
+    SELECT occurredAt, actorType, actorId, kind, beforeJson, afterJson, eventOrder FROM (
+      SELECT occurred_at AS occurredAt, actor_type AS actorType, actor_id AS actorId, kind, before_json AS beforeJson,
+          after_json AS afterJson, rowid AS eventOrder
+        FROM pool_events WHERE pool_id = $poolId ORDER BY occurred_at DESC, rowid DESC LIMIT $limit
+    )
+    UNION ALL
+    SELECT occurredAt, actorType, actorId, kind, beforeJson, afterJson, eventOrder FROM (
+      SELECT occurred_at AS occurredAt, 'github' AS actorType, actor_id AS actorId,
+          CASE WHEN power_off = 1 THEN 'power-off' ELSE 'power-on' END AS kind,
+          json_object('off', 1 - power_off) AS beforeJson, json_object('off', power_off) AS afterJson, rowid AS eventOrder
+        FROM pool_power_events WHERE pool_id = $poolId ORDER BY occurred_at DESC, rowid DESC LIMIT $limit
+    )
+  ) ORDER BY occurredAt DESC, eventOrder DESC LIMIT $limit`;
+
+function parsePoolPolicy(row: BatchRow): PoolPolicy {
+  return {
+    poolId: String(row.poolId),
+    revision: Number(row.revision),
+    scheduleJson: typeof row.scheduleJson === "string" ? row.scheduleJson : null,
+    override: row.overrideKind === "open" || row.overrideKind === "stop"
+      ? { kind: row.overrideKind, count: int(row.overrideCount), until: int(row.overrideUntil) }
+      : null,
+    fleetStop: Number(row.fleetStop) === 1,
+    powerOff: row.powerOff === 1,
+    policyRevision: row.policyRevision === null || row.policyRevision === undefined ? 0 : Number(row.policyRevision),
+    adminCeiling: int(row.adminCeiling),
+    operatingMaximum: int(row.operatingMaximum),
+    scalingJson: typeof row.scalingJson === "string" ? row.scalingJson : null,
+    changedBy: row.changedBy === null || row.changedBy === undefined ? null : String(row.changedBy),
+    changedAt: int(row.changedAt),
+  };
+}
+
+function parsePoolEvent(row: BatchRow) {
+  return {
+    occurredAt: Number(row.occurredAt), actor: `${row.actorType}:${row.actorId}`, kind: String(row.kind),
+    before: JSON.parse(String(row.beforeJson)), after: JSON.parse(String(row.afterJson)),
+  };
+}
+
 export async function readPoolPolicy(store: BatchRunner, poolId: string): Promise<PoolPolicy | null> {
-  const [pools, policies] = await store.runBatch([
-    {
-      sql: `SELECT pool_id AS poolId, revision, schedule_json AS scheduleJson, override_kind AS overrideKind,
-          override_count AS overrideCount, override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff
-        FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
-      args: { $poolId: poolId },
-    },
-    {
-      sql: `SELECT revision, admin_ceiling AS adminCeiling, operating_maximum AS operatingMaximum,
-          scaling_json AS scalingJson, actor_type || ':' || actor_id AS changedBy, changed_at AS changedAt
-        FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId ORDER BY revision DESC LIMIT 1`,
-      args: { $poolId: poolId },
-    },
+  const [pools] = await store.runBatch([{ sql: poolPolicySql, args: { $poolId: poolId } }]);
+  const pool = pools![0];
+  return pool ? parsePoolPolicy(pool) : null;
+}
+
+/** Read a pool's settings policy and latest history events in a single batch snapshot. */
+export async function readPoolPolicyWithEvents(store: BatchRunner, poolId: string, limit = 20) {
+  const [pools, events] = await store.runBatch([
+    { sql: poolPolicySql, args: { $poolId: poolId } },
+    { sql: poolEventsSql, args: { $poolId: poolId, $limit: limit } },
   ]);
   const pool = pools![0];
   if (!pool) return null;
-  const policy = policies![0];
   return {
-    poolId: String(pool.poolId),
-    revision: Number(pool.revision),
-    scheduleJson: typeof pool.scheduleJson === "string" ? pool.scheduleJson : null,
-    override: pool.overrideKind === "open" || pool.overrideKind === "stop"
-      ? { kind: pool.overrideKind, count: int(pool.overrideCount), until: int(pool.overrideUntil) }
-      : null,
-    fleetStop: Number(pool.fleetStop) === 1,
-    powerOff: pool.powerOff === 1,
-    policyRevision: policy ? Number(policy.revision) : 0,
-    adminCeiling: policy ? int(policy.adminCeiling) : null,
-    operatingMaximum: policy ? int(policy.operatingMaximum) : null,
-    scalingJson: policy && typeof policy.scalingJson === "string" ? policy.scalingJson : null,
-    changedBy: policy ? String(policy.changedBy) : null,
-    changedAt: policy ? int(policy.changedAt) : null,
+    policy: parsePoolPolicy(pool),
+    events: events!.map(parsePoolEvent),
   };
 }
 
@@ -185,20 +220,6 @@ export async function setPoolPower(
   }
 }
 
-/** The latest settings changes for a pool, newest first. */
-export async function readPoolEvents(store: BatchRunner, poolId: string, limit = 20) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT occurred_at AS occurredAt, actor_type AS actorType, actor_id AS actorId, kind, before_json AS beforeJson,
-        after_json AS afterJson
-      FROM ${poolSettingsEvents} WHERE pool_id = $poolId ORDER BY occurred_at DESC, event_order DESC LIMIT $limit`,
-    args: { $poolId: poolId, $limit: limit },
-  }]);
-  return rows!.map((row) => ({
-    occurredAt: Number(row.occurredAt), actor: `${row.actorType}:${row.actorId}`, kind: String(row.kind),
-    before: JSON.parse(String(row.beforeJson)), after: JSON.parse(String(row.afterJson)),
-  }));
-}
-
 /**
  * Record a new pool capacity revision from the current one with some fields
  * changed, if the editor saw the current revision. Every revision is kept.
@@ -215,26 +236,39 @@ export async function setPoolCapacity(
     now: number;
   },
 ): Promise<number | null> {
-  const current = `(SELECT %s FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId ORDER BY revision DESC LIMIT 1)`;
-  const pick = (column: string) => current.replace("%s", column);
   try {
     await store.runBatch([
       guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
-        AND coalesce(${pick("revision")}, 0) = $expected`, { $poolId: change.poolId, $expected: change.expectedRevision }),
+        AND coalesce((SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId), 0) = $expected`,
+        { $poolId: change.poolId, $expected: change.expectedRevision }),
       ...(change.scalingJson !== undefined ? [queueAssignmentGuard(change.poolId, change)] : []),
       {
-        sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
-            actor_type, actor_id, changed_at)
-          VALUES ('pool', $poolId, $expected + 1, coalesce($ceiling, ${pick("admin_ceiling")}),
+        sql: `WITH latest AS (
+            SELECT admin_ceiling, operating_maximum, scaling_json
+            FROM capacity_policy
+            WHERE scope_kind = 'pool' AND scope_id = $poolId
+            ORDER BY revision DESC LIMIT 1
+          ),
+          resolved AS (
+            SELECT
+              coalesce($ceiling, latest.admin_ceiling) AS ceiling,
+              coalesce($operating, latest.operating_maximum) AS operating,
+              coalesce($scaling, latest.scaling_json) AS scaling
+            FROM (SELECT 1) LEFT JOIN latest ON 1 = 1
+          )
+          INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
+              actor_type, actor_id, changed_at)
+          SELECT 'pool', $poolId, $expected + 1, ceiling,
             -- A lowered ceiling also lowers the Manager's operating maximum; history keeps the old value.
             -- SQLite's min() is NULL if either side is, so treat a missing side as no limit.
             CASE
-              WHEN coalesce($ceiling, ${pick("admin_ceiling")}) IS NULL THEN coalesce($operating, ${pick("operating_maximum")})
-              WHEN coalesce($operating, ${pick("operating_maximum")}) IS NULL THEN NULL
-              ELSE min(coalesce($operating, ${pick("operating_maximum")}), coalesce($ceiling, ${pick("admin_ceiling")}))
+              WHEN ceiling IS NULL THEN operating
+              WHEN operating IS NULL THEN NULL
+              ELSE min(operating, ceiling)
             END,
-            coalesce($scaling, ${pick("scaling_json")}),
-            'github', $actor, $now)`,
+            scaling,
+            'github', $actor, $now
+          FROM resolved`,
         args: {
           $poolId: change.poolId, $expected: change.expectedRevision, $ceiling: change.adminCeiling ?? null,
           $operating: change.operatingMaximum ?? null, $scaling: change.scalingJson ?? null,

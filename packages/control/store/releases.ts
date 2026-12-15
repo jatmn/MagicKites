@@ -1,16 +1,94 @@
-import { GuardFailedError, guard, type BatchRunner } from "./batch";
+import { GuardFailedError, guard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import { occupyingStates } from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
 const replacementNeeded = `EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId
-  AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
+  AND deleted_at IS NULL AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
 
-export async function releaseNeedsReplacement(store: BatchRunner, poolId: string, digest: string): Promise<boolean> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT ${replacementNeeded} AS needed`, args: { $poolId: poolId, $digest: digest },
-  }]);
-  return Number(rows![0]!.needed) === 1;
+function poolReleasesSql(filterP: string, filterP2: string, extraRunnerSelect = "", extraOuterSelect = ""): string {
+  return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
+      p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
+      r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
+      r.actor_id AS actor, r.changed_at AS changedAt,
+      coalesce(rc.runners, 0) AS runners,
+      coalesce(rc.outdated, 0) AS outdated${extraOuterSelect}
+    FROM pools AS p
+      LEFT JOIN pool_releases AS r ON r.pool_id = p.pool_id
+        AND r.revision = (SELECT max(revision) FROM pool_releases WHERE pool_id = p.pool_id)
+      LEFT JOIN (
+        SELECT rn.pool_id,
+          count(*) AS runners,
+          sum(CASE WHEN rn.release_digest IS NOT p2.image_digest THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
+        FROM runners AS rn
+        JOIN pools AS p2 ON p2.pool_id = rn.pool_id
+        WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying})
+          AND p2.archived_at IS NULL${filterP2}
+        GROUP BY rn.pool_id
+      ) AS rc ON rc.pool_id = p.pool_id
+    WHERE p.archived_at IS NULL${filterP}
+    ORDER BY p.pool_id`;
+}
+
+const allPoolReleasesSql = poolReleasesSql("", "");
+const singlePoolReleaseSql = poolReleasesSql(" AND p.pool_id = $poolId", " AND rn.pool_id = $poolId");
+const selectedPoolReleasesSql = poolReleasesSql(
+  " AND p.pool_id IN (SELECT value FROM json_each($pools))",
+  " AND rn.pool_id IN (SELECT value FROM json_each($pools))",
+);
+const singlePoolReleaseWithReplacementSql = poolReleasesSql(
+  " AND p.pool_id = $poolId",
+  " AND rn.pool_id = $poolId",
+  ",\n          max(CASE WHEN rn.release_digest IS NOT $digest THEN 1 ELSE 0 END) AS needsReplacement",
+  ",\n      coalesce(rc.needsReplacement, 0) AS needsReplacement",
+);
+
+function parsePoolRelease(row: BatchRow): PoolRelease {
+  return {
+    poolId: String(row.poolId), clusterId: String(row.clusterId), revision: Number(row.revision), version: String(row.version),
+    digest: row.digest === null ? null : String(row.digest),
+    previous: typeof row.previousVersion === "string" && typeof row.previousDigest === "string"
+      ? { version: row.previousVersion, digest: row.previousDigest } : null,
+    reducedCapacity: Number(row.reduced) === 1,
+    changedBy: row.actor === null || row.actor === undefined ? null : `github:${String(row.actor)}`,
+    changedAt: row.changedAt === null || row.changedAt === undefined ? null : Number(row.changedAt),
+    runners: Number(row.runners), outdated: Number(row.outdated),
+    image: typeof row.digest === "string" && typeof row.imageNamespace === "string" && typeof row.imageName === "string"
+      ? `${row.imageNamespace}/${row.imageName}` : null,
+    registryId: String(row.registryId),
+  };
+}
+
+export interface PoolReleaseChange {
+  poolId: string;
+  expectedRevision: number;
+  version: string;
+  digest: string;
+  reducedCapacity: boolean;
+  actorId: string;
+  now: number;
+  requireNoReplacement?: boolean;
+}
+
+function poolReleaseWriteStatements(change: PoolReleaseChange): BatchStatement[] {
+  const args = { $poolId: change.poolId };
+  return [
+    guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL AND revision = $expected)",
+      { ...args, $expected: change.expectedRevision }),
+    ...(change.requireNoReplacement ? [guard("runner-inventory-changed", `NOT ${replacementNeeded}`,
+      { ...args, $digest: change.digest })] : []),
+    {
+      sql: `INSERT INTO pool_releases (pool_id, revision, version, digest, previous_version, previous_digest, reduced_capacity, actor_id, changed_at)
+        SELECT $poolId, coalesce((SELECT max(revision) FROM pool_releases WHERE pool_id = $poolId), 0) + 1, $version, $digest,
+          desired_version, image_digest, $reduced, $actor, $now
+        FROM pools WHERE pool_id = $poolId`,
+      args: { ...args, $version: change.version, $digest: change.digest, $reduced: change.reducedCapacity ? 1 : 0, $actor: change.actorId, $now: change.now },
+    },
+    {
+      sql: "UPDATE pools SET desired_version = $version, image_digest = $digest, revision = revision + 1 WHERE pool_id = $poolId",
+      args: { ...args, $version: change.version, $digest: change.digest },
+    },
+  ];
 }
 
 /**
@@ -22,33 +100,34 @@ export async function releaseNeedsReplacement(store: BatchRunner, poolId: string
  */
 export async function setPoolRelease(
   store: BatchRunner,
-  change: { poolId: string; expectedRevision: number; version: string; digest: string; reducedCapacity: boolean; actorId: string; now: number;
-    requireNoReplacement?: boolean },
+  change: PoolReleaseChange,
 ): Promise<"saved" | "revision-conflict" | "runner-inventory-changed"> {
-  const args = { $poolId: change.poolId };
   try {
-    await store.runBatch([
-      guard("revision", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL AND revision = $expected)",
-        { ...args, $expected: change.expectedRevision }),
-      ...(change.requireNoReplacement ? [guard("runner-inventory-changed", `NOT ${replacementNeeded}`,
-        { ...args, $digest: change.digest })] : []),
-      {
-        sql: `INSERT INTO pool_releases (pool_id, revision, version, digest, previous_version, previous_digest, reduced_capacity, actor_id, changed_at)
-          SELECT $poolId, coalesce((SELECT max(revision) FROM pool_releases WHERE pool_id = $poolId), 0) + 1, $version, $digest,
-            desired_version, image_digest, $reduced, $actor, $now
-          FROM pools WHERE pool_id = $poolId`,
-        args: { ...args, $version: change.version, $digest: change.digest, $reduced: change.reducedCapacity ? 1 : 0, $actor: change.actorId, $now: change.now },
-      },
-      {
-        sql: "UPDATE pools SET desired_version = $version, image_digest = $digest, revision = revision + 1 WHERE pool_id = $poolId",
-        args: { ...args, $version: change.version, $digest: change.digest },
-      },
-    ]);
+    await store.runBatch(poolReleaseWriteStatements(change));
   } catch (error) {
     if (error instanceof GuardFailedError) return error.guard === "runner-inventory-changed" ? error.guard : "revision-conflict";
     throw error;
   }
   return "saved";
+}
+
+/** Commit a pool release change and read back the updated pool release in the same transaction. */
+export async function applyPoolRelease(
+  store: BatchRunner,
+  change: PoolReleaseChange,
+): Promise<{ status: "saved"; pool: PoolRelease } | { status: "revision-conflict" | "runner-inventory-changed" }> {
+  try {
+    const results = await store.runBatch([
+      ...poolReleaseWriteStatements(change),
+      { sql: singlePoolReleaseSql, args: { $poolId: change.poolId } },
+    ]);
+    return { status: "saved", pool: parsePoolRelease(results.at(-1)![0]!) };
+  } catch (error) {
+    if (error instanceof GuardFailedError) {
+      return { status: error.guard === "runner-inventory-changed" ? "runner-inventory-changed" : "revision-conflict" };
+    }
+    throw error;
+  }
 }
 
 export interface PoolRelease {
@@ -71,33 +150,31 @@ export interface PoolRelease {
   registryId: string;
 }
 
-export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
+/** Read one pool's release state and whether moving to `digest` needs runner replacement in one query. */
+export async function readPoolReleaseWithReplacement(
+  store: BatchRunner,
+  poolId: string,
+  digest: string,
+): Promise<{ pool: PoolRelease; needsReplacement: boolean } | null> {
   const [rows] = await store.runBatch([{
-    sql: `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
-        p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
-        r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
-        r.actor_id AS actor, r.changed_at AS changedAt,
-        (SELECT count(*) FROM runners WHERE pool_id = p.pool_id AND state IN (${occupying})) AS runners,
-        (SELECT count(*) FROM runners WHERE pool_id = p.pool_id AND state IN (${occupying})
-          AND release_digest IS NOT p.image_digest) AS outdated
-      FROM pools AS p
-        LEFT JOIN pool_releases AS r ON r.pool_id = p.pool_id
-          AND r.revision = (SELECT max(revision) FROM pool_releases WHERE pool_id = p.pool_id)
-      WHERE p.archived_at IS NULL AND ($all OR p.pool_id IN (SELECT value FROM json_each($pools)))
-      ORDER BY p.pool_id`,
-    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+    sql: singlePoolReleaseWithReplacementSql,
+    args: { $poolId: poolId, $digest: digest },
   }]);
-  return rows!.map((row) => ({
-    poolId: String(row.poolId), clusterId: String(row.clusterId), revision: Number(row.revision), version: String(row.version),
-    digest: row.digest === null ? null : String(row.digest),
-    previous: typeof row.previousVersion === "string" && typeof row.previousDigest === "string"
-      ? { version: row.previousVersion, digest: row.previousDigest } : null,
-    reducedCapacity: Number(row.reduced) === 1,
-    changedBy: row.actor === null || row.actor === undefined ? null : `github:${String(row.actor)}`,
-    changedAt: row.changedAt === null || row.changedAt === undefined ? null : Number(row.changedAt),
-    runners: Number(row.runners), outdated: Number(row.outdated),
-    image: typeof row.digest === "string" && typeof row.imageNamespace === "string" && typeof row.imageName === "string"
-      ? `${row.imageNamespace}/${row.imageName}` : null,
-    registryId: String(row.registryId),
-  }));
+  const row = rows![0];
+  if (!row) return null;
+  return {
+    pool: parsePoolRelease(row),
+    needsReplacement: Number(row.needsReplacement) === 1,
+  };
+}
+
+export async function readPoolReleases(store: BatchRunner, poolIds: "*" | readonly string[]): Promise<PoolRelease[]> {
+  if (poolIds !== "*" && poolIds.length === 0) return [];
+  const statement: BatchStatement = poolIds === "*"
+    ? { sql: allPoolReleasesSql }
+    : poolIds.length === 1
+      ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]! } }
+      : { sql: selectedPoolReleasesSql, args: { $pools: JSON.stringify(poolIds) } };
+  const [rows] = await store.runBatch([statement]);
+  return rows!.map(parsePoolRelease);
 }

@@ -1,12 +1,16 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
-import { readPoolReleases, releaseNeedsReplacement, setPoolRelease, type PoolRelease } from "../../../packages/control/store/releases.ts";
+import {
+  applyPoolRelease, readPoolReleases, readPoolReleaseWithReplacement, type PoolRelease,
+} from "../../../packages/control/store/releases.ts";
 import { digestPattern, versionPattern } from "../../../packages/providers/release-manifest.ts";
 import { ReleaseCheckError, type PublishedRelease, type ReleaseChannel } from "../../../packages/providers/releases.ts";
 
 /** How often the manager looks for a new release. */
 const checkIntervalMs = 6 * 60 * 60_000;
+const numericIdentifier = /^\d+$/;
+const poolReleasePath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/release$/;
 
 export interface ReleaseSource {
   latest(channel: ReleaseChannel): Promise<PublishedRelease>;
@@ -34,7 +38,8 @@ export class ReleaseWatcher {
   #state: ReleaseCheck = { release: null, checkedAt: null, error: null };
   #timer: ReturnType<typeof setTimeout> | null = null;
   #running: Promise<void> | null = null;
-  #stopped = false;
+  #started = false;
+  #runId = 0;
 
   constructor(options: {
     source: ReleaseSource; channel: ReleaseChannel; now?: () => number; intervalMs?: number;
@@ -69,10 +74,14 @@ export class ReleaseWatcher {
   }
 
   start(): void {
-    this.#stopped = false;
+    if (this.#started) return;
+    this.#started = true;
+    const runId = ++this.#runId;
     const tick = () => {
       void this.check().finally(() => {
-        if (!this.#stopped) this.#timer = setTimeout(tick, this.#intervalMs);
+        if (this.#started && this.#runId === runId) {
+          this.#timer = setTimeout(tick, this.#intervalMs);
+        }
       });
     };
     tick();
@@ -80,15 +89,20 @@ export class ReleaseWatcher {
 
   /** Stops further checks. A check in flight is left to finish on its own; nothing waits on it. */
   stop(): void {
-    this.#stopped = true;
+    this.#started = false;
+    this.#runId++;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
   }
 }
 
 function identifiers(version: string): { core: number[]; pre: string[] } {
-  const [main, pre] = version.split("+")[0]!.split(/-(.*)/s);
-  return { core: main!.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+  const buildIdx = version.indexOf("+");
+  const withoutBuild = buildIdx === -1 ? version : version.slice(0, buildIdx);
+  const dashIdx = withoutBuild.indexOf("-");
+  const main = dashIdx === -1 ? withoutBuild : withoutBuild.slice(0, dashIdx);
+  const pre = dashIdx === -1 ? "" : withoutBuild.slice(dashIdx + 1);
+  return { core: main.split(".").map(Number), pre: pre ? pre.split(".") : [] };
 }
 
 /** SemVer precedence: negative when a is older than b, zero when equal, positive when newer. Build metadata is ignored. */
@@ -106,8 +120,8 @@ export function compareVersions(a: string, b: string): number {
     if (p === undefined) return -1;
     if (q === undefined) return 1;
     if (p === q) continue;
-    const pn = /^\d+$/.test(p);
-    const qn = /^\d+$/.test(q);
+    const pn = numericIdentifier.test(p);
+    const qn = numericIdentifier.test(q);
     if (pn && qn) return Number(p) - Number(q);
     if (pn !== qn) return pn ? -1 : 1;
     return p < q ? -1 : 1;
@@ -193,9 +207,9 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
     const grant = options.grants.summarize(user.githubUserId);
     if (!grant) throw new RequestError(401, "authentication-required");
-    const { release, checkedAt, error } = options.watcher.state;
     const pools = (await readPoolReleases(options.store, grant.pools === "*" ? "*" : grant.pools))
       .filter((pool) => options.grants.allows(user.githubUserId, "view-policy", { kind: "pool", poolId: pool.poolId }));
+    const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
     return reply({
       latest: release && {
@@ -225,8 +239,9 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     if (typeof version !== "string" || version.length > 128) throw new RequestError(400, "invalid-field", "version");
     if (typeof digest !== "string" || !digestPattern.test(digest)) throw new RequestError(400, "invalid-field", "digest");
     if (reducedCapacity !== undefined && typeof reducedCapacity !== "boolean") throw new RequestError(400, "invalid-field", "reducedCapacity");
-    const [current] = await readPoolReleases(options.store, [poolId]);
-    if (!current) throw new RequestError(404, "not-found");
+    const currentState = await readPoolReleaseWithReplacement(options.store, poolId, digest);
+    if (!currentState) throw new RequestError(404, "not-found");
+    const { pool: current, needsReplacement } = currentState;
     // Going back to the release the last change replaced is a rollback; anything else is an upgrade.
     const rollingBack = current.previous !== null && current.previous.digest === digest && current.previous.version === version;
     // A new release is SemVer without build metadata, since the version is also the image tag. A rollback
@@ -242,21 +257,22 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     if (current.digest === digest && current.version === version) {
       return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId) }, 409);
     }
-    const needsReplacement = await releaseNeedsReplacement(options.store, poolId, digest);
     if (needsReplacement) {
       if (!options.upgradeSmoke) return reply({ error: "upgrade-smoke-not-configured" }, 409);
       const compatible = await options.upgradeSmoke.matchesCluster(current.clusterId).catch(() => null);
       if (compatible === null) return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
       if (!compatible) return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
     }
-    const saved = await setPoolRelease(options.store, {
+    const applied = await applyPoolRelease(options.store, {
       poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,
       actorId: String(user.githubUserId), now: now(), requireNoReplacement: !needsReplacement,
     });
-    const [latest] = await readPoolReleases(options.store, [poolId]);
-    if (saved !== "saved") return reply({ error: saved, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
+    if (applied.status !== "saved") {
+      const [latest] = await readPoolReleases(options.store, [poolId]);
+      return reply({ error: applied.status, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
+    }
     options.onChanged?.();
-    return reply({ pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) });
+    return reply({ pool: presentPool(applied.pool, options.watcher.state.release, options.releaseRegistryId) });
   }
 
   return async function route(request: Request): Promise<Response> {
@@ -268,7 +284,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
         if (!user) throw new RequestError(401, "authentication-required");
         return await list(user);
       }
-      const match = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/release$/.exec(path);
+      const match = poolReleasePath.exec(path);
       if (!match) throw new RequestError(404, "not-found");
       if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
       if (!user) throw new RequestError(401, "authentication-required");
