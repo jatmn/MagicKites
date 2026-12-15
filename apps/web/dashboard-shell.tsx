@@ -51,10 +51,10 @@ function DashboardShell({ theme }: { theme: Theme }) {
         <div className="masthead-content">
           <a className="brand" href="#/fleet">
             <svg width="32" height="36" viewBox="0 0 32 36" fill="none" aria-hidden="true">
-              <path fill="#4ee1be" d="M2 10 23 1l7 13-17 14z" />
-              <path fill="#a5f6dd" d="M2 10 23 1l-5 11z" />
-              <path fill="#14ae9a" d="m13 28 5-16 12 2z" />
-              <path d="M13 27q-1 6-7 6" stroke="#4ee1be" strokeWidth="2" strokeLinecap="round" />
+              <path fill="var(--brand-primary)" d="M2 10 23 1l7 13-17 14z" />
+              <path fill="var(--brand-light)" d="M2 10 23 1l-5 11z" />
+              <path fill="var(--brand-deep)" d="m13 28 5-16 12 2z" />
+              <path d="M13 27q-1 6-7 6" stroke="var(--brand-primary)" strokeWidth="2" strokeLinecap="round" />
             </svg>
             MagicKites
           </a>

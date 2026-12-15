@@ -21,8 +21,8 @@ type Options = ComposeOption<
 
 const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
-const lightSeriesFallback = ["#138067", "#4c76d9", "#bd5a10", "#bb4f81", "#827011", "#6b5ac5", "#237d9a", "#ba5060"];
-const darkSeriesFallback = ["#72d4b8", "#9bb9ff", "#ffbb78", "#ffa6d3", "#e7d273", "#c9b0ff", "#73c5e1", "#ff9da9"];
+const lightSeriesFallback = ["#0a6e4c", "#1d58c4", "#a84c08", "#a32d6b", "#6f5c08", "#5e3ec2", "#0d6b85", "#b8293d"];
+const darkSeriesFallback = ["#5ee3b3", "#8cb8ff", "#ffb366", "#ff99cc", "#ebd367", "#c4a6ff", "#6bd1ee", "#ff8f9e"];
 
 interface ChartPalette {
   text: string;
@@ -30,6 +30,7 @@ interface ChartPalette {
   paper: string;
   border: string;
   fieldBorder: string;
+  brush: string;
   series: string[];
   events: Record<AnalyticsEvent["kind"], string>;
 }
@@ -104,13 +105,14 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
     resolveCssColor(style.getPropertyValue(name) || rootStyle.getPropertyValue(name), dark, fallback);
   const fallbackSeries = dark ? darkSeriesFallback : lightSeriesFallback;
   const series = fallbackSeries.map((fallback, index) => readVar(`--analytics-series-${index + 1}`, fallback));
-  const muted = readVar("--muted", dark ? "#a6b6cc" : "#52657d");
+  const muted = readVar("--muted", dark ? "#b4c4dc" : "#43536a");
   return {
     text: resolveCssColor(style.color, dark, muted),
-    ink: readVar("--ink", dark ? "#eff5ff" : "#14233b"),
-    paper: readVar("--paper", dark ? "#172236" : "#ffffff"),
-    border: readVar("--border", dark ? "#334560" : "#dce3ec"),
-    fieldBorder: readVar("--field-border", dark ? "#637998" : "#a8b6c8"),
+    ink: readVar("--ink", dark ? "#f1f6ff" : "#101b2e"),
+    paper: readVar("--paper", dark ? "#151e2c" : "#ffffff"),
+    border: readVar("--border", dark ? "#788cac" : "#6a7a91"),
+    fieldBorder: readVar("--field-border", dark ? "#92a7c7" : "#52627a"),
+    brush: readVar("--analytics-brush", dark ? "#60a5fa44" : "#2563eb38"),
     series,
     events: {
       scale: series[6]!,
@@ -265,7 +267,7 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
         { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor }, borderColor: palette.border },
       ],
       toolbox: {
-        feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: "#4c76d944" } } },
+        feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: palette.brush } } },
       },
       series,
     };
