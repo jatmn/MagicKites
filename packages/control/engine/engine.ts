@@ -34,6 +34,7 @@ import {
 import {
   bytesPerMiB,
   defaultPodResourceCeiling,
+  deriveSizeLabel,
   resolveRunnerLimits,
   validatePodLayout,
   type PodResourceCeiling,
@@ -747,6 +748,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
           resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
+          sizeLabel: deriveSizeLabel(resourceLimits) ?? undefined,
         },
       });
       break;

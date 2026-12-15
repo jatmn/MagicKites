@@ -18,12 +18,23 @@ import { TabBar } from "./ui/tabs.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
+export interface UsagePoolEntry extends UsageTotals {
+  poolId: string;
+  sizes?: Array<{ size: string } & UsageTotals>;
+}
+
+export interface UsageSizeEntry extends UsageTotals {
+  size: string;
+  pools?: Array<{ poolId: string } & UsageTotals>;
+}
+
 export interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
     through: number;
     totals: UsageTotals;
-    pools: Array<{ poolId: string } & UsageTotals>;
+    pools: UsagePoolEntry[];
+    sizes?: UsageSizeEntry[];
     regions?: Array<{ region: string } & UsageTotals>;
     days?: Array<{ dayStart: number } & UsageTotals>;
     complete: boolean;
@@ -551,37 +562,191 @@ function Budgets({ budgets, currentPeriodStart, pool, editor, dirty, notice }: {
   </section>;
 }
 
-function UsageRow({ name, totals, priced }: { name: string; totals: UsageTotals; priced: boolean }) {
+function UsageRow({ name, totals, priced, showJobs, subrow = false, expandable = false, expanded = false, onToggle }: {
+  name: string;
+  totals: UsageTotals;
+  priced: boolean;
+  showJobs: boolean;
+  subrow?: boolean;
+  expandable?: boolean;
+  expanded?: boolean;
+  onToggle?: () => void;
+}) {
   const cost = (metric: keyof UsageTotals["cost"]) => {
     const minutes = totals.pricedMinutes[metric === "total" ? "any" : metric];
     return minutes ? formatMicrodollars(totals.cost[metric]) : "—";
   };
-  const amounts = [totals.runnerHours, totals.coreHours, totals.ramGbHours, totals.egressGb].map((value, index) =>
-    <td key={index} className="numeric">{number.format(value)}</td>);
-  return <tr>
-    <th scope="row">{name}</th>
-    {amounts}
+  return <tr className={subrow ? "usage-subrow" : undefined}>
+    <th scope="row" className={subrow ? "usage-subrow-label" : undefined}>
+      {expandable && onToggle
+        ? <button type="button" className="usage-expand-toggle" aria-expanded={expanded} onClick={onToggle}>
+          <span aria-hidden="true">{expanded ? "▾" : "▸"}</span> {name}
+        </button>
+        : name}
+    </th>
+    <td className="numeric">{number.format(totals.runnerHours)}</td>
+    {showJobs && <td className="numeric">{number.format(totals.jobs ?? 0)}</td>}
+    <td className="numeric">{number.format(totals.coreHours)}</td>
+    <td className="numeric">{number.format(totals.ramGbHours)}</td>
+    <td className="numeric">{number.format(totals.egressGb)}</td>
     {priced && (totals.pricedMinutes.any
       ? (["cpu", "ram", "egress", "total"] as const).map((metric) => <td key={metric} className="numeric">{cost(metric)}</td>)
       : <td colSpan={4} className="table-note">{totals.unpricedPodMinutes ? "Not priced" : "Not measured yet"}</td>)}
   </tr>;
 }
 
-export function UsageTable({ estimate, hideUnpricedNote = false }: {
-  estimate: UsageResponse["estimate"]; hideUnpricedNote?: boolean;
+function buildSizeGroupsFromPools(pools: readonly UsagePoolEntry[]): UsageSizeEntry[] {
+  const map = new Map<string, Array<{ poolId: string } & UsageTotals>>();
+  for (const pool of pools) {
+    for (const sizeEntry of pool.sizes ?? []) {
+      const list = map.get(sizeEntry.size) ?? [];
+      list.push({ ...sizeEntry, poolId: pool.poolId });
+      map.set(sizeEntry.size, list);
+    }
+  }
+  return [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([size, poolEntries]) => {
+      const sum: UsageTotals = {
+        coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, jobs: 0,
+        expectedPodMinutes: 0, completePodMinutes: 0, unpricedPodMinutes: 0,
+        pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 },
+        cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+      };
+      for (const entry of poolEntries) {
+        sum.coreHours += entry.coreHours;
+        sum.ramBlockHours += entry.ramBlockHours;
+        sum.ramGbHours += entry.ramGbHours;
+        sum.egressGb += entry.egressGb;
+        sum.jobs = (sum.jobs ?? 0) + (entry.jobs ?? 0);
+        sum.expectedPodMinutes += entry.expectedPodMinutes;
+        sum.completePodMinutes += entry.completePodMinutes;
+        sum.unpricedPodMinutes += entry.unpricedPodMinutes;
+        sum.pricedMinutes.any += entry.pricedMinutes.any;
+        sum.pricedMinutes.cpu += entry.pricedMinutes.cpu;
+        sum.pricedMinutes.ram += entry.pricedMinutes.ram;
+        sum.pricedMinutes.egress += entry.pricedMinutes.egress;
+        sum.cost.cpu += entry.cost.cpu;
+        sum.cost.ram += entry.cost.ram;
+        sum.cost.egress += entry.cost.egress;
+        sum.cost.total += entry.cost.total;
+      }
+      sum.runnerHours = sum.expectedPodMinutes / 60;
+      return { size, ...sum, pools: poolEntries };
+    });
+}
+
+export type UsageGroupBy = "pool" | "size";
+
+export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy = "pool" }: {
+  estimate: UsageResponse["estimate"];
+  hideUnpricedNote?: boolean;
+  initialGroupBy?: UsageGroupBy;
 }) {
+  const [groupBy, setGroupBy] = useState<UsageGroupBy>(initialGroupBy);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const { totals } = estimate;
   const priced = totals.pricedMinutes.any > 0;
-  const columns = ["Scope", "Runner-hours", "Core-hours", "Memory GB-hours", "Egress GB", ...priced ? ["CPU", "Memory", "Egress", "Total"] : []];
+  const sizeGroups = estimate.sizes && estimate.sizes.length > 0
+    ? estimate.sizes
+    : buildSizeGroupsFromPools(estimate.pools);
+  const hasSizes = sizeGroups.length > 0 || estimate.pools.some((entry) => (entry.sizes?.length ?? 0) > 0);
+  const showJobs = totals.jobs !== undefined || estimate.pools.some((entry) => entry.jobs !== undefined);
+  const columns = [
+    groupBy === "size" ? "Size / Pool" : "Scope",
+    "Runner-hours",
+    ...(showJobs ? ["Jobs"] : []),
+    "Core-hours",
+    "Memory GB-hours",
+    "Egress GB",
+    ...priced ? ["CPU", "Memory", "Egress", "Total"] : [],
+  ];
+  const toggleGroup = (key: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const activeGroupBy: UsageGroupBy = hasSizes ? groupBy : "pool";
+
   return <>
-    <div className="table-wrap" tabIndex={0} role="region" aria-label="Usage by pool">
+    {hasSizes && <div className="usage-group-bar">
+      <span className="muted">Group by:</span>
+      <div className="quick-filters" role="group" aria-label="Group usage by">
+        <button type="button" className="filter-pill" aria-pressed={activeGroupBy === "pool"}
+          onClick={() => setGroupBy("pool")}>Pool</button>
+        <button type="button" className="filter-pill" aria-pressed={activeGroupBy === "size"}
+          onClick={() => setGroupBy("size")}>Size</button>
+      </div>
+    </div>}
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={activeGroupBy === "size" ? "Usage by size" : "Usage by pool"}>
       <table className="data-table">
         <thead><tr>{columns.map((label, index) =>
           <th key={label} scope="col" className={index ? "numeric" : undefined}>{label}</th>)}</tr></thead>
         <tbody>
-          {estimate.pools.map((entry) => <UsageRow key={entry.poolId} name={entry.poolId} totals={entry} priced={priced} />)}
+          {activeGroupBy === "pool"
+            ? estimate.pools.flatMap((entry) => {
+              const subSizes = entry.sizes ?? [];
+              const expandable = subSizes.length > 0;
+              const key = `pool:${entry.poolId}`;
+              const expanded = expandable && !collapsed.has(key);
+              return [
+                <UsageRow
+                  key={key}
+                  name={entry.poolId}
+                  totals={entry}
+                  priced={priced}
+                  showJobs={showJobs}
+                  expandable={expandable}
+                  expanded={expanded}
+                  onToggle={() => toggleGroup(key)}
+                />,
+                ...(expanded ? subSizes.map((sub) => (
+                  <UsageRow
+                    key={`${key}:${sub.size}`}
+                    name={sub.size}
+                    totals={sub}
+                    priced={priced}
+                    showJobs={showJobs}
+                    subrow
+                  />
+                )) : []),
+              ];
+            })
+            : sizeGroups.flatMap((entry) => {
+              const subPools = entry.pools ?? [];
+              const expandable = subPools.length > 0;
+              const key = `size:${entry.size}`;
+              const expanded = expandable && !collapsed.has(key);
+              return [
+                <UsageRow
+                  key={key}
+                  name={entry.size}
+                  totals={entry}
+                  priced={priced}
+                  showJobs={showJobs}
+                  expandable={expandable}
+                  expanded={expanded}
+                  onToggle={() => toggleGroup(key)}
+                />,
+                ...(expanded ? subPools.map((sub) => (
+                  <UsageRow
+                    key={`${key}:${sub.poolId}`}
+                    name={sub.poolId}
+                    totals={sub}
+                    priced={priced}
+                    showJobs={showJobs}
+                    subrow
+                  />
+                )) : []),
+              ];
+            })}
         </tbody>
-        {estimate.pools.length !== 1 && <tfoot><UsageRow name="All shown pools" totals={totals} priced={priced} /></tfoot>}
+        {(activeGroupBy === "pool" ? estimate.pools.length !== 1 : sizeGroups.length !== 1) && (
+          <tfoot><UsageRow name="All shown pools" totals={totals} priced={priced} showJobs={showJobs} /></tfoot>
+        )}
       </table>
     </div>
     {!priced

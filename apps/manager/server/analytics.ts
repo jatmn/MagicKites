@@ -269,7 +269,7 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   const batchResults = await store.runBatch(batchStatements);
   const choices = choiceBuilt
     ? parseAnalyticsChoicesRows(choiceBuilt.dimensions, batchResults.slice(choiceStart, choiceStart + choiceBuilt.statements.length))
-    : { pool: [], runner: [], region: [], release: [] };
+    : { pool: [], runner: [], size: [], region: [], release: [] };
   const events = parseAnalyticsEventRows(batchResults[eventsIdx]!);
   // The built-in Bunny default rate card is active from install whenever no custom card overrides it.
   const rateCardMissing = false;

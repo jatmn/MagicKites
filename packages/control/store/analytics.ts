@@ -6,7 +6,8 @@ import { planMetricsReads, type MetricsRange } from "../../metrics/ranges.ts";
 import type { BatchRunner, BatchStatement } from "./batch.ts";
 import { bunnyDefaultEgressSql, bunnyDefaultRateCard } from "../budget/usage.ts";
 import { confirmAfterMs, ramBlockBytes, tierWidths } from "./metrics.ts";
-import { analyticFilter, analyticGroup, releaseValue, type AnalyticsSelection } from "./analytics-scope.ts";
+import { analyticFilter, analyticGroup, releaseValue, sizeValue, type AnalyticsSelection } from "./analytics-scope.ts";
+import type { PoolSelection } from "./contracts.ts";
 
 export const analyticsSeriesLimit = 24;
 export class TooManyAnalyticsSeries extends Error {}
@@ -46,13 +47,19 @@ const maxRows = analyticsSeriesLimit * 721;
 const bucket = (time: string) => `$anchor + CAST((${time} - $anchor) / $width AS INTEGER) * $width`;
 const hour = tierWidths.hourly;
 const fiveMinutes = tierWidths["five-minute"];
-const allChoiceDimensions: readonly AnalyticsFilter[] = ["pool", "runner", "region", "release"];
+const allChoiceDimensions: readonly AnalyticsFilter[] = ["pool", "runner", "size", "region", "release"];
 const rangeArgs = (range: AnalyticsRange) => ({ $from: range.from, $to: range.to, $width: range.bucketMilliseconds, $anchor: range.native ? 0 : range.from });
 
-const runnerColumns = { pool: "r.pool_id", runner: "r.runner_id", release: releaseValue };
+const runnerColumns = { pool: "r.pool_id", runner: "r.runner_id", size: sizeValue, release: releaseValue };
 const podColumns = { ...runnerColumns, region: "p.region" };
 const runnerRegion = { ...runnerColumns, region: "a.region" };
-const samplesColumns = { ...runnerColumns, pool: "a.pool_id", region: "coalesce(s.value ->> '$.region', a.region)" };
+const jobColumns = { ...runnerRegion, size: "coalesce(a.size_label, r.size_label, 'Default')" };
+const samplesColumns = {
+  ...runnerColumns,
+  pool: "a.pool_id",
+  region: "coalesce(s.value ->> '$.region', a.region)",
+  size: "coalesce(s.value ->> '$.sizeLabel', a.size_label, r.size_label, 'Default')",
+};
 const jobResourceColumns = {
   ...runnerColumns,
   pool: "j.pool_id",
@@ -98,6 +105,16 @@ export function buildAnalyticsChoicesQueries(
         ORDER BY r.planned_name, r.pool_id, r.created_at DESC`,
       args: { ...runnerScope.args, $from: from, $to: to },
     }),
+    size: () => ({
+      sql: `SELECT DISTINCT ${sizeValue} AS id FROM runners AS r
+        WHERE ${runnerScope.sql} AND r.created_at < $to AND (r.deleted_at IS NULL OR r.deleted_at >= $from)
+        UNION SELECT DISTINCT ${samplesColumns.size} AS id ${sampleRows}
+          WHERE a.observed_at >= $from AND a.observed_at < $to AND ${sampleScope.sql} AND (r.runner_id IS NOT NULL OR a.size_label IS NOT NULL)
+        UNION SELECT DISTINCT ${jobColumns.size} AS id FROM analytics_jobs AS a JOIN runners AS r USING (runner_id)
+          WHERE a.finished_at >= $from AND a.finished_at < $to AND ${runnerScope.sql}
+        ORDER BY id`,
+      args: { ...runnerScope.args, ...sampleScope.args, $from: from, $to: to },
+    }),
     region: () => ({
       sql: `SELECT DISTINCT p.region AS id FROM pods AS p JOIN runners AS r USING (runner_id)
         WHERE ${podScope.sql} AND p.first_seen_at < $to AND p.last_seen_at >= $from
@@ -117,7 +134,7 @@ export function buildAnalyticsChoicesQueries(
 export function parseAnalyticsChoicesRows(
   dimensions: readonly AnalyticsFilter[], results: readonly (readonly Record<string, unknown>[])[],
 ): AnalyticsChoices {
-  const out: AnalyticsChoices = { pool: [], runner: [], region: [], release: [] };
+  const out: AnalyticsChoices = { pool: [], runner: [], size: [], region: [], release: [] };
   dimensions.forEach((dimension, index) => {
     out[dimension] = (results[index] ?? []).map(({ id, label }) => ({ id: String(id), label: String(label ?? id) }));
   });
@@ -130,7 +147,7 @@ export async function readAnalyticsChoices(
 ): Promise<AnalyticsChoices> {
   // A retired runner can still have measurements. Keep discovery scoped by the
   // runner's actual pool, including its historical release and pod regions.
-  if (!dimensions.length) return { pool: [], runner: [], region: [], release: [] };
+  if (!dimensions.length) return { pool: [], runner: [], size: [], region: [], release: [] };
   const built = buildAnalyticsChoicesQueries(selection, from, to, dimensions);
   const results = await store.runBatch(built.statements);
   return parseAnalyticsChoicesRows(built.dimensions, results);
@@ -180,8 +197,8 @@ const jobStatExpressions: Record<string, { value: string; samples: string }> = {
 };
 
 function jobsCountMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields: readonly string[]): BatchStatement {
-  const scope = analyticFilter(selection, runnerRegion);
-  const group = analyticGroup(selection, runnerRegion);
+  const scope = analyticFilter(selection, jobColumns);
+  const group = analyticGroup(selection, jobColumns);
   const coveredScope = analyticFilter(selection, samplesColumns);
   const coveredGroup = analyticGroup(selection, samplesColumns);
   const poolFilter = analyticFilter({ ...selection, filters: selection.filters.pool ? { pool: selection.filters.pool } : {} }, { pool: "p.pool_id" });
@@ -244,8 +261,8 @@ function jobsCountMulti(selection: AnalyticsSelection, range: AnalyticsRange, fi
 }
 
 function jobsStatMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields: readonly string[]): BatchStatement {
-  const scope = analyticFilter(selection, runnerRegion);
-  const group = analyticGroup(selection, runnerRegion);
+  const scope = analyticFilter(selection, jobColumns);
+  const group = analyticGroup(selection, jobColumns);
   const cols = fields.map((field) => `${jobStatExpressions[field]!.value} AS v_${field}, ${jobStatExpressions[field]!.samples} AS s_${field}`).join(", ");
   return {
     sql: `SELECT ${group} AS id, ${bucket("finished_at")} AS at, ${cols}
@@ -331,7 +348,7 @@ function resourcesPair(
   const args: Record<string, unknown> = {
     ...scope.args, $width: range.bucketMilliseconds, $anchor: range.native ? 0 : range.from, $metric: metric,
   };
-  const simpleScope = !selection.filters.region && !selection.filters.release && !selection.filters.runner;
+  const simpleScope = !selection.filters.region && !selection.filters.release && !selection.filters.runner && !selection.filters.size;
   const aggregatePeak = wantPeak && simpleScope ? selection.group === "pool" || (selection.group === "fleet" &&
     (selection.filters.pool || selection.pools !== "*" && selection.pools.length === 1)) ? "pool" :
     selection.group === "fleet" && selection.pools === "*" ? "fleet" : null : null;
@@ -527,7 +544,8 @@ export async function readAnalyticsContainerTimes(store: BatchRunner, selection:
 
 /** Build the 4 compact statements needed to compute executive KPIs + exact p50/p95 percentiles over [from, to). */
 export function buildAnalyticsSummaryQueries(selection: AnalyticsSelection, from: number, to: number): BatchStatement[] {
-  const jobScope = analyticFilter(selection, runnerRegion);
+  const jobScope = analyticFilter(selection, jobColumns);
+  const regScope = analyticFilter(selection, runnerRegion);
   const sampleScope = analyticFilter(selection, samplesColumns);
   const telemetryScope = analyticFilter(selection, jobResourceColumns);
   return [
@@ -564,12 +582,12 @@ export function buildAnalyticsSummaryQueries(selection: AnalyticsSelection, from
       sql: `WITH ranked AS (
         SELECT duration_ms / 1000.0 AS v, row_number() OVER (ORDER BY duration_ms) AS rn, count(*) OVER () AS n
         FROM analytics_registrations AS a JOIN runners AS r USING (runner_id)
-        WHERE connected_at >= $from AND connected_at < $to AND ${jobScope.sql}
+        WHERE connected_at >= $from AND connected_at < $to AND ${regScope.sql}
       )
       SELECT ${percentileExpr(0.5)} AS registrationP50Seconds,
         ${percentileExpr(0.95)} AS registrationP95Seconds
       FROM ranked`,
-      args: { ...jobScope.args, $from: from, $to: to },
+      args: { ...regScope.args, $from: from, $to: to },
     },
     {
       sql: `SELECT avg(CASE WHEN (${workload}) IN ('idle', 'paused') THEN 1.0 ELSE 0.0 END) AS idleShare
@@ -643,8 +661,8 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
   const scope = analyticFilter(selection, podColumns);
   const group = analyticGroup(selection, podColumns);
   const idleScope = analyticFilter(selection, samplesColumns);
-  const jobScope = analyticFilter(selection, runnerRegion);
-  const jobGroup = analyticGroup(selection, runnerRegion);
+  const jobScope = analyticFilter(selection, jobColumns);
+  const jobGroup = analyticGroup(selection, jobColumns);
   const summarizeSpend = fields.length === 1 && fields[0] === "measuredSpend";
   const wantIdle = fields.includes("idleCost") || fields.includes("busyCost");
   const useFineIdle = wantIdle && (range.bucketMilliseconds <= hour || !!range.fineCost);
@@ -1092,4 +1110,59 @@ export async function readAnalyticsValues(
   if (!query) return [];
   const [rows] = await store.runBatch([query]);
   return parseAnalyticsValueRows(rows!);
+}
+
+export interface PoolPeriodJobCounts {
+  readonly jobsRun: number;
+  readonly passed: number;
+  readonly failed: number;
+}
+
+/** Build the per-pool completed job count statement so callers can batch it with fleet reads. */
+export function poolPeriodJobCountsStatement(
+  poolIds: PoolSelection,
+  from: number,
+  to: number,
+): BatchStatement {
+  return {
+    sql: `SELECT pool_id AS poolId,
+        count(*) AS jobsRun,
+        coalesce(sum(outcome = 'passed'), 0) AS passed,
+        coalesce(sum(outcome IN ('failed', 'soft-failed', 'timed-out')), 0) AS failed
+      FROM analytics_jobs
+      WHERE finished_at >= $from AND finished_at < $to
+        AND ($all = 1 OR pool_id IN (SELECT value FROM json_each($pools)))
+      GROUP BY pool_id`,
+    args: {
+      $from: from,
+      $to: to,
+      $all: poolIds === "*" ? 1 : 0,
+      $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+    },
+  };
+}
+
+/** Parse raw rows returned by `poolPeriodJobCountsStatement`. */
+export function parsePoolPeriodJobCounts(
+  rows: readonly Record<string, unknown>[],
+): Map<string, PoolPeriodJobCounts> {
+  return new Map(rows.map((row) => [
+    String(row.poolId),
+    {
+      jobsRun: Number(row.jobsRun ?? 0),
+      passed: Number(row.passed ?? 0),
+      failed: Number(row.failed ?? 0),
+    },
+  ]));
+}
+
+/** Count completed Buildkite jobs per pool over [from, to) for Fleet & Pools headers. */
+export async function readPoolPeriodJobCounts(
+  store: BatchRunner,
+  poolIds: PoolSelection,
+  from: number,
+  to: number,
+): Promise<Map<string, PoolPeriodJobCounts>> {
+  const [rows] = await store.runBatch([poolPeriodJobCountsStatement(poolIds, from, to)]);
+  return parsePoolPeriodJobCounts(rows!);
 }

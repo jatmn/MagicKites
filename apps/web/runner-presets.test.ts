@@ -3,8 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   defaultPodResourceCeiling,
+  deriveRunnerSize,
+  deriveSizeLabel,
   ephemeralStorageLimitGiB,
   minimumPodResourceCeiling,
+  shortSizeName,
+  summarizeRunnerSizes,
   validatePodLayout,
   type PodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
@@ -154,4 +158,34 @@ test("runner-presets.ts stays pure with no React imports", () => {
   const source = readFileSync(resolve(import.meta.dir, "runner-presets.ts"), "utf8");
   expect(source).not.toMatch(/from\s+["']react["']/);
   expect(source).not.toMatch(/from\s+["']\.\/.*\.tsx["']/);
+});
+
+test("derives canonical size labels for presets, custom shapes, partial limits, and runner size summaries", () => {
+  expect(deriveSizeLabel({ cpuMillis: 1_000, memoryMiB: 5_120 })).toBe("Slim · 1 vCPU / 5 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 2_000, memoryMiB: 8_192 })).toBe("Standard · 2 vCPU / 8 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 4_000, memoryMiB: 16_384 })).toBe("Large · 4 vCPU / 16 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 8_000, memoryMiB: 32_768 })).toBe("XL · 8 vCPU / 32 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 16_000, memoryMiB: 65_536 })).toBe("Custom · 16 vCPU / 64 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 })).toBe("Custom · 3 vCPU / 6 GiB");
+  expect(deriveSizeLabel({ cpuMillis: 1_500 })).toBe("Custom · 1.5 vCPU");
+  expect(deriveSizeLabel({ memoryMiB: 512 })).toBe("Custom · 512 MiB");
+  expect(deriveSizeLabel({})).toBeNull();
+  expect(deriveSizeLabel(undefined)).toBeNull();
+  expect(deriveRunnerSize({ cpuMillis: 2_000, memoryMiB: 8_192 })).toEqual({
+    presetId: "standard", name: "Standard", specLabel: "2 vCPU / 8 GiB", label: "Standard · 2 vCPU / 8 GiB",
+  });
+  expect(shortSizeName("Standard · 2 vCPU / 8 GiB")).toBe("Standard");
+  expect(shortSizeName(null)).toBe("No limit");
+  expect(summarizeRunnerSizes([
+    "Standard · 2 vCPU / 8 GiB",
+    "Slim · 1 vCPU / 5 GiB",
+    "Slim · 1 vCPU / 5 GiB",
+    "Slim · 1 vCPU / 5 GiB",
+  ])).toEqual({
+    counts: [
+      { label: "Slim · 1 vCPU / 5 GiB", shortName: "Slim", count: 3 },
+      { label: "Standard · 2 vCPU / 8 GiB", shortName: "Standard", count: 1 },
+    ],
+    summary: "3 × Slim, 1 × Standard",
+  });
 });

@@ -427,7 +427,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   // Navigate back to Fleet and allow /v1/fleet to succeed: the page recovers on its own.
   harness.navigate("#/fleet");
   fleetAvailable = true;
-  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Ready runners"));
+  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Active runners"));
   expect(harness.elements.get("command-strip")!.hidden).toBe(false);
   expect(harness.elements.get("fleet")!.hidden).toBe(false);
   expect(harness.html("runner-table")).toContain("ci-01");

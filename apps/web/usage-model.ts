@@ -320,10 +320,25 @@ export const regionalEgressForCode = bunnyRegionalEgressForCode;
 
 export interface UsageExportTotals {
   runnerHours: number;
+  jobs?: number;
   coreHours: number;
   ramGbHours: number;
   egressGb: number;
   cost: { cpu: number; ram: number; egress: number; total: number };
+}
+
+export interface UsageExportSizeEntry extends UsageExportTotals {
+  size: string;
+}
+
+export interface UsageExportPoolEntry extends UsageExportTotals {
+  poolId: string;
+  sizes?: UsageExportSizeEntry[];
+}
+
+export interface UsageExportSizeGroup extends UsageExportTotals {
+  size: string;
+  pools?: Array<{ poolId: string } & UsageExportTotals>;
 }
 
 export interface UsageExportInput {
@@ -331,7 +346,8 @@ export interface UsageExportInput {
   estimate: {
     through: number;
     totals: UsageExportTotals;
-    pools: Array<{ poolId: string } & UsageExportTotals>;
+    pools: UsageExportPoolEntry[];
+    sizes?: UsageExportSizeGroup[];
     regions?: Array<{ region: string } & UsageExportTotals>;
     days?: Array<{ dayStart: number } & UsageExportTotals>;
     forecast: { monthEndMicrodollars: number; lookbackDays: number; dailyAverageMicrodollars?: number } | null;
@@ -343,21 +359,32 @@ function usdFixed(microdollars: number): string {
   return (microdollars / 1_000_000).toFixed(6);
 }
 
-/** Build a CSV export covering monthly pool totals, regional breakdown, and daily spend series. */
+/** Build a CSV export covering monthly pool totals, per-size breakdown, regional breakdown, and daily spend series. */
 export function buildUsageCsv(data: UsageExportInput): string {
-  const header = ["section", "scope", "runner_hours", "core_hours", "ram_gb_hours", "egress_gb", "cpu_usd", "memory_usd", "egress_usd", "total_usd"];
-  const row = (section: string, scope: string, t: UsageExportTotals) => [
-    section, scope,
-    t.runnerHours.toFixed(4), t.coreHours.toFixed(4), t.ramGbHours.toFixed(4), t.egressGb.toFixed(4),
+  const header = [
+    "section", "scope", "size", "runner_hours", "jobs", "core_hours", "ram_gb_hours", "egress_gb",
+    "cpu_usd", "memory_usd", "egress_usd", "total_usd",
+  ];
+  const row = (section: string, scope: string, size: string, t: UsageExportTotals) => [
+    section, scope, size,
+    t.runnerHours.toFixed(4), String(t.jobs ?? 0), t.coreHours.toFixed(4), t.ramGbHours.toFixed(4), t.egressGb.toFixed(4),
     usdFixed(t.cost.cpu), usdFixed(t.cost.ram), usdFixed(t.cost.egress), usdFixed(t.cost.total),
   ].map(csvCell).join(",");
 
   const lines = [header.join(",")];
-  lines.push(row("total", "all", data.estimate.totals));
-  for (const pool of data.estimate.pools) lines.push(row("pool", pool.poolId, pool));
-  for (const region of data.estimate.regions ?? []) lines.push(row("region", region.region, region));
+  lines.push(row("total", "all", "", data.estimate.totals));
+  for (const pool of data.estimate.pools) {
+    lines.push(row("pool", pool.poolId, "", pool));
+    for (const sizeEntry of pool.sizes ?? []) {
+      lines.push(row("pool-size", pool.poolId, sizeEntry.size, sizeEntry));
+    }
+  }
+  for (const sizeEntry of data.estimate.sizes ?? []) {
+    lines.push(row("size", sizeEntry.size, sizeEntry.size, sizeEntry));
+  }
+  for (const region of data.estimate.regions ?? []) lines.push(row("region", region.region, "", region));
   for (const entry of data.estimate.days ?? []) {
-    lines.push(row("day", new Date(entry.dayStart).toISOString().slice(0, 10), entry));
+    lines.push(row("day", new Date(entry.dayStart).toISOString().slice(0, 10), "", entry));
   }
   return lines.join("\n") + "\n";
 }
@@ -378,6 +405,7 @@ export function buildUsageJson(data: UsageExportInput): string {
     forecast: data.estimate.forecast,
     anomaly,
     pools: data.estimate.pools,
+    sizes: data.estimate.sizes ?? [],
     regions: data.estimate.regions ?? [],
     days: (data.estimate.days ?? []).map((entry) => ({
       date: new Date(entry.dayStart).toISOString().slice(0, 10),

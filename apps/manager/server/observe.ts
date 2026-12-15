@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ObservationStaleInfo, PoolSnapshot, ProviderAuthIssue, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
+import { deriveSizeLabel } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import type {
@@ -142,7 +143,8 @@ function sameRunnerInputs(before: readonly RunnerRecord[], after: readonly Runne
     const next = after[index]!;
     return runner.runnerId === next.runnerId && runner.appId === next.appId &&
       runner.plannedName === next.plannedName && runner.releaseDigest === next.releaseDigest && runner.state === next.state &&
-      runner.upgradeRegistrationTimedOut === next.upgradeRegistrationTimedOut;
+      runner.upgradeRegistrationTimedOut === next.upgradeRegistrationTimedOut &&
+      runner.sizeLabel === next.sizeLabel;
   });
 }
 
@@ -356,6 +358,7 @@ export function createFleetReader(sources: FleetSources) {
           await readPodRegistration(pool, runner.appId, pod.name, registrations, known, remember, queue, startDirect);
           return podSnapshot(pod, region, overview);
         }))) : [];
+      const sizeLabel = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.runnerResources?.limits) ?? undefined;
       return {
         id: runner.runnerId,
         name: runner.plannedName,
@@ -364,6 +367,7 @@ export function createFleetReader(sources: FleetSources) {
         release: "",
         digest: runner.releaseDigest,
         ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
+        ...(sizeLabel ? { sizeLabel } : {}),
         pods,
       };
     }));
@@ -555,6 +559,7 @@ export function createFleetReader(sources: FleetSources) {
             runners: pool.runners.map((runner) => {
               const prev = prevByRunner.get(runner.runnerId);
               const sameApp = prev !== undefined && prevAppByRunner.get(runner.runnerId) === runner.appId;
+              const sizeLabel = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.runnerResources?.limits) ?? undefined;
               return {
                 id: runner.runnerId,
                 name: runner.plannedName,
@@ -563,6 +568,7 @@ export function createFleetReader(sources: FleetSources) {
                 release: sameApp ? prev.release : "",
                 digest: runner.releaseDigest,
                 ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
+                ...(sizeLabel ? { sizeLabel } : {}),
                 pods: sameApp ? prev.pods : [],
               };
             }),

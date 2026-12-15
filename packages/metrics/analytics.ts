@@ -1,5 +1,5 @@
 export const analyticsDimensions = {
-  fleet: "Fleet", pool: "Pool", runner: "Runner", region: "Region", release: "Release",
+  fleet: "Fleet", pool: "Pool", runner: "Runner", size: "Size", region: "Region", release: "Release",
 } as const;
 
 export type AnalyticsDimension = keyof typeof analyticsDimensions;

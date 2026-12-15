@@ -21,7 +21,7 @@ import {
 import {
   collectFleetAttentionItems, formatDashCount, summarizeFleetHealth, useAlertsSnapshot,
 } from "./dashboard-pages.tsx";
-import type { FleetResponse } from "./fleet-model.ts";
+import { summarizeFleetSizes, type FleetResponse } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { formatBucket } from "./history-model.ts";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
@@ -38,20 +38,20 @@ const ranges = {
   "5m": "Last 5 minutes", "30m": "Last 30 minutes", "1h": "Last hour", "5h": "Last 5 hours", "12h": "Last 12 hours", "24h": "Last 24 hours", "3d": "Last 3 days",
   "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", "1y": "Last year", custom: "Custom range",
 };
-const allFilterKeys: readonly AnalyticsFilter[] = ["pool", "runner", "region", "release"];
+const allFilterKeys: readonly AnalyticsFilter[] = ["pool", "runner", "size", "region", "release"];
 
 const costOnly = (metric: AnalyticsMetric) => analyticsMetrics[metric].type === "cost";
 type PoolChoice = { id: string; name: string };
-type ChartPanel = { title: string; metrics: readonly AnalyticsMetric[]; stack?: boolean; help?: string };
+type ChartPanel = { title: string; metrics: readonly AnalyticsMetric[]; stack?: boolean; defaultStacked?: boolean; help?: string };
 
 const filtersByTab: Record<AnalyticsTab, readonly AnalyticsFilter[]> = {
-  overview: ["pool", "runner", "region", "release"],
-  jobs: ["pool", "runner", "release"],
-  resources: ["pool", "runner", "region", "release"],
-  runners: ["pool", "runner", "region", "release"],
-  cost: ["pool", "region"],
-  regions: ["pool", "region"],
-  operations: ["pool", "runner", "region", "release"],
+  overview: ["pool", "runner", "size", "region", "release"],
+  jobs: ["pool", "runner", "size", "release"],
+  resources: ["pool", "runner", "size", "region", "release"],
+  runners: ["pool", "runner", "size", "region", "release"],
+  cost: ["pool", "size", "region"],
+  regions: ["pool", "size", "region"],
+  operations: ["pool", "runner", "size", "region", "release"],
 };
 
 export function tabApplicableFilters(tab: AnalyticsTab): readonly AnalyticsFilter[] {
@@ -84,10 +84,11 @@ const jobHealthPanels: readonly ChartPanel[] = [
   { title: analyticsPanelTitles.jobPeakMemoryDisk, metrics: ["jobPeakMemory", "jobDiskGrowth"] },
 ];
 
-const runnerPanels: readonly ChartPanel[] = [
+export const runnerPanels: readonly ChartPanel[] = [
   { title: analyticsPanelTitles.runningContainers, metrics: ["activePods"], stack: true },
   { title: analyticsPanelTitles.runnerStatus, metrics: ["running", "starting", "draining"], stack: true },
   { title: analyticsPanelTitles.runnerActivity, metrics: ["busy", "idle", "paused"], stack: true },
+  { title: analyticsPanelTitles.jobsOverTime, metrics: ["passed", "failed", "canceled"], stack: true, defaultStacked: true },
   { title: analyticsPanelTitles.timeUntilReady, metrics: ["registration"], help: metricDisplay.registration.tooltip },
   { title: analyticsPanelTitles.runnerHours, metrics: ["runnerHours"], stack: true },
   { title: analyticsPanelTitles.containerLifetime, metrics: ["lifetime"] },
@@ -261,7 +262,7 @@ async function fetchAnalytics<T>(path: string, signal: AbortSignal): Promise<T> 
     signal: AbortSignal.any([AbortSignal.timeout(9_000), signal]),
   });
   if (response.status === 401) throw new Error("Sign in again to view analytics.");
-  if (response.status === 422) throw new Error("Too many series. Filter by pool, runner, region, or release, or select a shorter range.");
+  if (response.status === 422) throw new Error("Too many series. Filter by pool, runner, size, region, or release, or select a shorter range.");
   if (response.status === 400) throw new Error("Choose a valid date range within retained history, up to one year.");
   if (!response.ok) throw new Error("Analytics is unavailable right now.");
   return await response.json() as T;
@@ -535,11 +536,11 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, live
       href={liveQueue !== undefined ? dashboardHref({ section: "jobs" }) : undefined}
     />
     <StatCard
-      label={analyticsKpiLabels.jobs.label}
+      label={analyticsKpiLabels.jobsRun.label}
       value={summary ? analyticsNumber.format(totalJobs) : "—"}
       empty={!summary}
       valueTitle={!summary ? "Loading job totals." : undefined}
-      help={analyticsKpiLabels.jobs.tooltip}
+      help={analyticsKpiLabels.jobsRun.tooltip}
       badges={summary ? <DeltaBadge current={summary.totalJobs} previous={prev?.totalJobs} polarity="neutral" /> : undefined}
       detail={jobsDetail}
     />
@@ -565,7 +566,42 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, live
   </div>;
 }
 
-export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare, liveQueue }: {
+function formatRunnersBySizeSummary(fleet?: FleetResponse | null, report?: AnalyticsResponse): { value: string; detail?: string } {
+  if (fleet) {
+    const sized = summarizeFleetSizes(fleet.pools);
+    if (sized.counts.length > 0) {
+      return {
+        value: sized.summary,
+        detail: `${sized.counts.length} ${sized.counts.length === 1 ? "size" : "sizes"} active`,
+      };
+    }
+  }
+  if (report && report.current.length > 0) {
+    const latest: Array<{ label: string; count: number }> = [];
+    for (const series of report.current) {
+      let lastVal: number | null = null;
+      for (let i = series.points.length - 1; i >= 0; i--) {
+        const v = series.points[i]!.value;
+        if (v !== null) {
+          lastVal = v;
+          break;
+        }
+      }
+      if (lastVal !== null && lastVal > 0) {
+        latest.push({ label: series.label, count: Math.round(lastVal * 10) / 10 });
+      }
+    }
+    if (latest.length > 0) {
+      return {
+        value: latest.map(({ label, count }) => `${analyticsNumber.format(count)} × ${label.split(" · ")[0]}`).join(", "),
+        detail: `${latest.length} ${latest.length === 1 ? "size" : "sizes"} in range`,
+      };
+    }
+  }
+  return { value: "None active" };
+}
+
+export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, compare, liveQueue, fleet, runnersBySize }: {
   tab: Exclude<AnalyticsTab, "overview">;
   summary: AnalyticsSummary | undefined;
   reports: AnalyticsDashboardResponse["reports"];
@@ -573,6 +609,8 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
   canSeeCost: boolean;
   compare: boolean;
   liveQueue?: LiveQueueStats;
+  fleet?: FleetResponse | null;
+  runnersBySize?: AnalyticsResponse;
 }) {
   const prev = compare ? summary?.previous ?? null : null;
   if (tab === "jobs") {
@@ -642,10 +680,24 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
     const idlePct = summary?.idleShare == null ? null : summary.idleShare * 100;
     const prevIdlePct = prev?.idleShare == null ? null : prev.idleShare * 100;
     const runnerHours = containers ? (containers.observedRunnerHours ?? 0) : null;
+    const sizeSummary = formatRunnersBySizeSummary(fleet, runnersBySize);
+    const totalJobs = summary?.totalJobs ?? 0;
+    const jobsDetail = summary && totalJobs > 0
+      ? `${summary.passedJobs ?? 0} passed · ${summary.failedJobs ?? 0} failed`
+      : undefined;
     return <div className="analytics-summary analytics-tab-kpis">
       <StatCard label={analyticsKpiLabels.runningContainers.label}
         value={analyticsNumber.format(summary?.containers ?? 0)}
         help={analyticsKpiLabels.runningContainers.tooltip} />
+      <StatCard label={analyticsKpiLabels.runnersBySize.label}
+        value={sizeSummary.value}
+        detail={sizeSummary.detail}
+        help={analyticsKpiLabels.runnersBySize.tooltip} />
+      <StatCard label={analyticsKpiLabels.jobsRun.label}
+        value={analyticsNumber.format(totalJobs)}
+        detail={jobsDetail}
+        help={analyticsKpiLabels.jobsRun.tooltip}
+        badges={<DeltaBadge current={summary?.totalJobs} previous={prev?.totalJobs} polarity="neutral" />} />
       <StatCard label={analyticsKpiLabels.timeUntilReady.label}
         value={registrationPair ?? "—"}
         empty={registrationPair === null}
@@ -884,7 +936,9 @@ export function AnalyticsDashboard({
   }, [shownTab, canSeeCost]);
 
   const panelMetrics = useMemo(() => {
-    if (shownTab === "overview") return [...new Set(sparkSpecs.flatMap(({ metrics }) => metrics))];
+    if (shownTab === "overview") {
+      return [...new Set([...sparkSpecs.flatMap(({ metrics }) => metrics), "canceled" as const])];
+    }
     return [...new Set(tabPanels.flatMap(({ metrics }) => metrics))];
   }, [shownTab, sparkSpecs, tabPanels]);
 
@@ -933,6 +987,10 @@ export function AnalyticsDashboard({
 
   const summaryPath = `/v1/analytics?${scopedParams}&summary=1`;
   const containerPath = `/v1/analytics?${scopedParams}&containers=1`;
+  const runnersBySizeParams = new URLSearchParams(scopedParams);
+  runnersBySizeParams.set("metric", "runners");
+  runnersBySizeParams.set("group", "size");
+  const runnersBySizePath = `/v1/analytics?${runnersBySizeParams}`;
   const refresh = range === "5m" && !billing ? 10_000 : range === "30m" && !billing ? 30_000 : 60_000;
   const staleTime = Math.min(refresh, 30_000);
 
@@ -942,6 +1000,14 @@ export function AnalyticsDashboard({
     enabled: ready && !billing,
     staleTime,
     refetchInterval: livePoll ? 60_000 : false,
+  }, queries);
+
+  const runnersBySizeQuery = useQuery({
+    queryKey: ["manager-history", runnersBySizePath],
+    queryFn: ({ signal }) => fetchAnalytics<AnalyticsResponse>(runnersBySizePath, signal),
+    enabled: ready && !billing && (shownTab === "overview" || shownTab === "runners"),
+    staleTime,
+    refetchInterval: livePoll ? refresh : false,
   }, queries);
 
   const containers = useQuery({
@@ -1228,6 +1294,32 @@ export function AnalyticsDashboard({
             </a>;
           })}
         </div>}
+        {active && !series.isError && <div className="analytics-grid" aria-label="Runners and jobs over time">
+          <AnalyticsPanel
+            title={analyticsPanelTitles.runnersBySize}
+            metrics={["runners"]}
+            stack
+            merged={runnersBySizeQuery.data}
+            runnerReported={false}
+            seriesLimited={false}
+            stacked
+            link={`${link}-overview-size`}
+            fullRange={fullRange}
+            help={analyticsKpiLabels.runnersBySize.tooltip}
+          />
+          <AnalyticsPanel
+            title={analyticsPanelTitles.jobsOverTime}
+            metrics={["passed", "failed", "canceled"]}
+            stack
+            merged={mergeChartReports(["passed", "failed", "canceled"], reports, [])}
+            runnerReported={false}
+            seriesLimited={Boolean(grid?.seriesLimited.some((m) => m === "passed" || m === "failed" || m === "canceled"))}
+            stacked
+            link={`${link}-overview-jobs`}
+            fullRange={fullRange}
+            help={analyticsKpiLabels.jobsRun.tooltip}
+          />
+        </div>}
         <OverviewNeedsAttention fleet={fleet} summary={summary.data} />
       </>}
 
@@ -1240,6 +1332,8 @@ export function AnalyticsDashboard({
           canSeeCost={canSeeCost}
           compare={compare}
           liveQueue={summarizeLiveQueue(queueSummaries, filters.pool)}
+          fleet={fleet}
+          runnersBySize={runnersBySizeQuery.data}
         />
         <p className="muted analytics-coverage-note">
           {shownTab === "jobs" && `${metricCoverage.jobs} Success rate excludes canceled jobs. ${analyticsMetaLabels.gapsNote}.`}
@@ -1251,7 +1345,19 @@ export function AnalyticsDashboard({
         </p>
 
         {active && grid && !series.isError && <div className="analytics-grid">
-          {coreResourcePanels.map(({ title, metrics, stack, merged, runnerReported, help }) => (
+          {shownTab === "runners" && <AnalyticsPanel
+            title={analyticsPanelTitles.runnersBySize}
+            metrics={["runners"]}
+            stack
+            merged={runnersBySizeQuery.data}
+            runnerReported={false}
+            seriesLimited={false}
+            stacked
+            link={`${link}-runners-size`}
+            fullRange={fullRange}
+            help={analyticsKpiLabels.runnersBySize.tooltip}
+          />}
+          {coreResourcePanels.map(({ title, metrics, stack, defaultStacked, merged, runnerReported, help }) => (
             <AnalyticsPanel
               key={title}
               title={title}
@@ -1260,7 +1366,7 @@ export function AnalyticsDashboard({
               merged={merged}
               runnerReported={runnerReported}
               seriesLimited={grid.seriesLimited.some((m) => metrics.includes(m))}
-              stacked={stacked}
+              stacked={Boolean(defaultStacked || stacked)}
               link={link}
               fullRange={fullRange}
               help={help}

@@ -1,6 +1,7 @@
 import type { AnalyticsMetric } from "../../../packages/metrics/analytics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { AnalyticsValue } from "../../../packages/control/store/analytics.ts";
+import { deriveSizeLabel } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyReadyStatus } from "./observe.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 
@@ -12,6 +13,7 @@ interface LiveRunner {
   id: string;
   region: string;
   release: string;
+  size: string;
   state: string;
   busy: number | null;
   idle: number | null;
@@ -95,6 +97,7 @@ export class AnalyticsLive {
         const [region] = onlyRegion;
         return {
           id: runner.id, region: onlyRegion.size === 1 ? region! : onlyRegion.size === 0 ? pool.region : "", release: runner.release || runner.digest || "",
+          size: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits) ?? "Default",
           state: runner.state,
           busy: activity.includes(null) ? null : Number(activity.includes("busy")),
           idle: activity.includes(null) ? null : Number(activity.includes("idle") && !activity.includes("busy")),
@@ -161,9 +164,10 @@ export class AnalyticsLive {
         continue;
       }
       const selected = pool.runners.filter((runner) => (!filters.runner || runner.id === filters.runner) &&
-        (!filters.region || runner.region === filters.region) && (!filters.release || runner.release === filters.release));
+        (!filters.region || runner.region === filters.region) && (!filters.release || runner.release === filters.release) &&
+        (!filters.size || runner.size === filters.size));
       if (group === "fleet" || group === "pool") {
-        if (selected.length || (!filters.runner && !filters.region && !filters.release)) push(group === "fleet" ? "*" : poolId, selected);
+        if (selected.length || (!filters.runner && !filters.region && !filters.release && !filters.size)) push(group === "fleet" ? "*" : poolId, selected);
       }
       else for (const runner of selected) {
         const id = group === "runner" ? runner.id : runner[group];
@@ -216,7 +220,7 @@ export class AnalyticsLive {
   currentContainers(selection: AnalyticsSelection, now: number): number | null {
     const frame = this.#matchingFrames(selection, now - 30_000, now + 1).findLast((candidate) => this.#coversScope(selection, candidate));
     if (!frame) return null;
-    if (!frame.pools.length && !selection.filters.region && !selection.filters.runner && !selection.filters.release) return 0;
+    if (!frame.pools.length && !selection.filters.region && !selection.filters.runner && !selection.filters.release && !selection.filters.size) return 0;
     const grouped = this.#grouped({ ...selection, group: "fleet" }, frame.pools).get("*");
     return grouped ? addKnown(grouped.map((rows) => rows?.reduce((sum, runner) => sum + runner.containers, 0) ?? null)) : null;
   }

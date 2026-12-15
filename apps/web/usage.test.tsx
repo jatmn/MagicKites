@@ -441,3 +441,77 @@ test("switching Usage tabs preserves inline rate-card dirty state so background 
     globalThis.fetch = originalFetch;
   }
 });
+
+test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports include the size column", async () => {
+  const { buildUsageCsv, buildUsageJson } = await import("./usage-model.ts");
+  const slim: UsageTotals = {
+    ...priced, runnerHours: 1, jobs: 4, coreHours: 0.5, ramGbHours: 1, egressGb: 0.1,
+    expectedPodMinutes: 60, completePodMinutes: 60,
+    cost: { cpu: 10_000, ram: 8_000, egress: 1_000, total: 19_000 },
+  };
+  const standard: UsageTotals = {
+    ...priced, runnerHours: 1, jobs: 6, coreHours: 1.0, ramGbHours: 2, egressGb: 0.1,
+    expectedPodMinutes: 60, completePodMinutes: 60,
+    cost: { cpu: 20_000, ram: 16_000, egress: 1_000, total: 37_000 },
+  };
+  const poolA = {
+    poolId: "pool-a",
+    ...priced,
+    jobs: 10,
+    sizes: [
+      { size: "Slim · 1 vCPU / 5 GiB", ...slim },
+      { size: "Standard · 2 vCPU / 8 GiB", ...standard },
+    ],
+  };
+  const est = {
+    through: Date.UTC(2026, 10, 5),
+    totals: { ...priced, jobs: 10 },
+    pools: [poolA],
+    sizes: [
+      { size: "Slim · 1 vCPU / 5 GiB", ...slim, pools: [{ poolId: "pool-a", ...slim }] },
+      { size: "Standard · 2 vCPU / 8 GiB", ...standard, pools: [{ poolId: "pool-a", ...standard }] },
+    ],
+    complete: true,
+    forecast: null,
+    forecastUnavailable: null,
+    source: "validated-estimate" as const,
+    measured: true,
+    lastCollectedAt: Date.UTC(2026, 10, 5),
+  };
+
+  const byPoolHtml = renderToStaticMarkup(<UsageTable estimate={est} initialGroupBy="pool" />);
+  expect(byPoolHtml).toContain("Group by:");
+  expect(byPoolHtml).toContain("Jobs");
+  expect(byPoolHtml).toContain("pool-a");
+  expect(byPoolHtml).toContain("Slim · 1 vCPU / 5 GiB");
+  expect(byPoolHtml).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(byPoolHtml).toContain("$0.019");
+  expect(byPoolHtml).toContain("$0.037");
+  expect(byPoolHtml).toContain("$0.056");
+
+  const bySizeHtml = renderToStaticMarkup(<UsageTable estimate={est} initialGroupBy="size" />);
+  expect(bySizeHtml).toContain("Size / Pool");
+  expect(bySizeHtml).toContain('aria-label="Usage by size"');
+  expect(bySizeHtml).toContain("Slim · 1 vCPU / 5 GiB");
+  expect(bySizeHtml).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(bySizeHtml).toContain("pool-a");
+
+  const report = { period: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1), current: true }, estimate: est };
+  const csv = buildUsageCsv(report);
+  expect(csv).toContain("section,scope,size,runner_hours,jobs,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
+  expect(csv).toContain("pool-size,pool-a,Slim · 1 vCPU / 5 GiB,1.0000,4");
+  expect(csv).toContain("size,Standard · 2 vCPU / 8 GiB,Standard · 2 vCPU / 8 GiB,1.0000,6");
+
+  const json = JSON.parse(buildUsageJson(report)) as {
+    pools: Array<{ poolId: string; sizes: Array<{ size: string; jobs: number }> }>;
+    sizes: Array<{ size: string; jobs: number }>;
+  };
+  expect(json.pools[0]!.sizes.map((s) => [s.size, s.jobs])).toEqual([
+    ["Slim · 1 vCPU / 5 GiB", 4],
+    ["Standard · 2 vCPU / 8 GiB", 6],
+  ]);
+  expect(json.sizes.map((s) => [s.size, s.jobs])).toEqual([
+    ["Slim · 1 vCPU / 5 GiB", 4],
+    ["Standard · 2 vCPU / 8 GiB", 6],
+  ]);
+});

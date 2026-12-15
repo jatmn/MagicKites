@@ -3831,12 +3831,12 @@ test("analytics scopes every dimension, estimate, comparison and historic Activi
         f.observe.run(`INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, ?, ?, ?, 60, 60, ?)`,
           [`pod-${suffix}`, metric, at, average, average, total, now]);
       }
-      f.observe.run("INSERT INTO analytics_samples VALUES (?, ?, ?, ?, ?)", [`pool-${suffix}`, at, at + 1, region,
+      f.observe.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES (?, ?, ?, ?, ?)", [`pool-${suffix}`, at, at + 1, region,
         JSON.stringify([{ runnerId: `runner-${suffix}`, activity: suffix === "a" ? "idle" : "busy" }])]);
     }
     f.observe.run("INSERT INTO pod_minutes VALUES (?, ?, 'cpuCores', ?, ?, 0, 'bunny-minute', ?)",
       [`pod-${suffix}`, `pool-${suffix}`, start, cpu, start + 60_000]);
-    f.observe.run("INSERT INTO analytics_jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [`job-${suffix}`, `runner-${suffix}`,
+    f.observe.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [`job-${suffix}`, `runner-${suffix}`,
       `pool-${suffix}`, region, start + 60_000, start + 120_000, start + 240_000, suffix === "a" ? "passed" : "timed-out"]);
     f.observe.run("INSERT INTO analytics_registrations VALUES (?, ?, ?, ?, 15000)",
       [`runner-${suffix}`, `pool-${suffix}`, region, start + 60_000]);
@@ -3864,6 +3864,7 @@ test("analytics scopes every dimension, estimate, comparison and historic Activi
   expect(choices).toEqual({
     pool: [{ id: "pool-a", label: "pool-a" }], region: [{ id: "DE", label: "DE" }],
     release: [{ id: "1.2.3", label: "1.2.3" }], runner: [{ id: "runner-a", label: "ci-01 · pool-a" }],
+    size: [{ id: "Default", label: "Default" }],
   });
   const values = async (metric: string, options = "") => {
     const data = await report(`metric=${metric}&from=${start}&to=${now}&${options}`);
@@ -3986,7 +3987,7 @@ test("job coverage leaves slots with potentially expired Buildkite history unkno
     VALUES ('pool-a', 1, 'idle', ?, ?)`,
   [now, JSON.stringify({ analyticsAgents: [{ runnerId: "runner-a", region: "DE", agent }] })]);
   for (const slot of [expired, older, boundary, recent]) {
-    f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+    f.observe.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('pool-a', ?, ?, 'DE', ?)",
       [slot, slot, JSON.stringify([{ runnerId: "runner-a", agentId: agent.id }])]);
   }
   await collectAnalyticsJobs({ store: f.store, lease: () => f.lease.lease, now: f.parts.now!,
@@ -4021,7 +4022,7 @@ test("the analytics collector caps each slot and rotates through matched registr
   }
   f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
     VALUES ('pool-a', 1, 'idle', ?, ?)`, [now, JSON.stringify({ analyticsAgents: agents })]);
-  f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)",
+  f.observe.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('pool-a', ?, ?, 'DE', ?)",
     [now, now, JSON.stringify(agents.map(({ runnerId, agent }) => ({ runnerId, agentId: agent.id })))]);
   const session = await signIn(f.send);
   const counts = async (metric = "jobs") => {

@@ -3324,7 +3324,7 @@ test("analytics collection skips incomplete agent records and batches all writes
   ];
   f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
     VALUES ('pool-a', 1, 'idle', ?, ?)`, [slot, JSON.stringify({ analyticsAgents })]);
-  f.observe.run("INSERT INTO analytics_samples VALUES ('pool-a', ?, ?, 'DE', ?)", [
+  f.observe.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('pool-a', ?, ?, 'DE', ?)", [
     slot - 300_000, slot - 300_000,
     JSON.stringify(ready.map((runner, i) => ({ runnerId: runner.id, agentId: `agent-${i + 1}` }))),
   ]);

@@ -1,5 +1,5 @@
 import {
-  defaultPodResourceCeiling, redactExtraContainers, validatePoolResources,
+  bytesPerMiB, defaultPodResourceCeiling, deriveSizeLabel, redactExtraContainers, validatePoolResources,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
@@ -69,6 +69,21 @@ export function classifyFleetError(error: unknown): { reason: FleetUnavailableRe
     }
   }
   return { reason: "internal", retryAfterSeconds: 5 };
+}
+
+export type FleetPeriod = "1h" | "24h" | "7d" | "30d";
+
+export const fleetPeriodMs: Record<FleetPeriod, number> = {
+  "1h": 3_600_000,
+  "24h": 86_400_000,
+  "7d": 7 * 86_400_000,
+  "30d": 30 * 86_400_000,
+};
+
+export interface PoolPeriodJobs {
+  readonly jobsRun: number;
+  readonly passed: number;
+  readonly failed: number;
 }
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
@@ -161,6 +176,7 @@ interface RunnerSnapshot {
   readonly release: string;
   readonly digest: string | null;
   readonly resourceLimits?: RunnerResourceLimits;
+  readonly sizeLabel?: string;
   readonly pods: readonly PodSnapshot[];
 }
 
@@ -217,13 +233,17 @@ interface FleetRoutesOptions {
   readFleetSnapshot?(
     scope: PoolScope,
     options: { includeTargetLimit: boolean; includeArchived: boolean },
+    period?: FleetPeriod,
   ): Promise<{
     pools: readonly PoolSnapshot[];
     targetLimit: number | null;
     archivedPools?: readonly string[];
+    periodJobs?: ReadonlyMap<string, PoolPeriodJobs> | null;
     timings?: { storeMs?: number; observeMs?: number };
   }>;
   readPodCeiling?(): Promise<PodResourceCeiling>;
+  /** Read completed job counts per pool for the selected period, when available. */
+  readJobCounts?(scope: PoolScope, period: FleetPeriod): Promise<ReadonlyMap<string, PoolPeriodJobs> | null>;
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
   archived?(pools: FleetAccess["pools"]): Promise<readonly string[]>;
@@ -309,12 +329,102 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
   };
 }
 
-function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
+function poolRunnerCounts(pool: PoolSnapshot) {
+  let busyAgents: number | null = null;
+  let idleAgents: number | null = null;
+  let pausedAgents: number | null = null;
+  let jobsRunningNow: number | null = null;
+  if (pool.queueAgents !== null) {
+    const connected = pool.queueAgents.filter((agent) => agent.connection === "connected");
+    const activityKnown = connected.every((agent) => agent.activity !== "unknown");
+    const pausedKnown = connected.every((agent) => agent.paused !== null);
+    if (activityKnown) {
+      busyAgents = connected.filter((agent) => agent.activity === "busy" || agent.job !== null).length;
+      idleAgents = connected.filter((agent) => agent.activity === "idle" && !agent.paused).length;
+      jobsRunningNow = busyAgents;
+    }
+    if (pausedKnown) {
+      pausedAgents = connected.filter((agent) => agent.paused === true).length;
+    }
+  }
+  if (pool.current === null) {
+    return {
+      counts: null,
+      jobsRunningNow,
+    };
+  }
+  let active = 0;
+  let starting = 0;
+  let draining = 0;
+  let podBusy = 0;
+  let podIdle = 0;
+  let podPaused = 0;
+  let podActivityKnown = true;
+  for (const runner of pool.current.runners) {
+    if (runner.state === "creating" || runner.state === "starting") starting++;
+    else if (runner.state === "draining" || runner.state === "deleting") draining++;
+    else if (runner.state === "ready") active++;
+
+    if (pool.queueAgents === null) {
+      let runnerBusy = false;
+      let runnerIdle = false;
+      let runnerPaused = false;
+      for (const pod of runner.pods) {
+        if (pod.agent === "unknown") {
+          podActivityKnown = false;
+        } else if (pod.agent && pod.agent.connection === "connected") {
+          if (pod.agent.activity === "unknown") podActivityKnown = false;
+          else if (pod.agent.activity === "busy" || pod.agent.job !== null) runnerBusy = true;
+          else if (pod.agent.paused) runnerPaused = true;
+          else if (pod.agent.activity === "idle") runnerIdle = true;
+        }
+      }
+      if (runnerBusy) podBusy++;
+      else if (runnerPaused) podPaused++;
+      else if (runnerIdle) podIdle++;
+    }
+  }
+  const busy = busyAgents !== null ? busyAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podBusy : null);
+  const idle = idleAgents !== null ? idleAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podIdle : null);
+  const paused = pausedAgents !== null ? pausedAgents : (podActivityKnown && pool.current.agentsReadable !== false ? podPaused : null);
+  const runningNow = jobsRunningNow ?? busy;
+  return {
+    counts: {
+      active,
+      busy,
+      idle,
+      starting,
+      draining,
+      paused,
+      jobsRunningNow: runningNow,
+    },
+    jobsRunningNow: runningNow,
+  };
+}
+
+function projectPool(
+  pool: PoolSnapshot,
+  podCeiling: PodResourceCeiling,
+  reported?: FleetRoutesOptions["reported"],
+  period: FleetPeriod = "24h",
+  periodJobs?: ReadonlyMap<string, PoolPeriodJobs> | null,
+) {
   const layoutIssues = validatePoolResources({
     runnerResources: pool.runnerResources ?? (pool.resourceLimits ? { limits: pool.resourceLimits, overrides: [] } : undefined),
     extraContainers: pool.extraContainers,
     volumes: pool.volumes,
   }, podCeiling);
+  const { counts, jobsRunningNow } = poolRunnerCounts(pool);
+  const jobRecord = periodJobs ? (periodJobs.get(pool.id) ?? { jobsRun: 0, passed: 0, failed: 0, canceled: 0 }) : null;
+  const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits, sizeLabel }: RunnerSnapshot) => {
+    const resolvedSize = sizeLabel ?? deriveSizeLabel(resourceLimits ?? pool.resourceLimits) ?? undefined;
+    return {
+      id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
+      release, digest, ...(resourceLimits ? { resourceLimits } : {}),
+      ...(resolvedSize ? { sizeLabel: resolvedSize } : {}),
+      pods: pods.map((pod) => projectPod(pod, reported)),
+    };
+  };
   return {
     id: pool.id,
     revision: pool.revision ?? null,
@@ -350,17 +460,17 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     })) ?? null,
     observed: pool.current?.runners.length ?? null,
     agentsReadable: pool.current?.agentsReadable ?? null,
-    runners: pool.current?.runners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits }) => ({
-      id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
-      release, digest, ...(resourceLimits ? { resourceLimits } : {}),
-      pods: pods.map((pod) => projectPod(pod, reported)),
-    })) ?? null,
+    counts,
+    jobs: {
+      period,
+      jobsRun: jobRecord ? jobRecord.jobsRun : null,
+      passed: jobRecord ? jobRecord.passed : null,
+      failed: jobRecord ? jobRecord.failed : null,
+      runningNow: jobsRunningNow,
+    },
+    runners: pool.current?.runners.map(projectRunner) ?? null,
     ...(pool.current === null && pool.lastKnownRunners ? {
-      lastKnownRunners: pool.lastKnownRunners.map(({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits }) => ({
-        id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
-        release, digest, ...(resourceLimits ? { resourceLimits } : {}),
-        pods: pods.map((pod) => projectPod(pod, reported)),
-      })),
+      lastKnownRunners: pool.lastKnownRunners.map(projectRunner),
     } : {}),
   };
 }
@@ -369,10 +479,20 @@ function addKnown(total: number | null, value: number | null): number | null {
   return total === null || value === null ? null : total + value;
 }
 
-function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLimit: number | null, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
+function makeFleet(
+  access: FleetAccess,
+  pools: readonly PoolSnapshot[],
+  targetLimit: number | null,
+  podCeiling: PodResourceCeiling,
+  reported?: FleetRoutesOptions["reported"],
+  period: FleetPeriod = "24h",
+  periodJobs?: ReadonlyMap<string, PoolPeriodJobs> | null,
+) {
   let inFlightRunners = 0;
   let observedPools = 0;
+  let reportingQueuePools = 0;
   let observedRunners = 0;
+  let activeRunners = 0;
   let startingRunners = 0;
   let drainingRunners = 0;
   let readyPods = 0;
@@ -383,8 +503,11 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
   let cpuLimitCores: number | null = 0;
   let ramBytes: number | null = 0;
   let ramLimitBytes: number | null = 0;
+  let configuredCpuCores: number | null = 0;
+  let configuredRamBytes: number | null = 0;
+  let anyConfiguredCpuPod = false;
+  let anyConfiguredRamPod = false;
   let egressBytesPerSecond: number | null = 0;
-  let reliablyConnected = true;
   let target: number | null = 0;
   let positiveTargets = 0;
   const queueAgents = new Map<string, QueueAgentSnapshot>();
@@ -395,9 +518,8 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
     target = addKnown(target, desired);
     if (desired !== null && desired > 0) positiveTargets++;
 
-    if (pool.queueAgents === null) {
-      reliablyConnected = false;
-    } else {
+    if (pool.queueAgents !== null) {
+      reportingQueuePools++;
       // A queue can back more than one pool. Its registrations count once for fleet totals.
       for (const agent of pool.queueAgents) queueAgents.set(agent.id, agent);
     }
@@ -407,8 +529,13 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
     for (const runner of pool.current.runners) {
       observedRunners++;
       if (runner.state === "creating" || runner.state === "starting") startingRunners++;
-      else if (runner.state === "draining") drainingRunners++;
+      else if (runner.state === "draining" || runner.state === "deleting") drainingRunners++;
+      else if (runner.state === "ready") activeRunners++;
       const expectedContainers = 1 + (pool.extraContainers?.length ?? 0);
+      const runnerCpuMillis = runner.resourceLimits?.cpuMillis ?? pool.resourceLimits?.cpuMillis;
+      const runnerMemMiB = runner.resourceLimits?.memoryMiB ?? pool.resourceLimits?.memoryMiB;
+      const runnerCpuLimit = runnerCpuMillis !== undefined ? runnerCpuMillis / 1_000 : null;
+      const runnerRamLimit = runnerMemMiB !== undefined ? runnerMemMiB * bytesPerMiB : null;
       for (const pod of runner.pods) {
         let podReady = pod.containers.length >= expectedContainers;
         for (const container of pod.containers) {
@@ -422,20 +549,28 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
         cpuLimitCores = addKnown(cpuLimitCores, pod.cpuLimitCores);
         ramBytes = addKnown(ramBytes, pod.ramBytes);
         ramLimitBytes = addKnown(ramLimitBytes, pod.ramLimitBytes);
+        if (runnerCpuLimit !== null) anyConfiguredCpuPod = true;
+        configuredCpuCores = addKnown(configuredCpuCores, runnerCpuLimit);
+        if (runnerRamLimit !== null) anyConfiguredRamPod = true;
+        configuredRamBytes = addKnown(configuredRamBytes, runnerRamLimit);
         egressBytesPerSecond = addKnown(egressBytesPerSecond, pod.egressBytesPerSecond);
       }
     }
   }
 
-  const complete = observedPools === pools.length;
-  registrationKnown = complete && registrationKnown;
+  const unreportingPools = pools.length - observedPools;
+  // Resilient partial-fleet totals: sum across reporting pools instead of blanking
+  // the whole fleet when one pool is unreadable. Return null only when zero pools report.
+  const hasObserved = pools.length === 0 || observedPools > 0;
+  const hasReadableQueue = pools.length === 0 || reportingQueuePools > 0;
+  registrationKnown = hasObserved && registrationKnown;
 
   let connectedAgents = 0;
   let busyAgents = 0;
   let idleAgents = 0;
   let pausedAgents = 0;
-  let reliablyActive = reliablyConnected;
-  let reliablyPaused = reliablyConnected;
+  let reliablyActive = hasReadableQueue;
+  let reliablyPaused = hasReadableQueue;
   for (const agent of queueAgents.values()) {
     if (agent.connection !== "connected") continue;
     connectedAgents++;
@@ -451,59 +586,123 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
   // for a pool-scoped viewer would depend on runner counts outside their grant.
   if (access.pools !== "*" && positiveTargets > 1) target = null;
 
-  const finalCpuCores = complete ? cpuCores : null;
-  const finalCpuLimitCores = complete ? cpuLimitCores : null;
-  const finalRamBytes = complete ? ramBytes : null;
-  const finalRamLimitBytes = complete ? ramLimitBytes : null;
+  const finalCpuCores = hasObserved ? cpuCores : null;
+  const finalCpuLimitCores = hasObserved ? cpuLimitCores : null;
+  const finalRamBytes = hasObserved ? ramBytes : null;
+  const finalRamLimitBytes = hasObserved ? ramLimitBytes : null;
+  const finalConfiguredCpuCores = hasObserved && anyConfiguredCpuPod ? configuredCpuCores : null;
+  const finalConfiguredRamBytes = hasObserved && anyConfiguredRamPod ? configuredRamBytes : null;
+
+  let totalJobsRun = 0;
+  let totalJobsPassed = 0;
+  let totalJobsFailed = 0;
+  const periodJobsKnown = periodJobs !== undefined && periodJobs !== null;
+  if (periodJobsKnown) {
+    for (const pool of pools) {
+      const counts = periodJobs.get(pool.id);
+      if (counts) {
+        totalJobsRun += counts.jobsRun;
+        totalJobsPassed += counts.passed;
+        totalJobsFailed += counts.failed;
+      }
+    }
+  }
 
   return {
     access,
+    period,
     totals: {
       desiredRunners: target,
       inFlightRunners,
-      observedRunners: complete ? observedRunners : null,
+      observedRunners: hasObserved ? observedRunners : null,
+      activeRunners: hasObserved ? activeRunners : null,
       observedPools,
+      unreportingPools,
       totalPools: pools.length,
-      readyPods: complete ? readyPods : null,
-      connectedAgents: reliablyConnected ? connectedAgents : null,
+      readyPods: hasObserved ? readyPods : null,
+      connectedAgents: hasReadableQueue ? connectedAgents : null,
       busyAgents: reliablyActive ? busyAgents : null,
       idleAgents: reliablyActive ? idleAgents : null,
       pausedAgents: reliablyPaused ? pausedAgents : null,
-      startingRunners: complete ? startingRunners : null,
-      drainingRunners: complete ? drainingRunners : null,
+      startingRunners: hasObserved ? startingRunners : null,
+      drainingRunners: hasObserved ? drainingRunners : null,
       unregisteredPods: registrationKnown ? unregisteredPods : null,
-      totalRestarts: complete ? totalRestarts : null,
+      totalRestarts: hasObserved ? totalRestarts : null,
+      jobsRunningNow: reliablyActive ? busyAgents : null,
+      jobsRun: periodJobsKnown ? totalJobsRun : null,
+      jobsPassed: periodJobsKnown ? totalJobsPassed : null,
+      jobsFailed: periodJobsKnown ? totalJobsFailed : null,
       cpuCores: finalCpuCores,
       cpuLimitCores: finalCpuLimitCores,
       cpuUtilizationRatio: finalCpuCores !== null && finalCpuLimitCores !== null && finalCpuLimitCores > 0
         ? finalCpuCores / finalCpuLimitCores : null,
+      configuredCpuCores: finalConfiguredCpuCores,
+      configuredCpuUtilizationRatio: finalCpuCores !== null && finalConfiguredCpuCores !== null && finalConfiguredCpuCores > 0
+        ? finalCpuCores / finalConfiguredCpuCores : null,
       ramBytes: finalRamBytes,
       ramLimitBytes: finalRamLimitBytes,
       ramUtilizationRatio: finalRamBytes !== null && finalRamLimitBytes !== null && finalRamLimitBytes > 0
         ? finalRamBytes / finalRamLimitBytes : null,
-      egressBytesPerSecond: complete ? egressBytesPerSecond : null,
+      configuredRamBytes: finalConfiguredRamBytes,
+      configuredRamUtilizationRatio: finalRamBytes !== null && finalConfiguredRamBytes !== null && finalConfiguredRamBytes > 0
+        ? finalRamBytes / finalConfiguredRamBytes : null,
+      egressBytesPerSecond: hasObserved ? egressBytesPerSecond : null,
     },
-    pools: pools.map((pool) => projectPool(pool, podCeiling, reported)),
+    pools: pools.map((pool) => projectPool(pool, podCeiling, reported, period, periodJobs)),
   };
 }
 
-export type FleetResponse = ReturnType<typeof makeFleet> & {
+type RawFleetResponse = ReturnType<typeof makeFleet>;
+type RawFleetTotals = RawFleetResponse["totals"];
+type RawProjectedPool = RawFleetResponse["pools"][number];
+
+type OptionalKeys<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
+
+export type FleetTotalsPayload = OptionalKeys<
+  RawFleetTotals,
+  | "activeRunners"
+  | "unreportingPools"
+  | "jobsRunningNow"
+  | "jobsRun"
+  | "jobsPassed"
+  | "jobsFailed"
+  | "configuredCpuCores"
+  | "configuredCpuUtilizationRatio"
+  | "configuredRamBytes"
+  | "configuredRamUtilizationRatio"
+>;
+
+export type ProjectedPoolPayload = OptionalKeys<RawProjectedPool, "counts" | "jobs">;
+
+export type FleetResponse = {
+  access: RawFleetResponse["access"];
+  period?: FleetPeriod;
+  totals: FleetTotalsPayload;
+  pools: ProjectedPoolPayload[];
   archivedPools?: readonly string[];
   poolArchiveEnabled?: boolean;
   runnerActions?: RunnerActionGates;
 };
 
+export function parseFleetPeriod(value: string | null): FleetPeriod | null {
+  if (value === null || value === "") return "24h";
+  return Object.hasOwn(fleetPeriodMs, value) ? (value as FleetPeriod) : null;
+}
+
 export function createFleetRoutes({
-  authorize, readPools, readTargetLimit, readFleetSnapshot, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions, log,
+  authorize, readPools, readTargetLimit, readFleetSnapshot, readPodCeiling, readJobCounts, reported, archived, poolArchiveEnabled, runnerActions, log,
 }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const startedAt = performance.now();
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
     if (pathname !== "/v1/fleet" && pathname !== "/v1/pools" && !detail) {
       return reply({ error: "not-found" }, 404);
     }
     if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+    const period = parseFleetPeriod(url.searchParams.get("period"));
+    if (!period) return reply({ error: "invalid-period" }, 400);
 
     let stage = "authorize";
     let authMs = 0;
@@ -541,24 +740,33 @@ export function createFleetRoutes({
       let targetLimit: number | null;
       let archivedPools: readonly string[] | undefined;
       let podCeiling: PodResourceCeiling;
+      let periodJobs: ReadonlyMap<string, PoolPeriodJobs> | null | undefined;
 
       if (readFleetSnapshot && !emptyQuery) {
         const [snapshot, ceiling] = await Promise.all([
-          track("read-pools", readFleetSnapshot(query, { includeTargetLimit, includeArchived })),
+          track("read-pools", readFleetSnapshot(query, { includeTargetLimit, includeArchived }, period)),
           readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
         ]);
         snapshots = snapshot.pools;
         targetLimit = includeTargetLimit ? snapshot.targetLimit : null;
         archivedPools = includeArchived ? snapshot.archivedPools : undefined;
         podCeiling = ceiling;
+        periodJobs = snapshot.periodJobs !== undefined
+          ? snapshot.periodJobs
+          : (readJobCounts ? await readJobCounts(query, period).catch(() => null) : undefined);
         storeMs = snapshot.timings?.storeMs;
         observeMs = snapshot.timings?.observeMs;
       } else {
-        [snapshots, targetLimit, podCeiling, archivedPools] = await Promise.all([
+        [snapshots, targetLimit, podCeiling, archivedPools, periodJobs] = await Promise.all([
           emptyQuery ? [] : track("read-pools", readPools(query)),
           includeTargetLimit ? track("read-target-limit", readTargetLimit()) : null,
           readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
           pathname === "/v1/fleet" && archived ? track("read-archived", archived(access.pools)) : undefined,
+          readJobCounts
+            ? (emptyQuery
+              ? new Map<string, PoolPeriodJobs>()
+              : readJobCounts(query, period).catch(() => null))
+            : undefined,
         ]);
       }
       const readMs = performance.now() - readStart;
@@ -568,15 +776,16 @@ export function createFleetRoutes({
 
       if (id) {
         const pool = pools.find((pool) => pool.id === id);
-        return pool ? reply({ pool: projectPool(pool, podCeiling, reported) }, 200, headers)
+        return pool ? reply({ pool: projectPool(pool, podCeiling, reported, period, periodJobs) }, 200, headers)
           : reply({ error: "not-found" }, 404, headers);
       }
       if (pathname === "/v1/fleet") {
         return reply({
-          ...makeFleet(access, pools, targetLimit, podCeiling, reported), archivedPools, poolArchiveEnabled, runnerActions,
+          ...makeFleet(access, pools, targetLimit, podCeiling, reported, period, periodJobs),
+          archivedPools, poolArchiveEnabled, runnerActions,
         }, 200, headers);
       }
-      return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) }, 200, headers);
+      return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported, period, periodJobs)) }, 200, headers);
     } catch (error) {
       const { reason, retryAfterSeconds } = classifyFleetError(error);
       log?.("fleet-unavailable", {

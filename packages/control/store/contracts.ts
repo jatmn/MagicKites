@@ -30,6 +30,7 @@ import migration020 from "../migrations/020.sql" with { type: "text" };
 import migration021 from "../migrations/021.sql" with { type: "text" };
 import migration022 from "../migrations/022.sql" with { type: "text" };
 import migration023 from "../migrations/023.sql" with { type: "text" };
+import migration024 from "../migrations/024.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -55,6 +56,7 @@ export const migrations = [
   { version: 21, sql: migration021 },
   { version: 22, sql: migration022 },
   { version: 23, sql: migration023 },
+  { version: 24, sql: migration024 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -391,12 +393,14 @@ export interface RunnerRecord {
   state: string;
   upgradeRegistrationTimedOut?: true;
   resourceLimits?: RunnerResourceLimits;
+  sizeLabel?: string;
 }
 
-export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits"> & {
+export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits" | "sizeLabel"> & {
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
   resourceLimitsJson: string | null;
+  sizeLabel: string | null;
 };
 
 /** Pool settings without the encrypted agent token, and its runners that are not yet deleted. */
@@ -441,6 +445,7 @@ export const listPoolsSql = `
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
     app_id AS appId, release_digest AS releaseDigest, state, resource_limits_json AS resourceLimitsJson,
+    size_label AS sizeLabel,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
   ORDER BY pool_id, slot
@@ -464,11 +469,12 @@ export function assemblePools(
     ...(volumesJson ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
     runners: [] as RunnerRecord[],
   }]));
-  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, ...runner } of runners) {
+  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, sizeLabel, ...runner } of runners) {
     byPool.get(poolId)?.runners.push({
       ...runner,
       ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true } : {}),
       ...(resourceLimitsJson ? { resourceLimits: JSON.parse(resourceLimitsJson) as RunnerResourceLimits } : {}),
+      ...(sizeLabel ? { sizeLabel } : {}),
     });
   }
   return [...byPool.values()];

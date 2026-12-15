@@ -3,6 +3,7 @@ import { startupReadback, type LeaseIdentity } from "./contracts";
 import { occupyingStates, type RegistrationTimeout } from "./operations";
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
+import { deriveSizeLabel, type RunnerResourceLimits } from "./runner-resources.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const latestPolicy = (column: string, kind: string, id: string) => `
@@ -17,6 +18,7 @@ export interface LoopRunner {
   /** The image digest the runner was created from. */
   releaseDigest: string;
   releaseVersion: string | null;
+  sizeLabel: string | null;
   registrationTimeout: RegistrationTimeout | null;
   abandonedScale?: boolean;
   powerDrainRetryAt: number | null;
@@ -122,7 +124,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.planned_name AS plannedName, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
-          power_drain_retry_at AS powerDrainRetryAt,
+          power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
               AND o.pool_id = runners.pool_id AND o.kind = 'scale' AND o.finished_at IS NOT NULL
@@ -146,6 +148,9 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       state: String(row.state),
       releaseDigest: String(row.releaseDigest),
       releaseVersion: optionalText(row.releaseVersion),
+      sizeLabel: optionalText(row.sizeLabel) ?? (typeof row.resourceLimitsJson === "string"
+        ? deriveSizeLabel(JSON.parse(row.resourceLimitsJson) as RunnerResourceLimits)
+        : null),
       registrationTimeout: row.registrationTimeout === "scale" || row.registrationTimeout === "upgrade"
         ? row.registrationTimeout : null,
       powerDrainRetryAt: optionalInt(row.powerDrainRetryAt),
@@ -253,9 +258,13 @@ export async function recordObservation(
 ): Promise<void> {
   const { activity, analytics } = observation;
   const analyticsAgents = analytics
-    ? analytics.runners.flatMap(({ runnerId, region, agent }) =>
-      agent ? [{ runnerId, region: region ?? analytics.region, agent }] : [])
+    ? analytics.runners.flatMap(({ runnerId, region, agent, sizeLabel }) =>
+      agent ? [{ runnerId, region: region ?? analytics.region, agent, ...(sizeLabel ? { sizeLabel } : {}) }] : [])
     : undefined;
+  const distinctSampleSizes = analytics
+    ? [...new Set(analytics.runners.map(({ sizeLabel }) => sizeLabel).filter((v): v is string => typeof v === "string" && v.length > 0))]
+    : [];
+  const sampleSizeLabel = distinctSampleSizes.length === 1 ? distinctSampleSizes[0]! : null;
   const snapshot = observation.snapshot !== undefined
     ? JSON.stringify(analyticsAgents ? { ...observation.snapshot, analyticsAgents } : observation.snapshot)
     : analyticsAgents
@@ -274,12 +283,18 @@ export async function recordObservation(
       },
     },
     ...(analytics ? [{
-      sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
-        VALUES ($poolId, $at / 300000 * 300000, $at, $region, $runners)
+      sql: `INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json, size_label)
+        VALUES ($poolId, $at / 300000 * 300000, $at, $region, $runners, $sizeLabel)
         ON CONFLICT (pool_id, slot) DO UPDATE SET observed_at = excluded.observed_at,
-          region = excluded.region, runners_json = excluded.runners_json
+          region = excluded.region, runners_json = excluded.runners_json, size_label = excluded.size_label
         WHERE excluded.observed_at >= analytics_samples.observed_at`,
-      args: { $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region, $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region, agent, state }) => ({ runnerId, activity, region, agentId: agent?.id, state }))) },
+      args: {
+        $poolId: observation.poolId, $at: activity.observedAt, $region: analytics.region,
+        $sizeLabel: sampleSizeLabel,
+        $runners: JSON.stringify(analytics.runners.map(({ runnerId, activity, region, agent, state, sizeLabel }) => ({
+          runnerId, activity, region, agentId: agent?.id, state, ...(sizeLabel ? { sizeLabel } : {}),
+        }))),
+      },
     }] : []),
     ...(observation.recoveredRegistrations ?? []).map(({ runnerId, appId }) => ({
       sql: `UPDATE runners SET state = 'ready', registration_timeout = NULL

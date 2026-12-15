@@ -52,7 +52,7 @@ test("uses matched elapsed bins for an odd-duration custom comparison and shows 
     const prior = from - (to - from);
     for (const [id, at, outcome] of [["prev", prior + minute, "passed"], ["current", from + minute, "failed"],
       ["canceled", from + 2 * minute, "canceled"], ["passed", from + 3 * minute, "passed"]] as const) {
-      db.run("INSERT INTO analytics_jobs VALUES (?, 'a', 'a', 'DE', ?, ?, ?, ?)", [id, at - 3000, at - 2000, at, outcome]);
+      db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES (?, 'a', 'a', 'DE', ?, ?, ?, ?)", [id, at - 3000, at - 2000, at, outcome]);
     }
     const jobs = await report(await read(`metric=jobs&from=${from}&to=${to}&compare=1`));
     expect(jobs.alignment).toBe("elapsed");
@@ -89,7 +89,7 @@ test("zero job buckets require every closed sampling slot in the output interval
     const from = now - 30 * 24 * hour;
     const bucketBefore = from - 2 * hour;
     function cover(at: number) {
-      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\",\"activity\":\"busy\"}]')", [at, at + 1]);
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\",\"activity\":\"busy\"}]')", [at, at + 1]);
       db.run("INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot) VALUES ('a', 'a', 'DE', ?)", [at]);
     }
     for (let at = from; at < from + 115 * minute; at += 5 * minute) cover(at);
@@ -200,7 +200,7 @@ test("Savings aggregates cost and idle spend only for granted pools", async () =
     for (const [pool, cpu] of [["a", 1], ["b", 7]] as const) {
       db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES (?, ?, ?, 'DE', ?, ?)",
         [pool, pool, `app-${pool}`, first, now - minute]);
-      db.run("INSERT INTO analytics_samples VALUES (?, ?, ?, 'DE', ?)",
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES (?, ?, ?, 'DE', ?)",
         [pool, first, first + 1, JSON.stringify([{ runnerId: pool, activity: "idle" }])]);
       for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
         db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, ?, ?, NULL, 60, 60, ?)",
@@ -279,7 +279,7 @@ test("cost tiles mark closed expected usage beyond the rollup watermark as parti
 test("short job presets keep zero only inside known, closed coverage", async () => {
   await withStore(async (db, read) => {
     for (let slot = now - 30 * minute; slot < now; slot += 5 * minute) {
-      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\"}]')", [slot, slot + 1]);
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\"}]')", [slot, slot + 1]);
       db.run("INSERT INTO analytics_job_reads (runner_id, pool_id, region, slot) VALUES ('a', 'a', 'DE', ?)", [slot]);
     }
     const values = async (range: string, metric = "jobs") => (await report(await read(`metric=${metric}&range=${range}`)))
@@ -289,7 +289,7 @@ test("short job presets keep zero only inside known, closed coverage", async () 
     const clipped = await report(await read(`metric=jobs&from=${now - 4.5 * minute}&to=${now - 0.5 * minute}`));
     expect(clipped.current[0]!.points).toEqual([{ at: now - 4.5 * minute, to: now - 0.5 * minute, value: 0, samples: 1 }]);
     db.run("DELETE FROM analytics_job_reads WHERE slot = ?", [now - 5 * minute]);
-    db.run("INSERT INTO analytics_jobs VALUES ('known', 'a', 'a', 'DE', NULL, ?, ?, 'passed')", [now - 2 * minute, now - minute]);
+    db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES ('known', 'a', 'a', 'DE', NULL, ?, ?, 'passed')", [now - 2 * minute, now - minute]);
     expect(await values("5m")).toEqual([null, null, null, null, 1]);
     expect(await values("30m")).toEqual([...Array(25).fill(0), null, null, null, null, 1]);
     expect(await values("5m", "failed")).toBeUndefined();
@@ -348,13 +348,13 @@ test("summary returns exact p50/p95 percentiles, job breakdown, idle share, tele
       const fin = from + (i + 1) * minute;
       const start = fin - dur * 1000;
       const run = start - wait * 1000;
-      db.run("INSERT INTO analytics_jobs VALUES (?, 'a', 'a', 'DE', ?, ?, ?, ?)", [id, run, start, fin, outcome]);
+      db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES (?, 'a', 'a', 'DE', ?, ?, ?, ?)", [id, run, start, fin, outcome]);
     });
     // Prior period: 2 jobs with durations [100, 200] s -> p50 = 150, p95 = 195; 100% passed
-    db.run("INSERT INTO analytics_jobs VALUES ('p1', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 50_000, prior + 60_000, prior + 160_000]);
-    db.run("INSERT INTO analytics_jobs VALUES ('p2', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 20_000, prior + 40_000, prior + 240_000]);
+    db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES ('p1', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 50_000, prior + 60_000, prior + 160_000]);
+    db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES ('p2', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 20_000, prior + 40_000, prior + 240_000]);
     // Pool b job must be excluded from pool-a summary
-    db.run("INSERT INTO analytics_jobs VALUES ('b1', 'b', 'b', 'DE', ?, ?, ?, 'failed')", [from, from + 1000, from + 999_000]);
+    db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES ('b1', 'b', 'b', 'DE', ?, ?, ?, 'failed')", [from, from + 1000, from + 999_000]);
 
     // Registration latency: 10s in current
     db.run("INSERT INTO analytics_registrations VALUES ('a', 'a', 'DE', ?, 10000)", [from + minute]);
@@ -362,10 +362,10 @@ test("summary returns exact p50/p95 percentiles, job breakdown, idle share, tele
     // Idle share: 3 samples in current (1 idle, 1 paused, 1 busy => 2/3)
     for (const [offset, activity] of [[0, "idle"], [5, "paused"], [10, "busy"]] as const) {
       const slot = from + offset * minute;
-      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)", [slot, slot + 1, JSON.stringify([{ runnerId: "a", activity }])]);
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', ?)", [slot, slot + 1, JSON.stringify([{ runnerId: "a", activity }])]);
     }
     // Prior period: 1 busy sample => idleShare = 0
-    db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)", [prior, prior + 1, JSON.stringify([{ runnerId: "a", activity: "busy" }])]);
+    db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', ?)", [prior, prior + 1, JSON.stringify([{ runnerId: "a", activity: "busy" }])]);
 
     // Runner-reported OOM & CPU throttle
     db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [prior, now]);
@@ -420,7 +420,7 @@ test("idleCost pairs five-minute usage with five-minute activity samples so busy
       const slot = first + i * 5 * minute;
       const busy = i === 0;
       const cpu = busy ? 12 : 0.12;
-      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)",
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', ?)",
         [slot, slot + 1, JSON.stringify([{ runnerId: "a", activity: busy ? "busy" : "idle" }])]);
       for (const [metric, avg] of [["cpuCores", cpu], ["ramBytes", 0], ["outboundBytes", 0]] as const) {
         db.run("INSERT INTO metric_buckets VALUES ('five-minute', 'pod', 'p', ?, ?, ?, ?, 0, 5, 5, ?)",
@@ -542,7 +542,7 @@ test("fineStart is scoped to queried pods, skipped for multi-hour buckets, and n
     db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [first, now - minute]);
     db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-b', 'b', 'app-b', 'DE', ?, ?)", [first, now - minute]);
     for (const at of [first, first + hour]) {
-      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\",\"activity\":\"idle\"}]')", [at, at + 1]);
+      db.run("INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json) VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\",\"activity\":\"idle\"}]')", [at, at + 1]);
       for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
         db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'pod-a', ?, ?, 2, 2, 0, 60, 60, ?)", [metric, at, now]);
       }
@@ -590,7 +590,7 @@ test("sparse metrics are not falsely series-limited by dense sibling metrics", a
       db.run("INSERT INTO job_resources VALUES (?, ?, 'a', ?, 1, 2, NULL, NULL, NULL, ?, NULL, 12.0, NULL, ?)",
         [jobUuid, rid, pid, i === 1 ? 2 : null, from + minute]);
     }
-    db.run("INSERT INTO analytics_jobs VALUES ('only-job', 'r-1', 'a', 'DE', ?, ?, ?, 'passed')", [from, from + 1000, from + 61_000]);
+    db.run("INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome) VALUES ('only-job', 'r-1', 'a', 'DE', ?, ?, ?, 'passed')", [from, from + 1000, from + 61_000]);
 
     const res = await (await read(`metrics=cost,perJob,checkoutSeconds,oomKills&group=runner&from=${from}&to=${to}`)).json() as AnalyticsDashboardResponse;
     expect(res.seriesLimited).toContain("cost");
@@ -630,5 +630,62 @@ test("analytics default egress pricing uses Bunny regional tiers and errs conser
     const customByRegion = Object.fromEntries(byCustom.current.map((s) => [s.id, s.points[0]!.value]));
     expect(customByRegion.SG).toBeCloseTo(0.025, 6);
     expect(customByRegion.XX).toBeCloseTo(0.025, 6);
+  });
+});
+
+test("analytics groups and filters by recorded runner size_label and preserves historical size after pool resize", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const to = now;
+    const slot1 = from;
+    const slot2 = from + 5 * minute;
+
+    // Seed two runners in pool 'a' that started with different recorded sizes.
+    db.run("UPDATE runners SET size_label = 'Slim · 1 vCPU / 5 GiB' WHERE runner_id = 'a'");
+    db.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, release_version, size_label)
+      VALUES ('a-std', 'a', 2, 'ci-02', 'app-a2', 'sha256:fixture', 'ready', 'k-a2', 1, '1.0.0', 'Standard · 2 vCPU / 8 GiB')`);
+
+    // Historical samples record each runner's size_label in runners_json.
+    db.run(
+      "INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json, size_label) VALUES ('a', ?, ?, 'DE', ?, NULL)",
+      [slot1, slot1 + 1, JSON.stringify([
+        { runnerId: "a", activity: "busy", state: "ready", sizeLabel: "Slim · 1 vCPU / 5 GiB" },
+        { runnerId: "a-std", activity: "idle", state: "ready", sizeLabel: "Standard · 2 vCPU / 8 GiB" },
+      ])],
+    );
+    // Simulate a pool resize later: even if the pool's resource_limits_json changes, recorded size_label on samples & jobs persists.
+    db.run(
+      "UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'a'",
+      [JSON.stringify({ limits: { cpuMillis: 4_000, memoryMiB: 16_384 }, overrides: [] })],
+    );
+    db.run(
+      "INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label) VALUES ('j-slim', 'a', 'a', 'DE', ?, ?, ?, 'passed', 'Slim · 1 vCPU / 5 GiB')",
+      [slot1, slot1 + 1_000, slot1 + 61_000],
+    );
+    db.run(
+      "INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label) VALUES ('j-std', 'a-std', 'a', 'DE', ?, ?, ?, 'failed', 'Standard · 2 vCPU / 8 GiB')",
+      [slot2, slot2 + 1_000, slot2 + 61_000],
+    );
+
+    // Choices expose recorded sizes.
+    const choices = await (await read(`options=1&from=${from}&to=${to}`)).json() as { size: Array<{ id: string; label: string }> };
+    expect(choices.size.map(({ id }) => id)).toContain("Slim · 1 vCPU / 5 GiB");
+    expect(choices.size.map(({ id }) => id)).toContain("Standard · 2 vCPU / 8 GiB");
+
+    // group=size splits runners across their recorded sizes.
+    const bySize = await report(await read(`metric=runners&group=size&from=${from}&to=${to}`));
+    expect(bySize.current.map(({ id }) => id).sort()).toEqual([
+      "Slim · 1 vCPU / 5 GiB",
+      "Standard · 2 vCPU / 8 GiB",
+    ]);
+
+    // Filtering by size restricts job counts strictly to that size.
+    const slimJobs = await report(await read(`metric=jobs&size=${encodeURIComponent("Slim · 1 vCPU / 5 GiB")}&from=${from}&to=${to}`));
+    const slimTotal = slimJobs.current.flatMap((s) => s.points).reduce((acc, p) => acc + (p.value ?? 0), 0);
+    expect(slimTotal).toBe(1);
+
+    const stdFailed = await report(await read(`metric=failed&size=${encodeURIComponent("Standard · 2 vCPU / 8 GiB")}&from=${from}&to=${to}`));
+    const stdFailedTotal = stdFailed.current.flatMap((s) => s.points).reduce((acc, p) => acc + (p.value ?? 0), 0);
+    expect(stdFailedTotal).toBe(1);
   });
 });

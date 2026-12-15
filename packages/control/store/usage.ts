@@ -462,15 +462,15 @@ export async function latestCostSnapshots(
 export async function readUsagePods(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; from: number; to: number },
-): Promise<{ pods: Array<{ podId: string; poolId: string; region: string; activeFrom: number; activeUntil: number }>; lastCollectedAt: number | null }> {
+): Promise<{ pods: Array<{ podId: string; poolId: string; region: string; size: string; activeFrom: number; activeUntil: number }>; lastCollectedAt: number | null }> {
   // Each statement gets only the parameters it uses, as Bunny Database requires.
   const pools = { $all: query.poolIds === "*" ? 1 : 0, $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds) };
   const unconfirmed = `(r.state IN ('starting', 'ready', 'draining') AND coalesce((
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + $confirm)`;
   const [pods, collected] = await store.runBatch([
     {
-      sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, p.first_seen_at AS firstSeenAt,
-          p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
+      sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Default') AS size,
+          p.first_seen_at AS firstSeenAt, p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
         FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
         WHERE (p.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND p.first_seen_at < $to
           AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
@@ -487,7 +487,7 @@ export async function readUsagePods(
   const at = collected![0]?.at;
   return {
     pods: pods!.map((row) => ({
-      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
+      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
       activeFrom: Math.floor(Number(row.firstSeenAt) / minute) * minute,
       activeUntil: Number(row.unconfirmed) === 1 ? query.to : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
     })),
@@ -519,6 +519,7 @@ export interface PodUsageRow {
   podId: string;
   poolId: string;
   region: string;
+  size: string;
   metric: "cpuCores" | "ramBytes" | "outboundBytes";
   tier: "five-minute" | "hourly";
   bucketStart: number;
@@ -539,7 +540,8 @@ export async function readPodUsage(
 ): Promise<PodUsageRow[]> {
   if (query.from >= query.to) return [];
   const [rows] = await store.runBatch([{
-    sql: `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, b.metric AS metric, b.tier AS tier,
+    sql: `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Default') AS size,
+        b.metric AS metric, b.tier AS tier,
         b.bucket_start AS bucketStart, b.average AS average, b.total AS total, b.expected_minutes AS expectedMinutes,
         b.complete_minutes AS completeMinutes, b.fetched_at AS fetchedAt
       FROM metric_buckets AS b
@@ -556,7 +558,7 @@ export async function readPodUsage(
     },
   }]);
   return rows!.map((row) => ({
-    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
+    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
     metric: row.metric as PodUsageRow["metric"], tier: row.tier as PodUsageRow["tier"],
     bucketStart: Number(row.bucketStart), average: row.average === null ? null : Number(row.average),
     total: row.total === null ? null : Number(row.total),
@@ -576,7 +578,8 @@ export async function readUsagePeriodInputs(
   fiveMinuteMark: number | null;
   through: number;
   buckets: PodUsageRow[];
-  pods: Array<{ podId: string; poolId: string; region: string; activeFrom: number; activeUntil: number }>;
+  pods: Array<{ podId: string; poolId: string; region: string; size: string; activeFrom: number; activeUntil: number }>;
+  jobs: Array<{ poolId: string; size: string; jobs: number }>;
   lastCollectedAt: number | null;
   rateCards: RateCard[];
   unmeasured: Map<string, number>;
@@ -605,7 +608,8 @@ export async function readUsagePeriodInputs(
   const through = Math.max(query.from, Math.min(fiveMinuteMark ?? query.from, query.end, query.now));
   const split = Math.max(query.from, Math.min(hourlyMark, Math.floor(through / hour) * hour));
 
-  const bucketSql = `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, b.metric AS metric, b.tier AS tier,
+  const bucketSql = `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Default') AS size,
+      b.metric AS metric, b.tier AS tier,
       b.bucket_start AS bucketStart, b.average AS average, b.total AS total, b.expected_minutes AS expectedMinutes,
       b.complete_minutes AS completeMinutes, b.fetched_at AS fetchedAt
     FROM metric_buckets AS b
@@ -624,8 +628,8 @@ export async function readUsagePeriodInputs(
   const fiveIdx = split < through
     ? statements.push({ sql: bucketSql, args: { ...poolArgs, $tier: "five-minute", $from: split, $to: through } }) - 1 : -1;
   const podsIdx = statements.push({
-    sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, p.first_seen_at AS firstSeenAt,
-        p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
+    sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Default') AS size,
+        p.first_seen_at AS firstSeenAt, p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
       FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
       WHERE (p.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND p.first_seen_at < $to
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
@@ -638,10 +642,18 @@ export async function readUsagePeriodInputs(
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
     args: poolArgs,
   }) - 1;
+  const jobsIdx = statements.push({
+    sql: `SELECT a.pool_id AS poolId, coalesce(a.size_label, r.size_label, 'Default') AS size, count(*) AS jobs
+      FROM analytics_jobs AS a LEFT JOIN runners AS r ON r.runner_id = a.runner_id
+      WHERE a.finished_at >= $from AND a.finished_at < $to
+        AND ($all OR a.pool_id IN (SELECT value FROM json_each($pools)))
+      GROUP BY a.pool_id, coalesce(a.size_label, r.size_label, 'Default')`,
+    args: { ...poolArgs, $from: query.from, $to: Math.min(query.end, query.now) },
+  }) - 1;
 
   const results = await store.runBatch(statements);
   const mapBucket = (row: Record<string, unknown>): PodUsageRow => ({
-    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
+    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
     metric: row.metric as PodUsageRow["metric"], tier: row.tier as PodUsageRow["tier"],
     bucketStart: Number(row.bucketStart), average: row.average === null ? null : Number(row.average),
     total: row.total === null ? null : Number(row.total),
@@ -657,9 +669,14 @@ export async function readUsagePeriodInputs(
     through,
     buckets,
     pods: results[podsIdx]!.map((row) => ({
-      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region),
+      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
       activeFrom: Math.floor(Number(row.firstSeenAt) / minute) * minute,
       activeUntil: Number(row.unconfirmed) === 1 ? through : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
+    })),
+    jobs: results[jobsIdx]!.map((row) => ({
+      poolId: String(row.poolId),
+      size: String(row.size),
+      jobs: Number(row.jobs ?? 0),
     })),
     lastCollectedAt: at === null || at === undefined ? null : Number(at),
     rateCards: rateRows!.map((row) => ({

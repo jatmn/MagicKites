@@ -181,7 +181,10 @@ async function observe(
     })));
   }
   for (const { runner, matches, registration, status } of observations) {
-    const sample: AnalyticsRunnerSample = { runnerId: runner.runnerId, activity: null, state: runner.state };
+    const sample: AnalyticsRunnerSample = {
+      runnerId: runner.runnerId, activity: null, state: runner.state,
+      ...(runner.sizeLabel ? { sizeLabel: runner.sizeLabel } : {}),
+    };
     analytics.push(sample);
     // A runner still being created has no app to match a registration to.
     if (!runner.appId) {

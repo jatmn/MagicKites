@@ -31,7 +31,7 @@ export async function measurePeriod(
     poolIds, from: period.startMs, end: period.endMs, now: query.now,
   });
   const estimate = estimateUsage({
-    buckets: inputs.buckets, pods: inputs.pods, rateCards: withDefaultRateCard(inputs.rateCards),
+    buckets: inputs.buckets, pods: inputs.pods, jobs: inputs.jobs, rateCards: withDefaultRateCard(inputs.rateCards),
     from: period.startMs, through: inputs.through, periodEnd: period.endMs,
   });
   return {
