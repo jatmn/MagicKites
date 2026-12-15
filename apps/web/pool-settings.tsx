@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse } from "./fleet-model.ts";
 import {
-  PoolPowerFeedback, PoolPowerSwitch, powerChangeMessage,
-  type PoolPowerTarget, type PowerControls,
+  PoolPowerFeedback, PoolPowerSwitch,
+  type PoolPowerState, type PoolPowerTarget, type PowerControls,
 } from "./fleet-view.tsx";
 import { fetchJson, queries, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
@@ -480,30 +480,42 @@ export async function refusal(response: Response, section: Setting): Promise<Fee
   return { text: await failure(response, fieldLabels), section, tone: "error", field };
 }
 
+export interface PoolPowerSnapshot {
+  poolName?: string;
+  power?: PoolPowerState;
+  change?: { pending: boolean; message: string };
+  gates?: FleetResponse["runnerActions"];
+}
+
+export interface PoolPowerBridge {
+  subscribe: (listener: () => void) => () => void;
+  snapshot: () => PoolPowerSnapshot;
+  toggle: (target: PoolPowerTarget, off: boolean, revision: number) => Promise<boolean>;
+}
+
 export interface PoolSettingsOptions {
   poolName?: string;
-  drainingCount?: number;
-  runnerActions?: FleetResponse["runnerActions"];
+  power?: PoolPowerBridge;
 }
 
 export function PoolSettingsHeader({
   view,
   poolName,
-  drainingCount = 0,
+  livePower,
   powerControls,
 }: {
   view: SettingsView;
   poolName?: string;
-  drainingCount?: number;
+  livePower?: PoolPowerState;
   powerControls?: PowerControls<PoolPowerTarget>;
 }) {
-  const powerOff = typeof view.powerOff === "boolean" ? view.powerOff : undefined;
+  const powerOff = livePower ? livePower.off : (typeof view.powerOff === "boolean" ? view.powerOff : undefined);
   const powerTarget: PoolPowerTarget | null = powerOff !== undefined
     ? {
         id: view.poolId,
         name: poolName ?? view.poolId,
         revision: view.revision,
-        power: { off: powerOff, remaining: powerOff ? drainingCount : 0 },
+        power: { off: powerOff, remaining: powerOff ? (livePower?.remaining ?? 0) : 0 },
       }
     : null;
   const powerMessage = powerControls?.changes.get(view.poolId)?.message ?? "";
@@ -531,7 +543,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   const [status, setStatus] = useState<Feedback>({ text: "Loading settings…" });
   const [retry, setRetry] = useState(false);
   const [pending, setPending] = useState(false);
-  const [powerChange, setPowerChange] = useState<{ pending: boolean; message: string } | null>(null);
+  const [powerSnapshot, setPowerSnapshot] = useState<PoolPowerSnapshot | null>(() => options?.power?.snapshot() ?? null);
   const [page, setPage] = useState<"Scaling" | "Schedule" | "Capacity">("Scaling");
   const [formKey, setFormKey] = useState(0);
   const [draft, setDraft] = useState<Draft>({});
@@ -568,6 +580,12 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   }
 
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const bridge = options?.power;
+    if (!bridge) return;
+    setPowerSnapshot(bridge.snapshot());
+    return bridge.subscribe(() => setPowerSnapshot(bridge.snapshot()));
+  }, [options?.power]);
   // A save's result can be far from the top of a long dialog, so move to it once the save ends.
   useEffect(() => {
     if (!pending && !status.native && (status.section || status.reveal)) statusTarget.current?.focus();
@@ -614,38 +632,20 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
     }
   };
 
-  async function togglePower(_target: PoolPowerTarget, off: boolean, revision: number) {
-    if (!active() || saving.current || retry) return;
-    const label = options?.poolName ?? poolId;
-    if (!off && typeof window !== "undefined" && typeof window.confirm === "function" &&
-        !window.confirm(`Turn pool ${label} off? The manager will let running jobs finish, then remove the managed runners.`)) {
-      return;
-    }
+  async function togglePower(target: PoolPowerTarget, off: boolean, revision: number) {
+    const bridge = options?.power;
+    if (!bridge || !active() || saving.current || retry) return;
     saving.current = true;
     setPending(true);
-    setPowerChange({ pending: true, message: `Turning pool ${off ? "on" : "off"}…` });
     try {
-      const response = await send(path("power"), session, "PUT", { off: !off, revision }).catch(() => null);
+      const shouldReload = await bridge.toggle(target, off, revision);
       if (!active()) return;
-      if (!response) {
-        setPowerChange({
-          pending: false,
-          message: "The manager did not confirm the power change. Check the current pool state before trying again.",
-        });
-        return;
-      }
-      const text = await powerChangeMessage(response, off);
-      if (!active()) return;
-      setPowerChange({ pending: false, message: text });
-      if (response.ok || response.status === 409) {
+      if (shouldReload) {
         await load(
           { text: "" },
-          response.ok
-            ? "The power change finished, but fresh settings could not be loaded. Try reloading."
-            : "The pool changed, and fresh settings could not be loaded. Try reloading.",
+          "The pool changed, and fresh settings could not be loaded. Try reloading.",
         );
       }
-      if (response.ok && active()) onSaved();
     } finally {
       saving.current = false;
       if (active()) setPending(false);
@@ -680,29 +680,30 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
     setStatus((shown) => !shown.native || shown.section !== section || shown.field !== field ? shown
       : valid ? { text: "" } : { ...shown, text });
   };
+  const busy = pending || powerSnapshot?.change?.pending === true;
   // A refused save marks the field it names, beside the status that explains it.
-  const invalid = (section: Setting) => !pending && status.section === section && status.tone === "error"
+  const invalid = (section: Setting) => !busy && status.section === section && status.tone === "error"
     ? status.field ?? "" : undefined;
-  const statusFor = (section: Setting) => <SaveStatus feedback={status} section={section} pending={pending} target={statusTarget} />;
+  const statusFor = (section: Setting) => <SaveStatus feedback={status} section={section} pending={busy} target={statusTarget} />;
   const powerChanges = new Map<string, { pending: boolean; message: string }>();
-  if (powerChange) powerChanges.set(poolId, powerChange);
+  if (powerSnapshot?.change) powerChanges.set(poolId, powerSnapshot.change);
   const powerControls: PowerControls<PoolPowerTarget> = {
     changes: powerChanges,
-    allowed: (off) => can(off ? "start-pool" : "stop-pool"),
+    allowed: (off) => Boolean(options?.power) && can(off ? "start-pool" : "stop-pool"),
     change: (target, off, revision) => { void togglePower(target, off, revision); },
-    gates: options?.runnerActions,
+    gates: powerSnapshot?.gates,
   };
   const hasPendingDraft = Object.keys(draft).length > 0;
   return <>
-    <DialogHeading id={heading} close={dismiss} disabled={pending}>Pool settings · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss} disabled={busy}>Pool settings · {poolId}</DialogHeading>
     <p className="notice" role="status" tabIndex={-1} ref={status.section ? undefined : statusTarget}
-      data-tone={retry ? "error" : pending || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
-    {retry && !pending && <Button onClick={() => void reload()}>Reload settings</Button>}
-    {view && <div inert={pending || retry} key={formKey}
+      data-tone={retry ? "error" : busy || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
+    {retry && !busy && <Button onClick={() => void reload()}>Reload settings</Button>}
+    {view && <div inert={busy || retry} key={formKey}
       data-dirty={hasPendingDraft ? "true" : undefined}
-      data-busy={pending ? "true" : undefined}>
-      <PoolSettingsHeader view={view} poolName={options?.poolName} drainingCount={options?.drainingCount}
-        powerControls={powerControls} />
+      data-busy={busy ? "true" : undefined}>
+      <PoolSettingsHeader view={view} poolName={powerSnapshot?.poolName ?? options?.poolName}
+        livePower={powerSnapshot?.power} powerControls={powerControls} />
       {!can("edit-schedule") && !can("edit-scaling-policy") &&
         <p className="muted pool-settings-note">Your role can view these settings but not change them.</p>}
       <div className="settings-pages" role="group" aria-label="Pool settings sections">

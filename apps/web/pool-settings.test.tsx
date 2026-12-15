@@ -13,8 +13,11 @@ import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
 import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-maintenance.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
-import { PoolsPanel, powerChangeMessage, type PoolPowerTarget, type PowerControls } from "./fleet-view.tsx";
-import { Override, PoolBurstinessCard, PoolSettingsHeader, refusal, SaveStatus, Scaling, ScalingLimits, submitScalingPolicy } from "./pool-settings.tsx";
+import { PoolsPanel, powerChangeMessage, type PoolPowerState, type PoolPowerTarget, type PowerControls } from "./fleet-view.tsx";
+import {
+  Override, PoolBurstinessCard, PoolSettingsHeader, refusal, SaveStatus, Scaling, ScalingLimits, submitScalingPolicy,
+  type PoolPowerBridge, type PoolPowerSnapshot,
+} from "./pool-settings.tsx";
 import { resetQueries } from "./queries.ts";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
@@ -376,54 +379,102 @@ test("clamped saved scaling values name the specific field, saved value, and bin
   expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the admin ceiling.");
 });
 
-test("Pool settings header exposes the pool on/off switch gated by capabilities and wired to PUT /v1/pools/{id}/power", async () => {
+test("Pool settings header updates live from On to Draining to Off via PoolPowerBridge without reopening", async () => {
   const pool = await poolRoutes(3);
   const initial = await pool.settings();
   expect(initial.powerOff).toBe(false);
 
-  let pendingPower: Promise<Response> | null = null;
-  const makePowerControls = (overrides: Partial<PowerControls<PoolPowerTarget>> = {}): PowerControls<PoolPowerTarget> => ({
-    changes: new Map(),
-    allowed: () => true,
-    change: (_target, off) => { pendingPower = pool.power(!off); },
-    gates: { writesEnabled: true, missingRetirementChecks: [] },
-    ...overrides,
-  });
+  // Simulate live fleet power state and runner action gates updated on poll/SSE after a power toggle.
+  let livePower: PoolPowerState = { off: false, remaining: 0 };
+  let liveGates: FleetResponse["runnerActions"] = { writesEnabled: false, missingRetirementChecks: [] };
+  let liveChange: { pending: boolean; message: string } | undefined;
+  const listeners = new Set<() => void>();
+  const notify = () => { for (const listener of listeners) listener(); };
+
+  let lastToggle: Promise<boolean> | null = null;
+  const bridge: PoolPowerBridge = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: (): PoolPowerSnapshot => ({
+      poolName: "Linux Pool",
+      power: livePower,
+      change: liveChange,
+      gates: liveGates,
+    }),
+    toggle: async (_target, off) => {
+      liveChange = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
+      notify();
+      const response = await pool.power(!off);
+      expect(response.status).toBe(202);
+      liveChange = { pending: false, message: await powerChangeMessage(response, off) };
+      // Live fleet refresh reports 2 runners still draining when turned off, 0 when turned on.
+      livePower = off ? { off: false, remaining: 0 } : { off: true, remaining: 2 };
+      notify();
+      return response.ok || response.status === 409;
+    },
+  };
+
+  let currentSnapshot = bridge.snapshot();
+  const unsubscribe = bridge.subscribe(() => { currentSnapshot = bridge.snapshot(); });
+  cleanup.push(unsubscribe);
+
+  const controlsFor = (snapshot: PoolPowerSnapshot, allowed: (off: boolean) => boolean = () => true): PowerControls<PoolPowerTarget> => {
+    const changes = new Map<string, { pending: boolean; message: string }>();
+    if (snapshot.change) changes.set(initial.poolId, snapshot.change);
+    return {
+      changes,
+      allowed,
+      change: (target, off, revision) => { lastToggle = bridge.toggle(target, off, revision); },
+      gates: snapshot.gates,
+    };
+  };
 
   // Read-only viewer sees the switch state disabled.
-  const viewerHtml = renderToStaticMarkup(<PoolSettingsHeader view={initial} poolName="Linux Pool"
-    powerControls={makePowerControls({ allowed: () => false })} />);
+  const viewerHtml = renderToStaticMarkup(<PoolSettingsHeader view={initial} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot, () => false)} />);
   expect(viewerHtml).toMatch(/role="switch"[^>]*aria-checked="true"[^>]*aria-label="Pool Linux Pool power"[^>]*data-state="on"[^>]*data-readonly="true"[^>]*disabled=""/);
 
   // Operator toggles pool off through the modal header switch -> hits PUT /v1/pools/{id}/power.
-  const controls = makePowerControls();
-  const onHeader = <PoolSettingsHeader view={initial} poolName="Linux Pool" powerControls={controls} />;
+  const onHeader = <PoolSettingsHeader view={initial} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />;
   const onSwitch = find(onHeader, (el) => el.props.role === "switch");
   expect(onSwitch).toBeDefined();
   (onSwitch!.props.onClick as () => void)();
-  const offResponse = await pendingPower!;
-  expect(offResponse.status).toBe(202);
-  expect(await powerChangeMessage(offResponse, false)).toBe("Pool turned off. Follow its drain progress here.");
+  expect(await lastToggle!).toBe(true);
 
-  // Reloaded settings show powerOff: true; with draining runners and writes off, switch shows Draining + blocked warning.
+  // Without reopening or passing a static drainingCount, live snapshot now shows Draining 2 + writes-disabled warning.
   const turnedOff = await pool.settings();
   expect(turnedOff.powerOff).toBe(true);
-  const drainingHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName="Linux Pool" drainingCount={2}
-    powerControls={makePowerControls({ gates: { writesEnabled: false, missingRetirementChecks: [] } })} />);
-  expect(drainingHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);
+  const drainingHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
+  expect(drainingHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Pool power \(Draining 2 managed runners\)"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);
   expect(drainingHtml).toContain("The manager will drain runners when provider writes are enabled.");
-  expect(drainingHtml).toContain("This pool is off. Saved settings apply when it is turned on.");
+  expect(drainingHtml).toContain("Pool turned off. Follow its drain progress here.");
+
+  // Once writes are enabled and runners finish draining, live snapshot updates the open dialog to Off.
+  liveGates = { writesEnabled: true, missingRetirementChecks: [] };
+  livePower = { off: true, remaining: 0 };
+  liveChange = undefined;
+  notify();
+  const drainedHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
+  expect(drainedHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/);
+  expect(drainedHtml).not.toContain("The manager will drain runners when provider writes are enabled.");
+  expect(drainedHtml).toContain("This pool is off. Saved settings apply when it is turned on.");
 
   // Toggle back on through the same switch.
-  pendingPower = null;
-  const offHeader = <PoolSettingsHeader view={turnedOff} poolName="Linux Pool" powerControls={controls} />;
+  lastToggle = null;
+  const offHeader = <PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />;
   const offSwitch = find(offHeader, (el) => el.props.role === "switch");
   (offSwitch!.props.onClick as () => void)();
-  const onResponse = await pendingPower!;
-  expect(onResponse.status).toBe(202);
-  expect(await powerChangeMessage(onResponse, true))
-    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
+  expect(await lastToggle!).toBe(true);
   expect((await pool.settings()).powerOff).toBe(false);
+  expect(currentSnapshot.power).toEqual({ off: false, remaining: 0 });
+  expect(currentSnapshot.change?.message)
+    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
 });
 
 test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omits totals on reload", async () => {
