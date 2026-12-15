@@ -3,7 +3,7 @@ import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternal
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
-  bytes, containerStatusLabel, cores, count, formatDuration, metricFraction, poolOverview,
+  bytes, containerStatusLabel, cores, count, downloadTextFile, formatDuration, metricFraction, poolOverview,
   rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
   type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type QuickStatusFilter, type RunnerState, type SortField,
 } from "./fleet-model.ts";
@@ -40,16 +40,6 @@ function subscribeClock(listener: () => void) {
 
 export function useSecondClock(): number {
   return useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
-}
-
-function downloadBlob(filename: string, mime: string, content: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 export const stateStyles: Record<RunnerState, string> = {
@@ -491,8 +481,8 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
         <p className="muted" role="status">{rows.length > 0 || completeCoverage
           ? `${count(visible.length)} of ${count(rows.length)} observed` : "Observations unavailable"}</p>
         {visible.length > 0 && <div className="export-actions">
-          <Button type="button" variant="outline" onClick={() => downloadBlob("magickites-runners.csv", "text/csv;charset=utf-8", runnersToCsv(visible))}>Export CSV</Button>
-          <Button type="button" variant="outline" onClick={() => downloadBlob("magickites-runners.json", "application/json;charset=utf-8", runnersToJson(visible))}>Export JSON</Button>
+          <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-runners.csv", runnersToCsv(visible), "text/csv;charset=utf-8")}>Export CSV</Button>
+          <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-runners.json", runnersToJson(visible), "application/json;charset=utf-8")}>Export JSON</Button>
         </div>}
       </div>
     </div>

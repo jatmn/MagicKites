@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Badge, formatUsage, JobLink, LocalTime, runnerResourceReadings, Stat, stateStyles } from "./fleet-view.tsx";
-import { bytes, cores, count, formatDuration, type ContainerRow } from "./fleet-model.ts";
+import { bytes, cores, count, downloadTextFile, formatDuration, type ContainerRow } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -13,6 +13,12 @@ const logWindows = [
 type LogWindowId = typeof logWindows[number]["id"];
 const logLimits = ["200", "500", "1000"] as const;
 type LogLimit = typeof logLimits[number];
+
+interface AppliedLogQuery {
+  search: string;
+  windowId: LogWindowId;
+  limit: LogLimit;
+}
 
 interface LogItem {
   timestamp: string;
@@ -28,16 +34,6 @@ interface LogsResponse {
 
 function formatLogLines(items: readonly LogItem[]): string {
   return items.map(({ timestamp, pod, container, message }) => `${timestamp} ${pod ?? ""} ${container ?? ""} ${message}`).join("\n");
-}
-
-function downloadLogFile(filename: string, text: string) {
-  const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
 }
 
 function section(title: string, entries: Array<[string, ReactNode]>) {
@@ -58,6 +54,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [autoTail, setAutoTail] = useState(false);
   const [loading, setLoading] = useState(false);
+  const appliedQueryRef = useRef<AppliedLogQuery>({ search: "", windowId: "15m", limit: "200" });
   const hasLinesRef = useRef(false);
   const nextOffsetRef = useRef<number | null>(null);
   const anchorRef = useRef<{ from: number; to: number } | null>(null);
@@ -69,12 +66,14 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
     clearInterval(tailTimer.current);
   }, []);
 
-  const readLogs = useCallback(async (mode: "fresh" | "older" | "tail" = "fresh") => {
+  const readLogs = useCallback(async (mode: "fresh" | "older" | "tail" = "fresh", queryOverride?: AppliedLogQuery) => {
     if (mode === "tail" && document.hidden) return;
     inFlight.current?.abort();
     const controller = new AbortController();
     inFlight.current = controller;
-    const selectedWindow = logWindows.find((entry) => entry.id === windowId) ?? logWindows[0];
+    const query = queryOverride ?? appliedQueryRef.current;
+    if (queryOverride) appliedQueryRef.current = queryOverride;
+    const selectedWindow = logWindows.find((entry) => entry.id === query.windowId) ?? logWindows[0];
     let from: number;
     let to: number;
     let offset = 0;
@@ -101,12 +100,12 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
       const params = new URLSearchParams({
         from: String(from),
         to: String(to),
-        limit,
+        limit: query.limit,
         offset: String(offset),
         pod,
         container,
       });
-      const trimmedSearch = search.trim();
+      const trimmedSearch = query.search.trim();
       if (trimmedSearch) params.set("search", trimmedSearch.slice(0, 256));
       const { items, nextOffset: next } = await fetchJson<LogsResponse>(
         `/v1/runners/${encodeURIComponent(runnerId)}/logs?${params}`,
@@ -143,7 +142,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
     } finally {
       if (inFlight.current === controller) setLoading(false);
     }
-  }, [container, limit, pod, runnerId, search, windowId]);
+  }, [container, pod, runnerId]);
 
   useEffect(() => {
     clearInterval(tailTimer.current);
@@ -167,7 +166,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
     <h3>Logs</h3>
     <form className="log-controls" onSubmit={(event) => {
       event.preventDefault();
-      void readLogs("fresh");
+      void readLogs("fresh", { search: search.trim(), windowId, limit });
     }}>
       <label className="log-search">Search
         <input type="search" value={search} maxLength={256} placeholder="Filter log lines…"
@@ -184,7 +183,13 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
         </select>
       </label>
       <label className="field-check log-tail-toggle">
-        <input type="checkbox" checked={autoTail} onChange={(event) => setAutoTail(event.target.checked)} />
+        <input type="checkbox" checked={autoTail} onChange={(event) => {
+          const enabled = event.target.checked;
+          if (enabled && logs === null) {
+            appliedQueryRef.current = { search: search.trim(), windowId, limit };
+          }
+          setAutoTail(enabled);
+        }} />
         Auto-tail (5s)
       </label>
       <div className="dashboard-page-actions log-actions">
@@ -196,7 +201,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
         {hasLines && logs && <>
           <Button type="button" onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})}>Copy logs</Button>
           <Button type="button" onClick={() => {
-            downloadLogFile(`${runnerId}-${container}.log`, logs);
+            downloadTextFile(`${runnerId}-${container}.log`, logs, "text/plain;charset=utf-8");
             setMessage("Downloaded log file.");
           }}>Download .log</Button>
         </>}

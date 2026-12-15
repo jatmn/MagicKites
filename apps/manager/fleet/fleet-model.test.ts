@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import {
-  bytes, containerRows, containerStatusLabel, cores, count, formatDuration, metricFraction, poolOverview,
+  bytes, containerRows, containerStatusLabel, cores, count, csvCell, formatDuration, metricFraction, poolOverview,
   rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
   type Filters, type Pool,
 } from "../../web/fleet-model.ts";
@@ -228,6 +228,10 @@ test("formats durations, compares rows for memoization, and exports CSV/JSON saf
   };
   const csv = runnersToCsv([formulaRow]);
   expect(csv).toContain("\"'=cmd|'/C calc'!A0, build\"");
+  expect(csvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
+  expect(csvCell("\t+1+1")).toBe("'\t+1+1");
+  expect(csvCell(" -cmd")).toBe("' -cmd");
+  expect(csvCell("-42.5")).toBe("-42.5");
   const json = JSON.parse(runnersToJson([formulaRow])) as Array<{ worker: string; job: { label: string } }>;
   expect(json[0]?.worker).toBe("Build Agent 2");
   expect(json[0]?.job.label).toBe("=cmd|'/C calc'!A0, build");

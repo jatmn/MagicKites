@@ -7,6 +7,7 @@ import {
   formatOperationDuration, operationDurationMs, type ActivityFilter, type ActivityView, type AlertView,
 } from "./activity-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
+import { downloadTextFile } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
@@ -14,16 +15,6 @@ import { CardTitle } from "./ui/card.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const refreshMs = 60_000;
-
-function downloadFile(filename: string, mime: string, content: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
 
 function panel<T>(container: HTMLElement, title: string, path: string, render: (data: T) => {
   body: ReactNode; heading?: string;
@@ -172,8 +163,8 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
           <Button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>)}
       </div>
       {filtered.length > 0 && <div className="export-actions">
-        <Button type="button" variant="outline" onClick={() => downloadFile("magickites-activity.csv", "text/csv;charset=utf-8", activityToCsv(filtered))}>Export CSV</Button>
-        <Button type="button" variant="outline" onClick={() => downloadFile("magickites-activity.json", "application/json;charset=utf-8", activityToJson(filtered))}>Export JSON</Button>
+        <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-activity.csv", activityToCsv(filtered), "text/csv;charset=utf-8")}>Export CSV</Button>
+        <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-activity.json", activityToJson(filtered), "application/json;charset=utf-8")}>Export JSON</Button>
       </div>}
     </div>
     <div className="filters panel-filters activity-filters">

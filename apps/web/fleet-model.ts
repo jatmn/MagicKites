@@ -281,10 +281,20 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   let text = String(value);
-  if (/^[=+@\t\r]/.test(text) || (text.startsWith("-") && !/^-\d+(\.\d+)?$/.test(text))) {
+  if (/^[\s\t\r]*[=+@]/.test(text) || /^[\s\t\r]*-(?!\d+(?:\.\d+)?$)/.test(text)) {
     text = `'${text}`;
   }
   return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+export function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 export function runnersToCsv(rows: readonly ContainerRow[]): string {

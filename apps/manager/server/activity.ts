@@ -294,7 +294,9 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     if (cachedDbBytes && time < cachedDbBytes.expiresAt) return Promise.resolve(cachedDbBytes.value);
     if (!dbBytesInFlight) {
       dbBytesInFlight = readDatabaseBytes(options.store).then((value) => {
-        cachedDbBytes = { value, expiresAt: now() + databaseBytesTtlMs };
+        if (value !== null) {
+          cachedDbBytes = { value, expiresAt: now() + databaseBytesTtlMs };
+        }
         return value;
       }).finally(() => {
         dbBytesInFlight = null;

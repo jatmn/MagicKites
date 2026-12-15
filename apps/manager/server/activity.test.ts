@@ -256,3 +256,42 @@ test("invalidate() mid-flight prevents pre-mutation activity and alerts reads fr
   expect(activityReads).toBe(2);
   expect(alertsReads).toBe(2);
 });
+
+test("does not cache a failed null databaseBytes read for 5 minutes", async () => {
+  let clock = now;
+  let pragmaCalls = 0;
+  let failPragma = true;
+  const route = createActivityRoutes({
+    now: () => clock,
+    readPrincipal: async () => ({ githubUserId: 1001, login: "alice", role: "read-only" }),
+    grants: new GitHubGrants("1001:read-only:pool-a"),
+    store: {
+      runBatch: async (statements) => {
+        if (statements.some(({ sql }) => sql.includes("pragma_page_count"))) {
+          pragmaCalls++;
+          if (failPragma) throw new Error("transient pragma error");
+          return [[{ bytes: 800 * 1024 ** 2 }]];
+        }
+        return statements.map(() => []);
+      },
+    },
+    readPools: async () => [pool([pod()], { id: "pool-a", name: "pool-a" })],
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+
+  const first = await (await route(new Request("https://ci-admin.example.test/v1/alerts"))).json();
+  expect(first.alerts).not.toContainEqual(expect.objectContaining({ kind: "database-size" }));
+  expect(pragmaCalls).toBe(1);
+
+  // After the 5s alerts cache expires, the failed null databaseBytes must retry rather than stay cached for 5 minutes.
+  failPragma = false;
+  clock += 6_000;
+  const second = await (await route(new Request("https://ci-admin.example.test/v1/alerts"))).json();
+  expect(second.alerts).toContainEqual(expect.objectContaining({ kind: "database-size" }));
+  expect(pragmaCalls).toBe(2);
+
+  // Once a non-null reading succeeds, it is cached for 5 minutes.
+  clock += 6_000;
+  await route(new Request("https://ci-admin.example.test/v1/alerts"));
+  expect(pragmaCalls).toBe(2);
+});

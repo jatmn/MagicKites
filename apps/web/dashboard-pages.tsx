@@ -104,7 +104,7 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
   const unavailablePools = totals.totalPools - totals.observedPools;
   const warningPools = pools.filter((pool) =>
     pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped)).length;
-  const drainingAndWarnings = (totals.drainingRunners ?? 0) + Math.max(unavailablePools, warningPools);
+  const attentionPools = Math.max(unavailablePools, warningPools);
   return <div className="command-strip" role="region" aria-label="Fleet status summary">
     <div className="command-kpi">
       <span className="command-kpi-label">Agents</span>
@@ -123,11 +123,17 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
       <MetricTrack metric="ram" label="Fleet RAM utilization" value={totals.ramBytes} limit={totals.ramLimitBytes} format={bytes} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">Draining / Warnings</span>
-      <strong className={`command-kpi-value${drainingAndWarnings > 0 ? " kpi-attention" : ""}`}>
-        {count(drainingAndWarnings)}
+      <span className="command-kpi-label">Draining</span>
+      <strong className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : ""}`}>
+        {count(totals.drainingRunners)}
       </strong>
     </div>
+    {attentionPools > 0 && <div className="command-kpi">
+      <span className="command-kpi-label">Pool attention</span>
+      <strong className="command-kpi-value kpi-attention">
+        {count(attentionPools)} {attentionPools === 1 ? "pool" : "pools"}
+      </strong>
+    </div>}
     <CommandStripAlerts />
   </div>;
 }
@@ -164,12 +170,13 @@ export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data:
 function poolAgentCounts(pool: Pool): { busy: number | null; idle: number | null; connected: number | null } {
   const agents = pool.queueAgents;
   if (agents) {
-    const connected = agents.length;
-    const known = agents.every(({ activity }) => activity !== "unknown");
+    const connectedAgents = agents.filter(({ connection }) => connection === "connected");
+    const connected = connectedAgents.length;
+    const known = connectedAgents.every(({ activity }) => activity !== "unknown");
     return {
       connected,
-      busy: known ? agents.filter(({ activity }) => activity === "busy").length : null,
-      idle: known ? agents.filter(({ activity }) => activity === "idle").length : null,
+      busy: known ? connectedAgents.filter(({ activity, paused }) => !paused && activity === "busy").length : null,
+      idle: known ? connectedAgents.filter(({ activity, paused }) => !paused && activity === "idle").length : null,
     };
   }
   let busy = 0;
