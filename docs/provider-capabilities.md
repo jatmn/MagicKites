@@ -33,6 +33,16 @@ The intended manager key grants only Create, Read and Delete for all apps. Its R
 
 The [Magic Containers OpenAPI schema](https://api-mc.opsbunny.net/docs/public/swagger.json) describes these contracts. The [original plan's metric observations](https://github.com/jatmn/MagicKites/blob/ffcd21f0a363e6ee37d7de4368c5d440554a5df7/buildkite-magic-containers-plan.md#fleet-dashboard-and-command-center) supply the recorded chart behavior.
 
+### Container runtime and job limit enforcement
+
+Bunny Magic Containers runs workloads under gVisor with read-only cgroup v1 mounts rather than delegated writable cgroup v2 controllers. Because runner pods cannot create writable child cgroups on Bunny, the runner entrypoint keeps the cgroup v2 path first for runtimes that support it and automatically falls back to the 50 ms in-container supervisor (`bunny-limit-job`) when writable cgroup v2 controllers are unavailable:
+
+- **Process-tree tracking:** Uses `PR_SET_CHILD_SUBREAPER` and walks `/proc` every 50 ms to account for all descendant processes (excluding the supervisor and Buildkite agent).
+- **CPU enforcement:** Pins CPU affinity to `ceil(BK_BUNNY_JOB_CPU_MILLIS / 1000)` cores and enforces the configured millicore rate with a 0.2 CPU-second burst token bucket using `SIGSTOP` and `SIGCONT`. Termination signals (`SIGTERM`, `SIGINT`, `SIGHUP`) resume paused processes before forwarding the signal so Buildkite job cancellation completes cleanly.
+- **Memory enforcement:** Emulates the Linux kernel OOM killer rather than killing the whole tree. When total job RSS exceeds `BK_BUNNY_JOB_MEMORY_MIB`, it `SIGKILL`s only the single highest-scoring victim process (RSS adjusted by `oom_score_adj`), logs `Out of memory: Killed process <pid> (<comm>) total-vm:<kB>kB, anon-rss:<kB>kB, limit:<MiB>MiB`, triggers a best-effort Buildkite warning annotation, and keeps polling every 50 ms while remaining processes continue.
+- **Toolchain hints and telemetry:** Sets unset sizing variables (`MAGICKITES_MEMORY_LIMIT_MIB`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `DOTNET_PROCESSOR_COUNT`, `DOTNET_GCHeapHardLimit`, `JAVA_TOOL_OPTIONS`, `GOMEMLIMIT`, `NODE_OPTIONS`) while keeping `RLIMIT_AS` off and letting pipeline overrides win. Per-job peak RSS, OOM kills, CPU throttling, and enforcement mode (`supervisor`) are written to the runner telemetry state file so `bunny-telemetry-reporter` reports live and finished job metrics even without cgroup v2 files.
+- **Observed boundaries:** `/proc/meminfo` continues to show Bunny's pod maximum (8 cores / 32 GiB standard, 1 core / 4 GiB trial), RSS sums resident pages across processes (counting shared pages per process), and container filesystem writes remain bounded by Bunny's pod ephemeral storage limit.
+
 ## Buildkite agent state
 
 | Capability | Published contract | Pending check and fallback |

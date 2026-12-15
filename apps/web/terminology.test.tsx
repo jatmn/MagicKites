@@ -87,6 +87,33 @@ test("operator-facing UI components and messages use maximum wording instead of 
   expect(detailHtml).toContain("CPU used / Bunny pod maximum");
   expect(detailHtml).toContain("RAM used / Bunny pod maximum");
 
+  for (const [mode, expectedLabel] of [
+    ["supervisor", "Enforced (in-container supervisor)"],
+    ["cgroup-v2", "Enforced (cgroup v2)"],
+    ["none", "Not enforced (pod maximum applies)"],
+  ] as const) {
+    const reportedRow: ContainerRow = {
+      ...row,
+      pod: {
+        ...row.pod,
+        reported: {
+          receivedAt: 1,
+          memoryBytes: 1024,
+          memoryPressure: null,
+          oomKills: 0,
+          throttledSeconds: 0,
+          buildsBytes: 0,
+          leftovers: [],
+          limitEnforcement: mode,
+          job: null,
+        },
+      },
+    };
+    const reportedHtml = renderToStaticMarkup(<RunnerDetail row={reportedRow} viewLogs={false} />);
+    expect(visibleText(reportedHtml).toLowerCase()).not.toContain("ceiling");
+    expect(reportedHtml).toContain(expectedLabel);
+  }
+
   const limitStates = [
     renderToStaticMarkup(<ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 2_000, memoryMiB: 4_096 }} prefix="p" maxRunners={2} />),
     renderToStaticMarkup(<ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 7_500, memoryMiB: 4_096 }} prefix="p" maxRunners={2} />),
@@ -180,6 +207,7 @@ test("operator documentation prose avoids ceiling wording and defines the limits
   const docs = [
     "README.md",
     "docs/managed-deployment.md",
+    "docs/provider-capabilities.md",
     "docs/quickstart.md",
     "apps/web/README.md",
     "apps/manager/server/README.md",

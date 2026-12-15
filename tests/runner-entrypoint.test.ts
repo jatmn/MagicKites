@@ -25,8 +25,10 @@ beforeAll(() => {
       .replace("exec /usr/local/bin/buildkite-agent-entrypoint", 'exec "$TEST_UPSTREAM_ENTRYPOINT"')
       .replace("/usr/local/bin/bunny-telemetry-reporter", '"$TEST_REPORTER"')
       .replace("mount=/sys/fs/cgroup", 'mount="$TEST_CGROUP_MOUNT"')
+      .replace("limit_job=/usr/local/bin/bunny-limit-job", 'limit_job="$TEST_LIMIT_JOB"')
       .replaceAll("/proc/self/cgroup", '"$TEST_CGROUP_MEMBERSHIP"'),
   );
+  writeFileSync(join(fixtureDir, "limit-job"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(fixtureDir, "bootstrap"), readFileSync(bootstrapSource, "utf8")
     .replace(/^job_tmp_root=.*$/m, 'job_tmp_root="$TEST_JOB_TMP/job"')
     .replace('exec /usr/local/bin/buildkite-agent bootstrap', 'exec "$TEST_JOB_PAYLOAD" bootstrap'));
@@ -59,6 +61,8 @@ beforeAll(() => {
       'printf "spawn=%s\\n" "${BUILDKITE_AGENT_SPAWN-}"',
       'printf "spawn-per-cpu=%s\\n" "${BUILDKITE_AGENT_SPAWN_PER_CPU-}"',
       'printf "telemetry-token=%s\\n" "${BK_BUNNY_TELEMETRY_TOKEN-}"',
+      'if [[ -n ${BK_BUNNY_LIMIT_ENFORCEMENT-} ]]; then printf "limit-enforcement=%s\\n" "$BK_BUNNY_LIMIT_ENFORCEMENT"; fi',
+      'if [[ -n ${TEST_PRINT_BOOTSTRAP-} ]]; then printf "bootstrap=%s\\n" "${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-}"; fi',
       'printf "arg=%s\\n" "$@"',
       'if [[ ${BK_BUNNY_CHECKOUT-} == mirror ]]; then',
       '    printf "clone=%s\\nmirror=%s\\nfetch=%s\\n" "$BUILDKITE_GIT_CLONE_FLAGS" "$BUILDKITE_GIT_CLONE_MIRROR_FLAGS" "$BUILDKITE_GIT_FETCH_FLAGS"',
@@ -96,7 +100,12 @@ const credentials = {
   BUILDKITE_AGENT_QUEUE: "ci-linux",
 };
 
-function run(args: string[], env: Record<string, string> = {}, mode: "unavailable" | "full" | "cpu-only" = "unavailable") {
+function run(
+  args: string[],
+  env: Record<string, string> = {},
+  mode: "unavailable" | "full" | "cpu-only" = "unavailable",
+  hasLimitJob = true,
+) {
   const mount = mkdtempSync(join(fixtureDir, "cgroup-"));
   writeFileSync(join(mount, "cgroup.procs"), "");
   const result = Bun.spawnSync(["bash", wrapper, ...args], {
@@ -105,6 +114,7 @@ function run(args: string[], env: Record<string, string> = {}, mode: "unavailabl
       TEST_CGROUP_MOUNT: mount,
       TEST_CGROUP_MEMBERSHIP: join(fixtureDir, "membership"),
       TEST_CGROUP_MODE: mode,
+      TEST_LIMIT_JOB: hasLimitJob ? join(fixtureDir, "limit-job") : join(fixtureDir, "missing-limit-job"),
       TEST_BOOTSTRAP: join(fixtureDir, "bootstrap"),
       TEST_JOB_PAYLOAD: join(fixtureDir, "job-payload"),
       TEST_JOB_TMP: mount,
@@ -253,12 +263,40 @@ test("starts the telemetry reporter only when the manager set it up, and keeps t
   expect(readFileSync(log, "utf8")).toBe("token=fixture-telemetry-token\n");
 });
 
-test.each(["1", "500", "1000", "3999"])("keeps one agent per pod within a CPU limit of %s millicores", (cpu) => {
-  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: cpu, BUILDKITE_AGENT_SPAWN: "8" });
+test.each(["1", "500", "1000", "3999"])("keeps one agent per pod within a CPU limit of %s millicores and uses supervisor when cgroup v2 is unavailable", (cpu) => {
+  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: cpu, BUILDKITE_AGENT_SPAWN: "8", TEST_PRINT_BOOTSTRAP: "1" });
   expect(result.code).toBe(0);
   expect(result.out).toContain("spawn=1\n");
-  expect(result.error).toContain("configured native job CPU limit could not be enforced");
-  expect(result.error).not.toContain("configured native job memory limit");
+  expect(result.out).toContain("limit-enforcement=supervisor\n");
+  expect(result.out).toContain(`bootstrap=${join(fixtureDir, "limit-job")} --cpu-millis ${cpu} -- /usr/local/bin/bunny-buildkite-bootstrap\n`);
+  expect(result.error).toBe("");
+});
+
+test("falls back to bunny-limit-job for both CPU and memory when cgroup v2 is unavailable, and warns only if supervisor is also missing", () => {
+  const supervised = run(
+    ["start"],
+    { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "1500", BK_BUNNY_JOB_MEMORY_MIB: "2048", TEST_PRINT_BOOTSTRAP: "1" },
+    "unavailable",
+    true,
+  );
+  expect(supervised.code).toBe(0);
+  expect(supervised.error).toBe("");
+  expect(supervised.out).toContain("limit-enforcement=supervisor\n");
+  expect(supervised.out).toContain(
+    `bootstrap=${join(fixtureDir, "limit-job")} --cpu-millis 1500 --memory-mib 2048 -- /usr/local/bin/bunny-buildkite-bootstrap\n`,
+  );
+
+  const unenforced = run(
+    ["start"],
+    { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "1500", BK_BUNNY_JOB_MEMORY_MIB: "2048", TEST_PRINT_BOOTSTRAP: "1" },
+    "unavailable",
+    false,
+  );
+  expect(unenforced.code).toBe(0);
+  expect(unenforced.out).toContain("limit-enforcement=none\n");
+  expect(unenforced.out).toContain("bootstrap=\n");
+  expect(unenforced.error).toContain("configured native job CPU limit could not be enforced");
+  expect(unenforced.error).toContain("configured native job memory limit could not be enforced");
 });
 
 test("places the job bootstrap in a limited sibling and keeps the agent outside a low memory cap", () => {
@@ -281,6 +319,7 @@ test("places the job bootstrap in a limited sibling and keeps the agent outside 
   expect(running.out).toContain(`job=${running.limits.pid}\n`);
   expect(running.out).toContain("agent-job-cpu-cgroup=\n");
   expect(running.out).toContain(`job-cpu-cgroup=${running.jobGroup}\n`);
+  expect(running.out).toContain("limit-enforcement=cgroup-v2\n");
   expect(running.out).toContain("job-arg=bootstrap\njob-arg=fixture-arg\n");
 });
 
@@ -309,15 +348,36 @@ test("warns when a custom bootstrap would bypass native job enforcement", () => 
   expect(result.code).toBe(0);
   expect(result.error).toContain("configured native job memory limit could not be enforced");
   expect(result.jobGroup).toBeUndefined();
+  expect(result.out).toContain("limit-enforcement=none\n");
   expect(result.out).toContain("arg=--bootstrap-script=fixture-custom\n");
 });
 
-test("warns only for the unavailable controller when runtime support is partial", () => {
-  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "250", BK_BUNNY_JOB_MEMORY_MIB: "128" }, "cpu-only");
-  expect(result.code).toBe(0);
-  expect(result.error).toContain("configured native job memory limit could not be enforced");
-  expect(result.error).not.toContain("configured native job CPU limit");
-  expect(result.limits.cpu).toBe(`${250 * 1_000} ${1_000 ** 2}`);
+test("uses supervisor for missing memory controller when cgroup v2 is partial, and warns only if supervisor is unavailable", () => {
+  const hybrid = run(
+    ["start"],
+    { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "250", BK_BUNNY_JOB_MEMORY_MIB: "128", TEST_PRINT_BOOTSTRAP: "1" },
+    "cpu-only",
+    true,
+  );
+  expect(hybrid.code).toBe(0);
+  expect(hybrid.error).toBe("");
+  expect(hybrid.limits.cpu).toBe(`${250 * 1_000} ${1_000 ** 2}`);
+  expect(hybrid.out).toContain("limit-enforcement=supervisor\n");
+  expect(hybrid.out).toContain(
+    `bootstrap=${join(fixtureDir, "limit-job")} --memory-mib 128 -- /usr/local/bin/bunny-buildkite-bootstrap --job-cgroup '${hybrid.jobGroup}'\n`,
+  );
+
+  const partial = run(
+    ["start"],
+    { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: "250", BK_BUNNY_JOB_MEMORY_MIB: "128" },
+    "cpu-only",
+    false,
+  );
+  expect(partial.code).toBe(0);
+  expect(partial.error).toContain("configured native job memory limit could not be enforced");
+  expect(partial.error).not.toContain("configured native job CPU limit");
+  expect(partial.limits.cpu).toBe(`${250 * 1_000} ${1_000 ** 2}`);
+  expect(partial.out).toContain("limit-enforcement=cgroup-v2\n");
 });
 
 test("rejects malformed resource settings and skips enforcement for help", () => {

@@ -19,6 +19,8 @@ url=${BK_BUNNY_TELEMETRY_URL-}
 token=${BK_BUNNY_TELEMETRY_TOKEN-}
 pod=${BUNNYNET_MC_PODID-}
 state=${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}
+limit_file=${BK_BUNNY_TELEMETRY_LIMIT_FILE:-$state/supervisor.state}
+limit_enforcement=${BK_BUNNY_LIMIT_ENFORCEMENT-}
 cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
 job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP:-$cgroup}
 proc=${BK_BUNNY_TELEMETRY_PROC:-/proc}
@@ -87,6 +89,31 @@ read_cpu_stat() {
         esac
         [ "$cpu" != null ] && [ "$pod_throttled" != null ] && break
     done < "$1"
+}
+
+# Read per-job supervisor state (written by bunny-limit-job) in a single pass.
+read_supervisor_state() {
+    sup_enforcement=
+    sup_job_id=
+    sup_active=0
+    sup_rss=null
+    sup_peak=null
+    sup_oom=null
+    sup_cpu_usec=null
+    sup_throttled_usec=null
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    while IFS='=' read -r _sname _sval || [ -n "$_sname" ]; do
+        case $_sname in
+            enforcement) sup_enforcement=$_sval ;;
+            job_id) sup_job_id=$_sval ;;
+            active) sup_active=$_sval ;;
+            rss_bytes) whole_val "$_sval"; sup_rss=$_ret ;;
+            peak_rss_bytes) whole_val "$_sval"; sup_peak=$_ret ;;
+            oom_kills) whole_val "$_sval"; sup_oom=$_ret ;;
+            cpu_usec) whole_val "$_sval"; sup_cpu_usec=$_ret ;;
+            throttled_usec) whole_val "$_sval"; sup_throttled_usec=$_ret ;;
+        esac
+    done < "$1" 2>/dev/null
 }
 
 # Set _ret to a key's value in a job file, or empty when missing.
@@ -183,6 +210,9 @@ base_cpu=null base_oom=null base_throttled=null base_builds=null
 peak=null
 size=null
 builds_dirty=1
+pod_sup_oom=0
+pod_sup_throttled_usec=0
+counted_sup_job=
 round=0
 : >> "$state/finished"
 while :; do
@@ -190,6 +220,13 @@ while :; do
     number_val "$cgroup/memory.current"; memory=$_ret
     field_val "$cgroup/memory.events" oom_kill; oom=$_ret
     read_cpu_stat "$cgroup/cpu.stat"
+    read_supervisor_state "$limit_file"
+    enforcement=$limit_enforcement
+    [ -z "$enforcement" ] && [ -n "$sup_enforcement" ] && enforcement=$sup_enforcement
+    case $enforcement in cgroup-v2|supervisor|none) ;; *) enforcement= ;; esac
+    if [ "$memory" = null ] && [ "$sup_active" = 1 ] && [ "$sup_rss" != null ]; then
+        memory=$sup_rss
+    fi
     quota_throttled=$pod_throttled
     sample_throttled=$pod_throttled
     if [ "$job_cpu_cgroup" != "$cgroup" ]; then
@@ -235,9 +272,12 @@ while :; do
     if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
         peak=$memory
     fi
+    if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$sup_job_id" = "$tracked" ] && [ "$sup_peak" != null ] && { [ "$peak" = null ] || [ "$sup_peak" -gt "$peak" ]; }; then
+        peak=$sup_peak
+    fi
 
     # Every finished job becomes one record, before a newer job takes over the counters. A job never
-    # seen running gets no measurements.
+    # seen running gets no measurements unless the in-container supervisor captured them.
     for file in "$state/jobs"/*; do
         [ -f "$file" ] || continue
         id=${file##*/}
@@ -257,6 +297,22 @@ while :; do
         job_value_val "$file" job-oom-end; whole_val "$_ret"; _oend=$_ret
         job_value_val "$file" job-oom-start; whole_val "$_ret"; _ostart=$_ret
         increase_val "$_oend" "$_ostart"; job_oom=$_ret
+        # Supervisor-captured stats (available even without cgroup v2 or between samples).
+        job_value_val "$file" supervisor-peak-bytes; whole_val "$_ret"; _sup_peak=$_ret
+        job_value_val "$file" supervisor-oom-kills; whole_val "$_ret"; _sup_oom=$_ret
+        job_value_val "$file" supervisor-cpu-usec; whole_val "$_ret"; _sup_cpu=$_ret
+        job_value_val "$file" supervisor-throttled-usec; whole_val "$_ret"; _sup_thr=$_ret
+        if [ "$_sup_oom" != null ]; then
+            pod_sup_oom=$((pod_sup_oom + _sup_oom))
+            counted_sup_job=$id
+        fi
+        if [ "$_sup_thr" != null ]; then
+            pod_sup_throttled_usec=$((pod_sup_throttled_usec + _sup_thr))
+            counted_sup_job=$id
+        fi
+        if [ "$job_oom" = null ] && [ "$_sup_oom" != null ]; then
+            job_oom=$_sup_oom
+        fi
         if [ "$id" = "$tracked" ]; then
             # The counters the finish hook read as the job ended; without them, this round's, unless a
             # newer job has run since. The builds directory is measured only while no newer job has.
@@ -278,10 +334,21 @@ while :; do
             fi
             increase_val "$end_cpu" "$base_cpu"; seconds_val "$_ret"; _cpu_s=$_ret
             increase_val "$end_throttled" "$base_throttled"; seconds_val "$_ret"; _thr_s=$_ret
+            if [ "$_sup_peak" != null ] && { [ "$peak" = null ] || [ "$_sup_peak" -gt "$peak" ]; }; then
+                peak=$_sup_peak
+            fi
+            if [ "$_cpu_s" = null ] && [ "$_sup_cpu" != null ]; then
+                seconds_val "$_sup_cpu"; _cpu_s=$_ret
+            fi
+            if [ "$_thr_s" = null ] && [ "$_sup_thr" != null ]; then
+                seconds_val "$_sup_thr"; _thr_s=$_ret
+            fi
             measured="\"peakMemoryBytes\":$peak,\"cpuSeconds\":$_cpu_s,\"diskGrowthBytes\":$growth,\"throttledSeconds\":$_thr_s"
             tracked=
         else
-            measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"throttledSeconds":null'
+            seconds_val "$_sup_cpu"; _u_cpu_s=$_ret
+            seconds_val "$_sup_thr"; _u_thr_s=$_ret
+            measured="\"peakMemoryBytes\":$_sup_peak,\"cpuSeconds\":$_u_cpu_s,\"diskGrowthBytes\":null,\"throttledSeconds\":$_u_thr_s"
         fi
         if [ "$started" != null ] && [ "$finished" -ge "$started" ]; then
             printf '{"id":"%s","startedAt":%s,"finishedAt":%s,%s,"oomKills":%s,"checkoutSeconds":%s,"artifactSeconds":%s}\n' \
@@ -294,6 +361,9 @@ while :; do
         tracked=$current
         job_value_val "$state/jobs/$tracked" job-cpu-quota; tracked_quota=$_ret
         base_cpu=$cpu base_oom=$oom base_throttled=$pod_throttled peak=$memory
+        if [ "$sup_job_id" = "$tracked" ] && [ "$sup_peak" != null ] && { [ "$peak" = null ] || [ "$sup_peak" -gt "$peak" ]; }; then
+            peak=$sup_peak
+        fi
         [ "$tracked_quota" = 1 ] && base_throttled=$quota_throttled
         builds_bytes_val; size=$_ret
         base_builds=$size
@@ -313,15 +383,41 @@ while :; do
     job=null
     if [ -n "$tracked" ]; then
         increase_val "$cpu" "$base_cpu"; seconds_val "$_ret"; _job_cpu_s=$_ret
+        if [ "$_job_cpu_s" = null ] && [ "$sup_job_id" = "$tracked" ] && [ "$sup_cpu_usec" != null ]; then
+            seconds_val "$sup_cpu_usec"; _job_cpu_s=$_ret
+        fi
         job="{\"id\":\"$tracked\",\"peakMemoryBytes\":$peak,\"cpuSeconds\":$_job_cpu_s}"
     fi
     left='[]'
     if [ -z "$current" ]; then
         leftovers_val; left=$_ret
     fi
+    sample_oom=$oom
+    if [ "$sample_oom" = null ] && [ "$sup_oom" != null ]; then
+        if [ -n "$sup_job_id" ] && [ "$sup_job_id" = "$counted_sup_job" ]; then
+            sample_oom=$pod_sup_oom
+        else
+            sample_oom=$((pod_sup_oom + sup_oom))
+        fi
+    elif [ "$sample_oom" = null ] && [ "$pod_sup_oom" -gt 0 ]; then
+        sample_oom=$pod_sup_oom
+    fi
+    if [ "$sample_throttled" = null ] && [ "$sup_throttled_usec" != null ]; then
+        if [ -n "$sup_job_id" ] && [ "$sup_job_id" = "$counted_sup_job" ]; then
+            sample_throttled=$pod_sup_throttled_usec
+        else
+            sample_throttled=$((pod_sup_throttled_usec + sup_throttled_usec))
+        fi
+    elif [ "$sample_throttled" = null ] && [ "$pod_sup_throttled_usec" -gt 0 ]; then
+        sample_throttled=$pod_sup_throttled_usec
+    fi
     seconds_val "$sample_throttled"; _sample_thr_s=$_ret
-    printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s},"job":%s,"finished":[%s]}' \
-        "$pod" "$memory" "$pressure" "$oom" "$_sample_thr_s" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
+    _enf_field=
+    if [ -n "$enforcement" ]; then
+        _enf_field=",\"limitEnforcement\":\"$enforcement\""
+    fi
+    printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s%s},"job":%s,"finished":[%s]}' \
+        "$pod" "$memory" "$pressure" "$sample_oom" "$_sample_thr_s" "$size" "$left" "$_enf_field" "$job" "$finished_records" > "$state/report.json"
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.

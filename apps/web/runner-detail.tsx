@@ -220,6 +220,14 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   </section>;
 }
 
+function formatLimitEnforcement(mode: "cgroup-v2" | "supervisor" | "none"): string {
+  switch (mode) {
+    case "cgroup-v2": return "Enforced (cgroup v2)";
+    case "supervisor": return "Enforced (in-container supervisor)";
+    case "none": return "Not enforced (pod maximum applies)";
+  }
+}
+
 export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: boolean }) {
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
@@ -259,6 +267,8 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
     ...(pod.reported ? [section("Reported by the runner", [
       ["Reported", <LocalTime value={pod.reported.receivedAt} />],
+      ...(pod.reported.limitEnforcement
+        ? [["Limit enforcement", formatLimitEnforcement(pod.reported.limitEnforcement)] as [string, ReactNode]] : []),
       ["Current job peak RAM", pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
       ["Current job CPU", pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
       ["Container memory", pod.reported.memoryBytes === null ? "Unknown" : bytes(pod.reported.memoryBytes)],
