@@ -4022,3 +4022,52 @@ test("resource edits validate changed values and keep saved limits at the same s
   expect(await (await edit(saved)).json()).toEqual({ error: "revision-conflict" });
   expect(await (await edit(saved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.memoryMiB" });
 });
+
+test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role end-to-end", async () => {
+  const f = await fixture({ grants: "1234:admin:*,5678:manager:*" });
+  await f.lease.step();
+  seed(f.observe);
+  f.providers.overview = async () => overview("unknown-pod");
+  const adminWrite = await sessionWithCsrf(f.send);
+  const cookie = adminWrite(null).headers.Cookie;
+
+  // Trigger an open alert through GET /v1/alerts.
+  const first = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
+  const unregistered = first.alerts.find((a: { kind: string }) => a.kind === "unregistered-pod");
+  expect(unregistered).toMatchObject({ status: "open", poolId: "pool-a" });
+  expect(first.openCount).toBeGreaterThanOrEqual(1);
+
+  // Missing CSRF token or wrong Origin is rejected with 401.
+  const noCsrf = await f.send("/v1/alerts/acknowledge", {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: "https://ci-admin.example.test", "Content-Type": "application/json" },
+    body: JSON.stringify({ keys: [unregistered.key] }),
+  });
+  expect(noCsrf.status).toBe(401);
+
+  const wrongOrigin = await f.send("/v1/alerts/acknowledge", {
+    method: "POST",
+    headers: {
+      ...adminWrite({ keys: [unregistered.key] }, "POST").headers,
+      Origin: "https://evil.example.test",
+    },
+    body: JSON.stringify({ keys: [unregistered.key] }),
+  });
+  expect(wrongOrigin.status).toBe(401);
+
+  // Valid CSRF + admin session acknowledges and updates openCount immediately.
+  const ackRes = await f.send("/v1/alerts/acknowledge", adminWrite({ keys: [unregistered.key] }, "POST"));
+  expect(ackRes.status).toBe(200);
+  const acked = await ackRes.json();
+  expect(acked.alerts.find((a: { key: string }) => a.key === unregistered.key)).toMatchObject({
+    status: "acknowledged",
+    acknowledgedBy: "octo",
+  });
+  expect(acked.openCount).toBe(first.openCount - 1);
+
+  // Valid CSRF + admin session dismisses the alert, removing it from subsequent GET /v1/alerts.
+  const dismissRes = await f.send("/v1/alerts/dismiss", adminWrite({ keys: [unregistered.key] }, "POST"));
+  expect(dismissRes.status).toBe(200);
+  const afterDismiss = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
+  expect(afterDismiss.alerts.some((a: { key: string }) => a.key === unregistered.key)).toBe(false);
+});

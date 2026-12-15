@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "./sqlite.ts";
 import { commitOperationStep, createPool } from "./operations.ts";
-import { readActivity, readAlertFacts, readDatabaseBytes } from "./activity.ts";
+import {
+  acknowledgeAlertStates, dismissAlertStates, readActivity, readAlertFacts, readAlertStatesByKeys,
+  readDatabaseBytes, reconcileAlertStates,
+} from "./activity.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -119,4 +122,174 @@ test("readAlertFacts skips the database size pragma round-trip when a cached byt
   expect(facts.databaseBytes).toBe(actualBytes);
   expect(sqls.some((sql) => sql.includes("pragma_page_count"))).toBe(false);
   expect(sqls.some((sql) => sql.includes("json_valid"))).toBe(false);
+});
+
+test("reconcileAlertStates deduplicates, avoids polling count inflation, auto-resolves, and reopens on recurrence", async () => {
+  const f = await fixture();
+  const baseAlert = {
+    key: "container-restarts:pool-0:pod-1",
+    kind: "container-restarts",
+    severity: "warning" as const,
+    message: "p0-01's container has restarted 3 times.",
+    poolId: "pool-0",
+    poolName: "Linux",
+    runnerId: "runner-1",
+    runnerName: "p0-01",
+    podId: "pod-1",
+    link: "#/pools/pool-0",
+    eventFingerprint: "restarts:3:up",
+  };
+
+  // 1. First observation opens alert with count = 1.
+  const first = await reconcileAlertStates(f.store, ["pool-0"], [baseAlert], f.now);
+  expect(first.active).toEqual([expect.objectContaining({
+    key: baseAlert.key,
+    status: "open",
+    count: 1,
+    firstSeenAt: f.now,
+    lastSeenAt: f.now,
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    resolvedAt: null,
+  })]);
+  expect(first.resolved).toEqual([]);
+
+  // 2. Identical polling tick does not inflate count, change lastSeenAt, or write to SQLite.
+  const firstTime = f.now;
+  f.advance(10_000);
+  let writesOnIdenticalPoll = 0;
+  const spyStore = {
+    runBatch: (batch: Parameters<typeof f.store.runBatch>[0]) => {
+      if (batch.some(({ sql }) => /\b(?:INSERT|UPDATE|DELETE)\b/i.test(sql))) writesOnIdenticalPoll++;
+      return f.store.runBatch(batch);
+    },
+  };
+  const poll = await reconcileAlertStates(spyStore, ["pool-0"], [baseAlert], f.now);
+  expect(writesOnIdenticalPoll).toBe(0);
+  expect(poll.active[0]).toMatchObject({ count: 1, firstSeenAt: firstTime, lastSeenAt: firstTime });
+
+  // 3. A genuinely new event (4th restart) bumps count and updates lastSeenAt while keeping firstSeenAt.
+  f.advance(30_000);
+  const fourthRestart = {
+    ...baseAlert,
+    message: "p0-01's container has restarted 4 times.",
+    eventFingerprint: "restarts:4:up",
+  };
+  const recurred = await reconcileAlertStates(f.store, ["pool-0"], [fourthRestart], f.now);
+  expect(recurred.active[0]).toMatchObject({
+    status: "open",
+    count: 2,
+    firstSeenAt: firstTime,
+    lastSeenAt: f.now,
+  });
+
+  // 4. Acknowledge persists actor/time; degraded unobserved pool does not falsely auto-resolve.
+  f.advance(5_000);
+  const ackAt = f.now;
+  await acknowledgeAlertStates(f.store, [baseAlert.key], "alice", ackAt);
+  const duringOutage = await reconcileAlertStates(f.store, ["pool-0"], [], f.now, {
+    unobservedPoolIds: new Set(["pool-0"]),
+  });
+  expect(duringOutage.active).toEqual([expect.objectContaining({
+    key: baseAlert.key,
+    status: "acknowledged",
+    acknowledgedBy: "alice",
+    acknowledgedAt: ackAt,
+  })]);
+  expect(duringOutage.resolved).toEqual([]);
+
+  // 5. Once observable and cleared, the alert auto-resolves with resolvedAt.
+  f.advance(15_000);
+  const resolvedAt = f.now;
+  const cleared = await reconcileAlertStates(f.store, ["pool-0"], [], resolvedAt);
+  expect(cleared.active).toEqual([]);
+  expect(cleared.resolved).toEqual([expect.objectContaining({
+    key: baseAlert.key,
+    status: "resolved",
+    resolvedAt,
+    count: 2,
+    acknowledgedBy: "alice",
+    acknowledgedAt: ackAt,
+  })]);
+
+  // 6. Recurring after resolution reopens to open, clears resolved/acknowledged fields, and bumps count.
+  f.advance(60_000);
+  const reopened = await reconcileAlertStates(f.store, ["pool-0"], [fourthRestart], f.now);
+  expect(reopened.active).toEqual([expect.objectContaining({
+    key: baseAlert.key,
+    status: "open",
+    count: 3,
+    firstSeenAt: firstTime,
+    lastSeenAt: f.now,
+    acknowledgedBy: null,
+    acknowledgedAt: null,
+    resolvedAt: null,
+  })]);
+  expect(reopened.resolved).toEqual([]);
+
+  // 7. Dismissing hides while unchanged, stays hidden on clear, and reopens if it recurs later.
+  f.advance(5_000);
+  await dismissAlertStates(f.store, [baseAlert.key], "alice", f.now);
+  expect((await readAlertStatesByKeys(f.store, [baseAlert.key]))[0]).toMatchObject({
+    status: "dismissed",
+    dismissedBy: "alice",
+  });
+  f.advance(10_000);
+  const stillHidden = await reconcileAlertStates(f.store, ["pool-0"], [fourthRestart], f.now);
+  expect(stillHidden.active).toEqual([]);
+  expect(stillHidden.resolved).toEqual([]);
+
+  // Condition clears while dismissed -> still hidden, marked cleared internally.
+  f.advance(10_000);
+  const clearedWhileDismissed = await reconcileAlertStates(f.store, ["pool-0"], [], f.now);
+  expect(clearedWhileDismissed.active).toEqual([]);
+  expect(clearedWhileDismissed.resolved).toEqual([]);
+
+  // Condition recurs after clearing -> reopens to open!
+  f.advance(10_000);
+  const reopenedFromDismiss = await reconcileAlertStates(f.store, ["pool-0"], [fourthRestart], f.now);
+  expect(reopenedFromDismiss.active).toEqual([expect.objectContaining({
+    key: baseAlert.key,
+    status: "open",
+    count: 4,
+    firstSeenAt: firstTime,
+    lastSeenAt: f.now,
+  })]);
+});
+
+test("reconcileAlertStates isolates pool-scoped callers from other pools and fleet-only alerts", async () => {
+  const f = await fixture();
+  await reconcileAlertStates(f.store, "*", [
+    {
+      key: "budget-hold:fleet",
+      kind: "budget-hold",
+      severity: "critical",
+      message: "Fleet budget exhausted.",
+      link: "#/usage/budgets",
+      eventFingerprint: "hold:1",
+    },
+    {
+      key: "provider-stale:pool-1",
+      kind: "provider-stale",
+      severity: "warning",
+      message: "Pool 1 stale.",
+      poolId: "pool-1",
+      poolName: "Pool 1",
+      link: "#/pools/pool-1",
+      eventFingerprint: "unobserved",
+    },
+  ], f.now);
+
+  // A pool-0 caller sees neither pool-1 nor fleet budget alerts and does not auto-resolve them.
+  f.advance(10_000);
+  const pool0View = await reconcileAlertStates(f.store, ["pool-0"], [], f.now);
+  expect(pool0View.active).toEqual([]);
+  expect(pool0View.resolved).toEqual([]);
+
+  // Wildcard caller still sees both intact and open.
+  const rows = await readAlertStatesByKeys(f.store, ["budget-hold:fleet", "provider-stale:pool-1"]);
+  expect(rows.map(({ key, status }) => [key, status])).toEqual([
+    ["budget-hold:fleet", "open"],
+    ["provider-stale:pool-1", "open"],
+  ]);
 });

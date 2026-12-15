@@ -1,7 +1,16 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { computeAlerts, createActivityRoutes } from "./activity.ts";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+  for (const step of cleanup.splice(0).reverse()) step();
+});
 
 const now = 1_800_000_000_000;
 
@@ -294,4 +303,197 @@ test("does not cache a failed null databaseBytes read for 5 minutes", async () =
   clock += 6_000;
   await route(new Request("https://ci-admin.example.test/v1/alerts"));
   expect(pragmaCalls).toBe(2);
+});
+
+test("computeAlerts deduplicates identical conditions, provides contextual links, and downgrades stopped-pool warnings to info", () => {
+  const alerts = computeAlerts({
+    pools: [
+      pool([], {
+        id: "pool-off",
+        name: "Stopped Pool",
+        inFlight: 0,
+        power: { off: true, remaining: 0 },
+        control: { policyNotice: { at: now, issues: ["missing-scaling-policy"] } },
+        current: null,
+      }),
+      pool([], {
+        id: "pool-on",
+        name: "Active Pool",
+        control: { policyNotice: { at: now, issues: ["missing-scaling-policy"] } },
+      }),
+    ],
+    facts: {
+      ...healthy,
+      overdue: [
+        { id: "op-1", poolId: "pool-on", kind: "scale", deadline: now - 20 * 60_000 },
+        { id: "op-2", poolId: "pool-on", kind: "scale", deadline: now - 25 * 60_000 },
+      ],
+    },
+    budgets: [],
+    now,
+  });
+
+  // Two overdue scale operations on pool-on collapse into a single deduplicated alert with count 2.
+  const overdue = alerts.filter(({ kind }) => kind === "operation-overdue");
+  expect(overdue).toHaveLength(1);
+  expect(overdue[0]).toMatchObject({
+    key: "operation-overdue:pool-on:scale",
+    count: 2,
+    poolId: "pool-on",
+    poolName: "Active Pool",
+    link: "#/pools/pool-on",
+  });
+
+  // Stopped pool scaling-paused and provider-stale alerts are downgraded to info; active pool remains warning.
+  expect(alerts.find(({ key }) => key === "scaling-paused:pool-off")).toMatchObject({
+    severity: "info",
+    poolId: "pool-off",
+    poolName: "Stopped Pool",
+    link: "#/pools/pool-off",
+  });
+  expect(alerts.find(({ key }) => key === "provider-stale:pool-off")).toMatchObject({
+    severity: "info",
+  });
+  expect(alerts.find(({ key }) => key === "scaling-paused:pool-on")).toMatchObject({
+    severity: "warning",
+    poolId: "pool-on",
+    poolName: "Active Pool",
+  });
+});
+
+test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool scopes, filters by status, and excludes non-open alerts from openCount", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "alerts-api-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  let clock = now;
+  const store = new SqliteControlStore(join(dir, "store.sqlite"), () => clock, { synchronous: "OFF", journalMode: "MEMORY" });
+  cleanup.push(() => store.close());
+  const lease = store.claimLease("alerts-test", 86_400_000)!;
+  store.applyMigrations(lease);
+
+  let poolAFailing = true;
+  let poolBFailing = true;
+  let heartbeatLate = true;
+  const setHeartbeat = async (at: number) => {
+    await store.runBatch([{ sql: "UPDATE manager_lease SET last_heartbeat_at = $at WHERE id = 1", args: { $at: at } }]);
+  };
+  await setHeartbeat(clock - 10 * 60_000);
+
+  const principals: Record<string, { githubUserId: number; login: string; role: "read-only" | "manager" | "admin" }> = {
+    viewer: { githubUserId: 100, login: "viewer", role: "read-only" },
+    manager: { githubUserId: 200, login: "mgr", role: "manager" },
+    poolAdmin: { githubUserId: 300, login: "pool-admin", role: "admin" },
+    fleetAdmin: { githubUserId: 400, login: "fleet-admin", role: "admin" },
+  };
+  const route = createActivityRoutes({
+    now: () => clock,
+    readPrincipal: async (req) => principals[req.headers.get("x-user") ?? ""] ?? null,
+    grants: new GitHubGrants("100:read-only:*,200:manager:*,300:admin:pool-a,400:admin:*"),
+    store,
+    readPools: async (scope) => {
+      const ids = "allPools" in scope ? ["pool-a", "pool-b", "pool-off"] : scope.poolIds;
+      const all: PoolSnapshot[] = [
+        pool([pod({ status: poolAFailing ? "Failed" : "Running" })], { id: "pool-a", name: "Linux A" }),
+        pool([pod({ id: "pod-b1", status: poolBFailing ? "Failed" : "Running" })], { id: "pool-b", name: "Linux B" }),
+        pool([], {
+          id: "pool-off",
+          name: "Stopped Pool",
+          inFlight: 0,
+          power: { off: true, remaining: 0 },
+          control: { policyNotice: { at: clock, issues: ["missing-scaling-policy"] } },
+        }),
+      ];
+      return all.filter((entry) => ids.includes(entry.id));
+    },
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+
+  const get = (path: string, user: string) =>
+    route(new Request(`https://ci-admin.example.test${path}`, { headers: { "x-user": user } }));
+  const post = (path: string, user: string, body: unknown) =>
+    route(new Request(`https://ci-admin.example.test${path}`, {
+      method: "POST",
+      headers: { "x-user": user, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+
+  // 1. Initial GET: 3 open actionable alerts (heartbeat-late, pool-a pod-failing, pool-b pod-failing) + 1 info alert (stopped pool).
+  const initial = await (await get("/v1/alerts", "fleetAdmin")).json();
+  expect(initial.openCount).toBe(3);
+  expect(initial.criticalOpenCount).toBe(3);
+  expect(initial.counts).toEqual({ open: 3, acknowledged: 0, resolved: 0, info: 1 });
+  expect(initial.alerts.find((a: { key: string }) => a.key === "scaling-paused:pool-off")).toMatchObject({
+    severity: "info",
+    status: "open",
+  });
+
+  // 2. Authorization checks: viewer & manager denied (403); poolAdmin denied on pool-b (404) and heartbeat-late (403), allowed on pool-a (200).
+  expect((await post("/v1/alerts/acknowledge", "viewer", { keys: ["pod-failing:pool-a:pod-1"] })).status).toBe(403);
+  expect((await post("/v1/alerts/acknowledge", "manager", { keys: ["pod-failing:pool-a:pod-1"] })).status).toBe(403);
+  expect((await post("/v1/alerts/acknowledge", "poolAdmin", { keys: ["pod-failing:pool-b:pod-b1"] })).status).toBe(404);
+  expect((await post("/v1/alerts/acknowledge", "poolAdmin", { keys: ["heartbeat-late"] })).status).toBe(403);
+
+  const ackPoolA = await post("/v1/alerts/acknowledge", "poolAdmin", { keys: ["pod-failing:pool-a:pod-1"] });
+  expect(ackPoolA.status).toBe(200);
+  const ackBody = await ackPoolA.json();
+  expect(ackBody.updated).toEqual(["pod-failing:pool-a:pod-1"]);
+  expect(ackBody.openCount).toBe(1); // Only heartbeat-late remains open for poolAdmin!
+  expect(ackBody.counts).toEqual({ open: 1, acknowledged: 1, resolved: 0, info: 0 });
+  expect(ackBody.alerts.find((a: { key: string }) => a.key === "pod-failing:pool-a:pod-1")).toMatchObject({
+    status: "acknowledged",
+    acknowledgedBy: "pool-admin",
+    acknowledgedAt: clock,
+  });
+
+  // 3. Status query filter works and rejects invalid values.
+  const ackOnly = await (await get("/v1/alerts?status=acknowledged", "fleetAdmin")).json();
+  expect(ackOnly.alerts.map((a: { key: string }) => a.key)).toEqual(["pod-failing:pool-a:pod-1"]);
+  expect((await get("/v1/alerts?status=bogus", "fleetAdmin")).status).toBe(400);
+
+  // 4. Bulk dismiss by fleetAdmin hides both heartbeat-late and pool-b alert.
+  clock += 10_000;
+  const dismissRes = await post("/v1/alerts/dismiss", "fleetAdmin", {
+    keys: ["heartbeat-late", "pod-failing:pool-b:pod-b1"],
+  });
+  expect(dismissRes.status).toBe(200);
+  const dismissedBody = await dismissRes.json();
+  expect(dismissedBody.openCount).toBe(0);
+  expect(dismissedBody.counts).toEqual({ open: 0, acknowledged: 1, resolved: 0, info: 1 });
+  expect(dismissedBody.alerts.map((a: { key: string }) => a.key)).toEqual([
+    "scaling-paused:pool-off",
+    "pod-failing:pool-a:pod-1",
+  ]);
+
+  // 5. Condition clears -> pool-a auto-resolves; heartbeat-late & pool-b stay dismissed (marked cleared).
+  clock += 10_000;
+  poolAFailing = false;
+  poolBFailing = false;
+  heartbeatLate = false;
+  await setHeartbeat(heartbeatLate ? clock - 10 * 60_000 : clock - 5_000);
+  const afterClear = await (await get("/v1/alerts", "fleetAdmin")).json();
+  expect(afterClear.openCount).toBe(0);
+  expect(afterClear.counts).toEqual({ open: 0, acknowledged: 0, resolved: 1, info: 1 });
+  expect(afterClear.resolved).toEqual([expect.objectContaining({
+    key: "pod-failing:pool-a:pod-1",
+    status: "resolved",
+    resolvedAt: clock,
+  })]);
+
+  // 6. Both resolved (pool-a) and dismissed (pool-b) alerts reopen when conditions recur!
+  clock += 10_000;
+  poolAFailing = true;
+  poolBFailing = true;
+  const afterRecur = await (await get("/v1/alerts?status=open", "fleetAdmin")).json();
+  expect(afterRecur.openCount).toBe(2);
+  expect(afterRecur.alerts).toContainEqual(expect.objectContaining({
+    key: "pod-failing:pool-a:pod-1",
+    status: "open",
+    count: 2,
+    acknowledgedBy: null,
+    resolvedAt: null,
+  }));
+  expect(afterRecur.alerts).toContainEqual(expect.objectContaining({
+    key: "pod-failing:pool-b:pod-b1",
+    status: "open",
+    count: 2,
+  }));
 });

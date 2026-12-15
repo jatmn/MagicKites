@@ -5,7 +5,9 @@ import { describeBudget } from "../../../packages/control/budget/admission.ts";
 import { describePolicyIssues } from "../../../packages/control/activity/policy.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
-  readActivity, readAlertFacts, readDatabaseBytes, readRunnerApp, type ActivityEntry, type AlertFacts,
+  acknowledgeAlertStates, dismissAlertStates, fleetOnlyAlertKinds, readActivity, readAlertFacts,
+  readAlertStatesByKeys, readDatabaseBytes, readRunnerApp, reconcileAlertStates,
+  type ActiveAlertInput, type ActivityEntry, type AlertFacts, type AlertSeverity, type ReconciledAlert,
 } from "../../../packages/control/store/activity.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
@@ -49,12 +51,116 @@ const databaseLimitBytes = 1024 ** 3;
 const repeatedRestarts = 3;
 
 export interface Alert {
+  key: string;
   kind: string;
-  severity: "critical" | "warning";
+  severity: AlertSeverity;
   message: string;
   poolId?: string;
+  poolName?: string;
   runnerId?: string;
+  runnerName?: string;
   podId?: string;
+  link?: string;
+  eventFingerprint: string;
+  count: number;
+}
+
+export interface AlertsSnapshot {
+  alerts: ReconciledAlert[];
+  resolved: ReconciledAlert[];
+  openCount: number;
+  criticalOpenCount: number;
+  counts: {
+    open: number;
+    acknowledged: number;
+    resolved: number;
+    info: number;
+  };
+}
+
+const maxAlertMutationKeys = 200;
+const maxAlertKeyLength = 512;
+const severityOrder: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+
+function poolLink(poolId: string): string {
+  return `#/pools/${encodeURIComponent(poolId)}`;
+}
+
+function stableAlertKey(parts: readonly (string | undefined)[]): string {
+  const joined = parts.filter((part): part is string => Boolean(part)).join(":");
+  return joined.length <= maxAlertKeyLength ? joined : joined.slice(0, maxAlertKeyLength);
+}
+
+interface RawAlert {
+  key: string;
+  kind: string;
+  severity: AlertSeverity;
+  message: string;
+  poolId?: string;
+  poolName?: string;
+  runnerId?: string;
+  runnerName?: string;
+  podId?: string;
+  link?: string;
+  eventFingerprint: string;
+}
+
+function deduplicateAlerts(raw: readonly RawAlert[]): Alert[] {
+  const grouped = new Map<string, { alert: Alert; fingerprints: Set<string> }>();
+  for (const item of raw) {
+    const existing = grouped.get(item.key);
+    if (!existing) {
+      grouped.set(item.key, {
+        alert: { ...item, count: 1 },
+        fingerprints: new Set([item.eventFingerprint]),
+      });
+      continue;
+    }
+    existing.alert.count += 1;
+    existing.fingerprints.add(item.eventFingerprint);
+    if (severityOrder[item.severity] < severityOrder[existing.alert.severity]) {
+      existing.alert.severity = item.severity;
+      existing.alert.message = item.message;
+    }
+    if (!existing.alert.poolName && item.poolName) existing.alert.poolName = item.poolName;
+    if (!existing.alert.runnerId && item.runnerId) existing.alert.runnerId = item.runnerId;
+    if (!existing.alert.runnerName && item.runnerName) existing.alert.runnerName = item.runnerName;
+    if (!existing.alert.podId && item.podId) existing.alert.podId = item.podId;
+    if (!existing.alert.link && item.link) existing.alert.link = item.link;
+  }
+  return [...grouped.values()].map(({ alert, fingerprints }) => ({
+    ...alert,
+    eventFingerprint: fingerprints.size === 1 ? alert.eventFingerprint : [...fingerprints].sort().join("|"),
+  }));
+}
+
+function buildAlertsSnapshot(reconciled: { active: ReconciledAlert[]; resolved: ReconciledAlert[] }): AlertsSnapshot {
+  let open = 0;
+  let criticalOpen = 0;
+  let acknowledged = 0;
+  let info = 0;
+  for (const alert of reconciled.active) {
+    if (alert.status === "acknowledged") {
+      acknowledged++;
+    } else if (alert.severity === "info") {
+      info++;
+    } else {
+      open++;
+      if (alert.severity === "critical") criticalOpen++;
+    }
+  }
+  return {
+    alerts: reconciled.active,
+    resolved: reconciled.resolved,
+    openCount: open,
+    criticalOpenCount: criticalOpen,
+    counts: {
+      open,
+      acknowledged,
+      resolved: reconciled.resolved.length,
+      info,
+    },
+  };
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -75,65 +181,141 @@ export function computeAlerts(input: {
   collectionFailures?: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>>;
   now: number;
 }): Alert[] {
-  const alerts: Alert[] = [];
+  const alerts: RawAlert[] = [];
   const { facts, now } = input;
+  const poolById = new Map(input.pools.map((pool) => [pool.id, pool]));
+  const poolInfo = (poolId: string | undefined) => {
+    if (!poolId) return {};
+    const found = poolById.get(poolId);
+    return found ? { poolName: found.name } : {};
+  };
+  const isPoolOff = (poolId: string) => poolById.get(poolId)?.power?.off === true;
+  const isPoolIdleOff = (poolId: string) => {
+    const found = poolById.get(poolId);
+    return found?.power?.off === true && found.inFlight === 0 && (found.power.remaining ?? 0) === 0;
+  };
+
   const startupFailure = input.inventoryStartupFailure;
   if (startupFailure) {
     const { kind, status, providerCode } = startupFailure;
     const details = [kind, status === undefined ? undefined : `HTTP ${status}`, providerCode].filter(Boolean);
     alerts.push({
-      kind: "inventory-startup-failed", severity: "warning",
+      key: "inventory-startup-failed",
+      kind: "inventory-startup-failed",
+      severity: "warning",
+      link: "#/settings",
+      eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
       message: `The startup check could not list Bunny apps (${details.join(", ")}). Check the Magic Containers read scope and wildcard app resource.`,
     });
   }
   if (facts.heartbeatAt === null || now - facts.heartbeatAt > heartbeatLateMs) {
     alerts.push({
-      kind: "heartbeat-late", severity: "critical",
+      key: "heartbeat-late",
+      kind: "heartbeat-late",
+      severity: "critical",
+      link: "#/activity",
+      eventFingerprint: `heartbeat:${facts.heartbeatAt ?? "none"}`,
       message: facts.heartbeatAt === null ? "The control loop hasn't run yet." : `The control loop last ran ${Math.round((now - facts.heartbeatAt) / minute)} minutes ago.`,
     });
   }
   if (facts.quotaHold) {
-    alerts.push({ kind: "quota-hold", severity: "critical", message: "Bunny refused a runner at its application limit. No runner starts until an Admin enters the quota again." });
+    alerts.push({
+      key: "quota-hold",
+      kind: "quota-hold",
+      severity: "critical",
+      link: "#/settings",
+      eventFingerprint: "quota-hold",
+      message: "Bunny refused a runner at its application limit. No runner starts until an Admin enters the quota again.",
+    });
   }
   for (const operation of facts.overdue) {
     alerts.push({
-      kind: "operation-overdue", severity: "warning", poolId: operation.poolId,
+      key: stableAlertKey(["operation-overdue", operation.poolId, operation.kind]),
+      kind: "operation-overdue",
+      severity: "warning",
+      poolId: operation.poolId,
+      ...poolInfo(operation.poolId),
+      link: poolLink(operation.poolId),
+      eventFingerprint: `op:${operation.id}`,
       message: `A ${operation.kind} operation is still running ${Math.round((now - operation.deadline) / minute)} minutes past its deadline.`,
     });
   }
   const registrationReadFailures = new Set<string>();
   for (const { poolId, runnerId, runnerName, outcome } of facts.registration) {
+    const targetName = runnerName || runnerId;
     if (outcome === "registration-timeout") {
       alerts.push({
-        kind: outcome, severity: "warning", poolId, runnerId,
+        key: stableAlertKey(["registration-timeout", poolId, targetName]),
+        kind: outcome,
+        severity: "warning",
+        poolId,
+        ...poolInfo(poolId),
+        runnerId,
+        runnerName,
+        link: poolLink(poolId),
+        eventFingerprint: `timeout:${runnerId}`,
         message: `${runnerName} did not verify its Buildkite registration within 15 minutes.`,
       });
     } else {
       const reason = outcome.slice("registration-unknown-".length);
       registrationReadFailures.add(poolId);
       alerts.push({
-        kind: "registration-read-failed", severity: "warning", poolId, runnerId,
+        key: stableAlertKey(["registration-read-failed", poolId, targetName]),
+        kind: "registration-read-failed",
+        severity: "warning",
+        poolId,
+        ...poolInfo(poolId),
+        runnerId,
+        runnerName,
+        link: poolLink(poolId),
+        eventFingerprint: `read-failed:${runnerId}:${reason}`,
         message: `Buildkite could not be read while verifying ${runnerName} (${reason}).`,
       });
     }
   }
   for (const { poolId, observation, budget } of facts.controlFailures ?? []) {
+    const off = isPoolOff(poolId);
+    const loopSeverity: AlertSeverity = off ? "info" : "warning";
     if (observation === "shared-queue") alerts.push({
-      kind: "loop-buildkite-unavailable", severity: "warning", poolId,
+      key: stableAlertKey(["loop-buildkite-unavailable", poolId, observation]),
+      kind: "loop-buildkite-unavailable",
+      severity: loopSeverity,
+      poolId,
+      ...poolInfo(poolId),
+      link: poolLink(poolId),
+      eventFingerprint: `obs:${observation}`,
       message: "Queue scaling is on hold. Assign this pool a dedicated Buildkite queue or change its scaling mode.",
     });
     if (observation === "queue-metrics") alerts.push({
-      kind: "loop-buildkite-unavailable", severity: "warning", poolId,
+      key: stableAlertKey(["loop-buildkite-unavailable", poolId, observation]),
+      kind: "loop-buildkite-unavailable",
+      severity: loopSeverity,
+      poolId,
+      ...poolInfo(poolId),
+      link: poolLink(poolId),
+      eventFingerprint: `obs:${observation}`,
       message: "Queue scaling is on hold. Check Buildkite advanced queue metrics, dispatch and queue access.",
     });
     if (observation === "agent-list" || observation === "agent-status") alerts.push({
-      kind: "loop-buildkite-unavailable", severity: "warning", poolId,
+      key: stableAlertKey(["loop-buildkite-unavailable", poolId, observation]),
+      kind: "loop-buildkite-unavailable",
+      severity: loopSeverity,
+      poolId,
+      ...poolInfo(poolId),
+      link: poolLink(poolId),
+      eventFingerprint: `obs:${observation}`,
       message: observation === "agent-list"
         ? "The control loop could not list the pool’s Buildkite agents."
         : "The control loop could not confirm the pool’s Buildkite job activity.",
     });
     if (budget === "budget-unavailable" || budget === "budget-usage-unavailable") alerts.push({
-      kind: budget, severity: "warning", poolId,
+      key: stableAlertKey([budget, poolId]),
+      kind: budget,
+      severity: "warning",
+      poolId,
+      ...poolInfo(poolId),
+      link: "#/usage/budgets",
+      eventFingerprint: `budget:${budget}`,
       message: budget === "budget-unavailable"
         ? "The control loop could not read budgets, so it paused scaling decisions for the pool."
         : "The control loop could not check budget usage, so the pool cannot start more runners.",
@@ -141,62 +323,143 @@ export function computeAlerts(input: {
   }
   if (facts.databaseBytes !== null && facts.databaseBytes > databaseLimitBytes * 0.7) {
     alerts.push({
-      kind: "database-size", severity: "warning",
+      key: "database-size",
+      kind: "database-size",
+      severity: "warning",
+      link: "#/settings",
+      eventFingerprint: "database-size",
       message: `The manager's database is at ${Math.round(facts.databaseBytes / databaseLimitBytes * 100)}% of Bunny Database's 1 GB limit.`,
     });
   }
   if (input.budgets === null) alerts.push({
-    kind: "budget-details-unavailable", severity: "warning", message: "Budget details could not be loaded.",
+    key: "budget-details-unavailable",
+    kind: "budget-details-unavailable",
+    severity: "warning",
+    link: "#/usage/budgets",
+    eventFingerprint: "budget-details-unavailable",
+    message: "Budget details could not be loaded.",
   });
   for (const budget of input.budgets ?? []) {
     const name = budget.scope.kind === "fleet" ? "The fleet budget" : `Pool ${budget.scope.id}'s budget`;
     const poolId = budget.scope.kind === "pool" ? budget.scope.id : undefined;
+    const scopeTarget = poolId ?? "fleet";
     if (budget.hold) {
       alerts.push({
-        kind: "budget-hold", severity: "critical", poolId,
+        key: stableAlertKey(["budget-hold", scopeTarget]),
+        kind: "budget-hold",
+        severity: "critical",
+        poolId,
+        ...poolInfo(poolId),
+        link: "#/usage/budgets",
+        eventFingerprint: `hold:${budget.holdGeneration}:${budget.hold.mode}:${budget.hold.latchedAtMs}`,
         message: budget.hold.mode === "shutdown" ? `${name} is exhausted: its runners are being drained to zero.` : `${name} is exhausted: no new runners start.`,
       });
     } else {
       const standing = describeBudget(budget, now);
-      if (standing.warning) alerts.push({ kind: "budget-warning", severity: "warning", poolId, message: `${name} has passed its warning level.` });
+      if (standing.warning) alerts.push({
+        key: stableAlertKey(["budget-warning", scopeTarget]),
+        kind: "budget-warning",
+        severity: "warning",
+        poolId,
+        ...poolInfo(poolId),
+        link: "#/usage/budgets",
+        eventFingerprint: `warn:${budget.policy.revision}:${budget.usage?.periodStartMs ?? 0}`,
+        message: `${name} has passed its warning level.`,
+      });
       // An enforcing budget without current usage stops new runners; that's worth knowing before anyone wonders why.
       const enforcing = budget.policy.mode !== "warn" && budget.policy.limitMicrodollars !== null;
       if (enforcing && standing.usageStatus !== "fresh") {
-        alerts.push({ kind: "budget-usage-stale", severity: "warning", poolId, message: `${name} has no current usage (${standing.usageStatus}), so no new runners start.` });
+        alerts.push({
+          key: stableAlertKey(["budget-usage-stale", scopeTarget]),
+          kind: "budget-usage-stale",
+          severity: "warning",
+          poolId,
+          ...poolInfo(poolId),
+          link: "#/usage/budgets",
+          eventFingerprint: `stale:${standing.usageStatus}:${budget.usage?.coveredThroughMs ?? 0}`,
+          message: `${name} has no current usage (${standing.usageStatus}), so no new runners start.`,
+        });
       }
     }
   }
   const failedMetrics = new Set(input.collectionFailures?.metrics);
   const failedCosts = new Set(input.collectionFailures?.costs);
   for (const pool of input.pools) {
-    const policyIssues = pool.control?.policyNotice?.issues;
+    const poolOff = pool.power?.off === true;
+    const poolIdleOff = isPoolIdleOff(pool.id);
+    const link = poolLink(pool.id);
+    const policyNotice = pool.control?.policyNotice;
+    const policyIssues = policyNotice?.issues;
     if (policyIssues?.length) {
       alerts.push({
-        kind: "scaling-paused", severity: "warning", poolId: pool.id,
+        key: stableAlertKey(["scaling-paused", pool.id]),
+        kind: "scaling-paused",
+        // Intentionally stopped pools should not pollute open warning alerts with paused-scaling notices.
+        severity: poolOff ? "info" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: `policy:${policyNotice!.at}:${[...policyIssues].sort().join(",")}`,
         message: describePolicyIssues(policyIssues, pool.name),
       });
     }
     const inventoryFailure = pool.control?.inventoryFailure;
     if (inventoryFailure) {
       alerts.push({
-        kind: "inventory-unavailable", severity: inventoryFailure.retries >= 3 ? "critical" : "warning", poolId: pool.id,
+        key: stableAlertKey(["inventory-unavailable", pool.id]),
+        kind: "inventory-unavailable",
+        severity: inventoryFailure.retries >= 3 ? "critical" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: `inv:${inventoryFailure.kind}:${inventoryFailure.retries}`,
         message: `Could not read Bunny app inventory for ${pool.name} (${inventoryFailure.kind}, ${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "attempt" : "attempts"}).`,
       });
     }
     if (failedMetrics.has(pool.id)) alerts.push({
-      kind: "metrics-collection-unavailable", severity: "warning", poolId: pool.id,
+      key: stableAlertKey(["metrics-collection-unavailable", pool.id]),
+      kind: "metrics-collection-unavailable",
+      severity: poolIdleOff ? "info" : "warning",
+      poolId: pool.id,
+      poolName: pool.name,
+      link,
+      eventFingerprint: "metrics-collection-unavailable",
       message: "Some resource measurements for this pool could not be collected in the last attempt.",
     });
     if (failedCosts.has(pool.id)) alerts.push({
-      kind: "cost-collection-unavailable", severity: "warning", poolId: pool.id,
+      key: stableAlertKey(["cost-collection-unavailable", pool.id]),
+      kind: "cost-collection-unavailable",
+      severity: poolIdleOff ? "info" : "warning",
+      poolId: pool.id,
+      poolName: pool.name,
+      link: "#/usage/overview",
+      eventFingerprint: "cost-collection-unavailable",
       message: "Some Bunny cost readings for this pool could not be collected in the last attempt.",
     });
     if (!pool.current) {
-      alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name} can't be observed at Bunny right now.` });
+      alerts.push({
+        key: stableAlertKey(["provider-stale", pool.id]),
+        kind: "provider-stale",
+        severity: poolIdleOff ? "info" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: "unobserved",
+        message: `Pool ${pool.name} can't be observed at Bunny right now.`,
+      });
       continue;
     }
     if (pool.lastObservedAt !== null && now - pool.lastObservedAt > staleMs) {
-      alerts.push({ kind: "provider-stale", severity: "warning", poolId: pool.id, message: `Pool ${pool.name}'s observations are out of date.` });
+      alerts.push({
+        key: stableAlertKey(["provider-stale", pool.id]),
+        kind: "provider-stale",
+        severity: poolIdleOff ? "info" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: `stale:${pool.lastObservedAt}`,
+        message: `Pool ${pool.name}'s observations are out of date.`,
+      });
     }
     const pods = pool.current.runners.flatMap((runner) => runner.pods.map((pod) => ({ runner, pod })));
     // Whether Buildkite's queue list was read: a read that found no agent for a pod shows the pod has none,
@@ -206,38 +469,86 @@ export function computeAlerts(input: {
       ? pool.current.runners.some(({ state }) => state === "starting" || state === "ready")
       : pods.some(({ runner }) => runner.state === "ready");
     if (!agentsReadable && hasAffectedRunners && !registrationReadFailures.has(pool.id)) {
-      alerts.push({ kind: "agents-unknown", severity: "warning", poolId: pool.id, message: `Buildkite could not be read for pool ${pool.name}.` });
+      alerts.push({
+        key: stableAlertKey(["agents-unknown", pool.id]),
+        kind: "agents-unknown",
+        severity: poolIdleOff ? "info" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: "agents-unknown",
+        message: `Buildkite could not be read for pool ${pool.name}.`,
+      });
     }
     for (const { runner, pod } of pods) {
-      const where = { poolId: pool.id, runnerId: runner.id, podId: pod.id };
+      const where = { poolId: pool.id, poolName: pool.name, runnerId: runner.id, runnerName: runner.name, podId: pod.id, link };
       // Pods of runners being created or retired pass through other states on purpose.
       const settled = runner.state === "ready";
       if (settled && !isBunnyReadyStatus(pod.status)) {
-        alerts.push({ kind: "pod-failing", severity: "critical", ...where, message: `${runner.name}'s pod is ${pod.status.toLowerCase()}.` });
+        alerts.push({
+          key: stableAlertKey(["pod-failing", pool.id, pod.id]),
+          kind: "pod-failing",
+          severity: "critical",
+          ...where,
+          eventFingerprint: `status:${pod.status}`,
+          message: `${runner.name}'s pod is ${pod.status.toLowerCase()}.`,
+        });
       }
       const restarts = pod.containers.reduce((sum, { restarts: count }) => sum + (count ?? 0), 0);
       const down = pod.containers.some(({ ready }) => !ready);
       if (restarts > 0 && (down || restarts >= repeatedRestarts)) {
         alerts.push({
-          kind: "container-restarts", severity: "warning", ...where,
+          key: stableAlertKey(["container-restarts", pool.id, pod.id]),
+          kind: "container-restarts",
+          severity: "warning",
+          ...where,
+          eventFingerprint: `restarts:${restarts}:${down ? "down" : "up"}`,
           message: down ? `${runner.name}'s container is restarting (${restarts} so far).` : `${runner.name}'s container has restarted ${restarts} times.`,
         });
       }
       if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * 0.8) {
-        alerts.push({ kind: "storage-high", severity: "warning", ...where, message: `${runner.name} is using over 80% of its ephemeral storage.` });
+        alerts.push({
+          key: stableAlertKey(["storage-high", pool.id, pod.id]),
+          kind: "storage-high",
+          severity: "warning",
+          ...where,
+          eventFingerprint: "storage-high",
+          message: `${runner.name} is using over 80% of its ephemeral storage.`,
+        });
       }
       if (settled && agentsReadable && pod.agentAmbiguous) {
         // Two registrations claiming one pod: it has agents, but none can be attributed to it.
-        alerts.push({ kind: "agent-ambiguous", severity: "warning", ...where, message: `More than one Buildkite agent claims ${runner.name}'s pod.` });
+        alerts.push({
+          key: stableAlertKey(["agent-ambiguous", pool.id, pod.id]),
+          kind: "agent-ambiguous",
+          severity: "warning",
+          ...where,
+          eventFingerprint: "agent-ambiguous",
+          message: `More than one Buildkite agent claims ${runner.name}'s pod.`,
+        });
       } else if (settled && agentsReadable && !pod.agentStatusUnavailable && (pod.agent === null || pod.agent === "unknown")) {
         // The queue list holds only connected agents, so this pod has none: never registered, or gone.
-        alerts.push({ kind: "unregistered-pod", severity: "warning", ...where, message: `${runner.name}'s pod has no connected Buildkite agent.` });
+        alerts.push({
+          key: stableAlertKey(["unregistered-pod", pool.id, pod.id]),
+          kind: "unregistered-pod",
+          severity: "warning",
+          ...where,
+          eventFingerprint: "unregistered-pod",
+          message: `${runner.name}'s pod has no connected Buildkite agent.`,
+        });
       } else if (pod.agent !== null && pod.agent !== "unknown" && pod.agent.connection === "offline") {
-        alerts.push({ kind: "agent-disconnected", severity: "warning", ...where, message: `${runner.name}'s agent is disconnected.` });
+        alerts.push({
+          key: stableAlertKey(["agent-disconnected", pool.id, pod.id]),
+          kind: "agent-disconnected",
+          severity: "warning",
+          ...where,
+          eventFingerprint: "agent-disconnected",
+          message: `${runner.name}'s agent is disconnected.`,
+        });
       }
     }
   }
-  return alerts;
+  return deduplicateAlerts(alerts);
 }
 
 function scopeCacheKey(grant: GrantSummary): string {
@@ -277,8 +588,8 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
   let dbBytesInFlight: Promise<number | null> | null = null;
   const activityCache = new Map<string, { value: ActivityEntry[]; expiresAt: number }>();
   const activityInFlight = new Map<string, Promise<ActivityEntry[]>>();
-  const alertsCache = new Map<string, { value: Alert[]; expiresAt: number }>();
-  const alertsInFlight = new Map<string, Promise<{ alerts: Alert[]; cacheable: boolean }>>();
+  const alertsCache = new Map<string, { value: AlertsSnapshot; expiresAt: number }>();
+  const alertsInFlight = new Map<string, Promise<{ snapshot: AlertsSnapshot; cacheable: boolean }>>();
   let generation = 0;
 
   function invalidate() {
@@ -328,7 +639,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     scopeKey: string,
     poolIds: "*" | readonly string[],
     deadline: number,
-  ): Promise<Alert[]> {
+  ): Promise<AlertsSnapshot> {
     const time = now();
     const collectionFailures = options.collectionFailures?.();
     const startupFailure = poolIds === "*" ? options.inventoryStartupFailure?.() : null;
@@ -336,7 +647,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     const cached = alertsCache.get(cacheKey);
     if (cached && time < cached.expiresAt) return Promise.resolve(cached.value);
     const pending = alertsInFlight.get(cacheKey);
-    if (pending) return pending.then(({ alerts }) => alerts);
+    if (pending) return pending.then(({ snapshot }) => snapshot);
     const gen = generation;
     const request = (async () => {
       const [pools, rawFacts, databaseBytes, budgets] = await Promise.all([
@@ -348,21 +659,28 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       ]);
       // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
       const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
-      const alerts = computeAlerts({
+      const activeAlerts: ActiveAlertInput[] = computeAlerts({
         pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, now: time, collectionFailures,
         inventoryStartupFailure: startupFailure,
       });
+      const unobservedPoolIds = new Set(pools.filter((pool) => pool.current === null).map((pool) => pool.id));
+      const reconciled = await reconcileAlertStates(options.store, poolIds, activeAlerts, time, {
+        budgetsUnavailable: budgets === null,
+        databaseBytesUnavailable: databaseBytes === null,
+        unobservedPoolIds,
+      });
+      const snapshot = buildAlertsSnapshot(reconciled);
       // Don't cache degraded alerts when budgets or pool observations failed to load.
-      const cacheable = budgets !== null && pools.every((pool) => pool.current !== null);
+      const cacheable = budgets !== null && unobservedPoolIds.size === 0;
       if (cacheable && gen === generation) {
-        setBounded(alertsCache, cacheKey, { value: alerts, expiresAt: now() + scopedCacheTtlMs });
+        setBounded(alertsCache, cacheKey, { value: snapshot, expiresAt: now() + scopedCacheTtlMs });
       }
-      return { alerts, cacheable };
+      return { snapshot, cacheable };
     })().finally(() => {
       if (alertsInFlight.get(cacheKey) === request) alertsInFlight.delete(cacheKey);
     });
     alertsInFlight.set(cacheKey, request);
-    return request.then(({ alerts }) => alerts);
+    return request.then(({ snapshot }) => snapshot);
   }
 
   async function readBudgetDetails(poolIds: "*" | readonly string[], deadline: number) {
@@ -430,14 +748,100 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     }
   }
 
+  async function mutateAlerts(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+    action: "acknowledge" | "dismiss",
+    deadline: number,
+  ): Promise<Response> {
+    if (!grant.capabilities.pool.includes("manage-alerts") && !grant.capabilities.installation.includes("manage-alerts")) {
+      return reply({ error: "forbidden" }, 403);
+    }
+    if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+      return reply({ error: "json-required" }, 415);
+    }
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return reply({ error: "invalid-body" }, 400);
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return reply({ error: "invalid-body" }, 400);
+    }
+    const rawKeys = (body as Record<string, unknown>).keys;
+    if (!Array.isArray(rawKeys) || rawKeys.length === 0 || rawKeys.length > maxAlertMutationKeys) {
+      return reply({ error: "invalid-field", field: "keys" }, 400);
+    }
+    const keys: string[] = [];
+    const seen = new Set<string>();
+    for (const key of rawKeys) {
+      if (typeof key !== "string" || key.length === 0 || key.length > maxAlertKeyLength) {
+        return reply({ error: "invalid-field", field: "keys" }, 400);
+      }
+      if (!seen.has(key)) {
+        seen.add(key);
+        keys.push(key);
+      }
+    }
+
+    const existing = await readAlertStatesByKeys(options.store, keys);
+    if (existing.length === 0) return reply({ error: "not-found" }, 404);
+    for (const row of existing) {
+      if (row.poolId !== null) {
+        if (!options.grants.allows(user.githubUserId, "view-status", { kind: "pool", poolId: row.poolId })) {
+          return reply({ error: "not-found" }, 404);
+        }
+        if (!options.grants.allows(user.githubUserId, "manage-alerts", { kind: "pool", poolId: row.poolId })) {
+          return reply({ error: "forbidden" }, 403);
+        }
+      } else {
+        if (grant.pools !== "*" && fleetOnlyAlertKinds.has(row.kind)) {
+          return reply({ error: "not-found" }, 404);
+        }
+        if (!options.grants.allows(user.githubUserId, "manage-alerts", { kind: "installation" })) {
+          return reply({ error: "forbidden" }, 403);
+        }
+      }
+    }
+
+    const updatedKeys = existing.map((row) => row.key);
+    const actor = user.login || `github:${user.githubUserId}`;
+    const time = now();
+    if (action === "acknowledge") {
+      await acknowledgeAlertStates(options.store, updatedKeys, actor, time);
+    } else {
+      await dismissAlertStates(options.store, updatedKeys, actor, time);
+    }
+    invalidate();
+
+    const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
+    const scopeKey = scopeCacheKey(grant);
+    const access = { githubUserId: user.githubUserId, pools: poolIds };
+    const snapshot = await readScopedAlerts(scopeKey, poolIds, deadline);
+    return reply({ access, ...snapshot, updated: updatedKeys });
+  }
+
   async function handle(request: Request, deadline: number): Promise<Response> {
-    if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const isAlertMutation = path === "/v1/alerts/acknowledge" || path === "/v1/alerts/dismiss";
+    if (isAlertMutation) {
+      if (request.method !== "POST") return reply({ error: "method-not-allowed" }, 405);
+    } else if (request.method !== "GET") {
+      return reply({ error: "method-not-allowed" }, 405);
+    }
     try {
       const user = await options.readPrincipal(request);
       if (!user) return reply({ error: "authentication-required" }, 401);
       const grant = options.grants.summarize(user.githubUserId);
       if (!grant) return reply({ error: "authentication-required" }, 401);
-      const path = new URL(request.url).pathname;
+      if (isAlertMutation) {
+        return await mutateAlerts(
+          request, user, grant, path === "/v1/alerts/acknowledge" ? "acknowledge" : "dismiss", deadline,
+        );
+      }
       const logPath = /^\/v1\/runners\/([A-Za-z0-9-]{1,64})\/logs$/.exec(path);
       if (logPath) return await logs(request, user, logPath[1]!);
       const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
@@ -448,9 +852,20 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         activity: await readScopedActivity(scopeKey, poolIds),
       });
       if (path === "/v1/alerts") {
+        const statusParam = url.searchParams.get("status");
+        if (statusParam !== null && !["open", "acknowledged", "resolved", "all"].includes(statusParam)) {
+          return reply({ error: "invalid-field", field: "status" }, 400);
+        }
+        const snapshot = await readScopedAlerts(scopeKey, poolIds, deadline);
+        const alerts = statusParam === null ? snapshot.alerts
+          : statusParam === "open" ? snapshot.alerts.filter((alert) => alert.status === "open")
+          : statusParam === "acknowledged" ? snapshot.alerts.filter((alert) => alert.status === "acknowledged")
+          : statusParam === "resolved" ? snapshot.resolved
+          : [...snapshot.alerts, ...snapshot.resolved];
         return reply({
           access,
-          alerts: await readScopedAlerts(scopeKey, poolIds, deadline),
+          ...snapshot,
+          alerts,
         });
       }
       return reply({ error: "not-found" }, 404);

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import {
-  activityToCsv, activityToJson, describeActivity, filterActivityEntries,
-  formatOperationDuration, matchesActivityFilter, operationDurationMs, type ActivityView,
+  activityToCsv, activityToJson, alertFilterCounts, canManageAlert, countOpenAlerts, describeActivity,
+  filterActivityEntries, filterAlertsByStatus, formatOperationDuration, matchesActivityFilter,
+  operationDurationMs, safeAlertLink, type ActivityView, type AlertsPayload,
 } from "../../web/activity-model.ts";
 
 test("describes operations with their progress and who started them, and settings and budget events", () => {
@@ -70,4 +71,37 @@ test("matches control-loop entries under Needs attention and filters by search a
   expect(csv).toContain("runner-app-missing");
   const json = JSON.parse(activityToJson(entries.slice(0, 1))) as Array<{ durationMs: number; action: string }>;
   expect(json[0]).toMatchObject({ durationMs: 45_000, action: "scale" });
+});
+
+test("alert lifecycle model counts only open non-info alerts, gates admin scope, and validates contextual links", () => {
+  const payload: AlertsPayload = {
+    alerts: [
+      { key: "pod-failing:pool-a:pod-1", kind: "pod-failing", severity: "critical", status: "open", message: "Pod failed", poolId: "pool-a", runnerName: "ci-01", count: 3 },
+      { key: "scaling-paused:pool-off", kind: "scaling-paused", severity: "info", status: "open", message: "Paused", poolId: "pool-off" },
+      { key: "heartbeat-late", kind: "heartbeat-late", severity: "critical", status: "acknowledged", message: "Late", acknowledgedBy: "alice", acknowledgedAt: 1000 },
+    ],
+    resolved: [
+      { key: "budget-warning:fleet", kind: "budget-warning", severity: "warning", status: "resolved", message: "Warn", resolvedAt: 2000 },
+    ],
+  };
+
+  expect(countOpenAlerts(payload)).toEqual({ open: 1, critical: 1 });
+  expect(alertFilterCounts(payload)).toEqual({ open: 1, acknowledged: 1, resolved: 1, info: 1 });
+  expect(filterAlertsByStatus(payload, "open").map((a) => a.key)).toEqual(["pod-failing:pool-a:pod-1", "scaling-paused:pool-off"]);
+  expect(filterAlertsByStatus(payload, "acknowledged").map((a) => a.key)).toEqual(["heartbeat-late"]);
+  expect(filterAlertsByStatus(payload, "resolved").map((a) => a.key)).toEqual(["budget-warning:fleet"]);
+
+  const viewer = { role: "read-only" as const, pools: "*" as const, csrfToken: "t", capabilities: { pool: ["view-status"], installation: [] } };
+  const poolAdmin = { role: "admin" as const, pools: ["pool-a"], csrfToken: "t", capabilities: { pool: ["manage-alerts"], installation: [] } };
+  const fleetAdmin = { role: "admin" as const, pools: "*" as const, csrfToken: "t", capabilities: { pool: ["manage-alerts"], installation: ["manage-alerts"] } };
+
+  expect(canManageAlert(viewer, payload.alerts[0]!)).toBe(false);
+  expect(canManageAlert(poolAdmin, payload.alerts[0]!)).toBe(true);
+  expect(canManageAlert(poolAdmin, payload.alerts[1]!)).toBe(false);
+  expect(canManageAlert(poolAdmin, payload.alerts[2]!)).toBe(false);
+  expect(canManageAlert(fleetAdmin, payload.alerts[2]!)).toBe(true);
+
+  expect(safeAlertLink(payload.alerts[0]!)).toEqual({ href: "#/pools/pool-a", label: "View ci-01 in pool →" });
+  expect(safeAlertLink({ kind: "budget-hold", severity: "critical", message: "Exhausted" })).toEqual({ href: "#/usage/budgets", label: "View budgets →" });
+  expect(safeAlertLink({ kind: "quota-hold", severity: "critical", message: "Quota", link: "javascript:alert(1)" })).toEqual({ href: "#/settings", label: "Open settings →" });
 });

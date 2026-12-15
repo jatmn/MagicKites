@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { AlertsPayload } from "./activity-model.ts";
 import type { FleetResponse } from "./fleet-model.ts";
 import { startDashboard } from "./main.tsx";
 import { resetQueries } from "./queries.ts";
@@ -668,4 +669,142 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(reloaded.html("usage")).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
   expect(reloaded.html("usage")).toContain("Export CSV");
   expect(reloaded.html("usage")).toContain("Export JSON");
+});
+
+test("header and nav alert badges count only open unacknowledged non-info alerts and update after acknowledge and dismiss", async () => {
+  const harness = createDashboardHarness("#/activity");
+  const sentMutations: Array<{ url: string; method: string; csrf: string | null; body: unknown }> = [];
+  let alertsState: AlertsPayload & { access: FleetResponse["access"] } = {
+    access: { githubUserId: 1234, pools: "*" as const },
+    alerts: [
+      {
+        key: "pod-failing:pool-a:pod-1",
+        kind: "pod-failing",
+        severity: "critical" as const,
+        status: "open" as const,
+        message: "ci-01's pod is failed.",
+        count: 2,
+        firstSeenAt: 1_800_000_000_000,
+        lastSeenAt: 1_800_000_060_000,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        resolvedAt: null,
+        poolId: "pool-a",
+        poolName: "Linux AMD64",
+        runnerName: "ci-01",
+        link: "#/pools/pool-a",
+      },
+      {
+        key: "scaling-paused:pool-off",
+        kind: "scaling-paused",
+        severity: "info" as const,
+        status: "open" as const,
+        message: "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
+        count: 1,
+        firstSeenAt: 1_800_000_000_000,
+        lastSeenAt: 1_800_000_000_000,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        resolvedAt: null,
+        poolId: "pool-off",
+        poolName: "Stopped Pool",
+        link: "#/pools/pool-off",
+      },
+      {
+        key: "budget-warning:fleet",
+        kind: "budget-warning",
+        severity: "warning" as const,
+        status: "acknowledged" as const,
+        message: "The fleet budget has passed its warning level.",
+        count: 1,
+        firstSeenAt: 1_800_000_000_000,
+        lastSeenAt: 1_800_000_000_000,
+        acknowledgedBy: "alice",
+        acknowledgedAt: 1_800_000_030_000,
+        resolvedAt: null,
+        link: "#/usage/budgets",
+      },
+    ],
+    resolved: [
+      {
+        key: "provider-stale:pool-a",
+        kind: "provider-stale",
+        severity: "warning" as const,
+        status: "resolved" as const,
+        message: "Pool Linux AMD64's observations are out of date.",
+        count: 1,
+        firstSeenAt: 1_799_999_000_000,
+        lastSeenAt: 1_799_999_000_000,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        resolvedAt: 1_799_999_600_000,
+        poolId: "pool-a",
+        poolName: "Linux AMD64",
+        link: "#/pools/pool-a",
+      },
+    ],
+    openCount: 1,
+    criticalOpenCount: 1,
+    counts: { open: 1, acknowledged: 1, resolved: 1, info: 1 },
+  };
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? "GET";
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/activity") return Response.json({ access: healthyFleet.access, activity: [] });
+    if (url === "/v1/alerts") return Response.json(alertsState);
+    if (url === "/v1/alerts/acknowledge" && method === "POST") {
+      const headers = new Headers(init?.headers);
+      const body = JSON.parse(String(init?.body ?? "{}")) as { keys: string[] };
+      sentMutations.push({ url, method, csrf: headers.get("X-CSRF-Token"), body });
+      alertsState = {
+        ...alertsState,
+        alerts: alertsState.alerts.map((alert) => alert.key && body.keys.includes(alert.key)
+          ? { ...alert, status: "acknowledged" as const, acknowledgedBy: "alice", acknowledgedAt: 1_800_000_120_000 }
+          : alert),
+        openCount: 0,
+        criticalOpenCount: 0,
+        counts: { open: 0, acknowledged: 2, resolved: 1, info: 1 },
+      };
+      return Response.json(alertsState);
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  cleanup.push(() => dashboard.stop());
+
+  // Only the 1 open critical alert counts in the nav badge and command strip (info, acknowledged, and resolved excluded).
+  await waitFor(() =>
+    harness.html("alerts").includes("ci-01&#x27;s pod is failed.") &&
+    harness.html("dashboard-navigation").includes("1 open alert") &&
+    harness.html("command-strip").includes("1 alert (1 crit)"));
+  expect(harness.html("alerts")).toContain("Alerts (1 open)");
+  expect(harness.html("alerts")).toContain("×2");
+
+  // Acknowledge the open alert via the panel's onUpdated callback (after sendAlertMutation) -> nav and command-strip badges clear to 0 immediately.
+  const panelEl = findReactElement(harness.rendered.get("alerts"), (el) => typeof el.props.onUpdated === "function");
+  expect(panelEl).not.toBeNull();
+  const ackRes = await globalThis.fetch("/v1/alerts/acknowledge", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": adminSession.csrfToken },
+    body: JSON.stringify({ keys: ["pod-failing:pool-a:pod-1"] }),
+  });
+  expect(ackRes.status).toBe(200);
+  (panelEl!.props.onUpdated as (next: unknown) => void)(await ackRes.json());
+
+  await waitFor(() =>
+    sentMutations.length === 1 &&
+    harness.html("command-strip").includes("0 alerts") &&
+    !harness.html("dashboard-navigation").includes("nav-badge"));
+  expect(harness.html("alerts")).toContain("Open <span class=\"pill-count\">0</span>");
+  expect(harness.html("alerts")).toContain("Acknowledged <span class=\"pill-count\">2</span>");
+  expect(sentMutations[0]).toEqual({
+    url: "/v1/alerts/acknowledge",
+    method: "POST",
+    csrf: "csrf-token",
+    body: { keys: ["pod-failing:pool-a:pod-1"] },
+  });
 });

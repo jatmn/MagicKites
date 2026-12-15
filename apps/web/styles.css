@@ -789,12 +789,47 @@ th.numeric, td.numeric { text-align: right; }
 .release-notes { white-space: pre-wrap; max-height: 20rem; overflow: auto; font-size: .82rem; }
 .maintenance-preview { margin: 0; padding-left: 1.2rem; font-size: .88rem; }
 .maintenance-preview ul { padding-left: 1.2rem; color: var(--muted); }
-.alerts { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .35rem; font-size: .88rem; }
-.alert { padding: .45rem .65rem; border-radius: .4rem; background: var(--surface); border: 1px solid var(--border); }
+.alerts-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+  margin-block: .4rem .6rem;
+}
+.alerts-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+.alerts { list-style: none; margin: .4rem 0 0; padding: 0; display: grid; gap: .45rem; font-size: .88rem; }
+.alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+  padding: .6rem .75rem;
+  border-radius: .45rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
 .alert-critical { background: var(--error-soft); border-color: var(--error-border); }
 .alert-warning { background: var(--warn-soft); border-color: var(--warn-border); }
+.alert-info { background: var(--info-soft); border-color: var(--info-border); }
+.alert-acknowledged { background: var(--quiet-soft); border-color: var(--quiet-border); }
+.alert-resolved { background: var(--surface); border-color: var(--border); }
 .alert-critical strong { color: var(--error); }
 .alert-warning strong { color: var(--warn); }
+.alert-row-main { display: grid; gap: .3rem; flex: 1 1 20rem; min-width: 0; }
+.alert-head { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .45rem; }
+.alert-message { margin: 0; color: var(--ink); }
+.alert-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .65rem; font-size: .8rem; }
+.alert-link { font-weight: 600; text-decoration: none; }
+.alert-link:hover { text-decoration: underline; }
+.alert-count-pill { font-variant-numeric: tabular-nums; font-weight: 600; }
+.alert-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-inline-start: auto; }
 .activity-table time { color: var(--muted); margin-right: .3rem; }
 pre.logs { max-height: 24rem; overflow: auto; font-size: .78rem; white-space: pre-wrap; word-break: break-word; }
 

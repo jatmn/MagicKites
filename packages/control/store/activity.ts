@@ -366,3 +366,476 @@ export async function readRunnerApp(store: BatchRunner, runnerId: string): Promi
   const row = rows![0];
   return row ? { poolId: String(row.poolId), appId: row.appId === null ? null : String(row.appId) } : null;
 }
+
+export type AlertSeverity = "critical" | "warning" | "info";
+export type AlertLifecycleStatus = "open" | "acknowledged" | "resolved" | "dismissed";
+
+export interface StoredAlertState {
+  key: string;
+  kind: string;
+  severity: AlertSeverity;
+  status: AlertLifecycleStatus;
+  message: string;
+  poolId: string | null;
+  poolName: string | null;
+  runnerId: string | null;
+  runnerName: string | null;
+  podId: string | null;
+  link: string | null;
+  count: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  lastEventFingerprint: string;
+  acknowledgedBy: string | null;
+  acknowledgedAt: number | null;
+  dismissedBy: string | null;
+  dismissedAt: number | null;
+  resolvedAt: number | null;
+}
+
+export interface ActiveAlertInput {
+  key: string;
+  kind: string;
+  severity: AlertSeverity;
+  message: string;
+  poolId?: string;
+  poolName?: string;
+  runnerId?: string;
+  runnerName?: string;
+  podId?: string;
+  link?: string;
+  eventFingerprint: string;
+  count?: number;
+}
+
+export interface ReconciledAlert {
+  key: string;
+  kind: string;
+  severity: AlertSeverity;
+  status: "open" | "acknowledged" | "resolved";
+  message: string;
+  count: number;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  acknowledgedBy: string | null;
+  acknowledgedAt: number | null;
+  resolvedAt: number | null;
+  poolId?: string;
+  poolName?: string;
+  runnerId?: string;
+  runnerName?: string;
+  podId?: string;
+  link?: string;
+}
+
+export interface ReconcileAlertsOptions {
+  /** Skip auto-resolving fleet/pool budget alerts when budget storage could not be read. */
+  budgetsUnavailable?: boolean;
+  /** Skip auto-resolving database-size when the database size pragma could not be read. */
+  databaseBytesUnavailable?: boolean;
+  /** Pool IDs whose Bunny observations failed, so pod/agent alerts for them are not falsely resolved. */
+  unobservedPoolIds?: ReadonlySet<string>;
+}
+
+/** Fleet-wide alert kinds visible only to callers with wildcard (`*`) pool access. */
+export const fleetOnlyAlertKinds = new Set([
+  "inventory-startup-failed",
+  "budget-hold",
+  "budget-warning",
+  "budget-usage-stale",
+]);
+
+const budgetAlertKinds = new Set(["budget-hold", "budget-warning", "budget-usage-stale"]);
+const poolObservationAlertKinds = new Set([
+  "pod-failing",
+  "container-restarts",
+  "storage-high",
+  "agent-ambiguous",
+  "unregistered-pod",
+  "agent-disconnected",
+  "agents-unknown",
+]);
+const resolvedVisibleWindowMs = 7 * 24 * 60 * 60_000;
+const resolvedMaxReturned = 100;
+const alertPruneAgeMs = 30 * 24 * 60 * 60_000;
+
+const severityRank: Record<AlertSeverity, number> = { critical: 0, warning: 1, info: 2 };
+const activeStatusRank: Record<"open" | "acknowledged", number> = { open: 0, acknowledged: 1 };
+
+function parseStoredAlertRow(row: Record<string, unknown>): StoredAlertState {
+  return {
+    key: String(row.key),
+    kind: String(row.kind),
+    severity: String(row.severity) as AlertSeverity,
+    status: String(row.status) as AlertLifecycleStatus,
+    message: String(row.message),
+    poolId: row.poolId === null || row.poolId === undefined ? null : String(row.poolId),
+    poolName: row.poolName === null || row.poolName === undefined ? null : String(row.poolName),
+    runnerId: row.runnerId === null || row.runnerId === undefined ? null : String(row.runnerId),
+    runnerName: row.runnerName === null || row.runnerName === undefined ? null : String(row.runnerName),
+    podId: row.podId === null || row.podId === undefined ? null : String(row.podId),
+    link: row.link === null || row.link === undefined ? null : String(row.link),
+    count: Number(row.count),
+    firstSeenAt: Number(row.firstSeenAt),
+    lastSeenAt: Number(row.lastSeenAt),
+    lastEventFingerprint: String(row.lastEventFingerprint ?? ""),
+    acknowledgedBy: row.acknowledgedBy === null || row.acknowledgedBy === undefined ? null : String(row.acknowledgedBy),
+    acknowledgedAt: row.acknowledgedAt === null || row.acknowledgedAt === undefined ? null : Number(row.acknowledgedAt),
+    dismissedBy: row.dismissedBy === null || row.dismissedBy === undefined ? null : String(row.dismissedBy),
+    dismissedAt: row.dismissedAt === null || row.dismissedAt === undefined ? null : Number(row.dismissedAt),
+    resolvedAt: row.resolvedAt === null || row.resolvedAt === undefined ? null : Number(row.resolvedAt),
+  };
+}
+
+function toReconciledAlert(state: StoredAlertState): ReconciledAlert {
+  return {
+    key: state.key,
+    kind: state.kind,
+    severity: state.severity,
+    status: state.status === "dismissed" ? "resolved" : state.status,
+    message: state.message,
+    count: state.count,
+    firstSeenAt: state.firstSeenAt,
+    lastSeenAt: state.lastSeenAt,
+    acknowledgedBy: state.acknowledgedBy,
+    acknowledgedAt: state.acknowledgedAt,
+    resolvedAt: state.resolvedAt,
+    ...(state.poolId !== null ? { poolId: state.poolId } : {}),
+    ...(state.poolName !== null ? { poolName: state.poolName } : {}),
+    ...(state.runnerId !== null ? { runnerId: state.runnerId } : {}),
+    ...(state.runnerName !== null ? { runnerName: state.runnerName } : {}),
+    ...(state.podId !== null ? { podId: state.podId } : {}),
+    ...(state.link !== null ? { link: state.link } : {}),
+  };
+}
+
+function canAutoResolve(state: StoredAlertState, options: ReconcileAlertsOptions): boolean {
+  if (options.budgetsUnavailable && budgetAlertKinds.has(state.kind)) return false;
+  if (options.databaseBytesUnavailable && state.kind === "database-size") return false;
+  if (state.poolId !== null && options.unobservedPoolIds?.has(state.poolId) && poolObservationAlertKinds.has(state.kind)) {
+    return false;
+  }
+  return true;
+}
+
+const selectAlertStateColumns = `
+  SELECT alert_key AS key, kind, severity, status, message,
+    pool_id AS poolId, pool_name AS poolName, runner_id AS runnerId, runner_name AS runnerName,
+    pod_id AS podId, link, occurrence_count AS count, first_seen_at AS firstSeenAt,
+    last_seen_at AS lastSeenAt, last_event_fingerprint AS lastEventFingerprint,
+    acknowledged_by AS acknowledgedBy, acknowledged_at AS acknowledgedAt,
+    dismissed_by AS dismissedBy, dismissed_at AS dismissedAt, resolved_at AS resolvedAt
+  FROM alert_states`;
+
+const upsertAlertStateSql = `
+  INSERT INTO alert_states (
+    alert_key, kind, severity, status, message,
+    pool_id, pool_name, runner_id, runner_name, pod_id, link,
+    occurrence_count, first_seen_at, last_seen_at, last_event_fingerprint,
+    acknowledged_by, acknowledged_at, dismissed_by, dismissed_at, resolved_at
+  ) VALUES (
+    $key, $kind, $severity, $status, $message,
+    $poolId, $poolName, $runnerId, $runnerName, $podId, $link,
+    $count, $firstSeenAt, $lastSeenAt, $lastEventFingerprint,
+    $acknowledgedBy, $acknowledgedAt, $dismissedBy, $dismissedAt, $resolvedAt
+  )
+  ON CONFLICT (alert_key) DO UPDATE SET
+    kind = excluded.kind,
+    severity = excluded.severity,
+    status = excluded.status,
+    message = excluded.message,
+    pool_id = excluded.pool_id,
+    pool_name = excluded.pool_name,
+    runner_id = excluded.runner_id,
+    runner_name = excluded.runner_name,
+    pod_id = excluded.pod_id,
+    link = excluded.link,
+    occurrence_count = excluded.occurrence_count,
+    first_seen_at = excluded.first_seen_at,
+    last_seen_at = excluded.last_seen_at,
+    last_event_fingerprint = excluded.last_event_fingerprint,
+    acknowledged_by = excluded.acknowledged_by,
+    acknowledged_at = excluded.acknowledged_at,
+    dismissed_by = excluded.dismissed_by,
+    dismissed_at = excluded.dismissed_at,
+    resolved_at = excluded.resolved_at
+`;
+
+function upsertArgs(state: StoredAlertState) {
+  return {
+    $key: state.key,
+    $kind: state.kind,
+    $severity: state.severity,
+    $status: state.status,
+    $message: state.message,
+    $poolId: state.poolId,
+    $poolName: state.poolName,
+    $runnerId: state.runnerId,
+    $runnerName: state.runnerName,
+    $podId: state.podId,
+    $link: state.link,
+    $count: state.count,
+    $firstSeenAt: state.firstSeenAt,
+    $lastSeenAt: state.lastSeenAt,
+    $lastEventFingerprint: state.lastEventFingerprint,
+    $acknowledgedBy: state.acknowledgedBy,
+    $acknowledgedAt: state.acknowledgedAt,
+    $dismissedBy: state.dismissedBy,
+    $dismissedAt: state.dismissedAt,
+    $resolvedAt: state.resolvedAt,
+  };
+}
+
+function sameStoredState(a: StoredAlertState, b: StoredAlertState): boolean {
+  return a.kind === b.kind &&
+    a.severity === b.severity &&
+    a.status === b.status &&
+    a.message === b.message &&
+    a.poolId === b.poolId &&
+    a.poolName === b.poolName &&
+    a.runnerId === b.runnerId &&
+    a.runnerName === b.runnerName &&
+    a.podId === b.podId &&
+    a.link === b.link &&
+    a.count === b.count &&
+    a.firstSeenAt === b.firstSeenAt &&
+    a.lastSeenAt === b.lastSeenAt &&
+    a.lastEventFingerprint === b.lastEventFingerprint &&
+    a.acknowledgedBy === b.acknowledgedBy &&
+    a.acknowledgedAt === b.acknowledgedAt &&
+    a.dismissedBy === b.dismissedBy &&
+    a.dismissedAt === b.dismissedAt &&
+    a.resolvedAt === b.resolvedAt;
+}
+
+/**
+ * Reconcile the live alert conditions visible to `poolIds` against persisted
+ * alert lifecycle rows: open new conditions, bump count on genuinely new
+ * occurrences without inflating on identical polling ticks, auto-resolve
+ * cleared conditions, and reopen resolved/dismissed alerts when they recur.
+ */
+export async function reconcileAlertStates(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+  activeAlerts: readonly ActiveAlertInput[],
+  now: number,
+  options: ReconcileAlertsOptions = {},
+): Promise<{ active: ReconciledAlert[]; resolved: ReconciledAlert[] }> {
+  const args = scopeArgs(poolIds);
+  const [rows] = await store.runBatch([{
+    sql: `${selectAlertStateColumns} WHERE $all OR pool_id IS NULL OR pool_id IN (SELECT value FROM json_each($pools))`,
+    args,
+  }]);
+
+  const existingByKey = new Map<string, StoredAlertState>();
+  for (const raw of rows!) {
+    const state = parseStoredAlertRow(raw);
+    if (poolIds !== "*" && state.poolId === null && fleetOnlyAlertKinds.has(state.kind)) continue;
+    existingByKey.set(state.key, state);
+  }
+
+  const nextByKey = new Map<string, StoredAlertState>();
+  const changed: StoredAlertState[] = [];
+  const activeKeys = new Set<string>();
+
+  for (const incoming of activeAlerts) {
+    activeKeys.add(incoming.key);
+    const incomingCount = Math.max(1, incoming.count ?? 1);
+    const existing = existingByKey.get(incoming.key);
+    const common = {
+      key: incoming.key,
+      kind: incoming.kind,
+      severity: incoming.severity,
+      message: incoming.message,
+      poolId: incoming.poolId ?? null,
+      poolName: incoming.poolName ?? null,
+      runnerId: incoming.runnerId ?? null,
+      runnerName: incoming.runnerName ?? null,
+      podId: incoming.podId ?? null,
+      link: incoming.link ?? null,
+    };
+
+    let next: StoredAlertState;
+    if (!existing) {
+      next = {
+        ...common,
+        status: "open",
+        count: incomingCount,
+        firstSeenAt: now,
+        lastSeenAt: now,
+        lastEventFingerprint: incoming.eventFingerprint,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        dismissedBy: null,
+        dismissedAt: null,
+        resolvedAt: null,
+      };
+    } else if (existing.status === "resolved") {
+      // Condition recurred after auto-resolution -> reopen to open and bump count.
+      next = {
+        ...common,
+        status: "open",
+        count: existing.count + incomingCount,
+        firstSeenAt: existing.firstSeenAt,
+        lastSeenAt: now,
+        lastEventFingerprint: incoming.eventFingerprint,
+        acknowledgedBy: null,
+        acknowledgedAt: null,
+        dismissedBy: null,
+        dismissedAt: null,
+        resolvedAt: null,
+      };
+    } else if (existing.status === "dismissed") {
+      if (incoming.eventFingerprint !== existing.lastEventFingerprint) {
+        // Newer occurrence (or recurrence after clearing) -> reopen to open.
+        next = {
+          ...common,
+          status: "open",
+          count: existing.count + incomingCount,
+          firstSeenAt: existing.firstSeenAt,
+          lastSeenAt: now,
+          lastEventFingerprint: incoming.eventFingerprint,
+          acknowledgedBy: null,
+          acknowledgedAt: null,
+          dismissedBy: null,
+          dismissedAt: null,
+          resolvedAt: null,
+        };
+      } else {
+        // Same occurrence remains dismissed (hidden).
+        next = {
+          ...existing,
+          ...common,
+        };
+      }
+    } else {
+      // Currently "open" or "acknowledged".
+      const newOccurrence = incoming.eventFingerprint !== existing.lastEventFingerprint;
+      next = {
+        ...existing,
+        ...common,
+        count: newOccurrence
+          ? Math.max(existing.count + 1, incomingCount)
+          : Math.max(existing.count, incomingCount),
+        lastSeenAt: newOccurrence ? now : existing.lastSeenAt,
+        lastEventFingerprint: incoming.eventFingerprint,
+      };
+    }
+
+    nextByKey.set(incoming.key, next);
+    if (!existing || !sameStoredState(existing, next)) changed.push(next);
+  }
+
+  for (const [key, existing] of existingByKey) {
+    if (activeKeys.has(key)) continue;
+    if ((existing.status === "open" || existing.status === "acknowledged") && canAutoResolve(existing, options)) {
+      const resolvedState: StoredAlertState = {
+        ...existing,
+        status: "resolved",
+        resolvedAt: now,
+        lastEventFingerprint: "",
+      };
+      nextByKey.set(key, resolvedState);
+      changed.push(resolvedState);
+    } else if (existing.status === "dismissed" && existing.lastEventFingerprint !== "" && canAutoResolve(existing, options)) {
+      // Mark dismissed alert as cleared so any future recurrence reopens it.
+      const clearedDismissed: StoredAlertState = {
+        ...existing,
+        lastEventFingerprint: "",
+        resolvedAt: existing.resolvedAt ?? now,
+      };
+      nextByKey.set(key, clearedDismissed);
+      changed.push(clearedDismissed);
+    } else {
+      nextByKey.set(key, existing);
+    }
+  }
+
+  if (changed.length > 0) {
+    const pruneBefore = Math.max(0, now - alertPruneAgeMs);
+    await store.runBatch([
+      ...changed.map((state) => ({ sql: upsertAlertStateSql, args: upsertArgs(state) })),
+      {
+        sql: `DELETE FROM alert_states
+          WHERE status IN ('resolved', 'dismissed')
+            AND coalesce(resolved_at, dismissed_at, last_seen_at) < $pruneBefore`,
+        args: { $pruneBefore: pruneBefore },
+      },
+    ]);
+  }
+
+  const active: ReconciledAlert[] = [];
+  const resolved: ReconciledAlert[] = [];
+  const resolvedCutoff = now - resolvedVisibleWindowMs;
+
+  for (const state of nextByKey.values()) {
+    if (state.status === "dismissed") continue;
+    if (state.status === "resolved") {
+      if ((state.resolvedAt ?? state.lastSeenAt) >= resolvedCutoff) {
+        resolved.push(toReconciledAlert(state));
+      }
+      continue;
+    }
+    active.push(toReconciledAlert(state));
+  }
+
+  active.sort((a, b) =>
+    activeStatusRank[a.status as "open" | "acknowledged"] - activeStatusRank[b.status as "open" | "acknowledged"] ||
+    severityRank[a.severity] - severityRank[b.severity] ||
+    b.lastSeenAt - a.lastSeenAt ||
+    a.key.localeCompare(b.key),
+  );
+  resolved.sort((a, b) =>
+    (b.resolvedAt ?? b.lastSeenAt) - (a.resolvedAt ?? a.lastSeenAt) ||
+    a.key.localeCompare(b.key),
+  );
+
+  return { active, resolved: resolved.slice(0, resolvedMaxReturned) };
+}
+
+/** Read persisted alert states by key to authorize mutations before updating them. */
+export async function readAlertStatesByKeys(
+  store: BatchRunner,
+  keys: readonly string[],
+): Promise<StoredAlertState[]> {
+  if (!keys.length) return [];
+  const [rows] = await store.runBatch([{
+    sql: `${selectAlertStateColumns} WHERE alert_key IN (SELECT value FROM json_each($keys))`,
+    args: { $keys: JSON.stringify(keys) },
+  }]);
+  return rows!.map((row) => parseStoredAlertRow(row));
+}
+
+/** Persist acknowledgement for the specified alert keys. */
+export async function acknowledgeAlertStates(
+  store: BatchRunner,
+  keys: readonly string[],
+  actor: string,
+  now: number,
+): Promise<void> {
+  if (!keys.length) return;
+  await store.runBatch([{
+    sql: `UPDATE alert_states
+      SET status = 'acknowledged',
+        acknowledged_by = CASE WHEN status = 'open' THEN $actor ELSE coalesce(acknowledged_by, $actor) END,
+        acknowledged_at = CASE WHEN status = 'open' THEN $now ELSE coalesce(acknowledged_at, $now) END
+      WHERE alert_key IN (SELECT value FROM json_each($keys)) AND status IN ('open', 'acknowledged')`,
+    args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
+  }]);
+}
+
+/** Persist dismissal for the specified alert keys (hiding them until recurrence). */
+export async function dismissAlertStates(
+  store: BatchRunner,
+  keys: readonly string[],
+  actor: string,
+  now: number,
+): Promise<void> {
+  if (!keys.length) return;
+  await store.runBatch([{
+    sql: `UPDATE alert_states
+      SET status = 'dismissed', dismissed_by = $actor, dismissed_at = $now
+      WHERE alert_key IN (SELECT value FROM json_each($keys))`,
+    args: { $keys: JSON.stringify(keys), $actor: actor, $now: now },
+  }]);
+}

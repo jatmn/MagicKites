@@ -3,13 +3,16 @@ import { QueryObserver, useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  activityCategory, activityToCsv, activityToJson, describeActivity, filterActivityEntries,
-  formatOperationDuration, operationDurationMs, type ActivityFilter, type ActivityView, type AlertView,
+  activityCategory, activityToCsv, activityToJson, alertFilterCounts, alertKey, canManageAlert, countOpenAlerts,
+  describeActivity, filterActivityEntries, filterAlertsByStatus, formatOperationDuration, operationDurationMs,
+  safeAlertLink, type ActivityFilter, type ActivityView, type AlertSession, type AlertStatusFilter,
+  type AlertsPayload, type AlertView,
 } from "./activity-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { downloadTextFile } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
+import { failure, send } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
@@ -117,18 +120,197 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
   };
 }
 
+function severityMeta(severity: AlertView["severity"]): { label: string; tone: string } {
+  if (severity === "critical") return { label: "Critical", tone: "critical" };
+  if (severity === "info") return { label: "Info", tone: "active" };
+  return { label: "Warning", tone: "attention" };
+}
+
+export async function sendAlertMutation(
+  action: "acknowledge" | "dismiss",
+  session: AlertSession,
+  keys: readonly string[],
+): Promise<{ ok: true; data: AlertsPayload } | { ok: false; message: string }> {
+  try {
+    const response = await send(`/v1/alerts/${action}`, {
+      csrfToken: session.csrfToken,
+      capabilities: {
+        pool: [...session.capabilities.pool],
+        installation: [...session.capabilities.installation],
+      },
+    }, "POST", { keys });
+    if (!response.ok) return { ok: false, message: await failure(response) };
+    return { ok: true, data: await response.json() as AlertsPayload };
+  } catch {
+    return { ok: false, message: "Could not reach the manager to update alerts." };
+  }
+}
+
+export function AlertsPanel({ data, session, onUpdated, initialFilter = "open" }: {
+  data: AlertsPayload;
+  session: AlertSession | null;
+  onUpdated: (next: AlertsPayload) => void;
+  initialFilter?: AlertStatusFilter;
+}) {
+  const [filter, setFilter] = useState<AlertStatusFilter>(initialFilter);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string; tone?: "error" } | null>(null);
+  const counts = useMemo(() => alertFilterCounts(data), [data]);
+  const visible = useMemo(() => filterAlertsByStatus(data, filter), [data, filter]);
+  const manageableKeys = useMemo(
+    () => filter === "resolved"
+      ? []
+      : visible
+          .filter((alert) => canManageAlert(session, alert))
+          .map((alert) => alert.key!)
+          .filter(Boolean),
+    [visible, filter, session],
+  );
+  const manageableActionableOpenKeys = useMemo(
+    () => filter !== "open"
+      ? []
+      : visible
+          .filter((alert) => alert.severity !== "info" && canManageAlert(session, alert))
+          .map((alert) => alert.key!)
+          .filter(Boolean),
+    [visible, filter, session],
+  );
+
+  async function mutate(action: "acknowledge" | "dismiss", keys: readonly string[]) {
+    if (!session || !keys.length || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await sendAlertMutation(action, session, keys);
+      if (!result.ok) {
+        setFeedback({ message: result.message, tone: "error" });
+        return;
+      }
+      onUpdated(result.data);
+      const verb = action === "acknowledge" ? "Acknowledged" : "Dismissed";
+      setFeedback({ message: `${verb} ${keys.length} ${keys.length === 1 ? "alert" : "alerts"}.` });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const emptyLabel = filter === "open"
+    ? "No open alerts."
+    : filter === "acknowledged"
+      ? "No acknowledged alerts."
+      : "No resolved alerts.";
+
+  return <>
+    <div className="alerts-toolbar">
+      <div className="quick-filters" role="group" aria-label="Filter alerts by status">
+        {([
+          ["open", "Open", counts.open],
+          ["acknowledged", "Acknowledged", counts.acknowledged],
+          ["resolved", "Resolved", counts.resolved],
+        ] as const).map(([id, label, total]) =>
+          <button key={id} type="button"
+            className={`filter-pill${id === "open" && total > 0 ? " filter-pill-attention" : ""}`}
+            aria-pressed={filter === id} onClick={() => setFilter(id)}>
+            {label} <span className="pill-count">{total}</span>
+          </button>)}
+      </div>
+      {manageableKeys.length > 0 && <div className="alerts-bulk-actions">
+        {filter === "open" && manageableActionableOpenKeys.length > 0 && (
+          <Button type="button" variant="outline" disabled={busy}
+            onClick={() => void mutate("acknowledge", manageableActionableOpenKeys)}>
+            Acknowledge all
+          </Button>
+        )}
+        <Button type="button" variant="outline" disabled={busy}
+          onClick={() => void mutate("dismiss", manageableKeys)}>
+          Dismiss all
+        </Button>
+      </div>}
+    </div>
+    {feedback && (
+      <p className={feedback.tone === "error" ? "notice" : "muted"}
+        role={feedback.tone === "error" ? "alert" : "status"}>
+        {feedback.message}
+      </p>
+    )}
+    {visible.length === 0 ? <p className="muted">{emptyLabel}</p> : (
+      <ul className="alerts">
+        {visible.map((alert, index) => {
+          const status = alert.status ?? "open";
+          const severity = severityMeta(alert.severity);
+          const count = alert.count ?? 1;
+          const canManage = canManageAlert(session, alert);
+          const link = safeAlertLink(alert);
+          const rowClass = `alert alert-${alert.severity}${status !== "open" ? ` alert-${status}` : ""}`;
+          return <li key={alertKey(alert, index)} className={rowClass} data-alert-key={alert.key} data-alert-status={status}>
+            <div className="alert-row-main">
+              <div className="alert-head">
+                <Badge label={severity.label} tone={severity.tone} />
+                {status === "open" && alert.severity !== "info" && <Badge label="Open" tone={alert.severity === "critical" ? "critical" : "attention"} />}
+                {status === "acknowledged" && <Badge label="Acknowledged" tone="inactive" />}
+                {status === "resolved" && <Badge label="Resolved" tone="good" />}
+                {count > 1 && <span className="meta-pill alert-count-pill" title={`${count} occurrences`}>×{count}</span>}
+                {alert.poolId
+                  ? <a className="meta-pill" href={dashboardHref({ section: "pools", poolId: alert.poolId })}>{alert.poolName ?? alert.poolId}</a>
+                  : <span className="meta-pill">Fleet</span>}
+                {alert.runnerName && <span className="meta-pill">{alert.runnerName}</span>}
+              </div>
+              <p className="alert-message">{alert.message}</p>
+              <div className="alert-meta muted">
+                {alert.firstSeenAt !== undefined && <span>
+                  {count > 1 || (alert.lastSeenAt !== undefined && alert.lastSeenAt !== alert.firstSeenAt)
+                    ? <>First seen <time dateTime={new Date(alert.firstSeenAt).toISOString()}>{dateTime.format(alert.firstSeenAt)}</time>
+                      {" · "}Last seen <time dateTime={new Date(alert.lastSeenAt ?? alert.firstSeenAt).toISOString()}>{dateTime.format(alert.lastSeenAt ?? alert.firstSeenAt)}</time></>
+                    : <>Seen <time dateTime={new Date(alert.firstSeenAt).toISOString()}>{dateTime.format(alert.firstSeenAt)}</time></>}
+                </span>}
+                {status === "acknowledged" && alert.acknowledgedAt && <span>
+                  Acknowledged{alert.acknowledgedBy ? ` by ${alert.acknowledgedBy}` : ""} ·{" "}
+                  <time dateTime={new Date(alert.acknowledgedAt).toISOString()}>{dateTime.format(alert.acknowledgedAt)}</time>
+                </span>}
+                {status === "resolved" && alert.resolvedAt && <span>
+                  Resolved <time dateTime={new Date(alert.resolvedAt).toISOString()}>{dateTime.format(alert.resolvedAt)}</time>
+                </span>}
+                {link && <a className="alert-link" href={link.href}>{link.label}</a>}
+              </div>
+            </div>
+            {canManage && status !== "resolved" && <div className="alert-actions">
+              {status === "open" && alert.severity !== "info" && (
+                <Button type="button" variant="outline" disabled={busy}
+                  aria-label={`Acknowledge alert: ${alert.message}`}
+                  onClick={() => void mutate("acknowledge", [alert.key!])}>
+                  Acknowledge
+                </Button>
+              )}
+              <Button type="button" variant="outline" disabled={busy}
+                aria-label={`Dismiss alert: ${alert.message}`}
+                onClick={() => void mutate("dismiss", [alert.key!])}>
+                Dismiss
+              </Button>
+            </div>}
+          </li>;
+        })}
+      </ul>
+    )}
+  </>;
+}
+
 /** Alerts for the pools the session can see. */
 export function createAlerts(container: HTMLElement, options?: { createContainerRoot?: (container: HTMLElement) => PanelRoot }) {
-  return panel<{ alerts: AlertView[] }>(container, "Alerts", "/v1/alerts", ({ alerts }) => {
-    if (!alerts.length) return { body: <p className="muted">No alerts.</p> };
+  let currentSession: AlertSession | null = null;
+  const alertsPanel = panel<AlertsPayload>(container, "Alerts", "/v1/alerts", (data) => {
+    const { open } = countOpenAlerts(data);
     return {
-      heading: `Alerts (${alerts.length} open)`,
-      body: <ul className="alerts">{alerts.map((alert, index) =>
-        <li key={`${alert.kind}:${alert.poolId ?? ""}:${index}`} className={`alert alert-${alert.severity}`}>
-          <strong>{alert.severity === "critical" ? "Critical" : "Warning"}</strong> {alert.message}
-        </li>)}</ul>,
+      heading: open > 0 ? `Alerts (${open} open)` : "Alerts",
+      body: <AlertsPanel data={data} session={currentSession} onUpdated={(next) => alertsPanel.receive(next)} />,
     };
   }, undefined, options?.createContainerRoot);
+  return {
+    ...alertsPanel,
+    setSession(session: AlertSession | null) {
+      currentSession = session;
+      alertsPanel.renderCurrent();
+    },
+  };
 }
 
 function ActivityTable({ entries }: { entries: ActivityView[] }) {

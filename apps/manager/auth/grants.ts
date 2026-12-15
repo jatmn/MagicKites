@@ -47,6 +47,7 @@ const capabilityPolicy = {
   "edit-budget-policy": ["admin", "either"],
   "raise-budget": ["admin", "either"],
   "release-hold": ["admin", "either"],
+  "manage-alerts": ["admin", "either"],
 } as const satisfies Record<string, readonly [Role, CapabilityScope]>;
 
 export type Capability = keyof typeof capabilityPolicy;
