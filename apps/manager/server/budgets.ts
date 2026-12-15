@@ -63,11 +63,16 @@ function present(stored: StoredBudget, fleet: StoredBudget, now: number, history
   // Effective spend combines complete current-period measured spend with active in-flight runner reservations.
   const effectiveSpend = currentUsage !== null ? currentUsage.spendMicrodollars + stored.reservedMicrodollars : null;
   const utilizationRatio = limit !== null && limit > 0 && effectiveSpend !== null ? effectiveSpend / limit : null;
-  // Nonnegative microdollars remaining under the configured limit (distinct from headroomMicrodollars,
-  // which also subtracts policy reserveMicrodollars and is null in warn mode or 0 during holds/stale usage).
-  // Two-step subtraction keeps intermediate arithmetic within safe integers, matching evaluateBudget.
+  // Nonnegative spendable microdollars remaining under the configured limit after subtracting complete
+  // current-period spend, active reservations, and — in enforcing modes (block/shutdown) — policy reserve,
+  // matching evaluateBudget's headroom arithmetic while still reporting under a prior hold or stale usage.
+  const reserve = stored.policy.mode === "warn" ? 0 : stored.policy.reserveMicrodollars;
   const remainingMicrodollars = limit !== null && currentUsage !== null
-    ? Math.max(0, Math.max(0, limit - currentUsage.spendMicrodollars) - stored.reservedMicrodollars)
+    ? Math.max(
+        0,
+        Math.max(0, Math.max(0, limit - reserve) - currentUsage.spendMicrodollars)
+          - stored.reservedMicrodollars,
+      )
     : null;
   const holdFromPriorPeriod = stored.hold !== null && stored.hold.periodStartMs < standing.period.startMs;
   return {

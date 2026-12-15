@@ -30,20 +30,41 @@ export async function collectAnalyticsJobs({ store, lease, now, buildkite, log }
   const signal = AbortSignal.timeout(4 * 60_000);
   const offset = Math.floor(at / analyticsSampleMs) * readsPerSlot;
   const collected: AnalyticsJobRecord[] = [];
-  for (let index = 0; index < Math.min(readsPerSlot, agents.length); index++) {
-    if (signal.aborted || lease()?.fence !== held.fence) break;
-    const agent = agents[(offset + index) % agents.length]!;
-    try {
-      const readStartedAt = now();
-      const result = await buildkite.getAgentJobs(agent, signal);
-      collected.push({ agent, result, readStartedAt, now: now() });
-    } catch (error) {
-      const kind = providerErrorKind(error);
-      if (kind === "rate-limited") break;
-      log?.("analytics-job-read-error", { pool: agent.poolId, runner: agent.runnerId, error: kind });
+  let loopFailed = false;
+  try {
+    for (let index = 0; index < Math.min(readsPerSlot, agents.length); index++) {
+      if (signal.aborted || lease()?.fence !== held.fence) break;
+      const agent = agents[(offset + index) % agents.length]!;
+      try {
+        const readStartedAt = now();
+        const result = await buildkite.getAgentJobs(agent, signal);
+        collected.push({ agent, result, readStartedAt, now: now() });
+      } catch (error) {
+        const kind = providerErrorKind(error);
+        if (kind === "rate-limited") break;
+        log?.("analytics-job-read-error", { pool: agent.poolId, runner: agent.runnerId, error: kind });
+      }
     }
-  }
-  if (collected.length > 0 && lease()?.fence === held.fence) {
-    await recordAnalyticsJobsBatch(store, held, collected);
+  } catch (error) {
+    loopFailed = true;
+    throw error;
+  } finally {
+    if (collected.length > 0) {
+      let leaseHeld = false;
+      try {
+        leaseHeld = lease()?.fence === held.fence;
+      } catch {
+        leaseHeld = false;
+      }
+      if (leaseHeld) {
+        if (loopFailed) {
+          await recordAnalyticsJobsBatch(store, held, collected).catch((flushError) => {
+            log?.("analytics-job-flush-error", { error: providerErrorKind(flushError) });
+          });
+        } else {
+          await recordAnalyticsJobsBatch(store, held, collected);
+        }
+      }
+    }
   }
 }

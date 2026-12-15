@@ -14,7 +14,7 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
     const lease = store.claimLease("leader", 60_000)!;
     expect(store.applyMigrations(lease)).toBe(true);
 
-    const pools = ["pool-ok", "pool-incomplete", "pool-wrong-period", "pool-over", "pool-zero", "pool-nolimit"];
+    const pools = ["pool-ok", "pool-reserve", "pool-incomplete", "pool-wrong-period", "pool-over", "pool-zero", "pool-nolimit"];
     await store.runBatch(pools.map((poolId) => ({
       sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
               name_pattern, encrypted_agent_token, desired_version)
@@ -30,6 +30,11 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
     await setBudgetPolicy(store, {
       scope: { kind: "pool", id: "pool-ok" }, expectedRevision: 0, mode: "warn",
       limitMicrodollars: 500_000, reserveMicrodollars: 0, warningMicrodollars: null,
+      runnerAllowanceMicrodollars: 0, actorId: "1234", now,
+    });
+    await setBudgetPolicy(store, {
+      scope: { kind: "pool", id: "pool-reserve" }, expectedRevision: 0, mode: "warn",
+      limitMicrodollars: 500_000, reserveMicrodollars: 150_000, warningMicrodollars: null,
       runnerAllowanceMicrodollars: 0, actorId: "1234", now,
     });
     await setBudgetPolicy(store, {
@@ -71,6 +76,10 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
         { periodStartMs: febStart, coveredThroughMs: now - 60_000, spendMicrodollars: 250_000, complete: true, source: "validated-estimate" }),
       // pool-ok: complete current-period spend (100k) + active reservation (50k) against 500k limit, no hold.
       stateStatement("pool", "pool-ok", null,
+        { periodStartMs: febStart, coveredThroughMs: now - 60_000, spendMicrodollars: 100_000, complete: true, source: "validated-estimate" }),
+      // pool-reserve: warn-mode pool with 150k reserve and 100k spend against 500k limit -> 400k remaining
+      // (warn mode applies no reserve headroom during admission).
+      stateStatement("pool", "pool-reserve", null,
         { periodStartMs: febStart, coveredThroughMs: now - 60_000, spendMicrodollars: 100_000, complete: true, source: "validated-estimate" }),
       // pool-incomplete: incomplete usage (complete: false) must not report 0% used / 100% remaining.
       stateStatement("pool", "pool-incomplete", null,
@@ -122,11 +131,15 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       budget.scope.kind === "fleet" ? "fleet" : budget.scope.poolId, budget,
     ]));
 
+    // Fleet: 1_000_000 limit - 100_000 reserve - 250_000 spend - 50_000 reserved = 600_000 spendable remaining.
     expect(byKey.get("fleet")).toMatchObject({
-      utilizationRatio: 0.3, remainingMicrodollars: 700_000, holdFromPriorPeriod: true,
+      utilizationRatio: 0.3, remainingMicrodollars: 600_000, holdFromPriorPeriod: true,
     });
     expect(byKey.get("pool-ok")).toMatchObject({
       utilizationRatio: 0.3, remainingMicrodollars: 350_000, holdFromPriorPeriod: false,
+    });
+    expect(byKey.get("pool-reserve")).toMatchObject({
+      utilizationRatio: 0.2, remainingMicrodollars: 400_000, holdFromPriorPeriod: false,
     });
     expect(byKey.get("pool-incomplete")).toMatchObject({
       utilizationRatio: null, remainingMicrodollars: null, holdFromPriorPeriod: false,

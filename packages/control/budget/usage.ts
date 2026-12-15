@@ -151,39 +151,40 @@ function getOrCreate<K>(map: Map<K, Accumulator>, key: K): Accumulator {
   return acc;
 }
 
-function addGroupTo(
-  target: Accumulator,
-  coreHours: number,
-  ramBlockHours: number,
-  ramGbHours: number,
-  egressGb: number,
-  expected: number,
-  complete: number,
-  priced: boolean,
-  availableMinutes: number,
-  cpuMinutes: number,
-  ramMinutes: number,
-  egressMinutes: number,
-  cpuCost: number,
-  ramCost: number,
-  egressCost: number,
-): void {
-  target.coreHours += coreHours;
-  target.ramBlockHours += ramBlockHours;
-  target.ramGbHours += ramGbHours;
-  target.egressGb += egressGb;
-  target.expectedPodMinutes += expected;
-  target.completePodMinutes += complete;
-  if (priced) {
-    target.pricedMinutes.any += availableMinutes;
-    target.pricedMinutes.cpu += cpuMinutes;
-    target.pricedMinutes.ram += ramMinutes;
-    target.pricedMinutes.egress += egressMinutes;
-    target.cpuCost += cpuCost;
-    target.ramCost += ramCost;
-    target.egressCost += egressCost;
+interface GroupContribution {
+  coreHours: number;
+  ramBlockHours: number;
+  ramGbHours: number;
+  egressGb: number;
+  expected: number;
+  complete: number;
+  priced: boolean;
+  availableMinutes: number;
+  cpuMinutes: number;
+  ramMinutes: number;
+  egressMinutes: number;
+  cpuCost: number;
+  ramCost: number;
+  egressCost: number;
+}
+
+function addGroupContribution(target: Accumulator, contribution: GroupContribution): void {
+  target.coreHours += contribution.coreHours;
+  target.ramBlockHours += contribution.ramBlockHours;
+  target.ramGbHours += contribution.ramGbHours;
+  target.egressGb += contribution.egressGb;
+  target.expectedPodMinutes += contribution.expected;
+  target.completePodMinutes += contribution.complete;
+  if (contribution.priced) {
+    target.pricedMinutes.any += contribution.availableMinutes;
+    target.pricedMinutes.cpu += contribution.cpuMinutes;
+    target.pricedMinutes.ram += contribution.ramMinutes;
+    target.pricedMinutes.egress += contribution.egressMinutes;
+    target.cpuCost += contribution.cpuCost;
+    target.ramCost += contribution.ramCost;
+    target.egressCost += contribution.egressCost;
   } else {
-    target.unpricedPodMinutes += availableMinutes;
+    target.unpricedPodMinutes += contribution.availableMinutes;
   }
 }
 
@@ -265,6 +266,12 @@ export function estimateUsage(input: {
   const pools = new Map<string, Accumulator>();
   const regions = new Map<string, Accumulator>();
   const days = new Map<number, Accumulator>();
+  // Reuse one structured contribution record across groups so named fields cannot be transposed.
+  const contribution: GroupContribution = {
+    coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, expected: 0, complete: 0,
+    priced: false, availableMinutes: 0, cpuMinutes: 0, ramMinutes: 0, egressMinutes: 0,
+    cpuCost: 0, ramCost: 0, egressCost: 0,
+  };
   for (let i = 0; i < groupList.length; i++) {
     const group = groupList[i]!;
     const { poolId, region, bucketStart, expected, cpu, ram, egress } = group;
@@ -283,27 +290,25 @@ export function estimateUsage(input: {
     const ramGbHours = ram?.average != null ? ram.average / gigabyte * ram.completeMinutes / 60 : 0;
     const egressGb = egress?.average != null ? egress.average * egress.completeMinutes / gigabyte : 0;
     const card = cardAt(sortedCards, bucketStart);
-    const priced = card !== null;
-    const cpuCost = card ? coreHours * card.cpuCoreHour : 0;
-    const ramCost = card ? ramBlockHours * card.ramBlockHour : 0;
-    const egressCost = card ? egressGb * card.egressGb : 0;
     const dayStart = Math.floor(bucketStart / day) * day;
-    addGroupTo(
-      totals, coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
-      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
-    );
-    addGroupTo(
-      getOrCreate(pools, poolId), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
-      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
-    );
-    addGroupTo(
-      getOrCreate(regions, region), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
-      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
-    );
-    addGroupTo(
-      getOrCreate(days, dayStart), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
-      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
-    );
+    contribution.coreHours = coreHours;
+    contribution.ramBlockHours = ramBlockHours;
+    contribution.ramGbHours = ramGbHours;
+    contribution.egressGb = egressGb;
+    contribution.expected = expected;
+    contribution.complete = complete;
+    contribution.priced = card !== null;
+    contribution.availableMinutes = availableMinutes;
+    contribution.cpuMinutes = cpuMinutes;
+    contribution.ramMinutes = ramMinutes;
+    contribution.egressMinutes = egressMinutes;
+    contribution.cpuCost = card ? coreHours * card.cpuCoreHour : 0;
+    contribution.ramCost = card ? ramBlockHours * card.ramBlockHour : 0;
+    contribution.egressCost = card ? egressGb * card.egressGb : 0;
+    addGroupContribution(totals, contribution);
+    addGroupContribution(getOrCreate(pools, poolId), contribution);
+    addGroupContribution(getOrCreate(regions, region), contribution);
+    addGroupContribution(getOrCreate(days, dayStart), contribution);
   }
 
   // Five-minute slots of a pod's life that no chosen bucket covers were never measured.

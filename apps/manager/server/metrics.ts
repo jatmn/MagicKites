@@ -2,10 +2,17 @@ import type { AnalyticsLive } from "./analytics-live.ts";
 import { readAnalytics } from "./analytics.ts";
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
-import { metricDefinitions, rollupMinuteSeries, type MetricScope, type PodHistory, type PodMinute } from "../../../packages/metrics/rollup.ts";
+import { metricDefinitions, rollupMinuteSeries, type MetricScope } from "../../../packages/metrics/rollup.ts";
 import { planMetricsReads, selectMetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
-import type { BatchRow, BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
-import { confirmAfterMs, type BucketRow, type BucketTier, type StoredMetric } from "../../../packages/control/store/metrics.ts";
+import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
+import {
+  buildBucketsStatement,
+  buildPodMinutesStatements,
+  parseBucketsResult,
+  parsePodMinutesResults,
+  type BucketRow,
+  type StoredMetric,
+} from "../../../packages/control/store/metrics.ts";
 
 export interface MetricsRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
@@ -15,73 +22,9 @@ export interface MetricsRoutesOptions {
   live?: AnalyticsLive;
 }
 
-const minuteMs = 60_000;
 const stored = new Set<string>(["cpuCores", "ramBytes", "ephemeralStorageBytes", "outboundBytes"]);
 const rolling = new Set(["1m", "5m", "10m", "30m", "1h", "5h", "8h", "12h", "24h", "3d", "5d", "7d", "30d", "90d", "1y"]);
 const calendar = new Set(["today", "this-week", "this-month", "this-year"]);
-
-const unconfirmedPodExpr = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
-  SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
-const readPodsSql = `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-    pods.last_seen_at AS lastSeenAt, ${unconfirmedPodExpr} AS unconfirmed,
-    (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
-      ORDER BY last_seen_at DESC LIMIT 1) AS workerName
-  FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-  WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodExpr}) AND pods.first_seen_at < $to
-    AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`;
-const readPodMinutesSql = `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
-    fetched_at AS fetchedAt
-  FROM pod_minutes WHERE metric = $metric AND minute_start >= $from - 60000 AND minute_start < $to
-    AND ($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))`;
-const readBucketsSql = `SELECT tier, scope_kind AS scopeKind, scope_id AS scopeId, metric, bucket_start AS bucketStart, average, peak,
-    total, expected_minutes AS expectedMinutes, complete_minutes AS completeMinutes, fetched_at AS fetchedAt
-  FROM metric_buckets
-  WHERE tier = $tier AND scope_kind = $kind AND scope_id IN (SELECT value FROM json_each($ids)) AND metric = $metric
-    AND bucket_start >= $from AND bucket_start < $to
-  ORDER BY bucket_start, scope_id`;
-
-function parsePodLifetimes(rows: readonly BatchRow[], to: number): PodHistory[] {
-  const ceilTo = Math.ceil(to / minuteMs) * minuteMs;
-  return rows.map((pod) => ({
-    podId: String(pod.podId),
-    poolId: String(pod.poolId),
-    region: String(pod.region),
-    workerName: typeof pod.workerName === "string" ? pod.workerName : null,
-    activeFrom: Math.floor(Number(pod.firstSeenAt) / minuteMs) * minuteMs,
-    activeUntil: Math.max(
-      Math.floor(Number(pod.lastSeenAt) / minuteMs) * minuteMs + minuteMs,
-      Number(pod.unconfirmed) === 1 ? ceilTo : 0,
-    ),
-  }));
-}
-
-function parsePodMinutes(rows: readonly BatchRow[]): PodMinute[] {
-  return rows.map((row) => ({
-    podId: String(row.podId),
-    metric: row.metric as StoredMetric,
-    minuteStart: Number(row.minuteStart),
-    value: row.value === null ? null : Number(row.value),
-    partial: Number(row.partial) === 1,
-    fetchedAt: Number(row.fetchedAt),
-    source: "bunny-minute",
-  }));
-}
-
-function parseBucketRows(rows: readonly BatchRow[]): BucketRow[] {
-  return rows.map((row) => ({
-    tier: row.tier as BucketTier,
-    scopeKind: row.scopeKind as BucketRow["scopeKind"],
-    scopeId: String(row.scopeId),
-    metric: row.metric as StoredMetric,
-    bucketStart: Number(row.bucketStart),
-    average: row.average === null ? null : Number(row.average),
-    peak: row.peak === null ? null : Number(row.peak),
-    total: row.total === null ? null : Number(row.total),
-    expectedMinutes: Number(row.expectedMinutes),
-    completeMinutes: Number(row.completeMinutes),
-    fetchedAt: Number(row.fetchedAt),
-  }));
-}
 
 export interface SeriesPoint {
   bucketStart: number;
@@ -321,12 +264,10 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
       const restrictedFleet = scope.kind === "fleet" && !allPools;
       // A caller with one pool sees that pool's rows as they are; only several pools are summed.
       const summed = restrictedFleet && (poolIds as string[]).length > 1;
-      const allFlag = poolIds === "*" ? 1 : 0;
-      const poolIdsJson = JSON.stringify(poolIds === "*" ? [] : poolIds);
       const bucketScopeKind = restrictedFleet ? "pool" : scope.kind;
-      const bucketScopeIdsJson = JSON.stringify(
-        restrictedFleet ? poolIds as string[] : [scope.kind === "pool" ? scope.poolId : scope.kind === "pod" ? scope.podId : "*"],
-      );
+      const bucketScopeIds = restrictedFleet
+        ? poolIds as string[]
+        : [scope.kind === "pool" ? scope.poolId : scope.kind === "pod" ? scope.podId : "*"];
 
       const statements: BatchStatement[] = [];
       const plan: Array<{ kind: "gap" } | { kind: "minute"; podsIndex: number; rowsIndex: number } | { kind: "bucket"; index: number }> = [];
@@ -335,26 +276,14 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
           plan.push({ kind: "gap" });
         } else if (span.readTier === "minute" || span.readTier === "live") {
           const podsIndex = statements.length;
-          statements.push(
-            {
-              sql: readPodsSql,
-              args: { $all: allFlag, $poolIds: poolIdsJson, $from: span.from, $to: span.to, $confirm: confirmAfterMs },
-            },
-            {
-              sql: readPodMinutesSql,
-              args: { $all: allFlag, $poolIds: poolIdsJson, $from: span.from, $to: span.to, $metric: metric },
-            },
-          );
+          statements.push(...buildPodMinutesStatements({ poolIds, metric, from: span.from, to: span.to }));
           plan.push({ kind: "minute", podsIndex, rowsIndex: podsIndex + 1 });
         } else {
           const index = statements.length;
-          statements.push({
-            sql: readBucketsSql,
-            args: {
-              $tier: span.readTier, $kind: bucketScopeKind, $ids: bucketScopeIdsJson,
-              $metric: metric, $from: span.from, $to: span.to,
-            },
-          });
+          statements.push(buildBucketsStatement({
+            tier: span.readTier, scopeKind: bucketScopeKind, scopeIds: bucketScopeIds,
+            metric, from: span.from, to: span.to,
+          }));
           plan.push({ kind: "bucket", index });
         }
       }
@@ -367,8 +296,8 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
         if (entry.kind === "gap") {
           for (const point of combine([], range.bucketMilliseconds, span.from, span.to, false)) points.push(point);
         } else if (entry.kind === "minute") {
-          const pods = parsePodLifetimes(batchResults[entry.podsIndex]!, span.to);
-          const samples = parsePodMinutes(batchResults[entry.rowsIndex]!);
+          const { pods, rows } = parsePodMinutesResults(batchResults[entry.podsIndex]!, batchResults[entry.rowsIndex]!, span.to);
+          const samples = rows.map((row) => ({ ...row, source: "bunny-minute" as const }));
           const { points: rolled } = rollupMinuteSeries({
             metric, scope, allowedPoolIds: new Set(pods.map(({ poolId }) => poolId)), pods,
             samples, from: span.from, to: span.to, now: time, bucketMilliseconds: range.bucketMilliseconds,
@@ -380,7 +309,7 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
             });
           }
         } else {
-          const rows = parseBucketRows(batchResults[entry.index]!);
+          const rows = parseBucketsResult(batchResults[entry.index]!);
           for (const point of combine(rows, range.bucketMilliseconds, span.from, span.to, summed)) points.push(point);
         }
       }

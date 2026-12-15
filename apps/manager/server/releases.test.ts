@@ -7,6 +7,7 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
 import { archivePool, createPool } from "../../../packages/control/store/operations.ts";
 import { setPoolCapacity } from "../../../packages/control/store/policy.ts";
+import { readPoolReleaseWithReplacement } from "../../../packages/control/store/releases.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { ReleaseCheckError, type PublishedRelease } from "../../../packages/providers/releases.ts";
 import { createReleaseRoutes, ReleaseWatcher } from "./releases.ts";
@@ -40,7 +41,10 @@ function publishedRelease(version: string, d: string): PublishedRelease {
   };
 }
 
-async function createFixture() {
+async function createFixture(options: {
+  upgradeSmoke?: { matchesCluster(clusterId: string): Promise<boolean> };
+  onRunBatch?: (callIndex: number, sqlite: SqliteControlStore) => Promise<void> | void;
+} = {}) {
   const dir = mkdtempSync(join(tmpdir(), "releases-route-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
@@ -63,7 +67,8 @@ async function createFixture() {
   let batchCalls = 0;
   const store: BatchRunner = {
     async runBatch(statements: readonly BatchStatement[]) {
-      batchCalls++;
+      const callIndex = ++batchCalls;
+      await options.onRunBatch?.(callIndex, sqlite);
       return sqlite.runBatch(statements);
     },
   };
@@ -94,6 +99,7 @@ async function createFixture() {
     watcher,
     managerRelease: "0.1.0",
     releaseRegistryId: "reg-1",
+    upgradeSmoke: options.upgradeSmoke,
     now: () => now,
   });
 
@@ -178,23 +184,110 @@ test("PUT /v1/pools/:id/release commits in 2 DB batches, returns fresh state on 
   expect(listed.pools[0]).toMatchObject({ poolId: "pool-a", version: "0.2.0", revision: 1, upgradeAvailable: true });
 });
 
+test("PUT /v1/pools/:id/release enforces upgrade-smoke gating when needsReplacement is true and guards concurrent runner inventory changes", async () => {
+  // 1. Live runner on older digest sets needsReplacement === true and requires configured, compatible upgradeSmoke.
+  const noSmoke = await createFixture();
+  await noSmoke.sqlite.runBatch([{
+    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+            state, create_request_key, created_at)
+          VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
+    args: { $digest: digest("a"), $now: noSmoke.now },
+  }]);
+  expect(await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("b"))).toMatchObject({
+    needsReplacement: true,
+    pool: { poolId: "pool-a", runners: 1, outdated: 0 },
+  });
+  expect(await readPoolReleaseWithReplacement(noSmoke.sqlite, "pool-a", digest("a"))).toMatchObject({
+    needsReplacement: false,
+  });
+
+  const missingSmoke = await noSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  expect(missingSmoke.status).toBe(409);
+  expect(await missingSmoke.json()).toEqual({ error: "upgrade-smoke-not-configured" });
+
+  // 2. With upgradeSmoke configured, validate unavailable (503), cluster mismatch (409), and matching cluster (200).
+  let smokeMode: "error" | "mismatch" | "ok" = "error";
+  const checkedClusters: string[] = [];
+  const withSmoke = await createFixture({
+    upgradeSmoke: {
+      async matchesCluster(clusterId) {
+        checkedClusters.push(clusterId);
+        if (smokeMode === "error") throw new Error("smoke-down");
+        return smokeMode === "ok";
+      },
+    },
+  });
+  await withSmoke.sqlite.runBatch([{
+    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+            state, create_request_key, created_at)
+          VALUES ('runner-old', 'pool-a', 1, 'a-01', 'app-old', $digest, '0.1.0', 'ready', 'req-old', $now)`,
+    args: { $digest: digest("a"), $now: withSmoke.now },
+  }]);
+
+  const unavailable = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  expect(unavailable.status).toBe(503);
+  expect(await unavailable.json()).toEqual({ error: "upgrade-smoke-pipeline-unavailable" });
+
+  smokeMode = "mismatch";
+  const mismatch = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  expect(mismatch.status).toBe(409);
+  expect(await mismatch.json()).toEqual({ error: "upgrade-smoke-cluster-mismatch" });
+
+  smokeMode = "ok";
+  const accepted = await withSmoke.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  expect(accepted.status).toBe(200);
+  expect((await accepted.json()).pool).toMatchObject({
+    poolId: "pool-a", version: "0.2.0", digest: digest("b"), revision: 1, runners: 1, outdated: 1,
+  });
+  expect(checkedClusters).toEqual(["c", "c", "c"]);
+
+  // 3. When a pool has no runners at read time (needsReplacement === false), a runner appearing before
+  //    applyPoolRelease triggers the runner-inventory-changed guard and returns 409 with fresh pool state.
+  let injected = false;
+  const raced = await createFixture({
+    async onRunBatch(callIndex, sqlite) {
+      // Call 1 is readPoolReleaseWithReplacement; inject a live runner right before call 2 (applyPoolRelease).
+      if (callIndex === 2 && !injected) {
+        injected = true;
+        await sqlite.runBatch([{
+          sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, release_version,
+                  state, create_request_key, created_at)
+                VALUES ('runner-race', 'pool-a', 1, 'a-01', 'app-race', $digest, '0.1.0', 'ready', 'req-race', 1800000000000)`,
+          args: { $digest: digest("a") },
+        }]);
+      }
+    },
+  });
+  raced.resetBatchCalls();
+  const conflict = await raced.put(3, "pool-a", { revision: 0, version: "0.2.0", digest: digest("b") });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({
+    error: "runner-inventory-changed",
+    pool: { poolId: "pool-a", version: "0.1.0", revision: 0, runners: 1, outdated: 0 },
+  });
+});
+
 test("ReleaseWatcher.start() is idempotent, prevents duplicate timers across restarts, and preserves error semantics", async () => {
   let checks = 0;
   let now = 100;
   const firstCheckGate = Promise.withResolvers<PublishedRelease>();
-  let mode: "gate" | "ok" | "fail" = "gate";
+  const secondCheckStarted = Promise.withResolvers<void>();
+  const secondCheckGate = Promise.withResolvers<PublishedRelease>();
 
   const watcher = new ReleaseWatcher({
     source: {
       async latest() {
-        checks++;
-        if (mode === "gate") return firstCheckGate.promise;
-        if (mode === "fail") throw new ReleaseCheckError("unavailable");
+        const call = ++checks;
+        if (call === 1) return firstCheckGate.promise;
+        if (call === 2) {
+          secondCheckStarted.resolve();
+          return secondCheckGate.promise;
+        }
         return publishedRelease("1.0.0", digest("e"));
       },
     },
     channel: "stable",
-    intervalMs: 25,
+    intervalMs: 15,
     now: () => now,
   });
   cleanup.push(() => watcher.stop());
@@ -212,20 +305,28 @@ test("ReleaseWatcher.start() is idempotent, prevents duplicate timers across res
   const initialDone = watcher.check();
   firstCheckGate.resolve(publishedRelease("0.9.0", digest("b")));
   await initialDone;
-  expect(watcher.state).toMatchObject({ release: { manifest: { version: "0.9.0" } }, checkedAt: 100, error: null });
-
-  // Wait for ~1 interval (25ms); with a single timer, at most 1-2 scheduled ticks should fire (not exponential/doubled).
-  mode = "fail";
-  now = 200;
-  await Bun.sleep(40);
+  // Let all .finally() callbacks on the first check schedule their timers, then stop().
+  // Without #runId, the stale start() chain's timer would leak past stop() and fire after 15ms.
+  await Promise.resolve();
   watcher.stop();
-  const countAfterStop = checks;
-  expect(countAfterStop).toBeGreaterThanOrEqual(2);
-  expect(countAfterStop).toBeLessThanOrEqual(3);
+  expect(watcher.state).toMatchObject({ release: { manifest: { version: "0.9.0" } }, checkedAt: 100, error: null });
+  await Bun.sleep(25);
+  expect(checks).toBe(1);
+
+  // Restarting launches the next check cleanly; failing it retains the last good release.
+  now = 200;
+  watcher.start();
+  await secondCheckStarted.promise;
+  expect(checks).toBe(2);
+  const secondDone = watcher.check();
+  watcher.stop();
+  secondCheckGate.reject(new ReleaseCheckError("unavailable"));
+  await secondDone;
+
   // Failed check keeps the last good release while recording error and checkedAt.
+  expect(checks).toBe(2);
   expect(watcher.state).toMatchObject({ release: { manifest: { version: "0.9.0" } }, checkedAt: 200, error: "unavailable" });
 
-  // No further checks run after stop().
-  await Bun.sleep(45);
-  expect(checks).toBe(countAfterStop);
+  await Bun.sleep(25);
+  expect(checks).toBe(2);
 });
