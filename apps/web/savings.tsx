@@ -428,7 +428,7 @@ function ObservedSizing({
           CPU peaked at {Math.ceil(cpu.peak)} mCPU ({formatCores(Math.ceil(cpu.peak))}). Review a{" "}
           {formatCores(advice.cpu.recommendedMillis ?? cpu.suggested)} ({advice.cpu.recommendedMillis ?? cpu.suggested} mCPU) limit
           {advice.cpu.status === "advisory-only"
-            ? " (advisory from runner-reported jobs only)"
+            ? (advice.cpu.metricSamples > 0 ? " (advisory — runner telemetry peaked above metric target)" : " (advisory from runner-reported jobs only)")
             : advice.cpu.headroomPercent !== null ? ` (${advice.cpu.headroomPercent}% headroom)` : ""}.
           {" "}<ConfidenceBadge confidence={cpu.confidence} metricSamples={cpu.metricSamples} jobSamples={cpu.jobSamples} />
         </> : "Insufficient CPU samples."}
@@ -447,7 +447,7 @@ function ObservedSizing({
           Memory peaked at {Math.ceil(ram.peak)} MiB ({formatGiB(Math.ceil(ram.peak))}). Review a{" "}
           {formatGiB(advice.ram.recommendedMiB ?? ram.suggested)} ({advice.ram.recommendedMiB ?? ram.suggested} MiB) limit
           {advice.ram.status === "advisory-only"
-            ? " (advisory from runner-reported jobs only)"
+            ? (advice.ram.metricSamples > 0 ? " (advisory — runner telemetry peaked above metric target)" : " (advisory from runner-reported jobs only)")
             : advice.ram.headroomPercent !== null ? ` (${advice.ram.headroomPercent}% headroom)` : ""}.
           {" "}<ConfidenceBadge confidence={ram.confidence} metricSamples={ram.metricSamples} jobSamples={ram.jobSamples} />
         </> : "Insufficient memory samples."}

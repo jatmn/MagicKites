@@ -226,13 +226,17 @@ export function evaluateRightSizing(input: {
       warning,
     };
   } else if (input.ram && input.ram.metricPeak !== null && input.ram.metricSuggested !== null) {
-    const recommendedMiB = clampRam(input.ram.metricSuggested);
-    const headroomPercent = currentRam && currentRam > 0 ? Math.round((1 - input.ram.metricPeak / currentRam) * 100) : null;
-    const status: RamSizingStatus = currentRam !== null && recommendedMiB < currentRam
-      ? "over-provisioned"
-      : currentRam !== null && recommendedMiB > currentRam
-        ? "under-provisioned"
-        : "right-sized";
+    const metricTargetMiB = clampRam(input.ram.metricSuggested);
+    const telemetryVeto = input.ram.peak > metricTargetMiB;
+    const recommendedMiB = telemetryVeto ? clampRam(input.ram.suggested) : metricTargetMiB;
+    const headroomPercent = currentRam && currentRam > 0 ? Math.round((1 - input.ram.peak / currentRam) * 100) : null;
+    const status: RamSizingStatus = telemetryVeto
+      ? "advisory-only"
+      : currentRam !== null && metricTargetMiB < currentRam
+        ? "over-provisioned"
+        : currentRam !== null && metricTargetMiB > currentRam
+          ? "under-provisioned"
+          : "right-sized";
     ramAdvice = {
       status,
       peakMiB: Math.ceil(input.ram.peak),
@@ -298,13 +302,17 @@ export function evaluateRightSizing(input: {
       warning,
     };
   } else if (input.cpu && input.cpu.metricPeak !== null && input.cpu.metricSuggested !== null) {
-    const recommendedMillis = clampCpu(input.cpu.metricSuggested);
-    const headroomPercent = currentCpu && currentCpu > 0 ? Math.round((1 - input.cpu.metricPeak / currentCpu) * 100) : null;
-    const status: CpuSizingStatus = currentCpu !== null && recommendedMillis < currentCpu
-      ? "over-provisioned"
-      : currentCpu !== null && recommendedMillis > currentCpu
-        ? "under-provisioned"
-        : "right-sized";
+    const metricTargetMillis = clampCpu(input.cpu.metricSuggested);
+    const telemetryVeto = input.cpu.peak > metricTargetMillis;
+    const recommendedMillis = telemetryVeto ? clampCpu(input.cpu.suggested) : metricTargetMillis;
+    const headroomPercent = currentCpu && currentCpu > 0 ? Math.round((1 - input.cpu.peak / currentCpu) * 100) : null;
+    const status: CpuSizingStatus = telemetryVeto
+      ? "advisory-only"
+      : currentCpu !== null && metricTargetMillis < currentCpu
+        ? "over-provisioned"
+        : currentCpu !== null && metricTargetMillis > currentCpu
+          ? "under-provisioned"
+          : "right-sized";
     cpuAdvice = {
       status,
       peakMillis: Math.ceil(input.cpu.peak),

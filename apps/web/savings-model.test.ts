@@ -187,3 +187,24 @@ test("a cooldown recommendation requires several observed gaps and never bridges
   // Gaps of 5, 5, 10 and 10 minutes give 7.5 + 5, rounded up for a whole-minute policy.
   expect(suggestedCooldown(series(300_000, [1, 0, 1, 0, 1, 0, 0, 1, 0, 0, 1]))).toBe(13);
 });
+
+test("evaluateRightSizing vetoes over-provisioned shrink and savings when runner telemetry peaks above metric target", () => {
+  const cpu = sizing(series(1_800_000, [0.8, 0.8]), [{ id: "r1" }], 1000, 100, {
+    telemetryPeak: 3000, telemetryJobs: 5,
+  });
+  const ram = sizing(series(1_800_000, [512 * 1024 * 1024]), [{ id: "r1" }], 1 / (1024 * 1024), 64, {
+    telemetryPeak: 3072, telemetryJobs: 5,
+  });
+  const advice = evaluateRightSizing({
+    cpu, ram,
+    limits: { cpuMillis: 4000, memoryMiB: 4096 },
+    podCeiling: { cpuMillis: 8000, memoryBytes: 16 * 1024 ** 3 },
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 500 },
+    monthlyRunnerHours: 100,
+  });
+  expect(advice.cpu.status).toBe("advisory-only");
+  expect(advice.cpu.recommendedMillis).toBeGreaterThanOrEqual(3000);
+  expect(advice.ram.status).toBe("advisory-only");
+  expect(advice.ram.recommendedMiB).toBeGreaterThanOrEqual(3072);
+  expect(advice.estimatedMonthlySavingsMicrodollars).toBeNull();
+});
