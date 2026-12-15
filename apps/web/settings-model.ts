@@ -151,6 +151,9 @@ export function describeAvailability(view: SettingsView, format: (at: number) =>
   return `${availability.open ? "Open" : "Stopped"} (${source}${target})${until}`;
 }
 
+/** Minimum observed activity window (12h) required before extrapolating daily scale-to-zero savings. */
+export const minBurstinessBaselineMinutes = 12 * 60;
+
 export interface PoolBurstinessSummary {
   measuredBuckets: number;
   activeBuckets: number;
@@ -162,8 +165,8 @@ export interface PoolBurstinessSummary {
   burstCount: number;
   peakBusy: number;
   observedHours: number;
-  /** Estimated daily idle runner-hours saved by Queue/Economy scale-to-zero vs Fixed mode. */
-  estimatedIdleHoursSavedPerDay: number;
+  /** Estimated daily idle runner-hours saved by Queue/Economy scale-to-zero vs Fixed mode, or null until >= 12h observed. */
+  estimatedIdleHoursSavedPerDay: number | null;
   baselineRunners: number;
 }
 
@@ -232,7 +235,9 @@ export function summarizePoolBurstiness(
   const observedHours = Math.round((observedMinutes / 60) * 10) / 10;
   const observedSavedHours = (savedIdleMinutesPerRunner / 60) * baseline;
   const dailyScale = observedMinutes > 0 ? (24 * 60) / observedMinutes : 0;
-  const estimatedIdleHoursSavedPerDay = Math.round(Math.min(24 * baseline, Math.max(0, observedSavedHours * dailyScale)) * 10) / 10;
+  const estimatedIdleHoursSavedPerDay = observedMinutes >= minBurstinessBaselineMinutes
+    ? Math.round(Math.min(24 * baseline, Math.max(0, observedSavedHours * dailyScale)) * 10) / 10
+    : null;
 
   return {
     measuredBuckets,

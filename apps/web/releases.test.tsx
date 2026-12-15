@@ -68,8 +68,8 @@ test("renders fleet version drift summary, per-pool rollout progress, digest pil
   const full = renderToStaticMarkup(<ReleaseDetails view={fleetView} change={() => {}} capabilities={["upgrade", "rollback"]} />);
   expect(full).toContain("Fleet version drift");
   expect(full).toContain("63% rollout complete");
-  expect(full).toContain("5 of 8 runners up to date");
-  expect(full).toContain("2 latest · 1 outdated · 0 custom/unpinned");
+  expect(full).toContain("5 of 8 runners on latest");
+  expect(full).toContain("2 / 3 pools on latest · 1 outdated · 0 custom · 0 unpinned");
   expect(full).toContain("Upgrading · 1 stale runner");
   expect(full).toContain("75% on target (3 on target · 1 stale)");
   expect(full).toContain(`title="${digest("f")}"`);
@@ -90,4 +90,46 @@ test("renders fleet version drift summary, per-pool rollout progress, digest pil
   expect(searched).toContain("Showing 1 of 3 pools");
   expect(searched).toContain("pool-rolling");
   expect(searched).not.toContain("pool-stale");
+});
+
+test("labels custom/unpinned fleets as on pool target rather than rollout complete on latest", () => {
+  const customFleet: ReleasesView = {
+    latest: {
+      version: "0.3.0", tag: "v0.3.0", prerelease: false, publishedAt: "2026-01-01T00:00:00Z",
+      url: "https://github.com/jatmn/MagicKites/releases/tag/v0.3.0", notes: "", digest: digest("f"), agentVersion: "3",
+    },
+    checkedAt: 1_700_000_000_000,
+    error: null,
+    manager: { version: "0.3.0", updateAvailable: false },
+    registryConfigured: true,
+    pools: [
+      {
+        poolId: "pool-pilot", revision: 1, version: "0.3.0-pilot.1", digest: digest("b"), previous: null,
+        reducedCapacity: false, changedBy: null, changedAt: null, runners: 2, outdated: 0, upgradeAvailable: false,
+      },
+      {
+        poolId: "pool-unpinned", revision: 1, version: "dev", digest: null, previous: null,
+        reducedCapacity: false, changedBy: null, changedAt: null, runners: 1, outdated: 0, upgradeAvailable: false,
+      },
+    ],
+  };
+
+  const html = renderToStaticMarkup(<ReleaseDetails view={customFleet} change={() => {}} capabilities={[]} />);
+  expect(html).not.toContain("rollout complete");
+  expect(html).toContain("badge active");
+  expect(html).toContain("100% on pool target · 0 / 2 pools on latest");
+  expect(html).toContain("<dt>On pool target</dt>");
+  expect(html).toContain("3 of 3 runners on pool target · 0 on latest");
+  expect(html).toContain("0 / 2 pools on latest · 0 outdated · 1 custom · 1 unpinned");
+  expect(html).toContain("0 on latest · 3 custom/unpinned · 0 outdated · 0 upgrading");
+});
+
+test("reports unknown latest release instead of custom drift when view.latest is null", () => {
+  const html = renderToStaticMarkup(<ReleaseDetails view={view} change={() => {}} capabilities={[]} />);
+  expect(html).toContain("100% on pool target · latest release unknown");
+  expect(html).toContain("1 of 1 runners on pool target · latest release unknown");
+  expect(html).toContain("1 pinned · 0 unpinned · latest release unknown");
+  expect(html).toContain("1 on pool target · 0 upgrading · latest unknown");
+  expect(html).not.toContain("Custom pin");
+  expect(html).not.toContain("0 / 1 pools on latest");
 });

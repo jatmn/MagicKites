@@ -37,6 +37,7 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   const driftBadge = info.drift === "latest" ? { tone: "good", label: "On latest" }
     : info.drift === "outdated" ? { tone: "attention", label: "Outdated" }
     : info.drift === "unpinned" ? { tone: "inactive", label: "Unpinned" }
+    : info.drift === "unknown" ? { tone: "inactive", label: "Pinned" }
     : { tone: "active", label: "Custom pin" };
 
   return <li className="release-pool">
@@ -128,6 +129,13 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
   const registry = registryNotice(view);
   const { latest } = view;
   const summary = summarizeFleetRollout(view);
+  const hasCustomOrUnpinned = summary.customOrUnpinnedPools > 0;
+  const showTargetCoverage = !summary.latestKnown || hasCustomOrUnpinned;
+  const headerTone = summary.outdatedPools > 0 || summary.upgradingPools > 0
+    ? "attention"
+    : !summary.latestKnown ? "inactive"
+    : hasCustomOrUnpinned ? "active" : "good";
+  const coveragePercent = showTargetCoverage ? summary.targetConvergedPercent : (summary.rolloutPercent ?? summary.targetConvergedPercent);
   const visiblePools = filterPoolReleases(view.pools, query, filter);
   const filterCounts: Record<PoolReleaseFilter, number> = {
     all: view.pools.length,
@@ -155,34 +163,59 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
     {view.pools.length > 0 && <section className="panel-section" aria-labelledby="fleet-drift-heading">
       <div className="panel-section-heading">
         <h3 id="fleet-drift-heading">Fleet version drift</h3>
-        <span className={`badge ${summary.outdatedPools > 0 || summary.upgradingPools > 0 ? "attention" : "good"}`}>
-          {summary.rolloutPercent}% rollout complete
+        <span className={`badge ${headerTone}`}>
+          {!summary.latestKnown
+            ? `${summary.targetConvergedPercent}% on pool target · latest release unknown`
+            : hasCustomOrUnpinned
+              ? `${summary.targetConvergedPercent}% on pool target · ${summary.onLatestPools} / ${summary.totalPools} pools on latest`
+              : `${coveragePercent}% rollout complete`}
         </span>
       </div>
       <dl className="stat-tiles">
         <div>
-          <dt>Rollout completion</dt>
+          <dt>{showTargetCoverage ? "On pool target" : "Rollout completion"}</dt>
           <dd>
-            {summary.rolloutPercent}%
-            <meter className="metric-track mt-1.5" min={0} max={100} value={summary.rolloutPercent}
-              aria-label={`Fleet rollout completion: ${summary.rolloutPercent}%`} />
-            <small>{summary.totalRunners > 0
-              ? `${summary.upToDateRunners} of ${summary.totalRunners} runners up to date`
-              : `${summary.totalPools - summary.outdatedPools} of ${summary.totalPools} pools on target`}</small>
+            {coveragePercent}%
+            <meter className="metric-track mt-1.5" min={0} max={100}
+              value={coveragePercent}
+              aria-label={showTargetCoverage
+                ? `On pool target: ${coveragePercent}%`
+                : `Fleet rollout completion: ${coveragePercent}%`} />
+            <small>{!summary.latestKnown
+              ? (summary.totalRunners > 0
+                ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · latest release unknown`
+                : "Latest release unknown")
+              : hasCustomOrUnpinned
+                ? (summary.totalRunners > 0
+                  ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · ${summary.onLatestRunners} on latest`
+                  : `${summary.onLatestPools} / ${summary.totalPools} pools on latest`)
+                : (summary.totalRunners > 0
+                  ? `${summary.onLatestRunners} of ${summary.totalRunners} runners on latest`
+                  : `${summary.onLatestPools} of ${summary.totalPools} pools on latest`)}</small>
           </dd>
         </div>
         <div>
           <dt>Pools by version</dt>
           <dd>
-            {summary.totalPools}
-            <small>{summary.onLatestPools} latest · {summary.outdatedPools} outdated · {summary.customOrUnpinnedPools} custom/unpinned</small>
+            {summary.latestKnown ? `${summary.onLatestPools} / ${summary.totalPools}` : `${summary.unknownPools} / ${summary.totalPools}`}
+            <small>
+              {summary.latestKnown
+                ? `${summary.onLatestPools} / ${summary.totalPools} pools on latest · ${summary.outdatedPools} outdated · ${summary.customPools} custom · ${summary.unpinnedPools} unpinned`
+                : `${summary.unknownPools} pinned · ${summary.unpinnedPools} unpinned · latest release unknown`}
+            </small>
           </dd>
         </div>
         <div>
           <dt>Runners by rollout state</dt>
           <dd>
             {summary.totalRunners}
-            <small>{summary.upToDateRunners} up to date · {summary.outdatedRunners} outdated · {summary.upgradingRunners} upgrading</small>
+            <small>
+              {summary.latestKnown ? <>
+                {summary.onLatestRunners} on latest
+                {summary.customOrUnpinnedRunners > 0 ? ` · ${summary.customOrUnpinnedRunners} custom/unpinned` : ""}
+                {` · ${summary.outdatedRunners} outdated · ${summary.upgradingRunners} upgrading`}
+              </> : `${summary.onTargetRunners} on pool target · ${summary.upgradingRunners} upgrading · latest unknown`}
+            </small>
           </dd>
         </div>
         <div>
