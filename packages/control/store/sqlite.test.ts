@@ -3,6 +3,9 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readAllPodMinutes, readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { recordJobResources } from "./telemetry";
+import {
+  readRateCardHistory, readRateCards, retireRateCard, saveRateCard, syncBuiltinRateCard,
+} from "./usage";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,7 +130,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }]);
   });
 });
 
@@ -141,7 +144,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }]);
   });
 });
 
@@ -495,7 +498,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -732,6 +735,67 @@ test("recordJobResources throttles 400-day pruning to once per hour per store", 
     expect(deleteCounts).toEqual([1, 0, 1]);
     expect(observe.query("SELECT job_id FROM job_resources ORDER BY job_id").all()).toEqual([
       { job_id: id1 }, { job_id: id2 }, { job_id: id3 },
+    ]);
+  });
+});
+
+test("saveRateCard and retireRateCard preserve full history and audit events, and syncBuiltinRateCard records updates once", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    first.applyMigrations(lease);
+    const hour = 3_600_000;
+
+    // Adding a custom card records a rate-card-added event and leaves history empty.
+    const added = await saveRateCard(first, {
+      effectiveFrom: hour, cpuCoreHour: 25_000, ramBlockHour: 400, egressGb: 15_000, actorId: "42", changedAt: 10_000,
+    });
+    expect(added).toEqual({ action: "added", replaced: [] });
+    expect(await readRateCards(first)).toHaveLength(1);
+    expect(await readRateCardHistory(first)).toEqual([]);
+
+    // Replacing at the same effectiveFrom archives the old card with status='replaced' and writes rate-card-replaced.
+    const replaced = await saveRateCard(first, {
+      effectiveFrom: hour, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 20_000,
+    });
+    expect(replaced.action).toBe("replaced");
+    expect(replaced.replaced).toEqual([
+      { effectiveFrom: hour, cpuCoreHour: 25_000, ramBlockHour: 400, egressGb: 15_000, actorId: "42", changedAt: 10_000 },
+    ]);
+    expect(await readRateCards(first)).toEqual([
+      { effectiveFrom: hour, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 20_000 },
+    ]);
+
+    // Retiring removes the active card, archives it with status='retired', and records rate-card-retired.
+    const retired = await retireRateCard(first, { effectiveFrom: hour, actorId: "44", now: 30_000 });
+    expect(retired).toMatchObject({ effectiveFrom: hour, cpuCoreHour: 30_000 });
+    expect(await readRateCards(first)).toEqual([]);
+    expect(await retireRateCard(first, { effectiveFrom: hour, actorId: "44", now: 31_000 })).toBeNull();
+
+    const history = await readRateCardHistory(first);
+    expect(history).toMatchObject([
+      { effectiveFrom: hour, cpuCoreHour: 30_000, status: "retired", retiredAt: 30_000, retiredBy: "44" },
+      { effectiveFrom: hour, cpuCoreHour: 25_000, status: "replaced", retiredAt: 20_000, retiredBy: "43" },
+    ]);
+
+    // Syncing built-in default rate card initializes quietly, stays quiet on unchanged restarts, and audits real changes once.
+    const v1 = {
+      id: "bunny-default" as const, cpuCoreHour: 20_000, ramBlockHour: 313, egressGb: 10_000,
+      updatedAt: "2026-04-01", source: "https://bunny.net/docs/magic-containers/pricing",
+    };
+    expect(await syncBuiltinRateCard(first, v1, 40_000)).toEqual({ status: "initialized" });
+    expect(await syncBuiltinRateCard(first, v1, 45_000)).toEqual({ status: "unchanged" });
+
+    const v2 = { ...v1, cpuCoreHour: 22_000, updatedAt: "2026-06-01" };
+    const updated = await syncBuiltinRateCard(first, v2, 50_000);
+    expect(updated).toEqual({ status: "updated", previous: v1 });
+    expect(await syncBuiltinRateCard(first, v2, 55_000)).toEqual({ status: "unchanged" });
+
+    const events = observe.query("SELECT kind, actor_type AS actorType, actor_id AS actorId FROM rate_card_events ORDER BY rowid").all();
+    expect(events).toEqual([
+      { kind: "rate-card-added", actorType: "github", actorId: "42" },
+      { kind: "rate-card-replaced", actorType: "github", actorId: "43" },
+      { kind: "rate-card-retired", actorType: "github", actorId: "44" },
+      { kind: "default-rate-card-updated", actorType: "system", actorId: "manager" },
     ]);
   });
 });

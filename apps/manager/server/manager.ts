@@ -5,6 +5,8 @@ import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceC
 import { createFleetRoutes, type PoolSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
+import { bunnyDefaultRateCard } from "../../../packages/control/budget/usage.ts";
+import { syncBuiltinRateCard } from "../../../packages/control/store/usage.ts";
 import { readArchivedPools, readFleetCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
@@ -196,7 +198,22 @@ export function createManager(parts: ManagerParts) {
       clearTimeout(timer);
     }
   };
-  const lease = new LeaseKeeper({ store: parts.store, holderId: parts.holderId, log: parts.log });
+  const lease = new LeaseKeeper({
+    store: parts.store,
+    holderId: parts.holderId,
+    log: parts.log,
+    onSchemaReady: async () => {
+      try {
+        const result = await syncBuiltinRateCard(parts.store, bunnyDefaultRateCard, now());
+        if (result.status === "updated") {
+          invalidateActivity();
+          parts.log?.("default-rate-card-updated", { updatedAt: bunnyDefaultRateCard.updatedAt });
+        }
+      } catch (error) {
+        parts.log?.("default-rate-card-sync-error", { level: "warn", error: error instanceof Error ? error.name : "unknown" });
+      }
+    },
+  });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
   let invalidateActivity = () => {};
@@ -305,6 +322,7 @@ export function createManager(parts: ManagerParts) {
   const usage = createUsageRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
     verified: config.verified, now,
+    onChanged: () => { invalidateActivity(); loop.kick(); },
   });
   const budgets = createBudgetRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store, now,

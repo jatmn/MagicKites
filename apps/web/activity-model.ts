@@ -169,10 +169,20 @@ export interface ActivityView {
 
 export type ActivityFilter = "all" | "operation" | "settings" | "budget" | "attention";
 
+const rateCardActivityActions = new Set([
+  "rate-card-added",
+  "rate-card-replaced",
+  "rate-card-retired",
+  "default-rate-card-updated",
+]);
+
 export function matchesActivityFilter(entry: ActivityView, filter: ActivityFilter): boolean {
   if (filter === "all") return true;
   if (filter === "operation") return entry.kind === "operation";
-  if (filter === "settings") return entry.kind === "settings" || entry.kind === "capacity" || entry.kind === "release";
+  if (filter === "settings") {
+    return entry.kind === "settings" || entry.kind === "capacity" || entry.kind === "release" ||
+      (entry.kind === "budget" && rateCardActivityActions.has(entry.action));
+  }
   if (filter === "budget") return entry.kind === "budget";
   if (entry.kind === "control-loop") return true;
   if (entry.kind === "budget" && entry.action === "hold-latched") return true;
@@ -340,7 +350,13 @@ export function describeActivity(entry: ActivityView): string {
   }
   if (entry.kind === "settings") return `${entry.action === "schedule" ? "Schedule" : "Start or stop"} changed on ${where} by ${who(entry.actor)}.`;
   const budget: Record<string, string> = {
-    "policy-changed": "Budget changed", "hold-latched": "Budget hold latched", "hold-released": "Budget hold released",
+    "policy-changed": "Budget changed",
+    "hold-latched": "Budget hold latched",
+    "hold-released": "Budget hold released",
+    "rate-card-added": "Custom rate card added",
+    "rate-card-replaced": "Custom rate card replaced",
+    "rate-card-retired": "Custom rate card retired",
+    "default-rate-card-updated": "Bunny default rate card updated",
   };
   return `${budget[entry.action] ?? entry.action} for ${where} by ${who(entry.actor)}.`;
 }

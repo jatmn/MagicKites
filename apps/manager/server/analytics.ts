@@ -254,17 +254,13 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     return { metric, definition, range, prior, mode, useLive, liveCurrent, livePrior, currentKey, priorKey };
   });
 
-  // Coalesce choices, events, rate-card check, and all stored metrics into one store batch.
+  // Coalesce choices, events, and all stored metrics into one store batch.
   const batchStatements: BatchStatement[] = [];
   const choiceBuilt = choiceDimensions.length ? buildAnalyticsChoicesQueries(choiceScope, starting, interval.to, choiceDimensions) : null;
   const choiceStart = choiceBuilt ? batchStatements.length : -1;
   if (choiceBuilt) batchStatements.push(...choiceBuilt.statements);
 
   const eventsIdx = batchStatements.push(buildAnalyticsEventsQuery(selection, interval.from, preset === "5m" ? now : interval.to)) - 1;
-  const needRates = metrics.some((metric) => analyticsMetrics[metric].type === "cost" && metric !== "providerCost");
-  const ratesIdx = needRates ? batchStatements.push({
-    sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: interval.to },
-  }) - 1 : -1;
 
   const metricPlan = planCoalescedAnalyticsQueries(selection, storedRequests);
   const metricsStart = batchStatements.length;
@@ -275,7 +271,8 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     ? parseAnalyticsChoicesRows(choiceBuilt.dimensions, batchResults.slice(choiceStart, choiceStart + choiceBuilt.statements.length))
     : { pool: [], runner: [], region: [], release: [] };
   const events = parseAnalyticsEventRows(batchResults[eventsIdx]!);
-  const rateCardMissing = ratesIdx >= 0 && batchResults[ratesIdx]!.length === 0;
+  // The built-in Bunny default rate card is active from install whenever no custom card overrides it.
+  const rateCardMissing = false;
   const { values: extracted, retryRequests } = metricPlan.extract(batchResults.slice(metricsStart));
   if (retryRequests.length) {
     const retryPairs = retryRequests.flatMap((req) => {

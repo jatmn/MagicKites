@@ -43,6 +43,7 @@ interface BudgetInputStamp {
   hourlyMark: number | null;
   rateCount: number;
   rateMaxChanged: number | null;
+  rateSum: number;
   collectedCount: number;
   collectedMax: number;
   collectedSum: number;
@@ -56,7 +57,11 @@ interface BudgetInputStamp {
 async function readBudgetInputStamp(store: BatchRunner, periodStartMs: number, now: number): Promise<BudgetInputStamp> {
   const [watermarks, rates, collected, unmeasured, pods, buckets] = await store.runBatch([
     { sql: "SELECT name, position FROM metric_watermarks WHERE name IN ('rollup:five-minute', 'rollup:hourly')" },
-    { sql: "SELECT count(*) AS count, max(changed_at) AS maxChanged FROM rate_cards" },
+    {
+      sql: `SELECT count(*) AS count, max(changed_at) AS maxChanged,
+          coalesce(sum(effective_from + cpu_core_hour + ram_block_hour + egress_gb), 0) AS rateSum
+        FROM rate_cards`,
+    },
     {
       sql: `SELECT count(*) AS count, coalesce(max(position), -1) AS maxPos, coalesce(sum(position), 0) AS sumPos
         FROM metric_watermarks WHERE name >= 'collected:' AND name < 'collected;'`,
@@ -88,6 +93,7 @@ async function readBudgetInputStamp(store: BatchRunner, periodStartMs: number, n
     hourlyMark: marks.get("rollup:hourly") ?? null,
     rateCount: Number(rates![0]?.count ?? 0),
     rateMaxChanged: optNum(rates![0]?.maxChanged),
+    rateSum: Number(rates![0]?.rateSum ?? 0),
     collectedCount: Number(collected![0]?.count ?? 0),
     collectedMax: Number(collected![0]?.maxPos ?? -1),
     collectedSum: Number(collected![0]?.sumPos ?? 0),
@@ -130,7 +136,7 @@ function buildEvaluationKey(
   return [
     periodStartMs, through, verified ? 1 : 0,
     stamp.fiveMinuteMark ?? "", stamp.hourlyMark ?? "",
-    stamp.rateCount, stamp.rateMaxChanged ?? "",
+    stamp.rateCount, stamp.rateMaxChanged ?? "", stamp.rateSum,
     stamp.collectedCount, stamp.collectedMax, stamp.collectedSum,
     stamp.unmeasuredByPool,
     stamp.podCount, stamp.podMaxLastSeen, stamp.activePodRunners, stamp.bucketMaxFetched,

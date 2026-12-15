@@ -144,7 +144,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
     };
-  const [operations, settings, budgets, capacity, releases, policies, missingApps] = await store.runBatch([
+  const [operations, settings, budgets, capacity, releases, policies, missingApps, rateCardEvents] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -205,6 +205,11 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         FROM runners WHERE app_missing = 1 AND ${scope("pool_id")} ORDER BY deleted_at DESC LIMIT $limit`,
       args,
     },
+    {
+      sql: `SELECT occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail
+        FROM rate_card_events WHERE $all ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
+      args: { $all: poolIds === "*" ? 1 : 0, $limit: limit },
+    },
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
@@ -243,6 +248,10 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
     })),
     ...budgets!.map((row): ActivityEntry => ({
       at: Number(row.at), kind: "budget", poolId: row.scopeKind === "pool" ? String(row.scopeId) : null,
+      actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
+    })),
+    ...rateCardEvents!.map((row): ActivityEntry => ({
+      at: Number(row.at), kind: "budget", poolId: null,
       actor: `${String(row.actorType)}:${String(row.actorId)}`, action: String(row.kind), detail: JSON.parse(String(row.detail)),
     })),
     ...missingApps!.map((row): ActivityEntry => ({

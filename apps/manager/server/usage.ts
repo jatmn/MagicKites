@@ -2,11 +2,14 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { GitHubGrants } from "../auth/grants.ts";
 import type { PilotGate } from "../../../packages/control/engine/engine.ts";
 import { utcBudgetPeriod } from "../../../packages/control/budget/budget.ts";
-import { ramBlockBytes } from "../../../packages/control/budget/usage.ts";
+import { bunnyDefaultRateCard, ramBlockBytes } from "../../../packages/control/budget/usage.ts";
 import { measurePeriod } from "../../../packages/control/loop/usage.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import { readPoolJobInsights } from "../../../packages/control/store/job-insights.ts";
-import { addRateCard, latestCostSnapshots, readRateCards } from "../../../packages/control/store/usage.ts";
+import {
+  latestCostSnapshots, readRateCardHistory, readRateCards, retireRateCard, saveRateCard,
+  type RateCard, type RateCardHistoryEntry,
+} from "../../../packages/control/store/usage.ts";
 
 export interface UsageRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
@@ -14,6 +17,8 @@ export interface UsageRoutesOptions {
   store: BatchRunner;
   verified: ReadonlySet<PilotGate>;
   now?: () => number;
+  /** Called after a custom rate card is added, replaced, or retired. */
+  onChanged?: () => void;
 }
 
 /** Hourly buckets are kept 400 days, so a month older than this can't be estimated. */
@@ -36,10 +41,31 @@ const assumptions = [
   "Missing minutes are reported as gaps and are not priced as zero.",
 ];
 
+const defaultRateCardPayload = {
+  id: bunnyDefaultRateCard.id,
+  name: bunnyDefaultRateCard.name,
+  effectiveFrom: bunnyDefaultRateCard.effectiveFrom,
+  cpuCoreHour: bunnyDefaultRateCard.cpuCoreHour,
+  ramBlockHour: bunnyDefaultRateCard.ramBlockHour,
+  egressGb: bunnyDefaultRateCard.egressGb,
+  source: bunnyDefaultRateCard.source,
+  updatedAt: bunnyDefaultRateCard.updatedAt,
+};
+
+function presentRateCard({ effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt }: RateCard) {
+  return { effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt };
+}
+
+function presentRateCardHistory({ id, effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt, status, retiredAt }: RateCardHistoryEntry) {
+  return { id, effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt, status, retiredAt };
+}
+
 /**
  * `GET /v1/usage` estimates one UTC month's runner cost from stored metric
- * buckets and the rate card, beside Bunny's own monthlyCost figure.
- * `PUT /v1/rate-card` adds an Admin-entered rate card.
+ * buckets using active custom rate cards with the built-in Bunny default rate
+ * card as fallback, beside Bunny's own monthlyCost figure.
+ * `PUT /v1/rate-card` adds or replaces an Admin-entered custom rate card.
+ * `POST /v1/rate-card/retire` retires a custom rate card while preserving audit history.
  */
 export function createUsageRoutes(options: UsageRoutesOptions) {
   const now = options.now ?? Date.now;
@@ -76,10 +102,11 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
 
     const insightsTo = Math.min(time, period.endMs);
     const insightsFrom = insightsTo - jobInsightsWindowMs;
-    const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots, jobInsightPools] = await Promise.all([
+    const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots, jobInsightPools, rateCardHistory] = await Promise.all([
       measurePeriod(options.store, { poolIds, period, now: time }),
       latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs }),
       readPoolJobInsights(options.store, { poolIds, from: insightsFrom, to: insightsTo }),
+      readRateCardHistory(options.store),
     ]);
     return reply({
       period: { start: period.startMs, end: period.endMs, current: period.startMs === current.startMs },
@@ -92,9 +119,9 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         // The newest successful read of a runner app in these pools.
         lastCollectedAt,
       },
-      rateCards: rateCards.map(({ effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt }) => ({
-        effectiveFrom, cpuCoreHour, ramBlockHour, egressGb, changedAt,
-      })),
+      defaultRateCard: defaultRateCardPayload,
+      rateCards: rateCards.map(presentRateCard),
+      rateCardHistory: rateCardHistory.map(presentRateCardHistory),
       provider: {
         // The newest sample per app, summed across apps and never across samples.
         monthlyCost: snapshots.length ? snapshots.reduce((sum, { monthlyCost }) => sum + monthlyCost, 0) : null,
@@ -147,22 +174,84 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         effectiveFrom % hour !== 0 || effectiveFrom > time + 366 * 86_400_000) {
       return reply({ error: "invalid-field", field: "effectiveFrom" }, 400);
     }
-    const added = await addRateCard(options.store, {
-      effectiveFrom, cpuCoreHour: body.cpuCoreHour as number, ramBlockHour: body.ramBlockHour as number,
-      egressGb: body.egressGb as number, actorId: String(user.githubUserId), changedAt: time,
+    const replaceEffectiveFrom = body.replaceEffectiveFrom;
+    if (replaceEffectiveFrom !== undefined && (
+      typeof replaceEffectiveFrom !== "number" || !Number.isSafeInteger(replaceEffectiveFrom) ||
+      replaceEffectiveFrom < 0 || replaceEffectiveFrom % hour !== 0
+    )) {
+      return reply({ error: "invalid-field", field: "replaceEffectiveFrom" }, 400);
+    }
+    const { action } = await saveRateCard(
+      options.store,
+      {
+        effectiveFrom, cpuCoreHour: body.cpuCoreHour as number, ramBlockHour: body.ramBlockHour as number,
+        egressGb: body.egressGb as number, actorId: String(user.githubUserId), changedAt: time,
+      },
+      replaceEffectiveFrom === undefined ? undefined : { replaceEffectiveFrom },
+    );
+    options.onChanged?.();
+    const [rateCards, rateCardHistory] = await Promise.all([
+      readRateCards(options.store),
+      readRateCardHistory(options.store),
+    ]);
+    return reply({
+      action,
+      defaultRateCard: defaultRateCardPayload,
+      rateCards: rateCards.map(presentRateCard),
+      rateCardHistory: rateCardHistory.map(presentRateCardHistory),
     });
-    if (!added) return reply({ error: "rate-card-exists", field: "effectiveFrom" }, 409);
-    return reply({ rateCards: await readRateCards(options.store) });
+  }
+
+  async function retire(request: Request, user: AuthenticatedPrincipal): Promise<Response> {
+    if (!options.grants.allows(user.githubUserId, "edit-budget-policy", { kind: "installation" })) {
+      return reply({ error: "forbidden" }, 403);
+    }
+    if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+      return reply({ error: "json-required" }, 415);
+    }
+    let body: Record<string, unknown>;
+    try {
+      const parsed = await request.json();
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return reply({ error: "invalid-body" }, 400);
+    }
+    const effectiveFrom = body.effectiveFrom;
+    if (typeof effectiveFrom !== "number" || !Number.isSafeInteger(effectiveFrom) || effectiveFrom < 0 || effectiveFrom % hour !== 0) {
+      return reply({ error: "invalid-field", field: "effectiveFrom" }, 400);
+    }
+    const retired = await retireRateCard(options.store, {
+      effectiveFrom, actorId: String(user.githubUserId), now: now(),
+    });
+    if (!retired) return reply({ error: "not-found" }, 404);
+    options.onChanged?.();
+    const [rateCards, rateCardHistory] = await Promise.all([
+      readRateCards(options.store),
+      readRateCardHistory(options.store),
+    ]);
+    return reply({
+      retired: presentRateCard(retired),
+      defaultRateCard: defaultRateCardPayload,
+      rateCards: rateCards.map(presentRateCard),
+      rateCardHistory: rateCardHistory.map(presentRateCardHistory),
+    });
   }
 
   return async function route(request: Request): Promise<Response> {
     const path = new URL(request.url).pathname;
     try {
-      const expected = path === "/v1/usage" ? "GET" : "PUT";
+      const expected = path === "/v1/usage" ? "GET"
+        : path === "/v1/rate-card" ? "PUT"
+        : path === "/v1/rate-card/retire" ? "POST"
+        : null;
+      if (!expected) return reply({ error: "not-found" }, 404);
       if (request.method !== expected) return reply({ error: "method-not-allowed" }, 405);
       const user = await options.readPrincipal(request);
       if (!user) return reply({ error: "authentication-required" }, 401);
-      return path === "/v1/usage" ? await usage(request, user) : await rateCard(request, user);
+      if (path === "/v1/usage") return await usage(request, user);
+      if (path === "/v1/rate-card") return await rateCard(request, user);
+      return await retire(request, user);
     } catch {
       return reply({ error: "usage-unavailable" }, 503);
     }

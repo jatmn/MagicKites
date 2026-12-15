@@ -4,6 +4,7 @@ import {
 } from "../../metrics/analytics.ts";
 import { planMetricsReads, type MetricsRange } from "../../metrics/ranges.ts";
 import type { BatchRunner, BatchStatement } from "./batch.ts";
+import { bunnyDefaultRateCard } from "../budget/usage.ts";
 import { confirmAfterMs, ramBlockBytes, tierWidths } from "./metrics.ts";
 import { analyticFilter, analyticGroup, releaseValue, type AnalyticsSelection } from "./analytics-scope.ts";
 
@@ -707,7 +708,11 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM fives
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM edges
     ), ratedSlots AS (
-      SELECT s.started, s.tier, s.width, c.effective_from, c.cpu_core_hour, c.ram_block_hour, c.egress_gb
+      SELECT s.started, s.tier, s.width,
+        coalesce(c.effective_from, 0) AS effective_from,
+        coalesce(c.cpu_core_hour, ${bunnyDefaultRateCard.cpuCoreHour}) AS cpu_core_hour,
+        coalesce(c.ram_block_hour, ${bunnyDefaultRateCard.ramBlockHour}) AS ram_block_hour,
+        coalesce(c.egress_gb, ${bunnyDefaultRateCard.egressGb}) AS egress_gb
       FROM slots AS s
       LEFT JOIN rate_cards AS c ON c.effective_from = (
         SELECT max(rate.effective_from) FROM rate_cards AS rate WHERE rate.effective_from <= s.started)

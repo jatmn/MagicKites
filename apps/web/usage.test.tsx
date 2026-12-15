@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import type { BudgetView } from "./usage-model.ts";
 import {
-  BudgetRunwayStrip, createUsage, DailySpendChart, RegionalUsageTable, SpendAnomalyBanner, UsageDetails, UsageTable, UsageTabs,
-  type UsageResponse,
+  BudgetRunwayStrip, createUsage, DailySpendChart, RateCardForm, RegionalUsageTable, SpendAnomalyBanner,
+  UsageDetails, UsageTable, UsageTabs, type UsageResponse,
 } from "./usage.tsx";
+import { bunnyDefaultRateCardFallback } from "./usage-model.ts";
 import type { ReactElement } from "react";
 
 const unpriced: UsageTotals = {
@@ -148,7 +149,7 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   expect(unpricedRegionsHtml).toContain("GB-h");
 });
 
-test("UsageDetails splits sections into five tabs and shows the unpriced prompt once without repeating empty cost cards", () => {
+test("UsageDetails splits sections into five tabs, prices immediately with Bunny default rates, and renders custom rate card management & history", () => {
   const day = 86_400_000;
   const start = Date.UTC(2026, 10, 1);
   const end = Date.UTC(2026, 11, 1);
@@ -167,6 +168,17 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
     discard: () => {},
   };
 
+  const viewerEditor = {
+    ...adminEditor,
+    session: {
+      csrfToken: "csrf-token",
+      capabilities: {
+        installation: ["view-usage"],
+        pool: ["view-usage"],
+      },
+    },
+  };
+
   const budgets: BudgetView[] = [
     {
       scope: { kind: "fleet" },
@@ -174,10 +186,10 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
       hold: null,
       effectiveAllowanceMicrodollars: 0,
       holdGeneration: 0,
-      usage: null,
-      usageStatus: "missing",
+      usage: { spendMicrodollars: 50_000_000, coveredThroughMs: through, complete: true, source: "validated-estimate" },
+      usageStatus: "fresh",
       warning: false,
-      headroomMicrodollars: null,
+      headroomMicrodollars: 50_000_000,
       exhausted: false,
     },
     {
@@ -186,30 +198,34 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
       hold: null,
       effectiveAllowanceMicrodollars: 0,
       holdGeneration: 0,
-      usage: null,
-      usageStatus: "missing",
+      usage: { spendMicrodollars: 20_000_000, coveredThroughMs: through, complete: true, source: "validated-estimate" },
+      usageStatus: "fresh",
       warning: false,
-      headroomMicrodollars: null,
+      headroomMicrodollars: 20_000_000,
       exhausted: false,
     },
   ];
 
-  const unpricedData: UsageResponse = {
+  // Fresh install: zero custom cards, priced immediately by built-in Bunny default rates.
+  const defaultPricedData: UsageResponse = {
     period: { start, end, current: true },
     estimate: {
       through,
-      totals: unpriced,
-      pools: [{ poolId: "pool-a", ...unpriced }],
-      regions: [{ region: "DE", ...unpriced, egressGb: 1.5 }],
-      days: [{ dayStart: start, ...unpriced }],
+      totals: { ...priced, cost: { cpu: 30_000_000, ram: 15_000_000, egress: 5_000_000, total: 50_000_000 } },
+      pools: [{ poolId: "pool-a", ...priced }],
+      regions: [{ region: "DE", ...priced, egressGb: 1.5 }],
+      days: [{ dayStart: start, ...priced, cost: { cpu: 800_000, ram: 100_000, egress: 100_000, total: 1_000_000 } }],
       complete: true,
-      forecast: null,
-      forecastUnavailable: "unpriced",
-      source: "unverified",
+      pricingSource: "default",
+      forecast: { monthEndMicrodollars: 120_000_000, lookbackDays: 5, dailyAverageMicrodollars: 4_000_000 },
+      forecastUnavailable: null,
+      source: "validated-estimate",
       measured: true,
       lastCollectedAt: through,
     },
+    defaultRateCard: bunnyDefaultRateCardFallback,
     rateCards: [],
+    rateCardHistory: [],
     provider: { monthlyCost: null, apps: 0, observedAt: null, note: "Provider note" },
     assumptions: ["Assumption A"],
   };
@@ -240,109 +256,101 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
     }
   };
 
-  // Unpriced Overview: compact prompt once with link to Rates; all 5 tabpanels stay mounted with only Overview visible.
-  const overviewUnpriced = renderToStaticMarkup(
-    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
+  // Fresh install Overview: no unpriced banner; costs, forecast, burn rate, daily spend, and Bunny default label render immediately.
+  const overviewDefault = renderToStaticMarkup(
+    <UsageDetails data={defaultPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
-  expectOnlyVisible(overviewUnpriced, "overview");
-  expect(overviewUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  expect(overviewUnpriced).toContain('href="#/usage/rates"');
-  const overviewUnpricedPanel = panelHtml(overviewUnpriced, "overview");
-  expect(overviewUnpricedPanel).toContain("Measured");
-  expect(overviewUnpricedPanel).toContain("Runner-hours");
-  expect(overviewUnpricedPanel).not.toContain("No cost yet");
-  expect(overviewUnpricedPanel).not.toContain("No forecast");
-  expect(overviewUnpricedPanel).not.toContain("No samples");
-  expect(overviewUnpricedPanel).not.toContain("No burn rate yet");
+  expectOnlyVisible(overviewDefault, "overview");
+  expect(overviewDefault).not.toContain("Usage isn’t priced yet.");
+  expect(overviewDefault).not.toContain("Set up rates");
+  const overviewDefaultPanel = panelHtml(overviewDefault, "overview");
+  expect(overviewDefaultPanel).toContain("Estimated month to date");
+  expect(overviewDefaultPanel).toContain("$50.00");
+  expect(overviewDefaultPanel).toContain("Forecast");
+  expect(overviewDefaultPanel).toContain("$120.00");
+  expect(overviewDefaultPanel).toContain("Priced with Bunny default rates");
+  expect(overviewDefaultPanel).toContain("Burn rate &amp; budget runway");
+  expect(overviewDefaultPanel).toContain("Daily spend trend (UTC)");
 
-  // Unpriced By pool: shows pool resource usage without repeating the unpriced footnote.
-  const byPoolUnpriced = renderToStaticMarkup(
-    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-pool"
+  // Fresh install Rates tab: shows built-in Bunny default card as Active with source link, updated date, and optional Add custom rate card button (no mandatory inline setup form).
+  const ratesDefault = renderToStaticMarkup(
+    <UsageDetails data={defaultPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
-  expectOnlyVisible(byPoolUnpriced, "by-pool");
-  expect(byPoolUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  const byPoolPanel = panelHtml(byPoolUnpriced, "by-pool");
-  expect(byPoolPanel).toContain("pool-a");
-  expect(byPoolPanel).toContain("Runner-hours");
-  expect(byPoolPanel).not.toContain("no rate card covers this usage");
+  expectOnlyVisible(ratesDefault, "rates");
+  const ratesDefaultPanel = panelHtml(ratesDefault, "rates");
+  expect(ratesDefaultPanel).toContain("Bunny default");
+  expect(ratesDefaultPanel).toContain("Active");
+  expect(ratesDefaultPanel).toContain("Updated 2026-04-01");
+  expect(ratesDefaultPanel).toContain("https://bunny.net/docs/magic-containers/pricing");
+  expect(ratesDefaultPanel).toContain("$0.02");
+  expect(ratesDefaultPanel).toContain("$0.000313");
+  expect(ratesDefaultPanel).toContain("$0.01");
+  expect(ratesDefaultPanel).toContain("Add custom rate card");
+  expect(ratesDefaultPanel).not.toContain("Saved cards cannot be edited");
 
-  // Unpriced By region: shows regional egress/usage without empty Estimated cost column.
-  const byRegionUnpriced = renderToStaticMarkup(
-    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-region"
-      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
-  );
-  expectOnlyVisible(byRegionUnpriced, "by-region");
-  expect(byRegionUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  const byRegionPanel = panelHtml(byRegionUnpriced, "by-region");
-  expect(byRegionPanel).toContain("Regional cost &amp; egress breakdown");
-  expect(byRegionPanel).toContain("DE");
-  expect(byRegionPanel).not.toContain("Estimated cost");
-
-  // Unpriced Budgets: shows fleet and per-pool budgets, while keeping Rates inline form mounted & hidden.
-  const budgetsUnpriced = renderToStaticMarkup(
-    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="budgets"
-      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
-  );
-  expectOnlyVisible(budgetsUnpriced, "budgets");
-  expect(budgetsUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  const budgetsPanel = panelHtml(budgetsUnpriced, "budgets");
-  expect(budgetsPanel).toContain("Fleet (every pool)");
-  expect(budgetsPanel).toContain("Pool pool-a");
-  expect(panelHtml(budgetsUnpriced, "rates")).toContain("Add rate card");
-
-  // Unpriced Rates: omits the link-to-Rates banner and reveals the inline rate card setup form directly.
-  const ratesUnpriced = renderToStaticMarkup(
-    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
-      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
-  );
-  expectOnlyVisible(ratesUnpriced, "rates");
-  expect(ratesUnpriced).not.toContain("Usage isn’t priced yet.");
-  expect(panelHtml(ratesUnpriced, "rates")).toContain("Add rate card");
-  expect(panelHtml(ratesUnpriced, "rates")).toContain("Prefill Bunny USD defaults");
-
-  // Priced Overview: shows month-to-date, forecast, burn rate, runway, and daily spend without unpriced banner or "No samples".
-  const pricedData: UsageResponse = {
-    ...unpricedData,
-    estimate: {
-      ...unpricedData.estimate,
-      totals: { ...priced, cost: { cpu: 30_000_000, ram: 15_000_000, egress: 5_000_000, total: 50_000_000 } },
-      pools: [{ poolId: "pool-a", ...priced }],
-      regions: [{ region: "DE", ...priced, egressGb: 1.5 }],
-      days: [{ dayStart: start, ...priced, cost: { cpu: 800_000, ram: 100_000, egress: 100_000, total: 1_000_000 } }],
-      forecast: { monthEndMicrodollars: 120_000_000, lookbackDays: 5, dailyAverageMicrodollars: 4_000_000 },
-      forecastUnavailable: null,
-      source: "validated-estimate",
-    },
-    rateCards: [{ effectiveFrom: start, cpuCoreHour: 20_000, ramBlockHour: 313, egressGb: 10_000 }],
+  // Active custom rate card + mixed period + history: Bunny default becomes Fallback, custom card shows Replace & Retire for Admins, and history disclosure renders.
+  const customPricedData: UsageResponse = {
+    ...defaultPricedData,
+    estimate: { ...defaultPricedData.estimate, pricingSource: "mixed" },
+    rateCards: [{ effectiveFrom: start, cpuCoreHour: 25_000, ramBlockHour: 400, egressGb: 15_000, changedAt: start }],
+    rateCardHistory: [{
+      id: 1, effectiveFrom: start, cpuCoreHour: 22_000, ramBlockHour: 350, egressGb: 12_000,
+      changedAt: start - day, status: "replaced", retiredAt: start,
+    }],
   };
 
-  const overviewPriced = renderToStaticMarkup(
-    <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
+  const overviewMixed = renderToStaticMarkup(
+    <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
-  expectOnlyVisible(overviewPriced, "overview");
-  expect(overviewPriced).not.toContain("Usage isn’t priced yet.");
-  const overviewPricedPanel = panelHtml(overviewPriced, "overview");
-  expect(overviewPricedPanel).toContain("Estimated month to date");
-  expect(overviewPricedPanel).toContain("$50.00");
-  expect(overviewPricedPanel).toContain("Forecast");
-  expect(overviewPricedPanel).toContain("$120.00");
-  expect(overviewPricedPanel).toContain("Burn rate &amp; budget runway");
-  expect(overviewPricedPanel).toContain("Daily spend trend (UTC)");
-  expect(overviewPricedPanel).not.toContain("No samples");
+  expect(panelHtml(overviewMixed, "overview")).toContain("Priced with Bunny default &amp; custom rate card");
 
-  // Priced Rates: shows saved rate card prices and "Add new prices" button.
-  const ratesPriced = renderToStaticMarkup(
-    <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
-      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  const ratesCustomAdmin = renderToStaticMarkup(
+    <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={{ section: "rate-card", text: "Custom rate card saved." }} />,
   );
-  expectOnlyVisible(ratesPriced, "rates");
-  const ratesPricedPanel = panelHtml(ratesPriced, "rates");
-  expect(ratesPricedPanel).toContain("Add new prices");
-  expect(ratesPricedPanel).toContain("$0.02");
-  expect(ratesPricedPanel).toContain("$0.000313");
+  const ratesCustomPanel = panelHtml(ratesCustomAdmin, "rates");
+  expect(ratesCustomPanel).toContain("Fallback");
+  expect(ratesCustomPanel).toContain("Custom rate card");
+  expect(ratesCustomPanel).toContain("$0.025");
+  expect(ratesCustomPanel).toContain("Replace");
+  expect(ratesCustomPanel).toContain("Retire");
+  expect(ratesCustomPanel).toContain("Custom rate card history (1)");
+  expect(ratesCustomPanel).toContain("Replaced");
+  expect(ratesCustomPanel).toContain('data-tone="success"');
+  expect(ratesCustomPanel).toContain("Custom rate card saved.");
+
+  // Read-only viewers see the cards and history without Add / Replace / Retire controls.
+  const ratesCustomViewer = renderToStaticMarkup(
+    <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
+      onSelectTab={() => {}} editor={viewerEditor} dirty={() => {}} notice={null} />,
+  );
+  const viewerRatesPanel = panelHtml(ratesCustomViewer, "rates");
+  expect(viewerRatesPanel).toContain("Custom rate card");
+  expect(viewerRatesPanel).not.toContain("Add custom rate card");
+  expect(viewerRatesPanel).not.toContain(">Replace<");
+  expect(viewerRatesPanel).not.toContain(">Retire<");
+
+  // RateCardForm uses non-error info tone by default (never hardcoded data-tone="error"), omits "Saved cards cannot be edited", and prefills values when replacing.
+  const addFormHtml = renderToStaticMarkup(
+    <RateCardForm periodStart={start} hasExistingCards={false} defaultCard={bunnyDefaultRateCardFallback} editor={adminEditor} />,
+  );
+  expect(addFormHtml).toContain("Prefill Bunny USD defaults");
+  expect(addFormHtml).toContain('role="status" data-tone="info"');
+  expect(addFormHtml).not.toContain('data-tone="error"');
+  expect(addFormHtml).not.toContain("Saved cards cannot be edited");
+
+  const replaceFormHtml = renderToStaticMarkup(
+    <RateCardForm periodStart={start} hasExistingCards defaultCard={bunnyDefaultRateCardFallback}
+      replacing={customPricedData.rateCards[0]} editor={adminEditor} />,
+  );
+  expect(replaceFormHtml).toContain("Replace custom rate card");
+  expect(replaceFormHtml).toContain("Keep existing start");
+  expect(replaceFormHtml).toContain('value="0.025"');
+  expect(replaceFormHtml).toContain('value="0.0004"');
+  expect(replaceFormHtml).toContain('value="0.015"');
 });
 
 test("switching Usage tabs preserves inline rate-card dirty state so background refresh does not clobber edits", async () => {

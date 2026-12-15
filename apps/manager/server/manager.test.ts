@@ -3181,28 +3181,116 @@ test("usage is estimated only from the caller's pools, beside Bunny's newest mon
   expect((await f.send("/v1/usage")).status).toBe(401);
 });
 
-test("only an Admin adds a rate card, a card is never replaced, and it prices usage from its start", async () => {
+test("fresh install prices usage with built-in Bunny default rates, and Admins can add, replace, and retire custom rate cards with full audit history", async () => {
   const card = { cpuCoreHour: 20_000, ramBlockHour: 1_000, egressGb: 10_000, effectiveFrom: 0 };
   const readOnly = await fixture({ grants: "1234:manager:*" });
   await readOnly.lease.step();
-  expect((await readOnly.send("/v1/rate-card", (await sessionWithCsrf(readOnly.send))(card, "PUT"))).status).toBe(403);
+  const managerWrite = await sessionWithCsrf(readOnly.send);
+  expect((await readOnly.send("/v1/rate-card", managerWrite(card, "PUT"))).status).toBe(403);
+  expect((await readOnly.send("/v1/rate-card/retire", managerWrite({ effectiveFrom: 0 }, "POST"))).status).toBe(403);
 
   const f = await fixture({ grants: "1234:admin:*", verified: ["usage-estimate"] });
   await f.lease.step();
   seedUsage(f.observe);
   const write = await sessionWithCsrf(f.send);
   const session = write({}).headers.Cookie;
-  expect((await (await f.send("/v1/usage", { headers: { Cookie: session } })).json()).estimate.totals.cost.total).toBe(0);
+
+  // Fresh install (zero custom cards): immediately priced using built-in Bunny default rates.
+  // Both pools: 6 core-hours * 20_000 + 2 RAM block-hours * 313 = 120_626 microdollars.
+  const initial = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  expect(initial.defaultRateCard).toMatchObject({
+    id: "bunny-default",
+    name: "Bunny default",
+    effectiveFrom: 0,
+    cpuCoreHour: 20_000,
+    ramBlockHour: 313,
+    egressGb: 10_000,
+    source: "https://bunny.net/docs/magic-containers/pricing",
+  });
+  expect(initial.rateCards).toEqual([]);
+  expect(initial.rateCardHistory).toEqual([]);
+  expect(initial.estimate).toMatchObject({
+    source: "validated-estimate",
+    pricingSource: "default",
+    totals: { unpricedPodMinutes: 0, cost: { cpu: 120_000, ram: 626, egress: 0, total: 120_626 } },
+  });
+
+  // Validation and method checks.
   expect((await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: -1 }, "PUT"))).status).toBe(400);
   expect((await f.send("/v1/rate-card", write(card, "POST"))).status).toBe(405);
+  expect((await f.send("/v1/rate-card/retire", write({ effectiveFrom: 0 }, "PUT"))).status).toBe(405);
+  expect((await f.send("/v1/rate-card/retire", write({ effectiveFrom: 0 }, "POST"))).status).toBe(404);
+
+  // Adding a custom card overrides built-in defaults.
   const added = await f.send("/v1/rate-card", write(card, "PUT"));
   expect(added.status).toBe(200);
-  expect((await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 1 }, "PUT"))).status).toBe(409);
-  const body = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
-  // Both pools: 6 core-hours and two memory blocks.
-  expect(body.estimate).toMatchObject({ source: "validated-estimate", totals: { cost: { cpu: 120_000, ram: 2_000 } } });
-  expect(body.rateCards).toEqual([expect.objectContaining({ effectiveFrom: 0, cpuCoreHour: 20_000 })]);
-  expect(body.provider.monthlyCost).toBe(10.5);
+  expect(await added.json()).toMatchObject({
+    action: "added",
+    rateCards: [expect.objectContaining({ effectiveFrom: 0, cpuCoreHour: 20_000, ramBlockHour: 1_000 })],
+    rateCardHistory: [],
+  });
+  const afterAdd = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  expect(afterAdd.estimate).toMatchObject({
+    source: "validated-estimate",
+    pricingSource: "custom",
+    totals: { cost: { cpu: 120_000, ram: 2_000, total: 122_000 } },
+  });
+  expect(afterAdd.provider.monthlyCost).toBe(10.5);
+
+  // Replacing at the same effectiveFrom succeeds, archives the previous card, and updates pricing.
+  const replaced = await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 30_000 }, "PUT"));
+  expect(replaced.status).toBe(200);
+  const replacedBody = await replaced.json();
+  expect(replacedBody).toMatchObject({
+    action: "replaced",
+    rateCards: [expect.objectContaining({ effectiveFrom: 0, cpuCoreHour: 30_000 })],
+    rateCardHistory: [expect.objectContaining({ effectiveFrom: 0, cpuCoreHour: 20_000, status: "replaced" })],
+  });
+  const afterReplace = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  expect(afterReplace.estimate).toMatchObject({
+    pricingSource: "custom",
+    totals: { cost: { cpu: 180_000, ram: 2_000, total: 182_000 } },
+  });
+
+  // Retiring the custom card archives it in history and reverts usage pricing back to Bunny default.
+  const retired = await f.send("/v1/rate-card/retire", write({ effectiveFrom: 0 }, "POST"));
+  expect(retired.status).toBe(200);
+  const retiredBody = await retired.json();
+  expect(retiredBody.rateCards).toEqual([]);
+  expect(retiredBody.rateCardHistory).toMatchObject([
+    { effectiveFrom: 0, cpuCoreHour: 30_000, status: "retired" },
+    { effectiveFrom: 0, cpuCoreHour: 20_000, status: "replaced" },
+  ]);
+  const afterRetire = await (await f.send("/v1/usage", { headers: { Cookie: session } })).json();
+  expect(afterRetire.estimate).toMatchObject({
+    pricingSource: "default",
+    totals: { cost: { cpu: 120_000, ram: 626, total: 120_626 } },
+  });
+
+  // Activity feed includes the full rate-card audit trail.
+  const activity = await (await f.send("/v1/activity", { headers: { Cookie: session } })).json();
+  const rateActions = activity.activity
+    .filter((entry: { kind: string }) => entry.kind === "budget")
+    .map((entry: { action: string }) => entry.action);
+  expect(rateActions).toEqual(["rate-card-retired", "rate-card-replaced", "rate-card-added"]);
+});
+
+test("startup records one audit event when the built-in Bunny default rate card changes and stays quiet otherwise", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  const session = await signIn(f.send);
+  // First boot initialized builtin_rate_card_state without recording a spurious update event.
+  const before = await (await f.send("/v1/activity", { headers: { Cookie: session } })).json();
+  expect(before.activity.filter((e: { action: string }) => e.action === "default-rate-card-updated")).toEqual([]);
+
+  // Simulate an older persisted built-in version and run a fresh manager boot against the same DB.
+  f.observe.run("UPDATE builtin_rate_card_state SET cpu_core_hour = 18000, updated_at = '2026-01-01' WHERE id = 'bunny-default'");
+  const { syncBuiltinRateCard } = await import("../../../packages/control/store/usage.ts");
+  const { bunnyDefaultRateCard } = await import("../../../packages/control/budget/usage.ts");
+  expect((await syncBuiltinRateCard(f.store, bunnyDefaultRateCard, 1_800_000_000_000)).status).toBe("updated");
+  expect((await syncBuiltinRateCard(f.store, bunnyDefaultRateCard, 1_800_000_060_000)).status).toBe("unchanged");
+  const events = f.observe.query("SELECT kind, actor_type AS actorType, actor_id AS actorId FROM rate_card_events WHERE kind = 'default-rate-card-updated'").all();
+  expect(events).toEqual([{ kind: "default-rate-card-updated", actorType: "system", actorId: "manager" }]);
 });
 
 test("usage counts the hour being measured from five-minute buckets even when the hourly roll-up is ahead", async () => {
@@ -3228,7 +3316,7 @@ test("usage counts the hour being measured from five-minute buckets even when th
   const body = await (await f.send("/v1/usage", { headers: { Cookie: write({}).headers.Cookie } })).json();
   expect(body.estimate).toMatchObject({
     through: hourStart + 35 * 60_000, lastCollectedAt: now - 20_000,
-    totals: { expectedPodMinutes: 35, completePodMinutes: 35 }, complete: false,
+    totals: { expectedPodMinutes: 35, completePodMinutes: 35, unpricedPodMinutes: 0 }, complete: true, pricingSource: "default",
   });
   expect(body.estimate.totals.coreHours).toBeCloseTo(35 / 60);
   // Rate cards start on the hour.

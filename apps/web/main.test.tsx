@@ -602,7 +602,8 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(budgetsHtml).toContain('id="usage-tab-budgets" role="tab" class="usage-tab" href="#/usage/budgets" aria-selected="true"');
   expect(budgetsHtml).toContain("Pool pool-a");
   expect(budgetsHtml).toContain("Pool pool-b");
-  expect(budgetsHtml).toContain("Usage isn’t priced yet.");
+  expect(budgetsHtml).not.toContain("Usage isn’t priced yet.");
+  expect(budgetsHtml).toContain("Priced with Bunny default rates");
   expect(budgetsHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">');
   expect(budgetsHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""');
   expect(budgetsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""');

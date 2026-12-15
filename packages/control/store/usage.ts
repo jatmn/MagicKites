@@ -1,4 +1,4 @@
-import { leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
+import { guard, GuardFailedError, leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { confirmAfterMs } from "./metrics";
 
@@ -18,6 +18,22 @@ export interface RateCard {
   changedAt: number;
 }
 
+export interface RateCardHistoryEntry extends RateCard {
+  id: number;
+  status: "replaced" | "retired";
+  retiredAt: number;
+  retiredBy: string;
+}
+
+export interface BuiltinRateCardSnapshot {
+  id: "bunny-default";
+  cpuCoreHour: number;
+  ramBlockHour: number;
+  egressGb: number;
+  updatedAt: string;
+  source: string;
+}
+
 export async function readRateCards(store: BatchRunner): Promise<RateCard[]> {
   const [rows] = await store.runBatch([{
     sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
@@ -30,9 +46,32 @@ export async function readRateCards(store: BatchRunner): Promise<RateCard[]> {
   }));
 }
 
+/** Read replaced and retired custom rate cards, newest first, for auditability. */
+export async function readRateCardHistory(store: BatchRunner, limit = 50): Promise<RateCardHistoryEntry[]> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT id, effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+        egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt,
+        status, retired_at AS retiredAt, retired_by AS retiredBy
+      FROM rate_card_history ORDER BY retired_at DESC, id DESC LIMIT $limit`,
+    args: { $limit: limit },
+  }]);
+  return rows!.map((row) => ({
+    id: Number(row.id),
+    effectiveFrom: Number(row.effectiveFrom),
+    cpuCoreHour: Number(row.cpuCoreHour),
+    ramBlockHour: Number(row.ramBlockHour),
+    egressGb: Number(row.egressGb),
+    actorId: String(row.actorId),
+    changedAt: Number(row.changedAt),
+    status: row.status as "replaced" | "retired",
+    retiredAt: Number(row.retiredAt),
+    retiredBy: String(row.retiredBy),
+  }));
+}
+
 /**
- * Add a rate card. Cards are never replaced, so a card for a time that
- * already has one is refused and the function returns false.
+ * Add a rate card without replacing an existing one at the same timestamp.
+ * Returns false if a card already exists at `card.effectiveFrom`.
  */
 export async function addRateCard(store: BatchRunner, card: RateCard): Promise<boolean> {
   const [, changed] = await store.runBatch([
@@ -47,6 +86,239 @@ export async function addRateCard(store: BatchRunner, card: RateCard): Promise<b
     { sql: "SELECT changes() AS n" },
   ]);
   return Number(changed![0]?.n) === 1;
+}
+
+/**
+ * Add a custom rate card or replace an existing one at the same start time (or
+ * at `options.replaceEffectiveFrom`). Superseded active cards are archived in
+ * `rate_card_history` and the change is audited in `budget_events`.
+ */
+export async function saveRateCard(
+  store: BatchRunner,
+  card: RateCard,
+  options?: { replaceEffectiveFrom?: number },
+): Promise<{ action: "added" | "replaced"; replaced: RateCard[] }> {
+  const replaceFrom = options?.replaceEffectiveFrom ?? null;
+  const matchPredicate = replaceFrom === null
+    ? "effective_from = $from"
+    : "(effective_from = $from OR effective_from = $replaceFrom)";
+  const matchArgs = replaceFrom === null
+    ? { $from: card.effectiveFrom }
+    : { $from: card.effectiveFrom, $replaceFrom: replaceFrom };
+
+  const [superseded] = await store.runBatch([
+    {
+      sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+          egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
+        FROM rate_cards WHERE ${matchPredicate} ORDER BY effective_from`,
+      args: matchArgs,
+    },
+    {
+      sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
+        SELECT $at, 'github', $actor,
+          CASE WHEN EXISTS (SELECT 1 FROM rate_cards WHERE ${matchPredicate})
+            THEN 'rate-card-replaced' ELSE 'rate-card-added' END,
+          json_object(
+            'effectiveFrom', $from,
+            'cpuCoreHour', $cpu,
+            'ramBlockHour', $ram,
+            'egressGb', $egress,
+            'replacedEffectiveFroms', coalesce((SELECT json_group_array(effective_from) FROM rate_cards WHERE ${matchPredicate}), json('[]'))
+          )`,
+      args: {
+        ...matchArgs,
+        $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+        $actor: card.actorId, $at: card.changedAt,
+      },
+    },
+    {
+      sql: `INSERT INTO rate_card_history (
+          effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+          status, retired_at, retired_by
+        )
+        SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+          'replaced', $at, $actor
+        FROM rate_cards WHERE ${matchPredicate}`,
+      args: { ...matchArgs, $at: card.changedAt, $actor: card.actorId },
+    },
+    {
+      sql: `DELETE FROM rate_cards WHERE ${matchPredicate}`,
+      args: matchArgs,
+    },
+    {
+      sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+        VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
+      args: {
+        $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+        $actor: card.actorId, $at: card.changedAt,
+      },
+    },
+  ]);
+
+  const replaced = superseded!.map((row) => ({
+    effectiveFrom: Number(row.effectiveFrom),
+    cpuCoreHour: Number(row.cpuCoreHour),
+    ramBlockHour: Number(row.ramBlockHour),
+    egressGb: Number(row.egressGb),
+    actorId: String(row.actorId),
+    changedAt: Number(row.changedAt),
+  }));
+  return { action: replaced.length > 0 ? "replaced" : "added", replaced };
+}
+
+/**
+ * Retire an active custom rate card, archiving it into `rate_card_history` and
+ * auditing the change in `budget_events`. Returns the retired card, or null if
+ * no active custom card started at `effectiveFrom`.
+ */
+export async function retireRateCard(
+  store: BatchRunner,
+  input: { effectiveFrom: number; actorId: string; now: number },
+): Promise<RateCard | null> {
+  const [existing] = await store.runBatch([
+    {
+      sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+          egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
+        FROM rate_cards WHERE effective_from = $from`,
+      args: { $from: input.effectiveFrom },
+    },
+    {
+      sql: `INSERT INTO rate_card_history (
+          effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+          status, retired_at, retired_by
+        )
+        SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+          'retired', $now, $actor
+        FROM rate_cards WHERE effective_from = $from`,
+      args: { $from: input.effectiveFrom, $now: input.now, $actor: input.actorId },
+    },
+    {
+      sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
+        SELECT $now, 'github', $actor, 'rate-card-retired',
+          json_object(
+            'effectiveFrom', effective_from,
+            'cpuCoreHour', cpu_core_hour,
+            'ramBlockHour', ram_block_hour,
+            'egressGb', egress_gb
+          )
+        FROM rate_cards WHERE effective_from = $from`,
+      args: { $from: input.effectiveFrom, $now: input.now, $actor: input.actorId },
+    },
+    {
+      sql: "DELETE FROM rate_cards WHERE effective_from = $from",
+      args: { $from: input.effectiveFrom },
+    },
+  ]);
+
+  const row = existing![0];
+  if (!row) return null;
+  return {
+    effectiveFrom: Number(row.effectiveFrom),
+    cpuCoreHour: Number(row.cpuCoreHour),
+    ramBlockHour: Number(row.ramBlockHour),
+    egressGb: Number(row.egressGb),
+    actorId: String(row.actorId),
+    changedAt: Number(row.changedAt),
+  };
+}
+
+/**
+ * Record the built-in Bunny default rate card version in SQLite. First boot
+ * initializes the baseline quietly; subsequent changes to the built-in rates
+ * or metadata record one `default-rate-card-updated` audit entry in
+ * `budget_events` without duplicating across restarts or concurrent managers.
+ */
+export async function syncBuiltinRateCard(
+  store: BatchRunner,
+  card: BuiltinRateCardSnapshot,
+  now: number,
+): Promise<{ status: "initialized" | "unchanged" | "updated"; previous?: BuiltinRateCardSnapshot }> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour, egress_gb AS egressGb,
+        updated_at AS updatedAt, source
+      FROM builtin_rate_card_state WHERE id = 'bunny-default'`,
+  }]);
+  const current = rows![0];
+  if (!current) {
+    await store.runBatch([{
+      sql: `INSERT INTO builtin_rate_card_state (id, cpu_core_hour, ram_block_hour, egress_gb, updated_at, source, synced_at)
+        VALUES ('bunny-default', $cpu, $ram, $egress, $updatedAt, $source, $now)
+        ON CONFLICT (id) DO NOTHING`,
+      args: {
+        $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+        $updatedAt: card.updatedAt, $source: card.source, $now: now,
+      },
+    }]);
+    return { status: "initialized" };
+  }
+  const previous: BuiltinRateCardSnapshot = {
+    id: "bunny-default",
+    cpuCoreHour: Number(current.cpuCoreHour),
+    ramBlockHour: Number(current.ramBlockHour),
+    egressGb: Number(current.egressGb),
+    updatedAt: String(current.updatedAt),
+    source: String(current.source),
+  };
+  if (
+    previous.cpuCoreHour === card.cpuCoreHour &&
+    previous.ramBlockHour === card.ramBlockHour &&
+    previous.egressGb === card.egressGb &&
+    previous.updatedAt === card.updatedAt &&
+    previous.source === card.source
+  ) {
+    return { status: "unchanged" };
+  }
+  const detail = JSON.stringify({
+    id: card.id,
+    cpuCoreHour: card.cpuCoreHour,
+    ramBlockHour: card.ramBlockHour,
+    egressGb: card.egressGb,
+    updatedAt: card.updatedAt,
+    source: card.source,
+    previous: {
+      cpuCoreHour: previous.cpuCoreHour,
+      ramBlockHour: previous.ramBlockHour,
+      egressGb: previous.egressGb,
+      updatedAt: previous.updatedAt,
+      source: previous.source,
+    },
+  });
+  try {
+    await store.runBatch([
+      guard(
+        "builtin-rate-card",
+        `EXISTS (SELECT 1 FROM builtin_rate_card_state WHERE id = 'bunny-default'
+          AND cpu_core_hour = $prevCpu AND ram_block_hour = $prevRam AND egress_gb = $prevEgress
+          AND updated_at = $prevUpdatedAt AND source = $prevSource)`,
+        {
+          $prevCpu: previous.cpuCoreHour,
+          $prevRam: previous.ramBlockHour,
+          $prevEgress: previous.egressGb,
+          $prevUpdatedAt: previous.updatedAt,
+          $prevSource: previous.source,
+        },
+      ),
+      {
+        sql: `UPDATE builtin_rate_card_state
+          SET cpu_core_hour = $cpu, ram_block_hour = $ram, egress_gb = $egress,
+              updated_at = $updatedAt, source = $source, synced_at = $now
+          WHERE id = 'bunny-default'`,
+        args: {
+          $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+          $updatedAt: card.updatedAt, $source: card.source, $now: now,
+        },
+      },
+      {
+        sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
+          VALUES ($now, 'system', 'manager', 'default-rate-card-updated', $detail)`,
+        args: { $now: now, $detail: detail },
+      },
+    ]);
+  } catch (error) {
+    if (error instanceof GuardFailedError) return { status: "unchanged" };
+    throw error;
+  }
+  return { status: "updated", previous };
 }
 
 export interface CostSnapshot {

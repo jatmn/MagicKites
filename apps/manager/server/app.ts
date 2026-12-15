@@ -25,7 +25,7 @@ export interface ManagerAppOptions {
   policies: Handler;
   /** `GET /v1/metrics` and `GET /v1/analytics`. */
   metrics: Handler;
-  /** `GET /v1/usage` and `PUT /v1/rate-card`. */
+  /** `GET /v1/usage`, `PUT /v1/rate-card`, and `POST /v1/rate-card/retire`. */
   usage: Handler;
   /** `GET /v1/budgets`, budget edits and hold release. */
   budgets: Handler;
@@ -187,7 +187,7 @@ export function createManagerApp(options: ManagerAppOptions) {
       /^\/v1\/pools\/[^/]+\/operations$/.test(path) || path.startsWith("/v1/operations/") ||
       path === "/v1/policies/fleet";
     const isMetrics = path === "/v1/metrics" || path === "/v1/analytics";
-    const isUsage = path === "/v1/usage" || path === "/v1/rate-card";
+    const isUsage = path === "/v1/usage" || path === "/v1/rate-card" || path === "/v1/rate-card/retire";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isQueueEvent = path === "/v1/buildkite/events" && options.queueEvent;
     const isTelemetry = path === "/v1/telemetry";

@@ -3,6 +3,53 @@ import { csvCell } from "./analytics-model.ts";
 
 export { csvCell };
 
+export type PricingSource = "default" | "custom" | "mixed" | "none";
+
+export interface DefaultRateCardView {
+  id: "bunny-default";
+  name: string;
+  effectiveFrom: number;
+  cpuCoreHour: number;
+  ramBlockHour: number;
+  egressGb: number;
+  source: string;
+  updatedAt: string;
+}
+
+export interface RateCardHistoryView {
+  id: number;
+  effectiveFrom: number;
+  cpuCoreHour: number;
+  ramBlockHour: number;
+  egressGb: number;
+  changedAt: number;
+  status: "replaced" | "retired";
+  retiredAt: number;
+}
+
+/** Fallback metadata matching the server's built-in Bunny default rate card. */
+export const bunnyDefaultRateCardFallback: DefaultRateCardView = {
+  id: "bunny-default",
+  name: "Bunny default",
+  effectiveFrom: 0,
+  cpuCoreHour: 20_000,
+  ramBlockHour: 313,
+  egressGb: 10_000,
+  source: "https://bunny.net/docs/magic-containers/pricing",
+  updatedAt: "2026-04-01",
+};
+
+/** Operator-facing label describing which rate card priced a usage period. */
+export function describePricingSource(source: PricingSource | undefined, hasActiveCustomCard: boolean): string {
+  switch (source) {
+    case "custom": return "Priced with custom rate card";
+    case "mixed": return "Priced with Bunny default & custom rate card";
+    case "default": return "Priced with Bunny default rates";
+    case "none": return "Not priced";
+    default: return hasActiveCustomCard ? "Priced with custom rate card" : "Priced with Bunny default rates";
+  }
+}
+
 /** Usage returns installation rates in ascending effective order, including future changes. */
 export function activeRateCard<T extends { effectiveFrom: number }>(cards: readonly T[], now: number) {
   return cards.findLast(card => card.effectiveFrom <= now);

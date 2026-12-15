@@ -216,7 +216,7 @@ test("Savings aggregates cost and idle spend only for granted pools", async () =
   });
 });
 
-test("cost tiles retain priced spend alongside an unpriced hour in the same day", async () => {
+test("cost tiles price hours before a custom card with Bunny default rates and mark unmeasured hours as partial", async () => {
   await withStore(async (db, read) => {
     const first = now - 2 * hour;
     const priced = first + hour;
@@ -227,11 +227,24 @@ test("cost tiles retain priced spend alongside an unpriced hour in the same day"
     for (const at of [first, priced]) for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
       db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'p', ?, ?, 1, 1, NULL, 60, 60, ?)", [metric, at, now]);
     }
+    // First hour falls back to Bunny default ($0.02/core-h + $0.000313/block-h + 60 B egress), second hour uses the custom $1/core-hour card.
     const chart = await report(await read(`metric=cost&from=${first}&to=${now}`));
-    expect(chart.current[0]!.points.map(({ value }) => value)).toEqual([null, 1]);
+    expect(chart.rateCardMissing).toBe(false);
+    const defaultHourUsd = (20_000 + 313 + 60 / 1e9 * 10_000) / 1e6;
+    expect(chart.current[0]!.points[0]!.value).toBeCloseTo(defaultHourUsd, 9);
+    expect(chart.current[0]!.points[1]!.value).toBe(1);
     const tiles = await (await read("summary=1")).json();
-    expect(tiles).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: true, monthCostIncomplete: true });
+    expect(tiles).toMatchObject({ todayCostIncomplete: false, monthCostIncomplete: false });
+    expect(tiles.todayCost).toBeCloseTo(1 + defaultHourUsd, 9);
+    expect(tiles.monthCost).toBeCloseTo(1 + defaultHourUsd, 9);
     expect(await (await read("summary=1&pool=b", undefined, true)).json()).toMatchObject({ todayCost: null, monthCost: null });
+
+    // Removing the first hour's buckets leaves that hour unmeasured so tiles retain the measured hour and flag partial.
+    db.run("DELETE FROM metric_buckets WHERE bucket_start = ?", [first]);
+    const partialChart = await report(await read(`metric=cost&from=${first}&to=${now}`));
+    expect(partialChart.current[0]!.points.map(({ value }) => value)).toEqual([null, 1]);
+    const partialTiles = await (await read("summary=1")).json();
+    expect(partialTiles).toMatchObject({ todayCost: 1, monthCost: 1, todayCostIncomplete: true, monthCostIncomplete: true });
   });
 });
 
@@ -449,10 +462,12 @@ test("coalesces utilization, resource, and cost queries into one store batch and
       now,
     );
     expect(res.status).toBe(200);
-    // Single store.runBatch() round-trip for choices + events + rate_cards + all 14 metrics!
+    // Single store.runBatch() round-trip for choices + events + all 14 metrics (built-in default rates always active)!
     expect(batchCalls).toBe(1);
-    // 1 pool choice + 1 events + 1 rate_cards + 1 utilization (6 metrics!) + 1 cpu (2) + 1 ram (2) + 1 cost-base (2) + 1 cost-idle (2) = 8 statements total instead of 20+
-    expect(statementsExecuted.length).toBe(8);
+    // 1 pool choice + 1 events + 1 utilization (6 metrics!) + 1 cpu (2) + 1 ram (2) + 1 cost-base (2) + 1 cost-idle (2) = 7 statements total instead of 20+
+    expect(statementsExecuted.length).toBe(7);
+    const body = await res.json() as AnalyticsDashboardResponse;
+    expect(body.reports.cost?.rateCardMissing).toBe(false);
     // Region choice scan over analytics_samples must be skipped for group=pool
     expect(statementsExecuted.some(({ sql }) => sql.includes("SELECT DISTINCT p.region"))).toBe(false);
   } finally {

@@ -7,9 +7,11 @@ import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
-  activeRateCard, buildUsageCsv, buildUsageJson, computeBudgetRunway, coveragePercent, dailyBurnRate,
-  describeBudgetStanding, detectSpendAnomaly, formatMicrodollars, parseDollars, recentMonths, regionalEgress,
-  regionalEgressForCode, type BudgetView, type PoolJobInsightsView, type SpendAnomaly,
+  activeRateCard, buildUsageCsv, buildUsageJson, bunnyDefaultRateCardFallback, computeBudgetRunway,
+  coveragePercent, dailyBurnRate, describeBudgetStanding, describePricingSource, detectSpendAnomaly,
+  formatMicrodollars, parseDollars, recentMonths, regionalEgress, regionalEgressForCode,
+  type BudgetView, type DefaultRateCardView, type PoolJobInsightsView, type PricingSource,
+  type RateCardHistoryView, type SpendAnomaly,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
@@ -24,13 +26,16 @@ export interface UsageResponse {
     regions?: Array<{ region: string } & UsageTotals>;
     days?: Array<{ dayStart: number } & UsageTotals>;
     complete: boolean;
+    pricingSource?: PricingSource;
     forecast: { monthEndMicrodollars: number; lookbackDays: number; dailyAverageMicrodollars?: number } | null;
     forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
     source: "unverified" | "validated-estimate";
     measured: boolean;
     lastCollectedAt: number | null;
   };
-  rateCards: Array<{ effectiveFrom: number; cpuCoreHour: number; ramBlockHour: number; egressGb: number }>;
+  defaultRateCard?: DefaultRateCardView;
+  rateCards: Array<{ effectiveFrom: number; cpuCoreHour: number; ramBlockHour: number; egressGb: number; changedAt?: number }>;
+  rateCardHistory?: RateCardHistoryView[];
   provider: { monthlyCost: number | null; apps: number; observedAt: number | null; note: string };
   jobInsights?: {
     source: "runner-reported";
@@ -93,21 +98,25 @@ function MoneyField({ label, hint, error, ...input }: ComponentProps<"input"> & 
   </div>;
 }
 
-function SaveFooter({ label, status, inDialog = true }: { label: string; status: string; inDialog?: boolean }) {
+type NoticeTone = "info" | "success" | "warning" | "error";
+
+function SaveFooter({ label, status, tone = "error", inDialog = true }: {
+  label: string; status: string; tone?: NoticeTone; inDialog?: boolean;
+}) {
   return <div className={inDialog ? "form-footer dialog-footer" : "form-footer"}>
     <Button type="submit" variant="default">{label}</Button>
-    <p className="notice" role="status" data-tone="error">{status}</p>
+    <p className="notice" role="status" data-tone={tone}>{status}</p>
   </div>;
 }
 
 /** A save's result after the page reloads, brought into view where the edit started. */
-function SavedNotice({ text }: { text: string }) {
+function SavedNotice({ text, tone = "success" }: { text: string; tone?: NoticeTone }) {
   const target = useRef<HTMLParagraphElement>(null);
   useEffect(() => { target.current?.focus(); }, []);
-  return <p className="notice" role="status" tabIndex={-1} ref={target}>{text}</p>;
+  return <p className="notice" role="status" data-tone={tone} tabIndex={-1} ref={target}>{text}</p>;
 }
 
-function Prices({ card }: { card: RateCardView }) {
+function Prices({ card }: { card: Pick<RateCardView, "cpuCoreHour" | "ramBlockHour" | "egressGb"> }) {
   return <dl className="price-list">
     <div><dt>CPU, per core-hour</dt><dd>{formatMicrodollars(card.cpuCoreHour)}</dd></div>
     <div><dt>Memory, per 64 MB block-hour</dt><dd>{formatMicrodollars(card.ramBlockHour)}</dd></div>
@@ -115,10 +124,16 @@ function Prices({ card }: { card: RateCardView }) {
   </dl>;
 }
 
-function RateCardForm({ periodStart, hasExistingCards, editor, inDialog = true, dirty }: {
-  periodStart: number; hasExistingCards: boolean; editor: Editor; inDialog?: boolean; dirty?: () => void;
+export function RateCardForm({ periodStart, hasExistingCards, defaultCard, replacing, editor, inDialog = true, dirty }: {
+  periodStart: number;
+  hasExistingCards: boolean;
+  defaultCard: DefaultRateCardView;
+  replacing?: RateCardView;
+  editor: Editor;
+  inDialog?: boolean;
+  dirty?: () => void;
 }) {
-  const [status, setStatus] = useState("");
+  const [status, setStatus] = useState<{ text: string; tone: NoticeTone }>({ text: "", tone: "info" });
   const [errors, setErrors] = useState<Errors>({});
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -129,12 +144,15 @@ function RateCardForm({ periodStart, hasExistingCards, editor, inDialog = true, 
       const input = form.elements.namedItem(name);
       if (input instanceof HTMLInputElement) input.value = value;
     };
-    set("cpuCoreHour", "0.02");
-    set("ramBlockHour", "0.000313");
-    set("egressGb", "0.01");
+    set("cpuCoreHour", dollars(defaultCard.cpuCoreHour));
+    set("ramBlockHour", dollars(defaultCard.ramBlockHour));
+    set("egressGb", dollars(defaultCard.egressGb));
     dirty?.();
     setErrors({});
-    setStatus("Filled Bunny published USD defaults. Verify against Bunny’s pricing page before saving.");
+    setStatus({
+      text: "Filled Bunny published USD defaults. Verify against Bunny’s pricing page before saving.",
+      tone: "info",
+    });
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -149,92 +167,194 @@ function RateCardForm({ periodStart, hasExistingCards, editor, inDialog = true, 
       .map(([name]) => [name, "Enter a price in dollars, for example 0.02."]));
     setErrors(invalid);
     if (Object.keys(invalid).length) {
-      setStatus("Enter each price in dollars, for example 0.02.");
+      setStatus({ text: "Enter each price in dollars, for example 0.02.", tone: "error" });
       return;
     }
-    const card = { ...values, ...(field(fields, "start") === "month" ? { effectiveFrom: periodStart } : {}) };
+    const startChoice = field(fields, "start");
+    const card = {
+      ...values,
+      ...(startChoice === "keep" && replacing ? { effectiveFrom: replacing.effectiveFrom }
+        : startChoice === "month" ? { effectiveFrom: periodStart } : {}),
+      ...(replacing ? { replaceEffectiveFrom: replacing.effectiveFrom } : {}),
+    };
     const saved = await send("/v1/rate-card", editor.session, "PUT", card).catch(() => null);
     if (!editor.active()) return;
-    if (saved?.ok) return editor.reload("Rate card added.", "rate-card");
-    setStatus(saved?.status === 409 ? "A rate card already starts at that time."
-      : saved ? await failure(saved) : "The manager didn't answer.");
+    if (saved?.ok) {
+      return editor.reload(replacing ? "Custom rate card replaced." : "Custom rate card saved.", "rate-card");
+    }
+    setStatus({
+      text: saved ? await failure(saved) : "The manager didn't answer.",
+      tone: "error",
+    });
   }
 
   return <form ref={formRef} className="settings-form" noValidate onInput={dirty} onSubmit={(event) => void save(event)}>
-    <p className="form-help">Check <a href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving. Saved cards cannot be edited.{" "}
-      <Button type="button" onClick={prefillDefaults}>Prefill Bunny USD defaults</Button></p>
+    <p className="form-help">
+      Check <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving.
+      {" "}Custom rate cards can be replaced or retired later; previous versions stay in history.{" "}
+      <Button type="button" onClick={prefillDefaults}>Prefill Bunny USD defaults</Button>
+    </p>
     <div className="form-grid">
-      <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02" error={errors.cpuCoreHour}
+      <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02"
+        defaultValue={replacing ? dollars(replacing.cpuCoreHour) : undefined} error={errors.cpuCoreHour}
         hint="One CPU core in use for one hour." />
-      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.000313" error={errors.ramBlockHour}
+      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.000313"
+        defaultValue={replacing ? dollars(replacing.ramBlockHour) : undefined} error={errors.ramBlockHour}
         hint="Divide the GB-hour price by 16. At $0.005, round up to $0.000313 per block." />
-      <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01" error={errors.egressGb}
+      <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01"
+        defaultValue={replacing ? dollars(replacing.egressGb) : undefined} error={errors.egressGb}
         hint="One rate applies to all regions. For a conservative budget, use the highest rate in your fleet." />
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
-      <label><input type="radio" name="start" value="month" defaultChecked={!hasExistingCards} />
+      {replacing && <label><input type="radio" name="start" value="keep" defaultChecked />
+        <span>Keep existing start ({dateTime.format(replacing.effectiveFrom)}) <small>Replaces this custom rate card in place and archives the previous rates.</small></span></label>}
+      <label><input type="radio" name="start" value="month" defaultChecked={!replacing && !hasExistingCards} />
         <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
-      <label><input type="radio" name="start" value="hour" defaultChecked={hasExistingCards} />
+      <label><input type="radio" name="start" value="hour" defaultChecked={!replacing && hasExistingCards} />
         <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
     </fieldset>
-    <SaveFooter label="Add rate card" status={status} inDialog={inDialog} />
+    <SaveFooter label={replacing ? "Replace custom rate card" : "Add custom rate card"} status={status.text} tone={status.tone} inDialog={inDialog} />
   </form>;
 }
 
-/** Shown once above non-Rates tabs when no active rate card exists. */
-function RateCardPrompt({ next, canEdit, onOpenRates }: {
-  next?: RateCardView; canEdit: boolean; onOpenRates: () => void;
-}) {
-  return <div className="notice usage-unpriced-banner" data-tone="warning">
-    <p>
-      <strong>Usage isn’t priced yet.</strong>{" "}
-      {next
-        ? `New prices start ${dateTime.format(next.effectiveFrom)}.`
-        : canEdit
-          ? "Add a rate card to estimate costs and track budgets."
-          : "An installation Admin can add a rate card to estimate costs."}
-    </p>
-    <a
-      className="usage-unpriced-link"
-      href={dashboardHref({ section: "usage", tab: "rates" })}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-        event.preventDefault();
-        onOpenRates();
-        if (typeof document !== "undefined") document.getElementById("usage-tab-rates")?.focus();
-      }}
-    >
-      {canEdit ? "Set up rates →" : "View rates →"}
-    </a>
-  </div>;
-}
-
-function RateCardSection({ latest, next, periodStart, hasExistingCards, canEdit, add, editor, dirty, notice }: {
-  latest?: RateCardView; next?: RateCardView; periodStart: number; hasExistingCards: boolean;
-  canEdit: boolean; add: () => void; editor: Editor; dirty: () => void; notice?: string;
+function RateCardSection({ defaultCard, customCards, history, latest, canEdit, add, replace, editor, inlineDirty, inlineClear, notice }: {
+  defaultCard: DefaultRateCardView;
+  customCards: readonly RateCardView[];
+  history: readonly RateCardHistoryView[];
+  latest?: RateCardView;
+  canEdit: boolean;
+  add: () => void;
+  replace: (card: RateCardView) => void;
+  editor: Editor;
+  inlineDirty?: () => void;
+  inlineClear?: () => void;
+  notice?: string;
 }) {
   const heading = useId();
+  const [confirmRetire, setConfirmRetire] = useState<number | null>(null);
+  const [retiring, setRetiring] = useState<number | null>(null);
+  const [retireStatus, setRetireStatus] = useState<{ text: string; tone: NoticeTone }>({ text: "", tone: "info" });
+  const now = Date.now();
+
+  async function handleRetire(effectiveFrom: number) {
+    setRetiring(effectiveFrom);
+    setRetireStatus({ text: "", tone: "info" });
+    const sent = await send("/v1/rate-card/retire", editor.session, "POST", { effectiveFrom }).catch(() => null);
+    if (!editor.active()) return;
+    setRetiring(null);
+    if (sent?.ok) {
+      setConfirmRetire(null);
+      inlineClear?.();
+      return editor.reload("Custom rate card retired. Pricing reverted to the previous card or Bunny default.", "rate-card");
+    }
+    setRetireStatus({
+      text: sent ? await failure(sent) : "The manager didn't answer.",
+      tone: "error",
+    });
+  }
+
   return <section className="panel-section" aria-labelledby={heading}>
     <div className="panel-section-heading">
-      <h3 id={heading}>Rate card</h3>
-      {latest && canEdit && <Button onClick={add}>Add new prices</Button>}
+      <div>
+        <h3 id={heading}>Rate cards</h3>
+        <p className="muted">Usage is priced immediately with the built-in Bunny default rates. Add a custom rate card only if you need to override them.</p>
+      </div>
+      {canEdit && <Button onClick={add}>Add custom rate card</Button>}
     </div>
-    {notice && <SavedNotice text={notice} />}
-    {latest && <>
-      <p className="form-help">The rate card in effect since {dateTime.format(latest.effectiveFrom)}. Usage measured from then on is priced with it.</p>
-      <Prices card={latest} />
-    </>}
-    {next && <>
-      <p className="form-help">New prices from {dateTime.format(next.effectiveFrom)}:</p>
-      <Prices card={next} />
-    </>}
-    {!latest && (canEdit
-      ? <>
-        <p className="form-help">Add a rate card to price runner usage, forecast spend, and enforce budgets.</p>
-        <RateCardForm periodStart={periodStart} hasExistingCards={hasExistingCards} editor={editor} inDialog={false} dirty={dirty} />
-      </>
-      : <p className="muted">No active rate card yet. An installation Admin can add one to estimate costs and track budgets.</p>)}
+    {notice && <SavedNotice text={notice} tone="success" />}
+    {retireStatus.text && <p className="notice" role="status" data-tone={retireStatus.tone}>{retireStatus.text}</p>}
+    <div className="rate-card-list">
+      <article className="rate-card-item" aria-label="Bunny default rate card">
+        <div className="rate-card-head">
+          <div className="rate-card-title">
+            <h4>{defaultCard.name}</h4>
+            <Badge label={latest ? "Fallback" : "Active"} tone={latest ? "inactive" : "good"} />
+          </div>
+          <span className="muted">Updated {defaultCard.updatedAt}</span>
+        </div>
+        <p className="form-help">
+          Built-in published USD rates from{" "}
+          <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a>.{" "}
+          {latest
+            ? "Used automatically for any period not covered by a custom rate card."
+            : "Active for all usage until you add a custom rate card."}
+        </p>
+        <Prices card={defaultCard} />
+      </article>
+      {customCards.map((card) => {
+        const isCurrent = latest?.effectiveFrom === card.effectiveFrom;
+        const isFuture = card.effectiveFrom > now;
+        const badge = isCurrent
+          ? { label: "Active", tone: "active" }
+          : isFuture
+            ? { label: "Upcoming", tone: "attention" }
+            : { label: "Earlier", tone: "inactive" };
+        const confirming = confirmRetire === card.effectiveFrom;
+        const busy = retiring === card.effectiveFrom;
+        return <article key={card.effectiveFrom} className="rate-card-item" aria-label={`Custom rate card from ${dateTime.format(card.effectiveFrom)}`}>
+          <div className="rate-card-head">
+            <div className="rate-card-title">
+              <h4>{isFuture ? "Scheduled custom rate card" : "Custom rate card"}</h4>
+              <Badge label={badge.label} tone={badge.tone} />
+            </div>
+            {canEdit && <div className="rate-card-actions">
+              <Button type="button" onClick={() => replace(card)} disabled={busy}>Replace</Button>
+              {!confirming && <Button type="button" onClick={() => {
+                setConfirmRetire(card.effectiveFrom);
+                setRetireStatus({ text: "", tone: "info" });
+                inlineDirty?.();
+              }} disabled={busy}>Retire</Button>}
+            </div>}
+          </div>
+          <p className="form-help">
+            {isFuture
+              ? `Takes effect ${dateTime.format(card.effectiveFrom)}.`
+              : isCurrent
+                ? `In effect since ${dateTime.format(card.effectiveFrom)}. Overrides Bunny default rates from then on.`
+                : `In effect from ${dateTime.format(card.effectiveFrom)} until the next custom rate card.`}
+          </p>
+          <Prices card={card} />
+          {confirming && <div className="notice rate-card-confirm" data-tone="warning" role="status">
+            <span>Retire this custom rate card? Pricing for its span will revert to the earlier custom card or Bunny default, and this entry will stay in history.</span>
+            <div className="rate-card-actions">
+              <Button type="button" variant="destructive" disabled={busy} onClick={() => void handleRetire(card.effectiveFrom)}>
+                {busy ? "Retiring…" : "Confirm retire"}
+              </Button>
+              <Button type="button" disabled={busy} onClick={() => { setConfirmRetire(null); inlineClear?.(); }}>Cancel</Button>
+            </div>
+          </div>}
+        </article>;
+      })}
+      {customCards.length === 0 && <p className="muted">
+        No custom rate cards configured.{canEdit ? " Use Add custom rate card if you have negotiated rates or want a different regional egress rate." : ""}
+      </p>}
+    </div>
+    {history.length > 0 && <details className="panel-section">
+      <summary>Custom rate card history ({history.length})</summary>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Custom rate card history">
+        <table className="data-table">
+          <thead><tr>
+            <th scope="col">Effective from</th>
+            <th scope="col" className="numeric">CPU</th>
+            <th scope="col" className="numeric">Memory</th>
+            <th scope="col" className="numeric">Egress</th>
+            <th scope="col">Status</th>
+            <th scope="col">Archived</th>
+          </tr></thead>
+          <tbody>
+            {history.map((entry) => <tr key={entry.id}>
+              <th scope="row">{dateTime.format(entry.effectiveFrom)}</th>
+              <td className="numeric">{formatMicrodollars(entry.cpuCoreHour)}</td>
+              <td className="numeric">{formatMicrodollars(entry.ramBlockHour)}</td>
+              <td className="numeric">{formatMicrodollars(entry.egressGb)}</td>
+              <td><Badge label={entry.status === "replaced" ? "Replaced" : "Retired"} tone="inactive" /></td>
+              <td>{dateTime.format(entry.retiredAt)}</td>
+            </tr>)}
+          </tbody>
+        </table>
+      </div>
+    </details>}
   </section>;
 }
 
@@ -517,6 +637,7 @@ function UsageSummary({ data, hasRateCard }: { data: UsageResponse; hasRateCard:
     </div>)}</dl>
     <p className="usage-footnote">
       {estimate.measured ? `Usage through ${dateTime.format(estimate.through)}` : "Nothing measured yet"}
+      {" · "}{describePricingSource(estimate.pricingSource, hasRateCard)}
       {" · "}{estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges"}
       {!priced && hasRateCard && totals.unpricedPodMinutes > 0
         ? ` · ${runnerHours(totals.unpricedPodMinutes)} measured before the active rate card` : ""}
@@ -703,7 +824,7 @@ export function RegionalUsageTable({
   return <section className="panel-section" aria-label="Usage by region">
     <div className="panel-section-heading">
       <h3>Regional cost &amp; egress breakdown</h3>
-      <p className="muted">Saved rates apply uniformly; <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
+      <p className="muted">Active rates apply uniformly; <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
     </div>
     <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional breakdown">
       <table className="data-table">
@@ -786,7 +907,7 @@ function CostOverTimeDisclosure({ pools, billing }: {
   </details>;
 }
 
-export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab, editor, dirty, inlineDirty, notice, costOverTime }: {
+export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab: _onSelectTab, editor, dirty, inlineDirty, inlineClear, notice, costOverTime }: {
   data: UsageResponse;
   budgets: BudgetView[] | null;
   currentPeriodStart?: number;
@@ -796,15 +917,15 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
   editor: Editor;
   dirty: () => void;
   inlineDirty?: () => void;
+  inlineClear?: () => void;
   notice: Notice | null;
   costOverTime?: { pools: readonly { id: string; name: string }[]; billing: { from: number; to: number; pool: string; live: boolean } };
 }) {
-  const [addingRates, setAddingRates] = useState(false);
+  const [rateDialog, setRateDialog] = useState<{ mode: "add" } | { mode: "replace"; card: RateCardView } | null>(null);
   const now = Date.now();
+  const defaultCard = data.defaultRateCard ?? bunnyDefaultRateCardFallback;
   const latest = activeRateCard(data.rateCards, now);
-  const next = data.rateCards.find(({ effectiveFrom }) => effectiveFrom > now);
   const canEditRates = editor.session.capabilities.installation.includes("edit-budget-policy");
-  const add = () => setAddingRates(true);
   const priced = data.estimate.totals.pricedMinutes.any > 0;
   const days = data.estimate.days ?? [];
   const regions = data.estimate.regions ?? [];
@@ -813,7 +934,6 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
     pool ? (b.scope.kind === "pool" && b.scope.poolId === pool) : b.scope.kind === "fleet") ?? null;
 
   return <div className="usage-details">
-    {!latest && tab !== "rates" && <RateCardPrompt next={next} canEdit={canEditRates} onOpenRates={() => onSelectTab("rates")} />}
     <div role="tabpanel" id="usage-panel-overview" aria-labelledby="usage-tab-overview" className="usage-tab-panel" hidden={tab !== "overview"}>
       <SpendAnomalyBanner anomaly={anomaly} />
       <UsageSummary data={data} hasRateCard={Boolean(latest)} />
@@ -826,7 +946,7 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
     </div>
     <div role="tabpanel" id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" className="usage-tab-panel" hidden={tab !== "by-pool"}>
       {data.estimate.totals.expectedPodMinutes > 0
-        ? <UsageTable estimate={data.estimate} hideUnpricedNote={!latest} />
+        ? <UsageTable estimate={data.estimate} />
         : <p className="muted">{pool ? `No runner usage recorded for pool ${pool} in this month.` : "No runner usage recorded for this month."}</p>}
     </div>
     <div role="tabpanel" id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" className="usage-tab-panel" hidden={tab !== "by-region"}>
@@ -845,15 +965,35 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
         notice={notice?.section === "budgets" ? notice.text : undefined} />
     </div>
     <div role="tabpanel" id="usage-panel-rates" aria-labelledby="usage-tab-rates" className="usage-tab-panel" hidden={tab !== "rates"}>
-      <RateCardSection latest={latest} next={next} periodStart={data.period.start}
-        hasExistingCards={data.rateCards.length > 0} canEdit={canEditRates} add={add} editor={editor} dirty={inlineDirty ?? dirty}
-        notice={notice?.section === "rate-card" ? notice.text : undefined} />
+      <RateCardSection
+        defaultCard={defaultCard}
+        customCards={data.rateCards}
+        history={data.rateCardHistory ?? []}
+        latest={latest}
+        canEdit={canEditRates}
+        add={() => setRateDialog({ mode: "add" })}
+        replace={(card) => setRateDialog({ mode: "replace", card })}
+        editor={editor}
+        inlineDirty={inlineDirty ?? dirty}
+        inlineClear={inlineClear}
+        notice={notice?.section === "rate-card" ? notice.text : undefined}
+      />
     </div>
-    {addingRates && <UsageDialog title="Add rate card" close={() => {
-      setAddingRates(false);
-      editor.discard();
-    }}>
-      <RateCardForm periodStart={data.period.start} hasExistingCards={data.rateCards.length > 0} editor={editor} dirty={dirty} />
+    {rateDialog && <UsageDialog
+      title={rateDialog.mode === "replace" ? "Replace custom rate card" : "Add custom rate card"}
+      close={() => {
+        setRateDialog(null);
+        editor.discard();
+      }}
+    >
+      <RateCardForm
+        periodStart={data.period.start}
+        hasExistingCards={data.rateCards.length > 0}
+        defaultCard={defaultCard}
+        replacing={rateDialog.mode === "replace" ? rateDialog.card : undefined}
+        editor={editor}
+        dirty={dirty}
+      />
     </UsageDialog>}
   </div>;
 }
@@ -954,7 +1094,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       </div>
       <UsageTabs activeTab={tab} onSelectTab={selectTab} />
       {report && <UsageDetails key={renderKey} {...report} tab={tab} onSelectTab={selectTab} editor={editor}
-        dirty={() => { dialogDirty = true; }} inlineDirty={() => { inlineDirty = true; }} notice={notice} costOverTime={costOverTime} />}
+        dirty={() => { dialogDirty = true; }} inlineDirty={() => { inlineDirty = true; }} inlineClear={() => { inlineDirty = false; }}
+        notice={notice} costOverTime={costOverTime} />}
     </>);
   }
 
