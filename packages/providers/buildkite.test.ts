@@ -603,3 +603,49 @@ test("status aliases share one request and reject mismatched agent identities in
     expect(reads).toBe(1);
   });
 });
+
+test("single-pass registration tag parsing rejects non-string tags and treats empty or repeated keys as null", async () => {
+  let metaData: unknown = ["bunny-app-id=", "bunny-pod-id=", "bunny-pod-id=pod-01", "bunny-region=R1", "runner-release=1.0.0"];
+  await withFixture(() => Response.json({ ...firstRegistration(), meta_data: metaData }), async (client) => {
+    expect(await client.getAgent(firstId)).toMatchObject({
+      bunnyAppId: null,
+      bunnyPodId: null,
+      bunnyRegion: "R1",
+      runnerRelease: "1.0.0",
+    });
+    metaData = ["bunny-app-id=app-01", 42];
+    await expect(client.getAgent(firstId)).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+});
+
+test("batched status reads support 1 to 8 registrations and reject empty or oversized batches", async () => {
+  const registrations = Array.from({ length: 9 }, (_, i) => ({
+    id: `00000000-0000-4000-8000-${String(i + 10).padStart(12, "0")}`,
+    graphqlId: `graphql-${i}`,
+    name: `runner-${i}`,
+    queue: "ci-linux",
+    connectionState: "connected" as const,
+    bunnyAppId: null,
+    bunnyPodId: null,
+    bunnyRegion: null,
+    runnerRelease: null,
+    jobId: null,
+    lastJobFinishedAt: null,
+  }));
+  await withFixture(async (request) => {
+    const payload = await request.json() as { query: string; variables: Record<string, string> };
+    const data: Record<string, unknown> = {};
+    for (let i = 0; i < 8; i++) {
+      expect(payload.query).toContain(`a${i}: agent(slug: $s${i})`);
+      expect(payload.variables[`s${i}`]).toBe(`${organization}/${registrations[i]!.id}`);
+      data[`a${i}`] = { ...graphqlAgent(), id: registrations[i]!.graphqlId, uuid: registrations[i]!.id };
+    }
+    return Response.json({ data });
+  }, async (client) => {
+    await expect(client.getAgentStatuses([])).rejects.toMatchObject({ kind: "invalid-request" });
+    await expect(client.getAgentStatuses(registrations)).rejects.toMatchObject({ kind: "invalid-request" });
+    const statuses = await client.getAgentStatuses(registrations.slice(0, 8));
+    expect(statuses).toHaveLength(8);
+    expect(statuses.every((status) => status?.paused === true)).toBe(true);
+  });
+});

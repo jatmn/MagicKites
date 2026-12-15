@@ -17,6 +17,7 @@ export interface PumpOptions {
 export class OperationPump {
   readonly #options: Required<Omit<PumpOptions, "log">> & Pick<PumpOptions, "log">;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  #timerImmediate = false;
   #running: Promise<void> | null = null;
   #again = false;
   #nextDelay = 0;
@@ -28,10 +29,9 @@ export class OperationPump {
   }
 
   start(): void {
-    if (!this.#stopped) {
-      this.#started = true;
-      this.#schedule(0);
-    }
+    if (this.#stopped || this.#started) return;
+    this.#started = true;
+    if (!this.#running && !this.#timer) this.#schedule(0);
   }
 
   /** Run a pass now, or right after the current one. */
@@ -41,7 +41,7 @@ export class OperationPump {
       this.#again = true;
       return;
     }
-    if (this.#timer) clearTimeout(this.#timer);
+    if (this.#timer && this.#timerImmediate) return;
     this.#schedule(0);
   }
 
@@ -50,8 +50,7 @@ export class OperationPump {
     let rearm = this.#started;
     for (;;) {
       if (this.#timer) {
-        clearTimeout(this.#timer);
-        this.#timer = null;
+        this.#clearTimer();
         rearm = true;
       }
       if (!this.#running) break;
@@ -63,7 +62,7 @@ export class OperationPump {
       await run;
     } finally {
       if (this.#running === run) this.#running = null;
-      if (!this.#stopped && (this.#again || rearm)) {
+      if (!this.#stopped && (this.#again || rearm || this.#started)) {
         const again = this.#again;
         this.#again = false;
         this.#schedule(again ? 0 : this.#nextDelay);
@@ -74,10 +73,11 @@ export class OperationPump {
   async #runPass(): Promise<void> {
     const { engine, intervalMs, batchSize } = this.#options;
     this.#nextDelay = intervalMs;
-    if (!this.#options.holdsLease()) return;
+    if (this.#stopped || !this.#options.holdsLease()) return;
     const pending = await upcomingOperations(engine.store, batchSize + 1);
     let next = engine.now() + Math.min(30_000, intervalMs * 6);
-    for (const [index, { id, due }] of pending.entries()) {
+    for (let index = 0; index < pending.length; index++) {
+      const { id, due } = pending[index]!;
       if (index === batchSize || due > engine.now()) {
         next = Math.min(next, due);
         break;
@@ -102,9 +102,21 @@ export class OperationPump {
     this.#nextDelay = Math.max(50, next - engine.now());
   }
 
+  #clearTimer(): void {
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    this.#timerImmediate = false;
+  }
+
   #schedule(delay: number): void {
+    this.#clearTimer();
+    this.#timerImmediate = delay <= 0;
     this.#timer = setTimeout(() => {
       this.#timer = null;
+      this.#timerImmediate = false;
+      if (this.#stopped) return;
       const run = this.#runPass().catch((error: unknown) => {
         this.#options.log?.("pump-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
@@ -121,13 +133,22 @@ export class OperationPump {
   /** Stop scheduling work and wait for the step in flight, at most `waitMs`. */
   async stop(waitMs = Infinity): Promise<void> {
     this.#stopped = true;
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = null;
+    this.#again = false;
+    this.#clearTimer();
+    const running = this.#running;
+    if (!running || waitMs <= 0) return;
+    if (!Number.isFinite(waitMs)) {
+      await running;
+      return;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      this.#running,
-      new Promise<void>((resolve) => { if (Number.isFinite(waitMs)) timer = setTimeout(resolve, waitMs); }),
-    ]);
-    clearTimeout(timer);
+    try {
+      await Promise.race([
+        running,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, waitMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }

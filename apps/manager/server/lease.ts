@@ -30,14 +30,15 @@ export class LeaseKeeper {
   readonly #holderId: string;
   readonly #ttlMs: number;
   readonly #intervalMs: number;
-  readonly #log: NonNullable<LeaseKeeperOptions["log"]>;
+  readonly #log?: LeaseKeeperOptions["log"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
   #running: Promise<void> | null = null;
+  #releasing: Promise<void> | null = null;
 
-  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log = () => {} }: LeaseKeeperOptions) {
+  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log }: LeaseKeeperOptions) {
     if (!holderId.trim() || !(intervalMs > 0 && intervalMs * 2 < ttlMs)) {
       throw new RangeError("The lease must outlive two renewal intervals");
     }
@@ -64,55 +65,64 @@ export class LeaseKeeper {
 
   /** One claim or renewal attempt. Exposed for tests; start() repeats it. */
   async step(): Promise<void> {
-    if (this.#lease) {
-      const renewed = await this.#store.renewLease(this.#lease, this.#ttlMs);
+    if (this.#stopped) return;
+    const current = this.#lease;
+    if (current) {
+      const renewed = await this.#store.renewLease(current, this.#ttlMs);
       if (renewed) {
         this.#lease = renewed;
         return;
       }
-      this.#log("lease-lost", { fence: this.#lease.fence });
-      this.#lease = null;
+      this.#log?.("lease-lost", { fence: current.fence });
+      if (this.#lease === current) this.#lease = null;
+      if (this.#stopped) return;
     }
     const claimed = await this.#store.claimLease(this.#holderId, this.#ttlMs);
     if (!claimed) return;
     this.#lease = claimed;
-    this.#log("lease-claimed", { fence: claimed.fence });
+    this.#log?.("lease-claimed", { fence: claimed.fence });
+    if (this.#stopped) return;
     if (!this.#schemaReady) {
       if (await this.#store.applyMigrations(claimed)) {
         this.#schemaReady = true;
-        this.#log("schema-ready", { fence: claimed.fence });
+        this.#log?.("schema-ready", { fence: claimed.fence });
       } else {
-        this.#lease = null;
-        this.#log("lease-lost", { fence: claimed.fence });
+        if (this.#lease === claimed) this.#lease = null;
+        this.#log?.("lease-lost", { fence: claimed.fence });
       }
     }
   }
 
   #schedule(delay: number, onIncompatibleHistory: () => void): void {
+    if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.step().catch(async (error: unknown) => {
+      if (this.#stopped) return;
+      const run = this.step().catch(async (error: unknown) => {
         if (error instanceof IncompatibleMigrationHistoryError) {
           this.#stopped = true;
-          await this.#release().catch(() => this.#log("lease-release-failed"));
+          await this.#release().catch(() => this.#log?.("lease-release-failed"));
           onIncompatibleHistory();
           return;
         }
         // A failed renewal can't prove the lease is still held.
         this.#lease = null;
-        this.#log("lease-error", { error: error instanceof Error ? error.name : "unknown" });
+        this.#log?.("lease-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
-        this.#running = null;
+        if (this.#running === run) this.#running = null;
         if (!this.#stopped) this.#schedule(this.#intervalMs, onIncompatibleHistory);
       });
+      this.#running = run;
     }, delay);
   }
 
   /** Stop renewing and hand the lease over immediately. */
   async stop(): Promise<void> {
     this.#stopped = true;
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = null;
+    if (this.#timer !== null) {
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
     await this.#running;
     await this.#release();
   }
@@ -120,6 +130,16 @@ export class LeaseKeeper {
   async #release(): Promise<void> {
     const lease = this.#lease;
     this.#lease = null;
-    if (lease) await this.#store.releaseLease(lease);
+    if (!lease) {
+      await this.#releasing;
+      return;
+    }
+    const release = Promise.resolve(this.#store.releaseLease(lease)).then(() => {});
+    this.#releasing = release;
+    try {
+      await release;
+    } finally {
+      if (this.#releasing === release) this.#releasing = null;
+    }
   }
 }
