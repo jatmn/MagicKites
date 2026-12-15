@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { containerRows, type FleetResponse } from "./fleet-model.ts";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
-import { readResourceLimits, ResourceLimitFields } from "./runner-resource-fields.tsx";
+import {
+  clampedResourcePresets, computeResourceEnvelope, readResourceLimits, ResourceLimitFields,
+} from "./runner-resource-fields.tsx";
 import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 
 test("renders observed usage, resolved runner limits and Bunny's pod ceiling", async () => {
@@ -92,4 +94,109 @@ test("a refused limit is marked next to its own input", () => {
   expect(editor).toMatch(/<input aria-invalid="true" aria-describedby="limitCpu-error"[^>]* name="limitCpu"/);
   expect(editor).toContain(`<span class="field-error" id="limitCpu-error">${refused!.message}</span>`);
   expect(editor.match(/aria-invalid/g)).toHaveLength(1);
+});
+
+test("presets clamp to the live Bunny pod ceiling and envelope computes 64 MiB blocks and pool max footprint", () => {
+  const fullPresets = clampedResourcePresets(defaultPodResourceCeiling);
+  expect(fullPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.clamped])).toEqual([
+    ["small", 1_000, 1_024, false],
+    ["standard", 2_000, 4_096, false],
+    ["heavy", 4_000, 8_192, false],
+  ]);
+
+  const trialPresets = clampedResourcePresets(minimumPodResourceCeiling);
+  expect(trialPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.clamped])).toEqual([
+    ["small", 1_000, 1_024, false],
+    ["standard", 1_000, 4_096, true],
+    ["heavy", 1_000, 4_096, true],
+  ]);
+
+  // 700 MiB -> Math.ceil(700 / 64) = 11 Bunny 64 MiB blocks.
+  const rightSized = computeResourceEnvelope({ cpuText: "2", memoryText: "700" }, defaultPodResourceCeiling, 4);
+  expect(rightSized).toMatchObject({
+    effectiveCpuCores: 2,
+    effectiveMemoryMiB: 700,
+    memoryBlocks64MiB: 11,
+    cpuCeilingPercent: 25,
+    memoryCeilingPercent: 2,
+    sizing: "right-sized",
+    poolMaxRunners: 4,
+    poolMaxCpuCores: 8,
+    poolMaxMemoryMiB: 2_800,
+    poolMaxMemoryBlocks64MiB: 44,
+  });
+
+  // Blank inputs inherit the pod ceiling (100% -> near-ceiling).
+  const inherited = computeResourceEnvelope({ cpuText: "", memoryText: "" }, defaultPodResourceCeiling, 2);
+  expect(inherited).toMatchObject({
+    effectiveCpuCores: 8,
+    effectiveMemoryMiB: 32_768,
+    cpuInherited: true,
+    memoryInherited: true,
+    memoryBlocks64MiB: 512,
+    cpuCeilingPercent: 100,
+    memoryCeilingPercent: 100,
+    sizing: "near-ceiling",
+    poolMaxCpuCores: 16,
+    poolMaxMemoryMiB: 65_536,
+  });
+
+  const html = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 2_000, memoryMiB: 4_096 }}
+      prefix="poolLimit" maxRunners={3} />,
+  );
+  expect(html).toContain("Provisioned envelope");
+  expect(html).toContain("Right-sized");
+  expect(html).toContain("Small 1 vCPU / 1 GiB");
+  expect(html).toContain("Standard 2 vCPU / 4 GiB");
+  expect(html).toContain("Heavy 4 vCPU / 8 GiB");
+  expect(html).toContain("64 × 64 MiB blocks");
+  expect(html).toContain("25% of max CPU");
+  expect(html).toContain("13% of max RAM");
+  expect(html).toContain("Pool max envelope (3 runners)");
+  expect(html).toContain("6 cores · 12 GiB");
+  expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
+});
+
+test("invalid resource limits show invalid sizing and overrides inherit pool limits without a pod-ceiling clear button", () => {
+  expect(computeResourceEnvelope({ cpuText: "0.0005", memoryText: "512" }, defaultPodResourceCeiling)).toMatchObject({
+    effectiveCpuCores: null, effectiveMemoryMiB: 512, sizing: "invalid",
+  });
+  expect(computeResourceEnvelope({ cpuText: "2", memoryText: "1.5" }, defaultPodResourceCeiling)).toMatchObject({
+    effectiveCpuCores: 2, effectiveMemoryMiB: null, sizing: "invalid",
+  });
+  expect(computeResourceEnvelope({ cpuText: "-1", memoryText: "512" }, defaultPodResourceCeiling)).toMatchObject({
+    effectiveCpuCores: null, sizing: "invalid",
+  });
+
+  const inherited = computeResourceEnvelope(
+    { cpuText: "3", memoryText: "" },
+    defaultPodResourceCeiling,
+    null,
+    { cpuMillis: 2_000, memoryMiB: 2_048 },
+  );
+  expect(inherited).toMatchObject({
+    effectiveCpuCores: 3, effectiveMemoryMiB: 2_048, cpuSource: "explicit", memorySource: "pool", sizing: "right-sized",
+  });
+
+  const overridePartial = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 3_000 }} prefix="override0"
+      isOverride inheritedLimits={{ cpuMillis: 2_000, memoryMiB: 2_048 }} />,
+  );
+  expect(overridePartial).not.toContain("Use pod ceiling");
+  expect(overridePartial).toContain("2048 MiB (inherited from pool)");
+  expect(overridePartial).toContain("Right-sized");
+
+  const overrideBlank = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} prefix="override1" isOverride inheritedLimits={{}} />,
+  );
+  expect(overrideBlank).not.toContain("Use pod ceiling");
+  expect(overrideBlank).toContain("Set at least one limit");
+  expect(overrideBlank).not.toContain("Near pod ceiling");
+
+  const invalidRender = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 0, memoryMiB: 512 }} prefix="poolLimit" />,
+  );
+  expect(invalidRender).toContain("Invalid limit");
+  expect(invalidRender).not.toContain("Right-sized");
 });

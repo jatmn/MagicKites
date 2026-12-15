@@ -5,7 +5,9 @@ import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { agentTokenPreflightHint, PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
-import { maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceOverride } from "../../packages/control/store/runner-resources.ts";
+import {
+  maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits, type RunnerResourceOverride,
+} from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
@@ -29,6 +31,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ configuration: Configuration; podCeiling: PodResourceCeiling }>();
+  const [maxRunners, setMaxRunners] = useState<number | null>(null);
+  const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>({});
   const current = loaded?.configuration;
   const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>([]);
   const nextRow = useRef(0);
@@ -41,15 +45,26 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const can = (capability: string) => session.capabilities.pool.includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
+  const canViewPolicy = can("view-policy");
   useEffect(() => {
     void readJson<NonNullable<typeof loaded>>(path).then((data) => {
       if (!active()) return;
       setLoaded(data);
+      setPoolLimits(data.configuration.runnerResources?.limits ?? {});
       setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
       nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
       setStatus("");
     }, () => { if (active()) setStatus("Runner configuration is unavailable."); });
-  }, [active, path]);
+    if (canViewPolicy) {
+      void readJson<{ settings?: { effectiveOperatingMaximum?: number; adminCeiling?: number | null } }>(
+        `/v1/pools/${encodeURIComponent(poolId)}/settings`,
+      ).then((data) => {
+        if (!active()) return;
+        const limit = data.settings?.effectiveOperatingMaximum ?? data.settings?.adminCeiling ?? null;
+        setMaxRunners(typeof limit === "number" && limit > 0 ? limit : null);
+      }, () => {});
+    }
+  }, [active, canViewPolicy, path, poolId]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -190,7 +205,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
         <p className="muted">Leave either pool limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits} prefix="poolLimit" errors={errors} /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
+          prefix="poolLimit" errors={errors} maxRunners={maxRunners} onLimitsChange={setPoolLimits} /></div>
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
         {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
           <legend>Runner override</legend>
@@ -201,7 +217,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
                 aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
               {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
             </label>
-            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors} />
+            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
+              isOverride inheritedLimits={poolLimits} />
           </div>
           <Button variant="destructive" onClick={() => setOverrideRows(overrideRows.filter((row) => row.key !== key))}>Remove override</Button>
         </fieldset>)}

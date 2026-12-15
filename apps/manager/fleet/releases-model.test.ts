@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test";
-import { checkProblem, describePoolRelease, managerNotice, registryNotice, type ReleasesView } from "../../web/releases-model.ts";
+import {
+  checkProblem, describePoolRelease, describeRolloutSafety, filterPoolReleases, managerNotice, poolRolloutInfo,
+  registryNotice, shortDigest, summarizeFleetRollout, type PoolReleaseView, type ReleasesView,
+} from "../../web/releases-model.ts";
 import { describeActivity } from "../../web/activity-model.ts";
 
-const pool = { poolId: "pool-a", revision: 1, version: "0.2.0", digest: null, previous: null, reducedCapacity: false, changedBy: null, changedAt: null, upgradeAvailable: true };
+const digest = (c: string) => `sha256:${c.repeat(64)}`;
+const pool: PoolReleaseView = {
+  poolId: "pool-a", revision: 1, version: "0.2.0", digest: null, previous: null,
+  reducedCapacity: false, changedBy: null, changedAt: null, runners: 0, outdated: 0, upgradeAvailable: true,
+};
 const view = (overrides: Partial<ReleasesView>): ReleasesView => ({
-  latest: { version: "0.3.0", tag: "v0.3.0", prerelease: false, publishedAt: null, url: "https://github.com/x/y", notes: "", digest: "d", agentVersion: "3" },
+  latest: { version: "0.3.0", tag: "v0.3.0", prerelease: false, publishedAt: null, url: "https://github.com/x/y", notes: "", digest: digest("f"), agentVersion: "3" },
   checkedAt: 1, error: null, manager: { version: "0.2.0", updateAvailable: true }, registryConfigured: true, pools: [], ...overrides,
 });
 
@@ -26,4 +33,63 @@ test("the manager's update notice and a failed check are worded for the reader",
 test("describes a release change in the activity feed", () => {
   expect(describeActivity({ at: 1, kind: "release", poolId: "pool-a", actor: "github:7", action: "release-changed", detail: { version: "0.3.0", previousVersion: "0.2.0" } }))
     .toBe("Release for pool pool-a changed from 0.2.0 to 0.3.0 by GitHub user 7.");
+});
+
+test("summarizes fleet-wide version drift, runner rollout breakdown, and completion percentage", () => {
+  const latestDigest = digest("f");
+  const pools: PoolReleaseView[] = [
+    { ...pool, poolId: "on-latest", version: "0.3.0", digest: latestDigest, runners: 4, outdated: 0, upgradeAvailable: false },
+    { ...pool, poolId: "rolling", version: "0.3.0", digest: latestDigest, runners: 4, outdated: 1, upgradeAvailable: false },
+    { ...pool, poolId: "needs-upgrade", version: "0.2.0", digest: digest("a"), runners: 2, outdated: 0, upgradeAvailable: true },
+    { ...pool, poolId: "pilot", version: "0.3.0-pilot.1", digest: digest("b"), runners: 1, outdated: 0, upgradeAvailable: false },
+    { ...pool, poolId: "unpinned", version: "dev", digest: null, runners: 1, outdated: 0, upgradeAvailable: false },
+  ];
+
+  const summary = summarizeFleetRollout(view({ pools }));
+  expect(summary).toEqual({
+    totalPools: 5,
+    onLatestPools: 2,
+    outdatedPools: 1,
+    customOrUnpinnedPools: 2,
+    upgradingPools: 1,
+    totalRunners: 12,
+    upToDateRunners: 9,
+    outdatedRunners: 2,
+    upgradingRunners: 1,
+    rolloutPercent: 75,
+  });
+
+  // Scaled-to-zero fleets compute completion from pool targets instead of dividing by zero.
+  const scaledToZero = summarizeFleetRollout(view({
+    pools: [
+      { ...pool, poolId: "a", digest: latestDigest, runners: 0, outdated: 0, upgradeAvailable: false },
+      { ...pool, poolId: "b", digest: digest("a"), runners: 0, outdated: 0, upgradeAvailable: true },
+    ],
+  }));
+  expect(scaledToZero.totalRunners).toBe(0);
+  expect(scaledToZero.rolloutPercent).toBe(50);
+  expect(poolRolloutInfo(pools[1]!, view({}).latest)).toEqual({
+    drift: "latest", upgrading: true, onTargetRunners: 3, staleRunners: 1, rolloutPercent: 75,
+  });
+  expect(poolRolloutInfo({ ...pool, runners: 0, outdated: 0, digest: null, upgradeAvailable: false }, view({}).latest).rolloutPercent).toBeNull();
+});
+
+test("filters pools by status and search text, formats short digests, and explains rollback safety", () => {
+  const pools: PoolReleaseView[] = [
+    { ...pool, poolId: "linux-fast", version: "0.3.0", digest: digest("f"), runners: 3, outdated: 0, upgradeAvailable: false },
+    { ...pool, poolId: "linux-gpu", version: "0.2.0", digest: digest("a"), runners: 2, outdated: 0, upgradeAvailable: true },
+    { ...pool, poolId: "mac-arm", version: "0.3.0", digest: digest("f"), runners: 4, outdated: 2, upgradeAvailable: false, previous: { version: "0.2.0", digest: digest("e") } },
+  ];
+
+  expect(filterPoolReleases(pools, "", "all").map((p) => p.poolId)).toEqual(["linux-fast", "linux-gpu", "mac-arm"]);
+  expect(filterPoolReleases(pools, "", "outdated").map((p) => p.poolId)).toEqual(["linux-gpu"]);
+  expect(filterPoolReleases(pools, "", "up-to-date").map((p) => p.poolId)).toEqual(["linux-fast"]);
+  expect(filterPoolReleases(pools, "", "upgrading").map((p) => p.poolId)).toEqual(["mac-arm"]);
+  expect(filterPoolReleases(pools, "GPU", "all").map((p) => p.poolId)).toEqual(["linux-gpu"]);
+  expect(filterPoolReleases(pools, "aaaaaa", "all").map((p) => p.poolId)).toEqual(["linux-gpu"]);
+
+  expect(shortDigest(digest("a"))).toBe("sha256:aaaaaaaaaaaa");
+  expect(shortDigest(null)).toBeNull();
+  expect(describeRolloutSafety(pools[2]!)).toContain("one at a time");
+  expect(describeRolloutSafety(pools[2]!)).toContain("Rollback restores 0.2.0 (sha256:eeeeeeeeeeee)");
 });

@@ -55,3 +55,125 @@ export function checkProblem(view: ReleasesView): string | null {
   };
   return `The last update check failed: ${why[view.error] ?? view.error}.`;
 }
+
+export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned";
+export type PoolReleaseFilter = "all" | "outdated" | "up-to-date" | "upgrading";
+
+export interface PoolRolloutInfo {
+  drift: PoolDriftKind;
+  upgrading: boolean;
+  onTargetRunners: number;
+  staleRunners: number;
+  /** Percentage of runners already on this pool's target digest, or null when the pool has no runners. */
+  rolloutPercent: number | null;
+}
+
+export interface FleetRolloutSummary {
+  totalPools: number;
+  onLatestPools: number;
+  outdatedPools: number;
+  customOrUnpinnedPools: number;
+  upgradingPools: number;
+  totalRunners: number;
+  upToDateRunners: number;
+  outdatedRunners: number;
+  upgradingRunners: number;
+  /** Fleet-wide rollout completion percentage (0..100). */
+  rolloutPercent: number;
+}
+
+/** Short display form of a sha256 digest while keeping the full digest for tooltips. */
+export function shortDigest(digest: string | null): string | null {
+  if (!digest) return null;
+  return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
+}
+
+/** Classify a pool's release drift and in-flight runner rollout progress. */
+export function poolRolloutInfo(pool: PoolReleaseView, latest: ReleasesView["latest"]): PoolRolloutInfo {
+  const total = Math.max(0, pool.runners);
+  const staleRunners = Math.min(total, Math.max(0, pool.outdated));
+  const onTargetRunners = total - staleRunners;
+  const drift: PoolDriftKind = pool.digest === null ? "unpinned"
+    : pool.upgradeAvailable ? "outdated"
+    : latest !== null && pool.digest === latest.digest ? "latest"
+    : "custom";
+  return {
+    drift,
+    upgrading: staleRunners > 0,
+    onTargetRunners,
+    staleRunners,
+    rolloutPercent: total === 0 ? null : Math.round((onTargetRunners / total) * 100),
+  };
+}
+
+/** Summarize version drift and rollout completion across all visible pools. */
+export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
+  let onLatestPools = 0;
+  let outdatedPools = 0;
+  let customOrUnpinnedPools = 0;
+  let upgradingPools = 0;
+  let totalRunners = 0;
+  let upToDateRunners = 0;
+  let outdatedRunners = 0;
+  let upgradingRunners = 0;
+
+  for (const pool of view.pools) {
+    const info = poolRolloutInfo(pool, view.latest);
+    if (info.drift === "latest") onLatestPools++;
+    else if (info.drift === "outdated") outdatedPools++;
+    else customOrUnpinnedPools++;
+    if (info.upgrading) upgradingPools++;
+
+    const total = info.onTargetRunners + info.staleRunners;
+    totalRunners += total;
+    upgradingRunners += info.staleRunners;
+    if (pool.upgradeAvailable) outdatedRunners += info.onTargetRunners;
+    else upToDateRunners += info.onTargetRunners;
+  }
+
+  const totalPools = view.pools.length;
+  const rolloutPercent = totalRunners > 0
+    ? Math.round((upToDateRunners / totalRunners) * 100)
+    : totalPools > 0 ? Math.round(((totalPools - outdatedPools) / totalPools) * 100) : 100;
+
+  return {
+    totalPools,
+    onLatestPools,
+    outdatedPools,
+    customOrUnpinnedPools,
+    upgradingPools,
+    totalRunners,
+    upToDateRunners,
+    outdatedRunners,
+    upgradingRunners,
+    rolloutPercent,
+  };
+}
+
+/** Filter pools by search text (pool ID, version, or digest) and rollout status. */
+export function filterPoolReleases(
+  pools: readonly PoolReleaseView[],
+  query: string,
+  status: PoolReleaseFilter,
+): PoolReleaseView[] {
+  const needle = query.trim().toLowerCase();
+  return pools.filter((pool) => {
+    const matchesStatus = status === "all"
+      || (status === "outdated" && pool.upgradeAvailable)
+      || (status === "upgrading" && pool.outdated > 0)
+      || (status === "up-to-date" && !pool.upgradeAvailable && pool.outdated === 0);
+    if (!matchesStatus) return false;
+    if (!needle) return true;
+    return pool.poolId.toLowerCase().includes(needle)
+      || pool.version.toLowerCase().includes(needle)
+      || (pool.digest?.toLowerCase().includes(needle) ?? false);
+  });
+}
+
+/** Concise note explaining one-at-a-time replacement and rollback safety for a pool. */
+export function describeRolloutSafety(pool: PoolReleaseView): string {
+  const replacement = "Runners are replaced one at a time; running jobs finish before an older runner retires.";
+  if (!pool.previous) return replacement;
+  const prevDigest = shortDigest(pool.previous.digest);
+  return `${replacement} Rollback restores ${pool.previous.version}${prevDigest ? ` (${prevDigest})` : ""} the same way.`;
+}
