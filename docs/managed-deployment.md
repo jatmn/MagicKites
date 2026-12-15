@@ -591,8 +591,10 @@ Weigh that against extra downloads, cache misses and queue delays. The manager s
 The dashboard estimates runner costs and uses one egress rate across regions. Check the
 actual account bill, especially when outbound traffic crosses pricing zones. Use
 **Savings** to compare idle spend, egress pricing, and per-runner sizing observations,
-and preview **Economy**, **Balanced**, **Performance**, and **Scheduled** drafts under
-**Settings → Scaling** before applying policy changes.
+switch pools with observed idle waste to **Scale to zero when idle** (after 2 min idle)
+directly from the pool efficiency leaderboard, and preview scale-to-zero (2 min idle),
+**Balanced**, **Performance**, and **Scheduled** drafts under **Settings → Scaling**
+before applying policy changes.
 
 ## Pilot an upgrade and rollback
 

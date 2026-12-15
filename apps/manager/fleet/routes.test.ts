@@ -411,3 +411,21 @@ test("projects sanitized lastKnownAgent and lastKnownRunners during provider out
     expect(text).not.toContain(hidden);
   }
 });
+
+test("projects pool scalingMode and effectiveOperatingMaximum when supplied", async () => {
+  const queuePool: PoolSnapshot = {
+    ...allowedPool, id: "pool-queue", scalingMode: "queue", effectiveOperatingMaximum: 4,
+  };
+  const zeroMaxPool: PoolSnapshot = {
+    ...allowedPool, id: "pool-zero", scalingMode: null, effectiveOperatingMaximum: 0,
+  };
+  const response = await fixture({ allPools: true }, [queuePool, zeroMaxPool]).read("/v1/fleet");
+  isPrivate(response, 200);
+  const data = await response.json();
+  expect(data.pools).toContainEqual(expect.objectContaining({
+    id: "pool-queue", scalingMode: "queue", effectiveOperatingMaximum: 4,
+  }));
+  expect(data.pools).toContainEqual(expect.objectContaining({
+    id: "pool-zero", scalingMode: null, effectiveOperatingMaximum: 0,
+  }));
+});

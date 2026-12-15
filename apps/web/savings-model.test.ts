@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
-import { buildPoolLeaderboard, costPerPass, evaluateRightSizing, idleSpend, sizing, suggestedCooldown } from "./savings-model.ts";
+import {
+  buildPoolLeaderboard, costPerPass, evaluateRightSizing, evaluateScaleToZeroAction, idleSpend, sizing, suggestedCooldown,
+} from "./savings-model.ts";
 import { activeRateCard } from "./usage-model.ts";
 
 function series(width: number, values: (number | null)[]): AnalyticsResponse {
@@ -143,6 +145,63 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
   expect(atCeiling.cpu.warning).toContain("already at the Bunny pod maximum CPU");
 });
 
+test("evaluateScaleToZeroAction enforces visibility rules across scaling modes, maximums, and idle metrics", () => {
+  // Actionable: observed idle waste > 0, not on queue mode, runner maximum >= 1.
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "fixed", effectiveOperatingMaximum: 3, desired: 3, observed: 3 },
+    { spendUsd: 12, idleWasteUsd: 8, busyCostUsd: 4, passedJobs: 3, failedJobs: 0 },
+  )).toEqual({ kind: "action", label: "Scale to zero when idle", detail: "after 2 min idle" });
+
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "activity", effectiveOperatingMaximum: 2, desired: 1, observed: 1 },
+    { spendUsd: 6, idleWasteUsd: 1.5, busyCostUsd: 4.5 },
+  )).toEqual({ kind: "action", label: "Scale to zero when idle", detail: "after 2 min idle" });
+
+  // Already scales to zero: queue mode never renders an action button, even when busy or with historical idle waste.
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "queue", effectiveOperatingMaximum: 4, desired: 2, observed: 2 },
+    { spendUsd: 10, idleWasteUsd: 1.25, busyCostUsd: 8.75 },
+  )).toEqual({ kind: "status", reason: "already-scale-to-zero", text: "Already scales to zero" });
+
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "queue", effectiveOperatingMaximum: 0, desired: 0, observed: 0 },
+    { spendUsd: null, idleWasteUsd: null },
+  )).toEqual({ kind: "status", reason: "already-scale-to-zero", text: "Already scales to zero" });
+
+  // Maximum runners is 0 (no policy or fixed policy): cannot apply busyTarget >= 1.
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: null, effectiveOperatingMaximum: 0 },
+    { spendUsd: null, idleWasteUsd: null },
+  )).toEqual({ kind: "status", reason: "maximum-zero", text: "Set maximum runners first" });
+
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "fixed", effectiveOperatingMaximum: 0 },
+    { spendUsd: 9, idleWasteUsd: 5 },
+  )).toEqual({ kind: "status", reason: "maximum-zero", text: "Set maximum runners first" });
+
+  expect(evaluateScaleToZeroAction(
+    { control: { policyNotice: { issues: ["missing-scaling-policy", "missing-pool-ceiling"] } } },
+    { spendUsd: null, idleWasteUsd: null },
+  )).toEqual({ kind: "status", reason: "maximum-zero", text: "Set maximum runners first" });
+
+  // No spend / no observed idle measurements yet -> "No idle data yet".
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    { spendUsd: null, idleWasteUsd: null },
+  )).toEqual({ kind: "status", reason: "no-idle-data", text: "No idle data yet" });
+
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    { spendUsd: 0, idleWasteUsd: 0, busyCostUsd: 0, passedJobs: 0, failedJobs: 0 },
+  )).toEqual({ kind: "status", reason: "no-idle-data", text: "No idle data yet" });
+
+  // Observed usage with zero idle waste -> "No idle waste".
+  expect(evaluateScaleToZeroAction(
+    { scalingMode: "fixed", effectiveOperatingMaximum: 2 },
+    { spendUsd: 6, idleWasteUsd: 0, busyCostUsd: 6, passedJobs: 12, failedJobs: 0 },
+  )).toEqual({ kind: "status", reason: "no-idle-waste", text: "No idle waste" });
+});
+
 test("buildPoolLeaderboard sorts pools by idle waste descending and handles partial analytics", () => {
   const poolSeries = (entries: Array<[string, number[]]>) => ({
     from: 0, to: 3600_000, width: 3600_000, rateCardMissing: false, previous: null, events: [], moreEvents: false,
@@ -151,9 +210,9 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
     })),
   });
   const pools = [
-    { id: "pool-lean", name: "Lean", region: "DE", desired: 0, observed: 0 },
-    { id: "pool-idle", name: "Idle Heavy", region: "NY", desired: 3, observed: 3 },
-    { id: "pool-empty", name: "Unused", region: "SG", power: { off: true, remaining: 0 } },
+    { id: "pool-lean", name: "Lean", region: "DE", desired: 0, observed: 0, scalingMode: "queue" as const, effectiveOperatingMaximum: 3 },
+    { id: "pool-idle", name: "Idle Heavy", region: "NY", desired: 3, observed: 3, scalingMode: "fixed" as const, effectiveOperatingMaximum: 3 },
+    { id: "pool-empty", name: "Unused", region: "SG", power: { off: true, remaining: 0 }, scalingMode: "fixed" as const, effectiveOperatingMaximum: 2 },
   ];
   const rows = buildPoolLeaderboard(pools, {
     cost: poolSeries([["pool-lean", [4]], ["pool-idle", [10]]]),
@@ -167,11 +226,16 @@ test("buildPoolLeaderboard sorts pools by idle waste descending and handles part
   expect(rows[0]).toMatchObject({
     spendUsd: 10, idleWasteUsd: 7.5, idlePercent: 75, passedJobs: 2, failedJobs: 2,
     costPerJobUsd: 2.5, costPerBuildMinuteUsd: 0.15, scalingSummary: "Active (target 3)",
+    scaleToZeroAction: { kind: "action", label: "Scale to zero when idle", detail: "after 2 min idle" },
   });
   expect(rows[1]).toMatchObject({
     spendUsd: 4, idleWasteUsd: 0.5, idlePercent: 13, costPerJobUsd: 0.5, scalingSummary: "Scale-to-zero (idle)",
+    scaleToZeroAction: { kind: "status", reason: "already-scale-to-zero", text: "Already scales to zero" },
   });
-  expect(rows[2]).toMatchObject({ spendUsd: null, idleWasteUsd: null, scalingSummary: "Powered off" });
+  expect(rows[2]).toMatchObject({
+    spendUsd: null, idleWasteUsd: null, scalingSummary: "Powered off",
+    scaleToZeroAction: { kind: "status", reason: "no-idle-data", text: "No idle data yet" },
+  });
 });
 
 test("the rate comparison uses the current saved rate, including free egress", () => {

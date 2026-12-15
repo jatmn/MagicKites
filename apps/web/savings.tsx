@@ -9,7 +9,7 @@ import {
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
-  buildPoolLeaderboard, costPerPass, evaluateRightSizing, idleSpend, sizing,
+  buildPoolLeaderboard, costPerPass, evaluateRightSizing, evaluateScaleToZeroAction, idleSpend, sizing,
   type PoolEfficiencyRow,
 } from "./savings-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
@@ -52,29 +52,29 @@ export function projectMonthlyRunnerHours(data: UsageResponse | undefined, poolI
   return entry.runnerHours * (Math.max(elapsedMs, periodMs) / elapsedMs);
 }
 
-export async function runEconomyApply(target: { name: string }, apply: () => Promise<string>): Promise<string> {
+export async function runScaleToZeroApply(target: { name: string }, apply: () => Promise<string>): Promise<string> {
   try {
     return await apply();
   } catch {
-    return `Could not apply Economy scaling policy for ${target.name}.`;
+    return `Could not save scale-to-zero policy for ${target.name}.`;
   }
 }
 
 export function PoolEfficiencyLeaderboard({
   rows,
   pools,
-  applyEconomy,
+  applyScaleToZero,
   openSettings,
   busyPoolId,
-  onApplyEconomy,
+  onApplyScaleToZero,
   statusText,
 }: {
   rows: readonly PoolEfficiencyRow[];
   pools: readonly Pool[];
-  applyEconomy?: (pool: Pool) => Promise<string>;
+  applyScaleToZero?: (pool: Pool) => Promise<string>;
   openSettings?: (pool: Pool) => void;
   busyPoolId?: string | null;
-  onApplyEconomy?: (pool: Pool) => void;
+  onApplyScaleToZero?: (pool: Pool) => void;
   statusText?: string;
 }) {
   if (!rows.length) return null;
@@ -83,7 +83,7 @@ export function PoolEfficiencyLeaderboard({
     <div className="panel-section-heading">
       <div>
         <CardTitle>Pool efficiency leaderboard · 7 days</CardTitle>
-        <p className="muted">Ranked by observed idle waste descending to highlight the highest-impact pools for Economy scale-to-zero.</p>
+        <p className="muted">Ranked by observed idle waste descending to highlight pools that would benefit from scaling to zero when idle.</p>
       </div>
     </div>
     {statusText && <p className="muted" role="status">{statusText}</p>}
@@ -97,12 +97,13 @@ export function PoolEfficiencyLeaderboard({
           <th scope="col" className="numeric">Jobs (pass / fail)</th>
           <th scope="col" className="numeric">Cost / job</th>
           <th scope="col" className="numeric">Cost / build-min</th>
-          {(applyEconomy || openSettings) && <th scope="col">Actions</th>}
+          {(applyScaleToZero || openSettings) && <th scope="col">Actions</th>}
         </tr></thead>
         <tbody>
           {rows.map((row) => {
             const target = poolMap.get(row.poolId);
             const busy = busyPoolId === row.poolId;
+            const action = row.scaleToZeroAction ?? (target ? evaluateScaleToZeroAction(target, row) : undefined);
             return <tr key={row.poolId}>
               <th scope="row">
                 {row.poolName}
@@ -121,11 +122,21 @@ export function PoolEfficiencyLeaderboard({
               </td>
               <td className="numeric">{row.costPerJobUsd !== null ? money(row.costPerJobUsd) : "—"}</td>
               <td className="numeric">{row.costPerBuildMinuteUsd !== null ? money(row.costPerBuildMinuteUsd) : "—"}</td>
-              {(applyEconomy || openSettings) && <td>
-                {target && <div className="row-actions">
-                  {applyEconomy && onApplyEconomy && <Button variant="default" disabled={busy} onClick={() => onApplyEconomy(target)}>
-                    {busy ? "Applying…" : "Apply Economy"}
-                  </Button>}
+              {(applyScaleToZero || openSettings) && <td>
+                {target && <div className="row-actions items-center">
+                  {applyScaleToZero && onApplyScaleToZero && action && (
+                    action.kind === "action" ? <span className="inline-flex flex-col items-end gap-0.5">
+                      <Button
+                        variant="default"
+                        disabled={busy}
+                        aria-label={`Scale ${row.poolName} to zero when idle (${action.detail})`}
+                        onClick={() => onApplyScaleToZero(target)}
+                      >
+                        {busy ? "Saving…" : action.label}
+                      </Button>
+                      <small className="muted">{action.detail}</small>
+                    </span> : <span className="muted text-xs">{action.text}</span>
+                  )}
                   {openSettings && <Button onClick={() => openSettings(target)}>Settings</Button>}
                 </div>}
               </td>}
@@ -141,18 +152,18 @@ export default function Savings({
   pools,
   openSettings,
   openConfiguration,
-  applyEconomy,
+  applyScaleToZero,
 }: {
   pools: readonly Pool[];
   openSettings?: (pool: Pool) => void;
   openConfiguration?: (pool: Pool) => void;
-  applyEconomy?: (pool: Pool) => Promise<string>;
+  applyScaleToZero?: (pool: Pool) => Promise<string>;
 }) {
   const [selected, select] = useState<string | null>(null);
   const [fraction, setFraction] = useState(50);
   const [overhead, setOverhead] = useState("");
-  const [economyBusyPoolId, setEconomyBusyPoolId] = useState<string | null>(null);
-  const [economyStatus, setEconomyStatus] = useState("");
+  const [scaleBusyPoolId, setScaleBusyPoolId] = useState<string | null>(null);
+  const [scaleStatus, setScaleStatus] = useState("");
   // Stabilize the 7-day analytics window boundary so slider interactions never shift React Query keys,
   // while advancing automatically when an hour boundary crosses and the tab is visible.
   const [to, setTo] = useState(alignedHour);
@@ -190,19 +201,22 @@ export default function Savings({
   const failed = [usage, week].filter(q => q.isError);
 
   const leaderboardRows = buildPoolLeaderboard(pools, poolWeek.data?.reports);
+  const selectedAction = pool
+    ? leaderboardRows.find((row) => row.poolId === pool.id)?.scaleToZeroAction
+    : undefined;
   const selectedPoolInsights = pool
     ? data?.jobInsights?.pools.find((entry) => entry.poolId === pool.id) ?? null
     : null;
   const projectedMonthlyRunnerHours = projectMonthlyRunnerHours(data, pool?.id);
 
-  function triggerApplyEconomy(target: Pool) {
-    if (!applyEconomy) return;
-    if (!window.confirm(`Switch ${target.name} to Economy (scale to zero after 2 min idle)?`)) return;
-    setEconomyBusyPoolId(target.id);
-    setEconomyStatus(`Saving Economy scale-to-zero policy for ${target.name}…`);
-    void runEconomyApply(target, () => applyEconomy(target))
-      .then((msg) => setEconomyStatus(msg))
-      .finally(() => setEconomyBusyPoolId(null));
+  function triggerApplyScaleToZero(target: Pool) {
+    if (!applyScaleToZero) return;
+    if (!window.confirm(`Switch ${target.name} to scale to zero when idle (after 2 min idle)?`)) return;
+    setScaleBusyPoolId(target.id);
+    setScaleStatus(`Saving scale-to-zero policy for ${target.name}…`);
+    void runScaleToZeroApply(target, () => applyScaleToZero(target))
+      .then((msg) => setScaleStatus(msg))
+      .finally(() => setScaleBusyPoolId(null));
   }
 
   function refreshAll() {
@@ -227,7 +241,7 @@ export default function Savings({
       <div className="savings-header"><CardTitle>Runner economics</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
           <label>Scope <select value={pool?.id ?? ""} onChange={event => {
-            select(event.target.value); setOverhead(""); setFraction(50); setEconomyStatus("");
+            select(event.target.value); setOverhead(""); setFraction(50); setScaleStatus("");
           }}>
             <option value="">All visible pools</option>
             {pools.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -254,11 +268,11 @@ export default function Savings({
     {pools.length > 0 && <PoolEfficiencyLeaderboard
       rows={leaderboardRows}
       pools={pools}
-      applyEconomy={applyEconomy}
+      applyScaleToZero={applyScaleToZero}
       openSettings={openSettings}
-      busyPoolId={economyBusyPoolId}
-      onApplyEconomy={triggerApplyEconomy}
-      statusText={economyStatus}
+      busyPoolId={scaleBusyPoolId}
+      onApplyScaleToZero={triggerApplyScaleToZero}
+      statusText={scaleStatus}
     />}
     <div className="savings-grid">
       <Card><CardTitle>What if idle time fell?</CardTitle>
@@ -269,13 +283,23 @@ export default function Savings({
           ? `Partial estimate based on ${idle.buckets} of ${idle.expected} hours. Gaps are excluded.`
           : "Potential reduction over the past seven days."} Cold starts, cache misses and drain time can reduce savings.</p>
         <div className="dashboard-page-actions">
-          {pool && applyEconomy && <Button variant="default" disabled={economyBusyPoolId === pool.id} onClick={() => triggerApplyEconomy(pool)}>
-            {economyBusyPoolId === pool.id ? "Applying…" : "Apply Economy (2 min scale-to-zero)"}
-          </Button>}
+          {pool && applyScaleToZero && selectedAction && (
+            selectedAction.kind === "action" ? <span className="inline-flex flex-wrap items-center gap-2">
+              <Button
+                variant="default"
+                disabled={scaleBusyPoolId === pool.id}
+                aria-label={`Scale ${pool.name} to zero when idle (${selectedAction.detail})`}
+                onClick={() => triggerApplyScaleToZero(pool)}
+              >
+                {scaleBusyPoolId === pool.id ? "Saving…" : selectedAction.label}
+              </Button>
+              <small className="muted">{selectedAction.detail}</small>
+            </span> : <span className="muted text-xs">{selectedAction.text}</span>
+          )}
           {pool && openSettings ? <Button onClick={() => openSettings(pool)}>Tune scaling policy</Button>
             : <a href="#/settings">Review scaling profiles →</a>}
         </div>
-        {economyStatus && <p className="muted" role="status">{economyStatus}</p>}
+        {scaleStatus && <p className="muted" role="status">{scaleStatus}</p>}
       </Card>
       <Card><CardTitle>Monthly operating cost</CardTitle>
         <label className="field">Manager and database share (USD)
