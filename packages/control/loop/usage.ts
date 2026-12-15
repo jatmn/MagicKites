@@ -4,7 +4,7 @@ import { listActiveRunnerApps } from "../store/loop.ts";
 import {
   lastCostSnapshotAttempt, readUsagePeriodInputs, recordCostSnapshots, type CostSnapshot, type RateCard,
 } from "../store/usage.ts";
-import { estimateUsage, type UsageEstimate } from "../budget/usage.ts";
+import { estimateUsage, withDefaultRateCard, type UsageEstimate } from "../budget/usage.ts";
 import type { BudgetPeriod } from "../budget/budget.ts";
 import { reconcileMissingApp } from "./missing-app.ts";
 import { providerErrorKind, providerFailure, type ProviderFailure } from "../../providers/http.ts";
@@ -31,7 +31,7 @@ export async function measurePeriod(
     poolIds, from: period.startMs, end: period.endMs, now: query.now,
   });
   const estimate = estimateUsage({
-    buckets: inputs.buckets, pods: inputs.pods, rateCards: inputs.rateCards,
+    buckets: inputs.buckets, pods: inputs.pods, rateCards: withDefaultRateCard(inputs.rateCards),
     from: period.startMs, through: inputs.through, periodEnd: period.endMs,
   });
   return {

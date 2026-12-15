@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
+import { retireRateCard, saveRateCard } from "../store/usage.ts";
 import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
@@ -1350,4 +1351,40 @@ test("evaluateBudgets records usage for scopes without limits, skips repeat scan
   const scansBeforeStale = bucketScans;
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1, budget: "budget-usage-unavailable" });
   expect(bucketScans).toBe(scansBeforeStale);
+});
+
+test("budgets evaluate immediately with the built-in Bunny default rate card and recompute on custom card replace/retire", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  const start = f.now - 60 * minute;
+  const perMinute1Gb = 1e9 / 60;
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-def', 'runner-1', 'app-1', 'SG', ${start}, ${f.now - minute})`);
+  for (let at = start; at < f.now; at += 5 * minute) {
+    for (const [metric, value] of [["cpuCores", 1], ["ramBytes", 0], ["outboundBytes", perMinute1Gb]] as const) {
+      f.observe.run(`INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at) VALUES ('five-minute', 'pod', 'pod-def', '${metric}', ${at}, ${value}, ${value}, NULL, 5, 5, ${f.now})`);
+    }
+  }
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ${f.now}), ('collected:app-1', ${f.now})`);
+  // Zero custom rate cards: 1 core-hour ($0.02 = 20_000) + 1 GB SG egress ($0.03 = 30_000) = 50_000 microdollars.
+  await budget(f, fleetScope, "warn", 100_000);
+  await runPass(f.deps);
+  const readSpend = () => (f.observe.query("SELECT json_extract(usage_json, '$.spendMicrodollars') AS spend FROM budget_state WHERE scope_kind = 'fleet'").get() as { spend: number }).spend;
+  expect(readSpend()).toBe(50_000);
+
+  // Adding a custom card overrides budget spend immediately on the next pass (even at the same clock tick).
+  await saveRateCard(f.store, { effectiveFrom: 0, cpuCoreHour: 50_000, ramBlockHour: 5_000, egressGb: 0, actorId: "1234", changedAt: f.now });
+  await runPass(f.deps);
+  expect(readSpend()).toBe(50_000);
+
+  // Replacing at the same timestamp with canceling field deltas (+5_000 CPU, -5_000 RAM) still invalidates the cache via rateSig.
+  await saveRateCard(f.store, { effectiveFrom: 0, cpuCoreHour: 55_000, ramBlockHour: 0, egressGb: 0, actorId: "1234", changedAt: f.now }, { replaceEffectiveFrom: 0 });
+  await runPass(f.deps);
+  expect(readSpend()).toBe(55_000);
+
+  // Retiring the custom card reverts evaluated budget spend back to built-in Bunny default (regional SG = 50_000).
+  await retireRateCard(f.store, { effectiveFrom: 0, actorId: "1234", now: f.now });
+  await runPass(f.deps);
+  expect(readSpend()).toBe(50_000);
 });

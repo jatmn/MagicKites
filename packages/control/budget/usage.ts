@@ -4,6 +4,12 @@ const day = 24 * hour;
 /** Bunny bills memory in 64 MB blocks. Whether that is 64 MiB is a pilot check; the estimate assumes it. */
 export { ramBlockBytes } from "../store/metrics.ts";
 import { ramBlockBytes } from "../store/metrics.ts";
+export {
+  bunnyDefaultEgressForRegion, bunnyDefaultEgressSql, bunnyDefaultRateCard,
+  bunnyDefaultUnknownRegionEgressGb, bunnyRegionalEgress, bunnyRegionalEgressForCode,
+  bunnyRegionZoneMap, type BuiltinRateCard, type EgressZone,
+} from "./bunny-rates.ts";
+import { bunnyDefaultEgressForRegion, bunnyDefaultRateCard } from "./bunny-rates.ts";
 /** Egress is priced per decimal GB. */
 const gigabyte = 1e9;
 /** A day counts toward the forecast only when this share of its expected pod-minutes was measured. */
@@ -39,7 +45,22 @@ export interface UsageRateCard {
   cpuCoreHour: number;
   ramBlockHour: number;
   egressGb: number;
+  kind?: "default" | "custom";
 }
+
+/**
+ * Combine active custom rate cards with the built-in Bunny default fallback.
+ * Custom cards come first so an explicit custom card at effectiveFrom = 0
+ * supersedes the built-in default.
+ */
+export function withDefaultRateCard(customCards: readonly UsageRateCard[]): UsageRateCard[] {
+  return [
+    ...customCards.map((card) => ({ ...card, kind: card.kind ?? ("custom" as const) })),
+    bunnyDefaultRateCard,
+  ];
+}
+
+export type PricingSource = "default" | "custom" | "mixed" | "none";
 
 export interface UsageTotals {
   coreHours: number;
@@ -74,6 +95,8 @@ export interface UsageEstimate {
   days: Array<{ dayStart: number } & UsageTotals>;
   /** True when every expected minute was measured and priced. */
   complete: boolean;
+  /** Which rate card kind priced measured usage in this period. */
+  pricingSource: PricingSource;
   forecast: UsageForecast | null;
   forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
 }
@@ -262,6 +285,8 @@ export function estimateUsage(input: {
   }
 
   const sortedCards = sortRateCards(input.rateCards);
+  let usedDefault = false;
+  let usedCustom = false;
   const totals = empty();
   const pools = new Map<string, Accumulator>();
   const regions = new Map<string, Accumulator>();
@@ -290,6 +315,10 @@ export function estimateUsage(input: {
     const ramGbHours = ram?.average != null ? ram.average / gigabyte * ram.completeMinutes / 60 : 0;
     const egressGb = egress?.average != null ? egress.average * egress.completeMinutes / gigabyte : 0;
     const card = cardAt(sortedCards, bucketStart);
+    if (card !== null && availableMinutes > 0) {
+      if (card.kind === "default") usedDefault = true;
+      else usedCustom = true;
+    }
     const dayStart = Math.floor(bucketStart / day) * day;
     contribution.coreHours = coreHours;
     contribution.ramBlockHours = ramBlockHours;
@@ -304,7 +333,8 @@ export function estimateUsage(input: {
     contribution.egressMinutes = egressMinutes;
     contribution.cpuCost = card ? coreHours * card.cpuCoreHour : 0;
     contribution.ramCost = card ? ramBlockHours * card.ramBlockHour : 0;
-    contribution.egressCost = card ? egressGb * card.egressGb : 0;
+    const egressRate = card ? (card.kind === "default" ? bunnyDefaultEgressForRegion(region) : card.egressGb) : 0;
+    contribution.egressCost = egressGb * egressRate;
     addGroupContribution(totals, contribution);
     addGroupContribution(getOrCreate(pools, poolId), contribution);
     addGroupContribution(getOrCreate(regions, region), contribution);
@@ -341,6 +371,15 @@ export function estimateUsage(input: {
 
   const finished = finish(totals);
   const complete = finished.completePodMinutes === finished.expectedPodMinutes && finished.unpricedPodMinutes === 0;
+  let pricingSource: PricingSource;
+  if (usedDefault && usedCustom) pricingSource = "mixed";
+  else if (usedCustom) pricingSource = "custom";
+  else if (usedDefault) pricingSource = "default";
+  else if (finished.unpricedPodMinutes > 0) pricingSource = "none";
+  else {
+    const active = cardAt(sortedCards, Math.max(from, through - 1));
+    pricingSource = active === null ? "none" : active.kind === "default" ? "default" : "custom";
+  }
 
   // Forecast from the latest complete UTC days of this period, each measured well enough.
   let forecast: UsageForecast | null = null;
@@ -374,6 +413,7 @@ export function estimateUsage(input: {
     regions: [...regions].sort(([a], [b]) => a.localeCompare(b)).map(([region, total]) => ({ region, ...finish(total) })),
     days: [...days].sort(([a], [b]) => a - b).map(([dayStart, total]) => ({ dayStart, ...finish(total) })),
     complete,
+    pricingSource,
     forecast,
     forecastUnavailable,
   };

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { estimateUsage, ramBlockBytes, type UsageBucket, type UsageRateCard } from "./usage.ts";
+import {
+  bunnyDefaultRateCard, estimateUsage, ramBlockBytes, withDefaultRateCard, type UsageBucket, type UsageRateCard,
+} from "./usage.ts";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -248,4 +250,110 @@ test("prices multi-day multi-pod multi-region buckets accurately across unsorted
   // Sum of region and pool totals equals overall total.
   expect(estimate.regions.reduce((sum, r) => sum + r.cost.total, 0)).toBe(estimate.totals.cost.total);
   expect(estimate.pools.reduce((sum, p) => sum + p.cost.total, 0)).toBe(estimate.totals.cost.total);
+});
+
+test("prices usage immediately with the built-in Bunny default card and tracks default, custom, and mixed pricing sources", () => {
+  expect(bunnyDefaultRateCard).toMatchObject({
+    id: "bunny-default",
+    name: "Bunny default",
+    kind: "default",
+    effectiveFrom: 0,
+    cpuCoreHour: 20_000,
+    ramBlockHour: 313,
+    egressGb: 10_000,
+    source: "https://bunny.net/docs/magic-containers/pricing",
+  });
+  expect(bunnyDefaultRateCard.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+  const hour1 = bucket(from, "hourly", { cpu: 2, ram: ramBlockBytes * 2, egress: 1e9 / 60 });
+  const hour2 = bucket(from + hour, "hourly", { cpu: 1, ram: ramBlockBytes, egress: 0 });
+
+  // Fresh install (zero custom cards): priced by Bunny default rates immediately.
+  const defaultOnly = estimateUsage({
+    buckets: [...hour1, ...hour2],
+    rateCards: withDefaultRateCard([]),
+    from, through: from + 2 * hour, periodEnd,
+  });
+  expect(defaultOnly.pricingSource).toBe("default");
+  expect(defaultOnly.complete).toBe(true);
+  expect(defaultOnly.totals.unpricedPodMinutes).toBe(0);
+  expect(defaultOnly.totals.cost).toEqual({
+    cpu: 3 * 20_000,
+    ram: 3 * 313,
+    egress: 10_000,
+    total: 3 * 20_000 + 3 * 313 + 10_000,
+  });
+
+  // Mid-period custom card: earlier hour uses Bunny default, later hour uses custom card -> mixed.
+  const midCustom: UsageRateCard = { effectiveFrom: from + hour, cpuCoreHour: 50_000, ramBlockHour: 500, egressGb: 30_000 };
+  const mixed = estimateUsage({
+    buckets: [...hour1, ...hour2],
+    rateCards: withDefaultRateCard([midCustom]),
+    from, through: from + 2 * hour, periodEnd,
+  });
+  expect(mixed.pricingSource).toBe("mixed");
+  expect(mixed.complete).toBe(true);
+  expect(mixed.totals.cost).toEqual({
+    cpu: 2 * 20_000 + 1 * 50_000,
+    ram: 2 * 313 + 1 * 500,
+    egress: 10_000,
+    total: 90_000 + 1_126 + 10_000,
+  });
+
+  // Custom card from epoch (effectiveFrom: 0) supersedes Bunny default completely -> custom.
+  const customFromZero: UsageRateCard = { effectiveFrom: 0, cpuCoreHour: 35_000, ramBlockHour: 400, egressGb: 20_000 };
+  const customOnly = estimateUsage({
+    buckets: hour1,
+    rateCards: withDefaultRateCard([customFromZero]),
+    from, through: from + hour, periodEnd,
+  });
+  expect(customOnly.pricingSource).toBe("custom");
+  expect(customOnly.totals.cost).toEqual({
+    cpu: 2 * 35_000,
+    ram: 2 * 400,
+    egress: 20_000,
+    total: 90_800,
+  });
+
+  // Empty period with default fallback reports "default"; unpriced explicit-empty reports "none".
+  expect(estimateUsage({ buckets: [], rateCards: withDefaultRateCard([]), from, through: from + hour, periodEnd }).pricingSource)
+    .toBe("default");
+  expect(estimateUsage({ buckets: hour1, rateCards: [], from, through: from + hour, periodEnd }).pricingSource)
+    .toBe("none");
+});
+
+test("built-in Bunny default prices egress per region and errs conservative for unknown regions, while custom cards apply one rate", () => {
+  const from = Date.UTC(2026, 4, 1);
+  const periodEnd = Date.UTC(2026, 5, 1);
+  const perMinute1Gb = 1e9 / 60;
+  const podIn = (podId: string, region: string): UsageBucket[] => [
+    { podId, poolId: "pool-a", region, metric: "cpuCores", tier: "hourly", bucketStart: from, average: 0, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId: "pool-a", region, metric: "ramBytes", tier: "hourly", bucketStart: from, average: 0, total: 0, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId: "pool-a", region, metric: "outboundBytes", tier: "hourly", bucketStart: from, average: perMinute1Gb, expectedMinutes: 60, completeMinutes: 60 },
+  ];
+  const buckets = [
+    ...podIn("pod-de", "DE"),
+    ...podIn("pod-sg", "SG"),
+    ...podIn("pod-br", "BR"),
+    ...podIn("pod-za", "ZA"),
+    ...podIn("pod-xx", "XX"),
+  ];
+
+  const byDefault = estimateUsage({ buckets, rateCards: withDefaultRateCard([]), from, through: from + hour, periodEnd });
+  expect(byDefault.pricingSource).toBe("default");
+  const regionCost = Object.fromEntries(byDefault.regions.map((r) => [r.region, r.cost.egress]));
+  expect(regionCost).toEqual({
+    DE: 10_000,
+    SG: 30_000,
+    BR: 45_000,
+    ZA: 60_000,
+    XX: 60_000,
+  });
+  expect(byDefault.totals.cost.egress).toBe(205_000);
+
+  // A custom rate card overrides every region with its single egress rate.
+  const custom = { effectiveFrom: from, cpuCoreHour: 20_000, ramBlockHour: 313, egressGb: 25_000 };
+  const byCustom = estimateUsage({ buckets, rateCards: withDefaultRateCard([custom]), from, through: from + hour, periodEnd });
+  expect(byCustom.pricingSource).toBe("custom");
+  expect(byCustom.totals.cost.egress).toBe(5 * 25_000);
 });

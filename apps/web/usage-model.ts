@@ -1,24 +1,59 @@
 /** Usage figures for display. Amounts arrive as integer USD microdollars. */
+import {
+  bunnyDefaultRateCard, bunnyRegionalEgress, bunnyRegionalEgressForCode,
+  type BuiltinRateCard,
+} from "../../packages/control/budget/bunny-rates.ts";
 import { csvCell } from "./analytics-model.ts";
 
 export { csvCell };
+
+export type PricingSource = "default" | "custom" | "mixed" | "none";
+
+export interface DefaultRateCardView {
+  id: "bunny-default";
+  name: string;
+  effectiveFrom: number;
+  cpuCoreHour: number;
+  ramBlockHour: number;
+  egressGb: number;
+  regionalEgress?: BuiltinRateCard["regionalEgress"];
+  unknownRegionEgressGb?: number;
+  source: string;
+  updatedAt: string;
+}
+
+export interface RateCardHistoryView {
+  id: number;
+  effectiveFrom: number;
+  cpuCoreHour: number;
+  ramBlockHour: number;
+  egressGb: number;
+  changedAt: number;
+  status: "replaced" | "retired";
+  retiredAt: number;
+}
+
+/** Fallback metadata referencing the shared built-in Bunny default rate card. */
+export const bunnyDefaultRateCardFallback: DefaultRateCardView = bunnyDefaultRateCard;
+
+/** Operator-facing label describing which rate card priced a usage period. */
+export function describePricingSource(source: PricingSource | undefined, hasActiveCustomCard: boolean): string {
+  switch (source) {
+    case "custom": return "Priced with custom rate card";
+    case "mixed": return "Priced with Bunny default & custom rate card";
+    case "default": return "Priced with Bunny default rates";
+    case "none": return "Not priced";
+    default: return hasActiveCustomCard ? "Priced with custom rate card" : "Priced with Bunny default rates";
+  }
+}
 
 /** Usage returns installation rates in ascending effective order, including future changes. */
 export function activeRateCard<T extends { effectiveFrom: number }>(cards: readonly T[], now: number) {
   return cards.findLast(card => card.effectiveFrom <= now);
 }
 
-/** Public comparison only. Saved rates apply installation-wide and have no regional breakdown. */
-export const regionalEgress = {
-  source: "https://bunny.net/docs/magic-containers/pricing",
-  checked: "2026-12-14",
-  microdollarsPerGb: {
-    "Europe and North America": 10_000,
-    "Asia and Oceania": 30_000,
-    "South America": 45_000,
-    "Middle East and Africa": 60_000,
-  },
-} as const;
+/** Published Bunny regional egress tiers (shared with built-in default pricing). */
+export const regionalEgress = bunnyRegionalEgress;
 
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const smallUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 6 });
@@ -280,39 +315,8 @@ export function detectSpendAnomaly(days: readonly DailySpendPoint[], throughMs?:
   };
 }
 
-type EgressZone = keyof typeof regionalEgress.microdollarsPerGb;
-
-const regionZoneMap: Readonly<Record<string, EgressZone>> = {
-  // Europe and North America
-  DE: "Europe and North America", NL: "Europe and North America", UK: "Europe and North America", GB: "Europe and North America",
-  FR: "Europe and North America", ES: "Europe and North America", IT: "Europe and North America", SE: "Europe and North America",
-  PL: "Europe and North America", CZ: "Europe and North America", RO: "Europe and North America", BG: "Europe and North America",
-  AT: "Europe and North America", CH: "Europe and North America", BE: "Europe and North America", NO: "Europe and North America",
-  DK: "Europe and North America", FI: "Europe and North America", IE: "Europe and North America", PT: "Europe and North America",
-  NY: "Europe and North America", LA: "Europe and North America", MI: "Europe and North America", WA: "Europe and North America",
-  TX: "Europe and North America", IL: "Europe and North America", GA: "Europe and North America", VA: "Europe and North America",
-  CA: "Europe and North America", US: "Europe and North America", NJ: "Europe and North America", FL: "Europe and North America",
-  EU: "Europe and North America", NA: "Europe and North America",
-  // Asia and Oceania
-  SG: "Asia and Oceania", JP: "Asia and Oceania", HK: "Asia and Oceania", KR: "Asia and Oceania",
-  IN: "Asia and Oceania", AU: "Asia and Oceania", NZ: "Asia and Oceania", SY: "Asia and Oceania",
-  TW: "Asia and Oceania", ID: "Asia and Oceania", MY: "Asia and Oceania", TH: "Asia and Oceania",
-  AP: "Asia and Oceania", OC: "Asia and Oceania",
-  // South America
-  BR: "South America", SP: "South America", AR: "South America", CL: "South America",
-  PE: "South America", UY: "South America", SA: "South America", LATAM: "South America",
-  // Middle East and Africa
-  ZA: "Middle East and Africa", AE: "Middle East and Africa", BH: "Middle East and Africa",
-  QA: "Middle East and Africa", EG: "Middle East and Africa", KE: "Middle East and Africa",
-  NG: "Middle East and Africa", TR: "Middle East and Africa", MEA: "Middle East and Africa",
-};
-
 /** Map a Bunny region code to its published Bunny regional egress tier, or null if unknown. */
-export function regionalEgressForCode(region: string): { zone: EgressZone; microdollarsPerGb: number } | null {
-  const zone = regionZoneMap[region.trim().toUpperCase()];
-  if (!zone) return null;
-  return { zone, microdollarsPerGb: regionalEgress.microdollarsPerGb[zone] };
-}
+export const regionalEgressForCode = bunnyRegionalEgressForCode;
 
 export interface UsageExportTotals {
   runnerHours: number;

@@ -18,6 +18,8 @@ export interface LeaseKeeperOptions {
   /** Delay between renewals while holding, and between claims while waiting. */
   intervalMs?: number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
+  /** Called once right after migrations finish and schemaReady becomes true. */
+  onSchemaReady?: (lease: ManagerLease) => void | Promise<void>;
 }
 
 /**
@@ -31,6 +33,7 @@ export class LeaseKeeper {
   readonly #ttlMs: number;
   readonly #intervalMs: number;
   readonly #log?: LeaseKeeperOptions["log"];
+  readonly #onSchemaReady?: LeaseKeeperOptions["onSchemaReady"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
   #timer: ReturnType<typeof setTimeout> | null = null;
@@ -38,7 +41,7 @@ export class LeaseKeeper {
   #running: Promise<void> | null = null;
   #releasing: Promise<void> | null = null;
 
-  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log }: LeaseKeeperOptions) {
+  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady }: LeaseKeeperOptions) {
     if (!holderId.trim() || !(intervalMs > 0 && intervalMs * 2 < ttlMs)) {
       throw new RangeError("The lease must outlive two renewal intervals");
     }
@@ -47,6 +50,7 @@ export class LeaseKeeper {
     this.#ttlMs = ttlMs;
     this.#intervalMs = intervalMs;
     this.#log = log;
+    this.#onSchemaReady = onSchemaReady;
   }
 
   get schemaReady(): boolean {
@@ -86,6 +90,7 @@ export class LeaseKeeper {
       if (await this.#store.applyMigrations(claimed)) {
         this.#schemaReady = true;
         this.#log?.("schema-ready", { fence: claimed.fence });
+        await this.#onSchemaReady?.(claimed);
       } else {
         if (this.#lease === claimed) this.#lease = null;
         this.#log?.("lease-lost", { fence: claimed.fence });

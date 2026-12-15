@@ -4,6 +4,7 @@ import {
 } from "../../metrics/analytics.ts";
 import { planMetricsReads, type MetricsRange } from "../../metrics/ranges.ts";
 import type { BatchRunner, BatchStatement } from "./batch.ts";
+import { bunnyDefaultEgressSql, bunnyDefaultRateCard } from "../budget/usage.ts";
 import { confirmAfterMs, ramBlockBytes, tierWidths } from "./metrics.ts";
 import { analyticFilter, analyticGroup, releaseValue, type AnalyticsSelection } from "./analytics-scope.ts";
 
@@ -669,7 +670,7 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
       SELECT min($to, coalesce((SELECT position FROM metric_watermarks WHERE name = 'rollup:five-minute'), $from)) AS through,
         coalesce((SELECT position FROM metric_watermarks WHERE name = 'rollup:hourly'), $from) AS hourly
     ), expected AS (
-      SELECT ${group} AS id, r.runner_id AS runner, p.pod_id AS pod, p.first_seen_at / 60000 * 60000 AS first,
+      SELECT ${group} AS id, r.runner_id AS runner, p.pod_id AS pod, p.region AS region, p.first_seen_at / 60000 * 60000 AS first,
         CASE WHEN ${unconfirmedPod} THEN $to ELSE p.last_seen_at / 60000 * 60000 + 60000 END AS last
       FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
       WHERE p.first_seen_at < $to AND (p.last_seen_at >= $from OR (${unconfirmedPod})) AND ${scope.sql}
@@ -707,13 +708,17 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM fives
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM edges
     ), ratedSlots AS (
-      SELECT s.started, s.tier, s.width, c.effective_from, c.cpu_core_hour, c.ram_block_hour, c.egress_gb
+      SELECT s.started, s.tier, s.width,
+        coalesce(c.effective_from, 0) AS effective_from,
+        coalesce(c.cpu_core_hour, ${bunnyDefaultRateCard.cpuCoreHour}) AS cpu_core_hour,
+        coalesce(c.ram_block_hour, ${bunnyDefaultRateCard.ramBlockHour}) AS ram_block_hour,
+        c.egress_gb AS custom_egress_gb
       FROM slots AS s
       LEFT JOIN rate_cards AS c ON c.effective_from = (
         SELECT max(rate.effective_from) FROM rate_cards AS rate WHERE rate.effective_from <= s.started)
       WHERE s.started + s.width <= ${bucket("s.started")} + $width
-    ), podHours(id, runner, pod, started, limitAt) AS (
-      SELECT p.id, p.runner, p.pod,
+    ), podHours(id, runner, pod, region, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod, p.region,
         CASE WHEN p.first <= l.firstHour THEN l.firstHour
           ELSE l.firstHour + ((p.first - l.firstHour) / ${hour}) * ${hour} END,
         min(l.split - ${hour} + 1, p.last)
@@ -722,9 +727,9 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
         AND (CASE WHEN p.first <= l.firstHour THEN l.firstHour
           ELSE l.firstHour + ((p.first - l.firstHour) / ${hour}) * ${hour} END) < min(l.split - ${hour} + 1, p.last)
       UNION ALL
-      SELECT id, runner, pod, started + ${hour}, limitAt FROM podHours WHERE started + ${hour} < limitAt
-    ), podFives(id, runner, pod, started, limitAt) AS (
-      SELECT p.id, p.runner, p.pod,
+      SELECT id, runner, pod, region, started + ${hour}, limitAt FROM podHours WHERE started + ${hour} < limitAt
+    ), podFives(id, runner, pod, region, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod, p.region,
         CASE WHEN p.first <= max(l.firstFive, l.split) THEN max(l.firstFive, l.split)
           ELSE max(l.firstFive, l.split) + ((p.first - max(l.firstFive, l.split)) / ${fiveMinutes}) * ${fiveMinutes} END,
         min(l.through - ${fiveMinutes} + 1, p.last)
@@ -733,9 +738,9 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
         AND (CASE WHEN p.first <= max(l.firstFive, l.split) THEN max(l.firstFive, l.split)
           ELSE max(l.firstFive, l.split) + ((p.first - max(l.firstFive, l.split)) / ${fiveMinutes}) * ${fiveMinutes} END) < min(l.through - ${fiveMinutes} + 1, p.last)
       UNION ALL
-      SELECT id, runner, pod, started + ${fiveMinutes}, limitAt FROM podFives WHERE started + ${fiveMinutes} < limitAt
-    ), podEdges(id, runner, pod, started, limitAt) AS (
-      SELECT p.id, p.runner, p.pod,
+      SELECT id, runner, pod, region, started + ${fiveMinutes}, limitAt FROM podFives WHERE started + ${fiveMinutes} < limitAt
+    ), podEdges(id, runner, pod, region, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod, p.region,
         CASE WHEN p.first <= l.firstFive THEN l.firstFive
           ELSE l.firstFive + ((p.first - l.firstFive) / ${fiveMinutes}) * ${fiveMinutes} END,
         min(min(l.split, l.firstHour) - ${fiveMinutes} + 1, p.last)
@@ -744,17 +749,17 @@ function costsMulti(selection: AnalyticsSelection, range: AnalyticsRange, fields
         AND (CASE WHEN p.first <= l.firstFive THEN l.firstFive
           ELSE l.firstFive + ((p.first - l.firstFive) / ${fiveMinutes}) * ${fiveMinutes} END) < min(min(l.split, l.firstHour) - ${fiveMinutes} + 1, p.last)
       UNION ALL
-      SELECT id, runner, pod, started + ${fiveMinutes}, limitAt FROM podEdges WHERE started + ${fiveMinutes} < limitAt
+      SELECT id, runner, pod, region, started + ${fiveMinutes}, limitAt FROM podEdges WHERE started + ${fiveMinutes} < limitAt
     ), podSlots AS (
-      SELECT id, runner, pod, started, 'hourly' AS tier FROM podHours
-      UNION ALL SELECT id, runner, pod, started, 'five-minute' FROM podFives
-      UNION ALL SELECT id, runner, pod, started, 'five-minute' FROM podEdges
+      SELECT id, runner, pod, region, started, 'hourly' AS tier FROM podHours
+      UNION ALL SELECT id, runner, pod, region, started, 'five-minute' FROM podFives
+      UNION ALL SELECT id, runner, pod, region, started, 'five-minute' FROM podEdges
     ), native AS (
       SELECT p.id, p.runner, p.pod, t.started AS bucket_start, t.width AS nativeWidth,
         sum(CASE m.metric
           WHEN 'cpuCores' THEN m.average * m.complete_minutes / 60.0 * t.cpu_core_hour
           WHEN 'ramBytes' THEN coalesce(m.total, ${rounded} * m.complete_minutes) / 60.0 * t.ram_block_hour
-          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * t.egress_gb END) / 1e6 AS cost,
+          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * coalesce(t.custom_egress_gb, ${bunnyDefaultEgressSql("p.region")}) END) / 1e6 AS cost,
         count(m.metric) = 3 AND min(m.average IS NOT NULL AND t.effective_from IS NOT NULL AND m.complete_minutes = m.expected_minutes) AS complete
       FROM podSlots AS p
       JOIN ratedSlots AS t ON t.tier = p.tier AND t.started = p.started

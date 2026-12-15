@@ -5,7 +5,7 @@ import type { Pool } from "./fleet-model.ts";
 import type { UsageResponse } from "./usage.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import {
-  activeRateCard, coveragePercent, describeForecast, formatMicrodollars, parseDollars, regionalEgress,
+  activeRateCard, bunnyDefaultRateCardFallback, coveragePercent, describeForecast, formatMicrodollars, parseDollars, regionalEgress,
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
@@ -189,8 +189,9 @@ export default function Savings({
   const data = usage.data;
   const totals = data?.estimate.totals;
   const savedRate = data && activeRateCard(data.rateCards, to);
+  const effectiveRate = savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
   const transferRates: [string, number][] = Object.entries(regionalEgress.microdollarsPerGb);
-  if (savedRate) transferRates.unshift(["Current saved rate", savedRate.egressGb]);
+  if (savedRate) transferRates.unshift(["Current custom rate", savedRate.egressGb]);
   const coverage = totals && coveragePercent(totals);
   const reports = week.data?.seriesLimited.length ? undefined : week.data?.reports;
   const idle = idleSpend(reports?.idleCost);
@@ -228,15 +229,6 @@ export default function Savings({
   }
 
   return <div className="savings">
-    {data && !savedRate && <Card>
-      <div className="panel-section-heading">
-        <div>
-          <CardTitle>Add Bunny rate card to unlock cost estimates</CardTitle>
-          <p className="muted">Save your Bunny CPU, memory, and egress rates once to see live spend, idle waste, and savings estimates.</p>
-        </div>
-        <Button variant="default" asChild><a href="#/usage">Set up rate card →</a></Button>
-      </div>
-    </Card>}
     <Card>
       <div className="savings-header"><CardTitle>Runner economics</CardTitle>
         <div className="flex flex-wrap items-center gap-2">
@@ -320,7 +312,7 @@ export default function Savings({
           resourceLimits={pool.resourceLimits}
           podCeiling={pool.podCeiling}
           jobInsights={selectedPoolInsights}
-          rateCard={savedRate ?? null}
+          rateCard={effectiveRate}
           monthlyRunnerHours={projectedMonthlyRunnerHours}
         />
         <div className="dashboard-page-actions">
