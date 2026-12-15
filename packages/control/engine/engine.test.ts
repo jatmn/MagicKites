@@ -2171,10 +2171,10 @@ test("stale usage under an enforcing budget defers a scale-up", async () => {
 test("a budget evaluation that lands between the read and the intent re-admits at once instead of waiting a poll", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
-  const runBatch = f.deps.store.runBatch.bind(f.deps.store);
+  const runBatch = f.store.runBatch.bind(f.store);
   let bumps = 1;
-  f.deps.store = Object.assign(Object.create(null), f.deps.store, {
-    runBatch: async (statements: Parameters<typeof runBatch>[0]) => {
+  f.deps.store = {
+    runBatch: async (statements) => {
       // The control loop records an evaluation right after the engine read the budgets.
       const rows = await runBatch(statements);
       if (bumps > 0 && statements.some(({ sql }) => sql.includes("FROM budget_policy"))) {
@@ -2183,7 +2183,7 @@ test("a budget evaluation that lands between the read and the intent re-admits a
       }
       return rows;
     },
-  });
+  };
   const operation = await f.submit("pool-a", "scale", { runners: 1 });
   const first = await advance(f.deps, operation);
   expect(first.outcome).not.toBe("budget-changed");
