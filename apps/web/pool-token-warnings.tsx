@@ -1,13 +1,10 @@
+import type { AgentTokenWarningCode } from "../../packages/providers/buildkite.ts";
+
 export const agentTokenPreflightHint =
   "On save, the manager checks the token against the Buildkite organization, cluster and queue. " +
   "If it’s unverified, confirm the first runner registers before scaling out.";
 
-export type PoolTokenWarningCode =
-  | "token-unverified"
-  | "token-missing-run-jobs"
-  | "queue-dispatch-paused"
-  | "token-ip-allow-list"
-  | "scaling-policy-unconfirmed";
+export type PoolTokenWarningCode = AgentTokenWarningCode | "scaling-policy-unconfirmed";
 
 export interface PoolTokenWarningDetail {
   code?: string;
@@ -60,9 +57,13 @@ export function preflightWarningDetails(preflight?: {
   return (preflight?.warnings ?? []).map((message) => ({ message }));
 }
 
+function isPoolTokenWarningCode(code: string): code is PoolTokenWarningCode {
+  return Object.hasOwn(codeClassifications, code);
+}
+
 export function classifyPoolTokenWarning(warning: string, code?: string): WarningClassification {
-  if (code && Object.hasOwn(codeClassifications, code)) {
-    return codeClassifications[code as PoolTokenWarningCode];
+  if (code && isPoolTokenWarningCode(code)) {
+    return codeClassifications[code];
   }
   if (/unverified|could not verify/i.test(warning)) return codeClassifications["token-unverified"];
   if (/run_jobs/i.test(warning)) return codeClassifications["token-missing-run-jobs"];

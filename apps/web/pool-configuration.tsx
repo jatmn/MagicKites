@@ -180,7 +180,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
 
   if (savedWarnings.length) return <>
     <DialogHeading id={heading} close={dismiss}>Runner configuration saved</DialogHeading>
-    <PoolTokenWarnings warnings={savedWarnings.map(({ message }) => message)} warningDetails={savedWarnings} />
+    <PoolTokenWarnings warningDetails={savedWarnings} />
   </>;
 
   return <>

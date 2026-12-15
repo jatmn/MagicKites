@@ -482,7 +482,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
 
   if (savedWarnings.length) return <>
     <DialogHeading id={heading} close={dismiss}>Pool created</DialogHeading>
-    <PoolTokenWarnings warnings={savedWarnings.map(({ message }) => message)} warningDetails={savedWarnings} />
+    <PoolTokenWarnings warningDetails={savedWarnings} />
   </>;
 
   return <>

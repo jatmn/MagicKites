@@ -302,9 +302,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }
     if (signal.aborted || performance.now() >= deadline) throw timeout();
     options.log?.("agent-token-preflight", { status: result.status, message: result.warnings.join(" ") });
-    return result.warningDetails?.length
-      ? { status: result.status, warnings: result.warnings, warningDetails: result.warningDetails }
-      : { status: result.status, warnings: result.warnings };
+    return result;
   }
 
   async function setupRoute(request: Request, url: URL): Promise<Response> {
