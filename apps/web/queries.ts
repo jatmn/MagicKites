@@ -7,7 +7,8 @@ export const queries = new QueryClient({
       // Let the bounded fetch settle even if the browser reports being offline.
       networkMode: "always",
       retry: false,
-      gcTime: 0,
+      // Keep read queries warm across route switches; session/scope resets clear the cache.
+      gcTime: 5 * 60_000,
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,
     },

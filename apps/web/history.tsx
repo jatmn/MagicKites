@@ -224,13 +224,15 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     params.set("from", String(interval.from));
     params.set("to", String(interval.to));
   } else params.set("range", range);
+  const optionsParams = new URLSearchParams(params);
   if (compare) params.set("compare", "1");
   const ready = active && (billing ? billing.from < billing.to : range !== "custom" || custom !== undefined);
-  const optionsPath = `/v1/analytics?${params}&options=1`;
+  const optionsPath = `/v1/analytics?${optionsParams}&options=1`;
   const choices = useQuery({
     queryKey: ["manager-history", optionsPath],
     queryFn: ({ signal }) => fetchAnalytics<AnalyticsChoices>(optionsPath, signal),
     enabled: ready,
+    staleTime: 30_000,
     refetchInterval: 60_000,
   }, queries);
   if (shownView === "detail") params.set("metric", selected);
@@ -347,7 +349,7 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     {ready && shownView === "containers" && <p className="muted">{metricCoverage.lifetime}</p>}
     {ready && shownView === "cost" && <p className="muted">Cumulative measured cost adds priced intervals. Missing intervals are omitted and can make the total incomplete.</p>}
     {data && !series.isError && <>
-      {(hasData || events.length > 0) && <ReportChart key={path} data={data} title={definition.label} unit={definition.unit} stack={stacked && allowStack} link={link} />}
+      {(hasData || events.length > 0) && <ReportChart data={data} title={definition.label} unit={definition.unit} stack={stacked && allowStack} link={link} />}
       <RecentMeasurements data={data} />
     </>}
     {grid && !series.isError && <div className="analytics-grid">
@@ -359,7 +361,7 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
           {grid.seriesLimited.some((metric) => metrics.includes(metric)) && <p className="muted">Filter the scope or choose a shorter range to see this breakdown.</p>}
           {!hasPanel && <p className="muted">No measurements for this range.</p>}
           {panel && <p className="muted">{panel.source === "live" ? "Live fleet observations" : "Stored history"} · {formatBucket(panel.width)} bins</p>}
-          {panel && (hasPanel || panel.events.length > 0) && <ReportChart key={path} data={panel} title={title}
+          {panel && (hasPanel || panel.events.length > 0) && <ReportChart data={panel} title={title}
             unit={analyticsMetrics[metrics[0]!].unit} stack={stacked && !!stack} link={link} />}
         </section>;
       })}

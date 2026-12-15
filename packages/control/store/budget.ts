@@ -247,3 +247,37 @@ export async function readBudgetEvents(store: BatchRunner, scope: BudgetScopeKey
     detail: JSON.parse(String(row.detail)) as unknown,
   }));
 }
+
+/** Read the latest events for multiple budget scopes in a single query. */
+export async function readBudgetEventsForScopes(
+  store: BatchRunner,
+  scopes: readonly BudgetScopeKey[],
+  limit = 20,
+): Promise<Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>> {
+  const result = new Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>();
+  if (!scopes.length) return result;
+  for (const scope of scopes) result.set(`${scope.kind}:${scope.id}`, []);
+  const includeFleet = scopes.some((s) => s.kind === "fleet") ? 1 : 0;
+  const poolIds = scopes.filter((s) => s.kind === "pool").map((s) => s.id);
+  const [rows] = await store.runBatch([{
+    sql: `WITH ranked AS (
+      SELECT scope_kind AS scopeKind, scope_id AS scopeId, occurred_at AS at,
+        actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail,
+        row_number() OVER (PARTITION BY scope_kind, scope_id ORDER BY occurred_at DESC, rowid DESC) AS rn
+      FROM budget_events
+      WHERE ($fleet = 1 AND scope_kind = 'fleet' AND scope_id = '*')
+        OR (scope_kind = 'pool' AND scope_id IN (SELECT value FROM json_each($pools)))
+    )
+    SELECT scopeKind, scopeId, at, actorType, actorId, kind, detail
+    FROM ranked WHERE rn <= $limit ORDER BY scopeKind, scopeId, rn`,
+    args: { $fleet: includeFleet, $pools: JSON.stringify(poolIds), $limit: limit },
+  }]);
+  for (const row of rows!) {
+    const key = `${String(row.scopeKind)}:${String(row.scopeId)}`;
+    result.get(key)?.push({
+      at: Number(row.at), actor: `${String(row.actorType)}:${String(row.actorId)}`, kind: String(row.kind),
+      detail: JSON.parse(String(row.detail)) as unknown,
+    });
+  }
+  return result;
+}

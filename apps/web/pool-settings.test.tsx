@@ -30,7 +30,7 @@ const put = (path: string, body: unknown) => new Request(`https://example.invali
 async function poolRoutes(adminCeiling: number) {
   const directory = mkdtempSync(join(tmpdir(), "pool-settings-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(join(directory, "store.sqlite"));
+  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
   cleanup.push(() => store.close());
   store.applyMigrations(store.claimLease("pool-settings-test", 60_000)!);
   await createPool(store, {

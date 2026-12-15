@@ -1,3 +1,15 @@
 **/node_modules
 **/dist
 .git
+**/*.test.ts
+**/*.test.tsx
+**/README.md
+*.md
+!LICENSE.md
+docs
+examples
+runner
+scripts
+templates
+tests
+tools

@@ -221,13 +221,14 @@ test("starts the telemetry reporter only when the manager set it up, and keeps t
   const telemetry = { BK_BUNNY_TELEMETRY_URL: "https://ci-admin.example.test/v1/telemetry", BK_BUNNY_TELEMETRY_TOKEN: "fixture-telemetry-token" };
   const withoutPod = run(["start"], { ...credentials, ...telemetry });
   expect(withoutPod.out).toContain("telemetry-token=\n");
-  await Bun.sleep(100);
+  await Bun.sleep(50);
   expect(existsSync(log)).toBe(false);
 
   const started = run(["start"], { ...credentials, ...telemetry, BUNNYNET_MC_PODID: "pod-1" });
   expect(started.code).toBe(0);
   expect(started.out).toContain("telemetry-token=\n");
-  for (let n = 0; n < 20 && !existsSync(log); n++) await Bun.sleep(50);
+  // Wait for the reporter to finish writing its line, not just create the 0-byte redirected file.
+  for (let n = 0; n < 100 && (!existsSync(log) || !readFileSync(log, "utf8").endsWith("\n")); n++) await Bun.sleep(10);
   expect(readFileSync(log, "utf8")).toBe("token=fixture-telemetry-token\n");
 });
 

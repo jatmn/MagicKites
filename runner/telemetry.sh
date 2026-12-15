@@ -44,12 +44,23 @@ unset BK_BUNNY_TELEMETRY_TOKEN token
 
 # A whole number as JSON: digits only, at most 15 of them, no leading zeros, or null.
 whole() {
-    case $1 in ''|*[!0-9]*|????????????????*) printf 'null' ;; *) printf '%s' "$1" | sed 's/^0*\([0-9]\)/\1/' ;; esac
+    case $1 in
+        ''|*[!0-9]*|????????????????*) printf 'null' ;;
+        *)
+            _w=${1#"${1%%[!0]*}"}
+            printf '%s' "${_w:-0}"
+            ;;
+    esac
 }
 
 # A whole number from a file, or null.
 number() {
-    if [ -f "$1" ]; then whole "$(cat "$1" 2>/dev/null)"; else printf 'null'; fi
+    _n=
+    if [ -f "$1" ] && { IFS= read -r _n < "$1" 2>/dev/null || [ -n "$_n" ]; }; then
+        whole "$_n"
+    else
+        printf 'null'
+    fi
 }
 
 # The number after a key in "key value" lines, such as cgroup v2 stat files.
@@ -89,7 +100,8 @@ builds_bytes() {
 # Executables still running while no job is: up to ten names, safe characters only.
 leftovers() {
     for comm in "$proc"/[0-9]*/comm; do
-        name=$(cat "$comm" 2>/dev/null) || continue
+        name=
+        [ -r "$comm" ] && { IFS= read -r name < "$comm" 2>/dev/null || [ -n "$name" ]; } || continue
         case $name in
             # The agent, shells and the reporter's own tools aren't leftovers.
             buildkite-agent|bash|sh|dash|sleep|cat|du|curl|sort|head|tail|tr|sed|timeout|tini|dumb-init|bunny-*) continue ;;
@@ -108,7 +120,10 @@ uuid_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[
 # True while a job other than the tracked one has started: running now, or finished and still
 # waiting in its file.
 newer_job() {
-    now_current=$(cat "$state/current" 2>/dev/null) || now_current=
+    now_current=
+    if [ -r "$state/current" ]; then
+        IFS= read -r now_current < "$state/current" 2>/dev/null || [ -n "$now_current" ] || now_current=
+    fi
     # shellcheck disable=SC2254 # the pattern is a glob on purpose
     case $now_current in $uuid_pattern) [ "$now_current" != "$tracked" ] && return 0 ;; esac
     for candidate in "$state/jobs"/*; do
@@ -138,7 +153,11 @@ while :; do
     if [ "$job_cpu_cgroup" != "$cgroup" ]; then
         quota_throttled=$(field "$job_cpu_cgroup/cpu.stat" throttled_usec)
         # A prepared quota applies only after the job reports attachment.
-        if [ "$(cat "$state/job-cpu-cgroup" 2>/dev/null)" = "$job_cpu_cgroup" ]; then
+        _jcg=
+        if [ -r "$state/job-cpu-cgroup" ]; then
+            IFS= read -r _jcg < "$state/job-cpu-cgroup" 2>/dev/null || [ -n "$_jcg" ] || _jcg=
+        fi
+        if [ "$_jcg" = "$job_cpu_cgroup" ]; then
             sample_throttled=$quota_throttled
         fi
     fi
@@ -151,7 +170,10 @@ while :; do
     # Directory sizes are read once a minute, and when a job is first seen or ends.
     [ $((round % 6)) -eq 1 ] && size=$(builds_bytes)
 
-    current=$(cat "$state/current" 2>/dev/null) || current=
+    current=
+    if [ -r "$state/current" ]; then
+        IFS= read -r current < "$state/current" 2>/dev/null || [ -n "$current" ] || current=
+    fi
     # shellcheck disable=SC2254 # the pattern is a glob on purpose
     case $current in $uuid_pattern) ;; *) current= ;; esac
     # This round's numbers belong to the tracked job only while no newer job has started, including one
@@ -219,10 +241,14 @@ while :; do
 
     # Keep at most 100 unsent records. Each report carries the oldest three, and only those are dropped
     # once taken, so an outage longer than three jobs still sends every record.
-    tail -n 100 "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished"
-    head -n 3 "$state/finished" > "$state/batch"
-    sent=$(wc -l < "$state/batch" | tr -d ' ')
-    finished_records=$(tr '\n' ',' < "$state/batch" | sed 's/,$//')
+    sent=0
+    finished_records=
+    if [ -s "$state/finished" ]; then
+        tail -n 100 "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished"
+        head -n 3 "$state/finished" > "$state/batch"
+        sent=$(wc -l < "$state/batch" | tr -d ' ')
+        finished_records=$(tr '\n' ',' < "$state/batch" | sed 's/,$//')
+    fi
 
     job=null
     if [ -n "$tracked" ]; then
@@ -242,11 +268,15 @@ while :; do
         [1-5][0-9][0-9]) printf 'Runner telemetry report failed (HTTP %s).\n' "$status" >&2 ;;
         *) printf '%s\n' 'Runner telemetry could not reach the manager.' >&2 ;;
     esac
-    case $status in
-        2??|400|413) tail -n +$((sent + 1)) "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished" ;;
-    esac
+    if [ "$sent" -gt 0 ]; then
+        case $status in
+            2??|400|413) tail -n +$((sent + 1)) "$state/finished" > "$state/finished.tmp" && mv "$state/finished.tmp" "$state/finished" ;;
+        esac
+    fi
 
     [ "$rounds" -gt 0 ] && [ "$round" -ge "$rounds" ] && exit 0
-    sleep "$interval" & wait $! 2>/dev/null
-    kill $! 2>/dev/null
+    if [ "$interval" != 0 ]; then
+        sleep "$interval" & wait $! 2>/dev/null
+        kill $! 2>/dev/null
+    fi
 done

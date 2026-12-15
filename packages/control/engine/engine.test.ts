@@ -34,8 +34,9 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const filename = join(directory, "store.sqlite");
   let now = 1_800_000_000_000;
-  const store = new SqliteControlStore(filename, () => now);
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
   const observe = new Database(filename);
+  observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());
   let lease: { holderId: string; fence: number } = store.claimLease("engine-test", 86_400_000)!;
   store.applyMigrations(lease);

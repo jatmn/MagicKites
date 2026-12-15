@@ -4,7 +4,7 @@ import { budgetStateOf, budgetUsageMaxAgeMs, describeBudget } from "../../../pac
 import { releaseBudgetHold, utcBudgetPeriod, type BudgetMode } from "../../../packages/control/budget/budget.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
-  clearBudgetHold, readBudgetEvents, readBudgets, setBudgetPolicy, type BudgetScopeKey, type StoredBudget,
+  clearBudgetHold, readBudgetEvents, readBudgetEventsForScopes, readBudgets, setBudgetPolicy, type BudgetScopeKey, type StoredBudget,
 } from "../../../packages/control/store/budget.ts";
 
 export interface BudgetRoutesOptions {
@@ -102,10 +102,11 @@ export function createBudgetRoutes(options: BudgetRoutesOptions) {
     const visible = [...(grant.pools === "*" ? [fleet] : []), ...pools.values()]
       .filter((stored) => options.grants.allows(user.githubUserId, "view-policy", authorizationScope(stored.scope)));
     const period = utcBudgetPeriod(time);
+    const eventsByScope = await readBudgetEventsForScopes(options.store, visible.map((stored) => stored.scope));
     return reply({
       period: { start: period.startMs, end: period.endMs },
       maxUsageAgeMs: budgetUsageMaxAgeMs,
-      budgets: await Promise.all(visible.map(async (stored) => present(stored, fleet, time, await readBudgetEvents(options.store, stored.scope)))),
+      budgets: visible.map((stored) => present(stored, fleet, time, eventsByScope.get(`${stored.scope.kind}:${stored.scope.id}`) ?? [])),
     });
   }
 

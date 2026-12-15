@@ -103,9 +103,24 @@ function Prices({ card }: { card: RateCardView }) {
   </dl>;
 }
 
-function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Editor }) {
+function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: number; hasExistingCards: boolean; editor: Editor }) {
   const [status, setStatus] = useState("");
   const [errors, setErrors] = useState<Errors>({});
+  const formRef = useRef<HTMLFormElement>(null);
+
+  function prefillDefaults() {
+    const form = formRef.current;
+    if (!form) return;
+    const set = (name: string, value: string) => {
+      const input = form.elements.namedItem(name);
+      if (input instanceof HTMLInputElement) input.value = value;
+    };
+    set("cpuCoreHour", "0.02");
+    set("ramBlockHour", "0.000313");
+    set("egressGb", "0.01");
+    setErrors({});
+    setStatus("Filled Bunny published USD defaults. Verify against Bunny’s pricing page before saving.");
+  }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -130,8 +145,9 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
       : saved ? await failure(saved) : "The manager didn't answer.");
   }
 
-  return <form className="settings-form" noValidate onSubmit={(event) => void save(event)}>
-    <p className="form-help">Check <a href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving. Saved cards cannot be edited.</p>
+  return <form ref={formRef} className="settings-form" noValidate onSubmit={(event) => void save(event)}>
+    <p className="form-help">Check <a href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving. Saved cards cannot be edited.{" "}
+      <Button type="button" onClick={prefillDefaults}>Prefill Bunny USD defaults</Button></p>
     <div className="form-grid">
       <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02" error={errors.cpuCoreHour}
         hint="One CPU core in use for one hour." />
@@ -142,10 +158,10 @@ function RateCardForm({ periodStart, editor }: { periodStart: number; editor: Ed
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
-      <label><input type="radio" name="start" value="hour" defaultChecked />
-        <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
-      <label><input type="radio" name="start" value="month" />
+      <label><input type="radio" name="start" value="month" defaultChecked={!hasExistingCards} />
         <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
+      <label><input type="radio" name="start" value="hour" defaultChecked={hasExistingCards} />
+        <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
     </fieldset>
     <SaveFooter label="Add rate card" status={status} />
   </form>;
@@ -468,7 +484,7 @@ function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
       setAddingRates(false);
       editor.discard();
     }}>
-      <RateCardForm periodStart={data.period.start} editor={editor} />
+      <RateCardForm periodStart={data.period.start} hasExistingCards={data.rateCards.length > 0} editor={editor} />
     </UsageDialog>}
   </div>;
 }
@@ -527,7 +543,7 @@ export function createUsage(container: HTMLElement) {
   const unconfirmed = (message: string, unread?: string) =>
     unread ?? `${message} The page couldn't refresh, so the figures below may be out of date. Use Refresh to update them.`;
 
-  async function load(message = "", background = false, section?: Section, unread?: string) {
+  async function load(message = "", background = false, section?: Section, unread?: string, force = false) {
     if (!active || !session || (background && foreground)) return;
     const current = ++request;
     const scope = pool;
@@ -538,19 +554,26 @@ export function createUsage(container: HTMLElement) {
     }
     const params = new URLSearchParams({ month });
     if (scope) params.set("pool", scope);
+    const queryKey = ["manager-usage", month, scope] as const;
     try {
+      if (section || force) {
+        await queries.cancelQueries({ queryKey, exact: true });
+        queries.removeQueries({ queryKey, exact: true });
+      }
       const result = await queries.fetchQuery({
-        queryKey: ["manager-usage", current],
+        queryKey,
+        staleTime: background || section || force ? 0 : 30_000,
         queryFn: async ({ signal }) => {
-          const data = await fetchJson<UsageResponse>(`/v1/usage?${params}`, signal);
-          signal.throwIfAborted();
-          const budgets = await fetchJson<{ budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null);
+          const [data, budgets] = await Promise.all([
+            fetchJson<UsageResponse>(`/v1/usage?${params}`, signal),
+            fetchJson<{ budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null),
+          ]);
           return { data, budgets: budgets?.budgets ?? null, pool: scope };
         },
       });
       if (current !== request || (background && editing())) return;
       report = result;
-      renderKey++;
+      if (!background) renderKey++;
       dirty = false;
       // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
       const readBack = section !== "budgets" || result.budgets !== null;
@@ -580,7 +603,7 @@ export function createUsage(container: HTMLElement) {
   }
 
   function refresh() {
-    if (active && !container.hidden && session && !editing()) void load("", true);
+    if (active && !container.hidden && session && !editing()) void load("", true, undefined, undefined, true);
   }
 
   return {

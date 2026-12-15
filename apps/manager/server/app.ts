@@ -5,6 +5,7 @@ type Handler = (request: Request) => Promise<Response>;
 
 export interface StaticAsset {
   readonly body: Blob;
+  readonly gzip?: Blob;
   readonly type: string;
   /** Content-hashed files may be cached. Everything else is private and uncached. */
   readonly immutable: boolean;
@@ -103,11 +104,19 @@ export async function loadAssets(directory: string): Promise<Map<string, StaticA
     const type = contentTypes[extension];
     if (!type) continue;
     const body = Bun.file(join(directory, entry.name));
-    if (entry.name === "index.html") assets.set("/", { body, type, immutable: false });
-    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, type, immutable: true });
+    const raw = new Uint8Array(await body.arrayBuffer());
+    const compressed = raw.byteLength >= 512 ? Bun.gzipSync(raw) : undefined;
+    const gzip = compressed && compressed.byteLength < raw.byteLength ? new Blob([compressed]) : undefined;
+    if (entry.name === "index.html") assets.set("/", { body, gzip, type, immutable: false });
+    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, gzip, type, immutable: true });
   }
   if (!assets.has("/")) throw new Error("The manager UI build has no index.html");
   return assets;
+}
+
+function acceptsGzip(request: Request): boolean {
+  const header = request.headers.get("Accept-Encoding");
+  return header !== null && /\bgzip\b/i.test(header) && !/\bgzip\s*;\s*q\s*=\s*0(?:\.0*)?\b/i.test(header);
 }
 
 function json(status: number, error: string, headers: HeadersInit = {}): Response {
@@ -187,10 +196,12 @@ export function createManagerApp(options: ManagerAppOptions) {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return { response: json(405, "method-not-allowed", { Allow: "GET, HEAD" }), cacheable: false };
     }
-    const headers: Record<string, string> = { "Content-Type": asset.type };
+    const headers: Record<string, string> = { "Content-Type": asset.type, Vary: "Accept-Encoding" };
     if (path === "/") headers["Content-Security-Policy"] = contentSecurityPolicy;
+    const useGzip = asset.gzip !== undefined && acceptsGzip(request);
+    if (useGzip) headers["Content-Encoding"] = "gzip";
     return {
-      response: new Response(request.method === "HEAD" ? null : asset.body, { headers }),
+      response: new Response(request.method === "HEAD" ? null : (useGzip ? asset.gzip! : asset.body), { headers }),
       cacheable: asset.immutable,
     };
   }
@@ -210,6 +221,26 @@ export function createManagerApp(options: ManagerAppOptions) {
     headers.set("X-Content-Type-Options", "nosniff");
     headers.set("Referrer-Policy", "no-referrer");
     headers.set("X-Frame-Options", "DENY");
+    const contentType = headers.get("Content-Type") ?? "";
+    if (
+      request.method !== "HEAD" &&
+      !headers.has("Content-Encoding") &&
+      acceptsGzip(request) &&
+      contentType.startsWith("application/json") &&
+      response.body !== null
+    ) {
+      const raw = new Uint8Array(await response.arrayBuffer());
+      if (raw.byteLength >= 1024) {
+        const compressed = Bun.gzipSync(raw);
+        if (compressed.byteLength < raw.byteLength) {
+          headers.set("Content-Encoding", "gzip");
+          if (!headers.get("Vary")?.toLowerCase().includes("accept-encoding")) headers.append("Vary", "Accept-Encoding");
+          headers.delete("Content-Length");
+          return new Response(compressed, { status: response.status, statusText: response.statusText, headers });
+        }
+      }
+      return new Response(raw, { status: response.status, statusText: response.statusText, headers });
+    }
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   };
 }

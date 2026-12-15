@@ -222,8 +222,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS fleetCeiling,
           ${latestPolicy("admin_ceiling", "pool", "(SELECT pool_id FROM operations WHERE id = $id)")} AS poolCeiling,
           ${latestPolicy("operating_maximum", "pool", "(SELECT pool_id FROM operations WHERE id = $id)")} AS operatingMaximum,
-          (SELECT count(*) FROM runners WHERE state IN (${occupying})) AS fleetOccupied,
-          (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL) AS pendingCreates`,
+          (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) AS fleetOccupied,
+          (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL) AS pendingCreates`,
       args,
     },
   ]);
@@ -395,7 +395,7 @@ function budgetStatements(operationId: string, now: number, admission: BudgetAdm
             reserved_at, covered_until)
           SELECT $operationId, $kind, $id, live, live * $allowance, $now, $until
           FROM (SELECT max(1, count(*)) AS live FROM runners
-            WHERE create_request_key LIKE $operationId || ':%' AND state IN (${occupying}))
+            WHERE deleted_at IS NULL AND create_request_key LIKE $operationId || ':%' AND state IN (${occupying}))
           WHERE true
           ON CONFLICT (operation_id, scope_kind, scope_id) DO UPDATE SET instances = excluded.instances,
             allowance_microdollars = excluded.allowance_microdollars,
@@ -438,14 +438,14 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
     // since the step started applies, and pools that share the fleet ceiling
     // can't both take its last place.
-    const poolCount = `(SELECT count(*) FROM runners WHERE pool_id = $poolId AND state IN (${occupying}))`;
+    const poolCount = `(SELECT count(*) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying}))`;
     statements.push(guard("capacity", `
       ${poolCount} < $target
       AND ${poolCount} < ${latestPolicy("admin_ceiling", "pool", "$poolId")}
       AND ${poolCount} < coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
-      AND (SELECT count(*) FROM runners WHERE state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
-      AND $accountApps + (SELECT count(*) FROM runners WHERE state = 'creating' AND app_id IS NULL)
-        + (SELECT count(*) FROM runners WHERE state IN (${occupying}) AND app_id IS NOT NULL
+      AND (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) < ${latestPolicy("admin_ceiling", "fleet", "'*'")}
+      AND $accountApps + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state = 'creating' AND app_id IS NULL)
+        + (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying}) AND app_id IS NOT NULL
           AND $listed IS NOT NULL AND app_id NOT IN (SELECT value FROM json_each($listed)))
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}

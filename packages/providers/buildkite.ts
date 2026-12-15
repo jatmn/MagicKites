@@ -104,6 +104,7 @@ interface BuildkiteReadOptions {
   organization: string;
   token: string;
   fetch?: ProviderFetch;
+  tokenReadTimeoutMs?: number;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -300,10 +301,11 @@ export class BuildkiteReadClient {
   readonly #agentsUrl: URL;
   readonly #fetch: ProviderFetch;
   readonly #headers: Headers;
+  readonly #tokenReadTimeoutMs: number;
   #analyticsBlockedUntil = 0;
   readonly #queueIds = new Map<string, { id: string; key: string; expires: number }>();
 
-  constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
+  constructor({ organization, token, fetch = globalThis.fetch, tokenReadTimeoutMs: timeout = tokenReadTimeoutMs }: BuildkiteReadOptions) {
     if (
       typeof organization !== "string" || !organizationPattern.test(organization) ||
       typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
@@ -314,6 +316,7 @@ export class BuildkiteReadClient {
     this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
     this.#fetch = fetch;
     this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
+    this.#tokenReadTimeoutMs = timeout;
   }
 
   async #getQueue(clusterId: string, queueId: string, signal?: AbortSignal) {
@@ -458,7 +461,7 @@ export class BuildkiteReadClient {
       url: new URL("/v3/token", agentOrigin),
       headers: { Authorization: `Token ${agentToken}` },
       fetch: this.#fetch,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(tokenReadTimeoutMs)]),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
       retry: false,
       successStatus: 200,
     }).then(object).catch((error: unknown) => error instanceof ProviderError ? error : null);
@@ -527,7 +530,7 @@ export class BuildkiteReadClient {
       // Buildkite can hide token details without the relevant cluster permissions.
       const scope = await readProviderJson({
         url, headers: this.#headers, fetch: this.#fetch,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(tokenReadTimeoutMs)]),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
         retry: false, successStatus: 200,
       }).then(object).catch(() => null);
       if (scope && identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()) {
@@ -616,15 +619,17 @@ export class BuildkiteReadClient {
   }> {
     const listed = await this.listAgents(queueId);
     const listedIds = new Set(listed.map(({ id }) => id));
+    const missing = [...new Set(knownAgentIds)].filter((id) => !listedIds.has(id));
     const directlyChecked = new Map<string, BuildkiteRegistration | null>();
-    for (const id of new Set(knownAgentIds)) {
-      if (listedIds.has(id)) continue;
-      try {
-        directlyChecked.set(id, await this.getAgent(id));
-      } catch (error) {
-        if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
-        directlyChecked.set(id, null);
-      }
+    for (let offset = 0; offset < missing.length; offset += 6) {
+      await Promise.all(missing.slice(offset, offset + 6).map(async (id) => {
+        try {
+          directlyChecked.set(id, await this.getAgent(id));
+        } catch (error) {
+          if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
+          directlyChecked.set(id, null);
+        }
+      }));
     }
     return { listed, directlyChecked };
   }

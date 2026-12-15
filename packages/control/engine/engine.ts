@@ -1140,76 +1140,89 @@ function holdsEffect(retirement: RetirementState): boolean {
 async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
   const { plan } = retirement;
   const spare = (state.operation.target as { spare?: Spare }).spare;
-  let interveningFinish = false;
   const observedAt = deps.now();
-  let app: DrainObservation["app"] = { state: "unknown", appId: plan.appId };
-  try {
-    const found = await deps.bunny.getApp(plan.appId);
-    const container = found.containers.length === 1 ? found.containers[0]! : null;
-    if (container) {
-      try {
-        const overview = await deps.bunny.getOverview(plan.appId);
-        app = {
-          state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
-          digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
-          activeInstances: overview.activeInstances,
-        };
-      } catch {
-        // The app exists; without its pods it stays unknown.
-      }
-    }
-  } catch (error) {
-    if (error instanceof ProviderError && error.kind === "not-found") app = { state: "absent", appId: plan.appId };
-  }
 
-  let agent: DrainObservation["agent"] = { state: "unknown", agentId: plan.agentId };
-  let membership: DrainObservation["membership"] = { complete: false, matchingAgentIds: [] };
-  try {
-    const registrations = await deps.buildkite.listAgents(state.pool.queueId);
-    membership = {
-      complete: true,
-      matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
-    };
-    const listed = registrations.find(({ id }) => id === plan.agentId);
-    if (spare && listed) {
-      interveningFinish = spareFinish(listed, observedAt) !== spare.finished;
-    }
-    if (listed && listed.connectionState === "connected") {
-      const status = await deps.buildkite.getAgentStatus(listed);
-      agent = {
-        state: "connected",
-        agentId: listed.id,
-        queueId: listed.queue ?? "",
-        appTag: listed.bunnyAppId ?? "",
-        podTag: listed.bunnyPodId ?? "",
-        releaseTag: listed.runnerRelease ?? "",
-        activity: status.activity.kind === "busy" ? "running" : status.activity.kind === "idle" ? "idle" : "unknown",
-        pause: status.paused
-          ? {
-            state: "paused",
-            note: status.pausedNote,
-            expiresAt: status.pausedAt && status.pausedTimeoutInMinutes !== null
-              ? Date.parse(status.pausedAt) + status.pausedTimeoutInMinutes * minute
-              : null,
-          }
-          : { state: "unpaused" },
-      };
-    } else {
-      // The queue list omits disconnected agents. Read the registration itself.
-      try {
-        const direct = await deps.buildkite.getAgent(plan.agentId);
-        const connection = direct.connectionState;
-        agent = connection === "disconnected" || connection === "lost" || connection === "stopped"
-          ? { state: connection, agentId: plan.agentId }
-          : { state: "unknown", agentId: plan.agentId };
-      } catch (error) {
-        // A registration Buildkite no longer has can't take a job.
-        if (error instanceof ProviderError && error.kind === "not-found") agent = { state: "stopped", agentId: plan.agentId };
+  const readApp = async (): Promise<DrainObservation["app"]> => {
+    try {
+      const found = await deps.bunny.getApp(plan.appId);
+      const container = found.containers.length === 1 ? found.containers[0]! : null;
+      if (container) {
+        try {
+          const overview = await deps.bunny.getOverview(plan.appId);
+          return {
+            state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
+            digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+            activeInstances: overview.activeInstances,
+          };
+        } catch {
+          // The app exists; without its pods it stays unknown.
+        }
       }
+      return { state: "unknown", appId: plan.appId };
+    } catch (error) {
+      if (error instanceof ProviderError && error.kind === "not-found") return { state: "absent", appId: plan.appId };
+      return { state: "unknown", appId: plan.appId };
     }
-  } catch {
-    membership = { complete: false, matchingAgentIds: [] };
-  }
+  };
+
+  const readAgent = async (): Promise<{
+    agent: DrainObservation["agent"];
+    membership: DrainObservation["membership"];
+    interveningFinish: boolean;
+  }> => {
+    let agent: DrainObservation["agent"] = { state: "unknown", agentId: plan.agentId };
+    let membership: DrainObservation["membership"] = { complete: false, matchingAgentIds: [] };
+    let interveningFinish = false;
+    try {
+      const registrations = await deps.buildkite.listAgents(state.pool.queueId);
+      membership = {
+        complete: true,
+        matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
+      };
+      const listed = registrations.find(({ id }) => id === plan.agentId);
+      if (spare && listed) {
+        interveningFinish = spareFinish(listed, observedAt) !== spare.finished;
+      }
+      if (listed && listed.connectionState === "connected") {
+        const status = await deps.buildkite.getAgentStatus(listed);
+        agent = {
+          state: "connected",
+          agentId: listed.id,
+          queueId: listed.queue ?? "",
+          appTag: listed.bunnyAppId ?? "",
+          podTag: listed.bunnyPodId ?? "",
+          releaseTag: listed.runnerRelease ?? "",
+          activity: status.activity.kind === "busy" ? "running" : status.activity.kind === "idle" ? "idle" : "unknown",
+          pause: status.paused
+            ? {
+              state: "paused",
+              note: status.pausedNote,
+              expiresAt: status.pausedAt && status.pausedTimeoutInMinutes !== null
+                ? Date.parse(status.pausedAt) + status.pausedTimeoutInMinutes * minute
+                : null,
+            }
+            : { state: "unpaused" },
+        };
+      } else {
+        // The queue list omits disconnected agents. Read the registration itself.
+        try {
+          const direct = await deps.buildkite.getAgent(plan.agentId);
+          const connection = direct.connectionState;
+          agent = connection === "disconnected" || connection === "lost" || connection === "stopped"
+            ? { state: connection, agentId: plan.agentId }
+            : { state: "unknown", agentId: plan.agentId };
+        } catch (error) {
+          // A registration Buildkite no longer has can't take a job.
+          if (error instanceof ProviderError && error.kind === "not-found") agent = { state: "stopped", agentId: plan.agentId };
+        }
+      }
+    } catch {
+      membership = { complete: false, matchingAgentIds: [] };
+    }
+    return { agent, membership, interveningFinish };
+  };
+
+  const [app, { agent, membership, interveningFinish }] = await Promise.all([readApp(), readAgent()]);
 
   const activityState = interveningFinish ? "active" : agent.state === "connected"
     ? agent.activity === "idle" ? "idle" : agent.activity === "unknown" ? "unknown" : "active"
@@ -1251,6 +1264,7 @@ async function chooseRetirement(
   }
   const candidates: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   const busy: typeof candidates = [];
+  const eligible: Array<{ runner: EngineRunner; registration: BuildkiteRegistration }> = [];
   let coolingDown = false;
   for (const runner of live) {
     if (spare && runner.runnerId !== spare.runnerId) continue;
@@ -1279,11 +1293,23 @@ async function chooseRetirement(
     if (matches.length !== 1 || matches[0]!.connectionState !== "connected" || !matches[0]!.runnerRelease) continue;
     if (spare && (runner.activityGeneration !== spare.generation || matches[0]!.id !== spare.agentId ||
         spareFinish(matches[0]!, now) !== spare.finished)) return step.finish("deferred", "stale-surplus");
+    eligible.push({ runner, registration: matches[0]! });
+  }
+  const statuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(eligible.length).fill(null);
+  let nextIdx = 0;
+  const workers = Math.min(6, eligible.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (nextIdx < eligible.length) {
+      const idx = nextIdx++;
+      statuses[idx] = await deps.buildkite.getAgentStatus(eligible[idx]!.registration).catch(() => null);
+    }
+  }));
+  for (let i = 0; i < eligible.length; i++) {
+    const status = statuses[i];
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.
-    const status = await deps.buildkite.getAgentStatus(matches[0]!).catch(() => null);
     if (!status || status.paused) continue;
-    if (status.activity.kind === "idle") candidates.push({ runner, registration: matches[0]! });
-    else if (status.activity.kind === "busy") busy.push({ runner, registration: matches[0]! });
+    if (status.activity.kind === "idle") candidates.push(eligible[i]!);
+    else if (status.activity.kind === "busy") busy.push(eligible[i]!);
   }
   // A pause, a busy agent or missing identity invalidates this particular idle proof.
   // Never reuse it if the same registration becomes available again between passes.

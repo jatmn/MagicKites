@@ -80,7 +80,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   const [fleet, pools, runners] = await store.runBatch([
     {
       sql: `SELECT ${latestPolicy("admin_ceiling", "fleet", "'*'")} AS fleetCeiling,
-        (SELECT count(*) FROM runners WHERE state IN (${occupying})) AS fleetOccupied`,
+        (SELECT count(*) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})) AS fleetOccupied`,
     },
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
@@ -128,7 +128,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           runner_activity.last_finished_at AS lastFinishedAt,
           runner_activity.refreshed_generation AS refreshedGeneration
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
-        WHERE runners.state IN (${occupying})
+        WHERE runners.deleted_at IS NULL AND runners.state IN (${occupying})
         ORDER BY runners.pool_id, runners.slot`,
     },
   ]);

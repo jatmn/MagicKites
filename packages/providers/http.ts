@@ -198,6 +198,8 @@ interface WriteOptions {
   headers: HeadersInit;
   body?: unknown;
   signal?: AbortSignal;
+  /** Override the default 10s mutation deadline (primarily for tests). */
+  timeoutMs?: number;
   /** Map provider-specific statuses, such as a quota response, before the defaults. */
   classify?: (status: number) => ProviderErrorKind | undefined;
   /** Extract safe details and check whether the error indicates the write may have applied. */
@@ -253,7 +255,7 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
   if (options.signal?.aborted) throw new ProviderWriteError("unavailable", undefined, { uncertain: false });
-  const timeout = AbortSignal.timeout(writeTimeoutMs);
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? writeTimeoutMs);
   let response: Response;
   try {
     response = await options.fetch(options.url, {

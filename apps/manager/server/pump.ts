@@ -20,6 +20,7 @@ export class OperationPump {
   #running: Promise<void> | null = null;
   #again = false;
   #nextDelay = 0;
+  #started = false;
   #stopped = false;
 
   constructor({ intervalMs = 5_000, batchSize = 10, ...options }: PumpOptions) {
@@ -27,7 +28,10 @@ export class OperationPump {
   }
 
   start(): void {
-    if (!this.#stopped) this.#schedule(0);
+    if (!this.#stopped) {
+      this.#started = true;
+      this.#schedule(0);
+    }
   }
 
   /** Run a pass now, or right after the current one. */
@@ -41,8 +45,33 @@ export class OperationPump {
     this.#schedule(0);
   }
 
-  /** One pass. Exposed for tests. */
+  /** One pass. Exposed for tests; never overlaps an in-flight scheduled pass. */
   async pass(): Promise<void> {
+    let rearm = this.#started;
+    for (;;) {
+      if (this.#timer) {
+        clearTimeout(this.#timer);
+        this.#timer = null;
+        rearm = true;
+      }
+      if (!this.#running) break;
+      await this.#running;
+    }
+    const run = this.#runPass();
+    this.#running = run;
+    try {
+      await run;
+    } finally {
+      if (this.#running === run) this.#running = null;
+      if (!this.#stopped && (this.#again || rearm)) {
+        const again = this.#again;
+        this.#again = false;
+        this.#schedule(again ? 0 : this.#nextDelay);
+      }
+    }
+  }
+
+  async #runPass(): Promise<void> {
     const { engine, intervalMs, batchSize } = this.#options;
     this.#nextDelay = intervalMs;
     if (!this.#options.holdsLease()) return;
@@ -76,15 +105,16 @@ export class OperationPump {
   #schedule(delay: number): void {
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.pass().catch((error: unknown) => {
+      const run = this.#runPass().catch((error: unknown) => {
         this.#options.log?.("pump-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
-        this.#running = null;
+        if (this.#running === run) this.#running = null;
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
         this.#schedule(again ? 0 : this.#nextDelay);
       });
+      this.#running = run;
     }, delay);
   }
 

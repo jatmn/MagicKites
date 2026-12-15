@@ -18,6 +18,8 @@ export function createStreamRoute(options: {
     if (request.method !== "GET") {
       return Response.json({ error: "method-not-allowed" }, { status: 405, headers: { "Cache-Control": "private, no-store" } });
     }
+    const url = new URL(request.url);
+    const dedupe = url.searchParams.get("dedupe") === "1";
     const routed = (path: string) => new Request(new URL(path, request.url), { headers: request.headers, signal: request.signal });
     const snapshot = () => options.fleet(routed("/v1/fleet"));
     // Answer the first snapshot's failure directly, so a signed-out client gets a plain 401.
@@ -30,6 +32,8 @@ export function createStreamRoute(options: {
     let closed = false;
     let fetching = false;
     let fetchingActivity = false;
+    let lastFleetHash: number | bigint | null = null;
+    let lastActivityHash: number | bigint | null = null;
     const stop = () => {
       closed = true;
       clearInterval(timer);
@@ -66,8 +70,15 @@ export function createStreamRoute(options: {
           fetchingActivity = true;
           try {
             const response = await options.activity(routed("/v1/activity"));
-            if (response.ok) send("activity", await response.text());
-            else if (response.status === 401 || response.status === 403) {
+            if (response.ok) {
+              const body = await response.text();
+              if (dedupe) {
+                const hash = Bun.hash(body);
+                if (hash === lastActivityHash) return;
+                lastActivityHash = hash;
+              }
+              send("activity", body);
+            } else if (response.status === 401 || response.status === 403) {
               send("end", JSON.stringify({ status: response.status }));
               close();
             } else activityUnavailable({ status: response.status });
@@ -89,7 +100,17 @@ export function createStreamRoute(options: {
               close();
               return;
             }
-            send("fleet", body);
+            if (dedupe) {
+              const hash = Bun.hash(body);
+              if (hash === lastFleetHash) {
+                send("heartbeat", "{}");
+              } else {
+                lastFleetHash = hash;
+                send("fleet", body);
+              }
+            } else {
+              send("fleet", body);
+            }
             void publishActivity();
           } finally {
             fetching = false;
@@ -98,6 +119,7 @@ export function createStreamRoute(options: {
         return first.text().then((body) => {
           // The client may have left while the first body was read.
           if (closed) return;
+          if (dedupe) lastFleetHash = Bun.hash(body);
           send("fleet", body);
           void publishActivity();
           timer = setInterval(() => void next(), intervalMs);

@@ -88,10 +88,18 @@ export async function evaluateBudgets(
   const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };
 
   const evaluations: BudgetEvaluation[] = [];
-  const record = (stored: StoredBudget, decision: BudgetDecision, usage: BudgetUsage) => evaluations.push({
-    scope: stored.scope, expectedVersion: stored.version, hold: decision.hold, holdGeneration: decision.holdGeneration,
-    usage, latched: decision.holdGeneration > stored.holdGeneration,
-  });
+  const sameJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+  const record = (stored: StoredBudget, decision: BudgetDecision, usage: BudgetUsage) => {
+    const unchanged = stored.evaluatedAt !== null &&
+      stored.holdGeneration === decision.holdGeneration &&
+      sameJson(stored.hold, decision.hold) &&
+      sameJson(stored.usage, usage);
+    if (unchanged) return;
+    evaluations.push({
+      scope: stored.scope, expectedVersion: stored.version, hold: decision.hold, holdGeneration: decision.holdGeneration,
+      usage, latched: decision.holdGeneration > stored.holdGeneration,
+    });
+  };
   let fleetDecision: BudgetDecision | null = null;
   for (const [poolId, stored] of pools) {
     const usage = poolUsage.get(poolId) ?? usageOf(zeroTotals, !unmeasured.has(poolId));
@@ -114,14 +122,16 @@ export async function evaluateBudgets(
   // With no pools the fleet is still evaluated, so its hold and usage stay current.
   fleetDecision ??= evaluatePoolBudgets(budgetStateOf(fleet, fleetUsage), budgetStateOf({ ...fleet, scope: { kind: "pool", id: "-" }, policy: { ...fleet.policy, mode: "warn", limitMicrodollars: null }, hold: null, holdGeneration: 0 }, null), clock, null).fleet;
   record(fleet, fleetDecision, fleetUsage);
-  try {
-    await recordBudgetEvaluations(deps.store, lease, evaluations, now);
-  } catch (error) {
-    deps.log?.("budget-evaluation-write-error", { error: providerErrorKind(error) });
-    // A release or policy edit raced this pass, so these decisions may be stale: act only on the holds as
-    // stored, and evaluate again next pass. A shutdown never starts from a hold that wasn't saved.
-    result.clear();
-    return fallback();
+  if (evaluations.length > 0) {
+    try {
+      await recordBudgetEvaluations(deps.store, lease, evaluations, now);
+    } catch (error) {
+      deps.log?.("budget-evaluation-write-error", { error: providerErrorKind(error) });
+      // A release or policy edit raced this pass, so these decisions may be stale: act only on the holds as
+      // stored, and evaluate again next pass. A shutdown never starts from a hold that wasn't saved.
+      result.clear();
+      return fallback();
+    }
   }
   return result;
 }

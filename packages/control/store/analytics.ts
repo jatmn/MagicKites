@@ -122,20 +122,22 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
     SELECT 1 FROM runners AS chosen WHERE chosen.pool_id = p.pool_id AND chosen.runner_id = $runner
   )` : "";
   const overlaps = "a.slot >= $firstSlot AND a.slot < $to AND a.slot + 300000 <= $now";
+  const splitCoverage = range.bucketMilliseconds < fiveMinutes || range.from % fiveMinutes !== 0 || range.bucketMilliseconds % fiveMinutes !== 0;
   return {
-    sql: `WITH RECURSIVE observed AS (
+    sql: `WITH${count && splitCoverage ? " RECURSIVE" : ""} observed AS (
       SELECT ${group} AS id, ${bucket("finished_at")} AS at, ${values[field]} AS value,
         ${field === "wait" ? "count(runnable_at)" : "count(*)"} AS samples
       FROM analytics_jobs AS a JOIN runners AS r USING (runner_id)
       WHERE finished_at >= $from AND finished_at < $to AND ${scope.sql}
       GROUP BY id, at
-    )${count ? `, poolSlots AS (
+    )${count ? `, eligiblePools AS (
+      SELECT p.pool_id, p.archived_at FROM pools AS p WHERE ${poolFilter.sql} ${selectedRunnerPool}
+    ), poolSlots AS (
       SELECT a.slot
-      FROM analytics_samples AS a JOIN pools AS p ON p.pool_id = a.pool_id
-      WHERE ${overlaps} AND ${poolFilter.sql} ${selectedRunnerPool}
+      FROM analytics_samples AS a JOIN eligiblePools AS p ON p.pool_id = a.pool_id
+      WHERE ${overlaps}
       GROUP BY a.slot
-      HAVING count(*) = (SELECT count(*) FROM pools AS p WHERE ${poolFilter.sql} ${selectedRunnerPool}
-        AND (p.archived_at IS NULL OR p.archived_at > a.slot))
+      HAVING count(*) = (SELECT count(*) FROM eligiblePools AS p WHERE p.archived_at IS NULL OR p.archived_at > a.slot)
     ), observedSlots AS (
       SELECT ${coveredGroup} AS id, a.slot, count(r.runner_id) AS runners, count(j.runner_id) AS covered
       ${sampleRows}
@@ -143,7 +145,7 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
       JOIN poolSlots AS available ON available.slot = a.slot
       WHERE ${overlaps} AND ${coveredScope.sql}
       GROUP BY 1, a.slot
-    ), coverageParts AS (
+    ), ${splitCoverage ? `coverageParts AS (
       SELECT id, slot, ${bucket("max(slot, $from)")} AS at FROM observedSlots WHERE runners = covered
       UNION ALL
       SELECT id, slot, at + $width FROM coverageParts WHERE at + $width < min(slot + 300000, $to)
@@ -151,7 +153,13 @@ function jobs(selection: AnalyticsSelection, range: AnalyticsRange, field: strin
       SELECT id, at, count(*) AS samples FROM coverageParts GROUP BY id, at
       HAVING sum(min(slot + 300000, at + $width, $to) - max(slot, at, $from))
         = min(at + $width, $to) - max(at, $from)
-    ), points AS (
+    )` : `covered AS (
+      SELECT id, ${bucket("slot")} AS at, count(*) AS samples
+      FROM observedSlots WHERE runners = covered
+      GROUP BY id, at
+      HAVING sum(min(slot + 300000, $to) - max(slot, $from))
+        = min(at + $width, $to) - max(at, $from)
+    )`}, points AS (
       SELECT * FROM observed WHERE value > 0 OR EXISTS (
         SELECT 1 FROM covered WHERE covered.at = observed.at AND covered.id = observed.id
       ) UNION ALL
@@ -234,31 +242,44 @@ function resources(selection: AnalyticsSelection, range: AnalyticsRange,
           AND m.bucket_start >= ${sourceFrom} AND m.bucket_start < ${sourceTo}
           AND m.bucket_start + ${width} <= ${bucket("m.bucket_start")} + $width`;
     }
-    const times = `times${index}`;
-    timelines.push(`${times}(at) AS (
-      SELECT ${sourceFrom} UNION ALL SELECT at + ${width} FROM ${times} WHERE at + ${width} < ${sourceTo}
+    const podsCte = `pods${index}`;
+    const spanSlots = `spanSlots${index}`;
+    // Pre-filter pods active in [sourceFrom, sourceTo) and emit only each pod's
+    // overlapping slots instead of a Cartesian join against the full timeline.
+    timelines.push(`${podsCte} AS (
+      SELECT ${group} AS id, p.pod_id AS pod,
+        CASE WHEN p.first_seen_at <= ${sourceFrom} THEN ${sourceFrom}
+          ELSE ${sourceFrom} + ((p.first_seen_at - ${sourceFrom}) / ${width}) * ${width} END AS firstAt,
+        CASE WHEN ${unconfirmedPod} THEN ${sourceTo}
+          ELSE min(${sourceTo}, p.last_seen_at + 1) END AS limitAt
+      FROM pods AS p JOIN runners AS r ON p.runner_id = r.runner_id
+      WHERE p.first_seen_at < ${sourceTo}
+        AND (p.last_seen_at >= ${sourceFrom} OR (${unconfirmedPod}))
+        AND ${scope.sql}
+    ), ${spanSlots}(id, pod, at, limitAt) AS (
+      SELECT id, pod, firstAt, limitAt FROM ${podsCte} WHERE firstAt < limitAt
+      UNION ALL
+      SELECT id, pod, at + ${width}, limitAt FROM ${spanSlots} WHERE at + ${width} < limitAt
     )`);
     const reading = readTier === "minute" ? {
       source: "pod_minutes",
-      match: "m.pod_id = p.pod_id AND m.minute_start = t.at",
+      match: "m.pod_id = s.pod AND m.minute_start = s.at",
       integrated: "m.value",
       peak: "m.value",
-      complete: "m.value IS NOT NULL AND m.partial = 0 AND m.fetched_at >= t.at + 60000",
+      complete: "m.value IS NOT NULL AND m.partial = 0 AND m.fetched_at >= s.at + 60000",
     } : {
       source: "metric_buckets",
-      match: `m.scope_kind = 'pod' AND m.scope_id = p.pod_id AND m.tier = '${readTier}' AND m.bucket_start = t.at`,
+      match: `m.scope_kind = 'pod' AND m.scope_id = s.pod AND m.tier = '${readTier}' AND m.bucket_start = s.at`,
       integrated: "m.average * m.complete_minutes",
       peak: "m.peak",
       complete: "m.average IS NOT NULL AND m.expected_minutes > 0 AND m.complete_minutes = m.expected_minutes",
     };
-    return `SELECT ${group} AS id, t.at AS started, ${width / 60_000} AS minutes, ${reading.integrated} AS integrated,
+    return `SELECT s.id AS id, s.at AS started, ${width / 60_000} AS minutes, ${reading.integrated} AS integrated,
         ${reading.peak} AS readingPeak,
         ${reading.complete} AS complete
-      FROM ${times} AS t JOIN pods AS p ON p.first_seen_at < t.at + ${width}
-      JOIN runners AS r ON p.runner_id = r.runner_id
+      FROM ${spanSlots} AS s
       LEFT JOIN ${reading.source} AS m ON ${reading.match} AND m.metric = $metric
-      WHERE (p.last_seen_at >= t.at OR (${unconfirmedPod})) AND ${scope.sql}
-        AND t.at + ${width} <= ${bucket("t.at")} + $width`;
+      WHERE s.at + ${width} <= ${bucket("s.at")} + $width`;
   });
   const value = metric === "outboundBytes" ? "sum(integrated) / 1e9"
     : `${peak ? "max(peak)" : "sum(integrated) / sum(minutes)"} ${metric === "cpuCores" ? "" : "/ 1073741824.0"}`;
@@ -308,20 +329,31 @@ export async function readAnalyticsContainerTimes(store: BatchRunner, selection:
     FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
     WHERE p.first_seen_at < $to AND p.last_seen_at + 60000 >= $from AND ${scope.sql}`;
   const args = { ...scope.args, $from: from, $to: to };
-  const [rows, distribution, totals] = await store.runBatch([
+  const [rows, summaryRows] = await store.runBatch([
     { sql: `SELECT * FROM (${periods}) ORDER BY hours DESC, podId LIMIT 51`, args },
-    { sql: `SELECT CASE WHEN hours < (5.0 / 60) THEN 0 WHEN hours < 0.5 THEN 1 WHEN hours < 2 THEN 2 WHEN hours < 12 THEN 3 ELSE 4 END AS band,
-        count(*) AS count FROM (${periods}) WHERE ended GROUP BY band`, args },
-    { sql: `SELECT sum(periodHours) AS hours FROM (${periods})`, args },
+    {
+      sql: `SELECT
+        sum(CASE WHEN ended AND hours < (5.0 / 60) THEN 1 ELSE 0 END) AS b0,
+        sum(CASE WHEN ended AND hours >= (5.0 / 60) AND hours < 0.5 THEN 1 ELSE 0 END) AS b1,
+        sum(CASE WHEN ended AND hours >= 0.5 AND hours < 2 THEN 1 ELSE 0 END) AS b2,
+        sum(CASE WHEN ended AND hours >= 2 AND hours < 12 THEN 1 ELSE 0 END) AS b3,
+        sum(CASE WHEN ended AND hours >= 12 THEN 1 ELSE 0 END) AS b4,
+        sum(periodHours) AS hours
+      FROM (${periods})`,
+      args,
+    },
   ]);
-  const lifetimeCounts = [0, 0, 0, 0, 0];
-  for (const { band, count } of distribution!) lifetimeCounts[Number(band)] = Number(count);
+  const summary = summaryRows![0];
+  const lifetimeCounts = summary ? [
+    Number(summary.b0 ?? 0), Number(summary.b1 ?? 0), Number(summary.b2 ?? 0),
+    Number(summary.b3 ?? 0), Number(summary.b4 ?? 0),
+  ] : [0, 0, 0, 0, 0];
   return {
     containersList: rows!.slice(0, 50).map(({ podId, runner, poolId, hours, ended }) => ({
       podId: String(podId), runner: String(runner), poolId: String(poolId), hours: Number(hours), ended: ended === 1,
     })),
     moreContainers: rows!.length > 50, lifetimeCounts,
-    observedRunnerHours: typeof totals![0]?.hours === "number" ? totals![0]!.hours as number : null,
+    observedRunnerHours: typeof summary?.hours === "number" ? summary.hours as number : null,
   };
 }
 
@@ -398,24 +430,65 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
       SELECT started, 'hourly' AS tier, ${hour} AS width FROM hours
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM fives
       UNION ALL SELECT started, 'five-minute', ${fiveMinutes} FROM edges
+    ), ratedSlots AS (
+      SELECT s.started, s.tier, s.width, c.effective_from, c.cpu_core_hour, c.ram_block_hour, c.egress_gb
+      FROM slots AS s
+      LEFT JOIN rate_cards AS c ON c.effective_from = (
+        SELECT max(rate.effective_from) FROM rate_cards AS rate WHERE rate.effective_from <= s.started)
+      WHERE s.started + s.width <= ${bucket("s.started")} + $width
     ), expected AS (
       SELECT ${group} AS id, r.runner_id AS runner, p.pod_id AS pod, p.first_seen_at / 60000 * 60000 AS first,
         CASE WHEN ${unconfirmedPod} THEN $to ELSE p.last_seen_at / 60000 * 60000 + 60000 END AS last
       FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
       WHERE p.first_seen_at < $to AND (p.last_seen_at >= $from OR (${unconfirmedPod})) AND ${scope.sql}
+    ), podHours(id, runner, pod, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod,
+        CASE WHEN p.first <= l.firstHour THEN l.firstHour
+          ELSE l.firstHour + ((p.first - l.firstHour) / ${hour}) * ${hour} END,
+        min(l.split - ${hour} + 1, p.last)
+      FROM expected AS p CROSS JOIN limits AS l
+      WHERE l.firstHour + ${hour} <= l.split
+        AND (CASE WHEN p.first <= l.firstHour THEN l.firstHour
+          ELSE l.firstHour + ((p.first - l.firstHour) / ${hour}) * ${hour} END) < min(l.split - ${hour} + 1, p.last)
+      UNION ALL
+      SELECT id, runner, pod, started + ${hour}, limitAt FROM podHours WHERE started + ${hour} < limitAt
+    ), podFives(id, runner, pod, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod,
+        CASE WHEN p.first <= max(l.firstFive, l.split) THEN max(l.firstFive, l.split)
+          ELSE max(l.firstFive, l.split) + ((p.first - max(l.firstFive, l.split)) / ${fiveMinutes}) * ${fiveMinutes} END,
+        min(l.through - ${fiveMinutes} + 1, p.last)
+      FROM expected AS p CROSS JOIN limits AS l
+      WHERE max(l.firstFive, l.split) + ${fiveMinutes} <= l.through
+        AND (CASE WHEN p.first <= max(l.firstFive, l.split) THEN max(l.firstFive, l.split)
+          ELSE max(l.firstFive, l.split) + ((p.first - max(l.firstFive, l.split)) / ${fiveMinutes}) * ${fiveMinutes} END) < min(l.through - ${fiveMinutes} + 1, p.last)
+      UNION ALL
+      SELECT id, runner, pod, started + ${fiveMinutes}, limitAt FROM podFives WHERE started + ${fiveMinutes} < limitAt
+    ), podEdges(id, runner, pod, started, limitAt) AS (
+      SELECT p.id, p.runner, p.pod,
+        CASE WHEN p.first <= l.firstFive THEN l.firstFive
+          ELSE l.firstFive + ((p.first - l.firstFive) / ${fiveMinutes}) * ${fiveMinutes} END,
+        min(min(l.split, l.firstHour) - ${fiveMinutes} + 1, p.last)
+      FROM expected AS p CROSS JOIN limits AS l
+      WHERE l.firstFive + ${fiveMinutes} <= min(l.split, l.firstHour) AND l.firstFive >= $fineRetainedFrom
+        AND (CASE WHEN p.first <= l.firstFive THEN l.firstFive
+          ELSE l.firstFive + ((p.first - l.firstFive) / ${fiveMinutes}) * ${fiveMinutes} END) < min(min(l.split, l.firstHour) - ${fiveMinutes} + 1, p.last)
+      UNION ALL
+      SELECT id, runner, pod, started + ${fiveMinutes}, limitAt FROM podEdges WHERE started + ${fiveMinutes} < limitAt
+    ), podSlots AS (
+      SELECT id, runner, pod, started, 'hourly' AS tier FROM podHours
+      UNION ALL SELECT id, runner, pod, started, 'five-minute' FROM podFives
+      UNION ALL SELECT id, runner, pod, started, 'five-minute' FROM podEdges
     ), native AS (
       SELECT p.id, p.runner, p.pod, t.started AS bucket_start, t.width AS nativeWidth,
         sum(CASE m.metric
-          WHEN 'cpuCores' THEN m.average * m.complete_minutes / 60.0 * c.cpu_core_hour
-          WHEN 'ramBytes' THEN coalesce(m.total, ${rounded} * m.complete_minutes) / 60.0 * c.ram_block_hour
-          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * c.egress_gb END) / 1e6 AS cost,
-        count(m.metric) = 3 AND min(m.average IS NOT NULL AND c.effective_from IS NOT NULL AND m.complete_minutes = m.expected_minutes) AS complete
-      FROM slots AS t JOIN expected AS p ON p.first < t.started + t.width AND p.last > t.started
+          WHEN 'cpuCores' THEN m.average * m.complete_minutes / 60.0 * t.cpu_core_hour
+          WHEN 'ramBytes' THEN coalesce(m.total, ${rounded} * m.complete_minutes) / 60.0 * t.ram_block_hour
+          WHEN 'outboundBytes' THEN m.average * m.complete_minutes / 1e9 * t.egress_gb END) / 1e6 AS cost,
+        count(m.metric) = 3 AND min(m.average IS NOT NULL AND t.effective_from IS NOT NULL AND m.complete_minutes = m.expected_minutes) AS complete
+      FROM podSlots AS p
+      JOIN ratedSlots AS t ON t.tier = p.tier AND t.started = p.started
       LEFT JOIN metric_buckets AS m ON m.scope_kind = 'pod' AND m.scope_id = p.pod AND m.tier = t.tier
         AND m.bucket_start = t.started AND m.metric IN ('cpuCores', 'ramBytes', 'outboundBytes')
-      LEFT JOIN rate_cards AS c ON c.effective_from = (
-        SELECT max(rate.effective_from) FROM rate_cards AS rate WHERE rate.effective_from <= t.started)
-      WHERE t.started + t.width <= ${bucket("t.started")} + $width
       GROUP BY p.id, p.runner, p.pod, t.started, t.width
     )${estimatedUtilization ? `, idle AS (
       SELECT r.runner_id AS runner, ${bucket("a.slot")} AS at, avg((${workload}) = 'idle' OR (${workload}) = 'paused') AS idleShares
@@ -447,9 +520,48 @@ function costs(selection: AnalyticsSelection, range: AnalyticsRange, field: stri
   };
 }
 
+/** Build one analytics metric query so callers can batch multiple metrics into a single store roundtrip. */
+export function buildAnalyticsValueQuery(
+  selection: AnalyticsSelection, range: AnalyticsRange, metric: AnalyticsMetric,
+): BatchStatement | null {
+  const definition = analyticsMetrics[metric];
+  return definition.type === "resources" ? resources(selection, range, definition)
+    : definition.type === "utilization" ? utilization(selection, range, definition.field)
+    : definition.type === "jobs" ? jobs(selection, range, definition.field)
+    : definition.type === "registration" ? registration(selection, range)
+    : definition.type === "operations" ? operations(selection, range, definition.field)
+    : definition.type === "lifetime" ? lifetimes(selection, range, definition.field)
+    : definition.field === "providerCost" ? providerCosts(selection, range)
+    : costs(selection, range, definition.field);
+}
+
+/** Parse raw rows returned by `buildAnalyticsValueQuery`. */
+export function parseAnalyticsValueRows(rows: readonly Record<string, unknown>[]): AnalyticsValue[] {
+  if (rows.length > maxRows || new Set(rows.map(({ id }) => id)).size > analyticsSeriesLimit) throw new TooManyAnalyticsSeries();
+  return rows.map(({ id, at, value, samples, sourceFrom, sourceTo }) => ({
+    id: String(id), at: Number(at), value: value === null ? null : Number(value), samples: Number(samples),
+    ...(typeof sourceFrom === "number" && typeof sourceTo === "number" ? { sourceFrom, sourceTo } : {}),
+  }));
+}
+
+/** Build the spend summary statement so callers can batch it with other reads. */
+export function buildAnalyticsSpendQuery(selection: AnalyticsSelection, range: AnalyticsRange): BatchStatement {
+  return costs(selection, range, "measuredSpend");
+}
+
+/** Build the job-mean statement so callers can batch it with other reads. */
+export function buildAnalyticsJobMeanQuery(selection: AnalyticsSelection, from: number, to: number): BatchStatement {
+  const scope = analyticFilter(selection, runnerRegion);
+  return {
+    sql: `SELECT avg((finished_at - started_at) / 1000.0) AS average
+      FROM analytics_jobs AS a JOIN runners AS r USING (runner_id) WHERE finished_at >= $from AND finished_at < $to AND ${scope.sql}`,
+    args: { ...scope.args, $from: from, $to: to },
+  };
+}
+
 /** Sum every priced measurement, retaining whether the stated period had gaps. */
 export async function readAnalyticsSpend(store: BatchRunner, selection: AnalyticsSelection, range: AnalyticsRange) {
-  const [[row]] = await store.runBatch([costs(selection, range, "measuredSpend")]);
+  const [[row]] = await store.runBatch([buildAnalyticsSpendQuery(selection, range)]);
   return {
     value: row!.value === null ? null : Number(row!.value),
     incomplete: Number(row!.incomplete) === 1,
@@ -459,20 +571,8 @@ export async function readAnalyticsSpend(store: BatchRunner, selection: Analytic
 export async function readAnalyticsValues(
   store: BatchRunner, selection: AnalyticsSelection, range: AnalyticsRange, metric: AnalyticsMetric,
 ): Promise<AnalyticsValue[]> {
-  const definition = analyticsMetrics[metric];
-  const query = definition.type === "resources" ? resources(selection, range, definition)
-    : definition.type === "utilization" ? utilization(selection, range, definition.field)
-    : definition.type === "jobs" ? jobs(selection, range, definition.field)
-    : definition.type === "registration" ? registration(selection, range)
-    : definition.type === "operations" ? operations(selection, range, definition.field)
-    : definition.type === "lifetime" ? lifetimes(selection, range, definition.field)
-    : definition.field === "providerCost" ? providerCosts(selection, range)
-    : costs(selection, range, definition.field);
+  const query = buildAnalyticsValueQuery(selection, range, metric);
   if (!query) return [];
   const [rows] = await store.runBatch([query]);
-  if (rows!.length > maxRows || new Set(rows!.map(({ id }) => id)).size > analyticsSeriesLimit) throw new TooManyAnalyticsSeries();
-  return rows!.map(({ id, at, value, samples, sourceFrom, sourceTo }) => ({
-    id: String(id), at: Number(at), value: value === null ? null : Number(value), samples: Number(samples),
-    ...(typeof sourceFrom === "number" && typeof sourceTo === "number" ? { sourceFrom, sourceTo } : {}),
-  }));
+  return parseAnalyticsValueRows(rows!);
 }

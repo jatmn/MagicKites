@@ -47,3 +47,25 @@ test("the lifetime ending during a snapshot closes the stream without an error",
   expect((await reader.read()).done).toBe(true);
   expect(unhandled).toEqual([]);
 });
+
+test("dedupe=1 emits a lightweight heartbeat when the fleet snapshot has not changed", async () => {
+  let version = 1;
+  const route = createStreamRoute({
+    fleet: async () => Response.json({ pools: [], version }),
+    intervalMs: 10,
+    lifetimeMs: 500,
+  });
+  const response = await route(new Request("https://ci-admin.example.test/v1/stream?dedupe=1"));
+  const reader = response.body!.getReader();
+  const next = async () => new TextDecoder().decode((await reader.read()).value);
+  try {
+    expect(await next()).toStartWith("event: fleet\n");
+    expect(await next()).toBe("event: heartbeat\ndata: {}\n\n");
+    version = 2;
+    const updated = await next();
+    expect(updated).toStartWith("event: fleet\n");
+    expect(updated).toContain('"version":2');
+  } finally {
+    await reader.cancel();
+  }
+});

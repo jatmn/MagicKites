@@ -32,8 +32,9 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
   const filename = join(directory, "store.sqlite");
   // Monday 2026-11-30 10:00 UTC.
   let now = Date.parse("2026-11-30T10:00:00Z");
-  const store = new SqliteControlStore(filename, () => now);
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
   const observe = new Database(filename);
+  observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());
   let lease: { holderId: string; fence: number } | null = store.claimLease("loop-test", 86_400_000)!;
   store.applyMigrations(lease);

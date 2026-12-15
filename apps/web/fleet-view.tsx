@@ -294,8 +294,10 @@ const emptyFilters: Filters = { worker: "", pool: "", region: "", state: "", rel
 type Filter = Exclude<keyof Filters, "worker">;
 type Choice = readonly [string, string];
 
+const numericCollator = new Intl.Collator(undefined, { numeric: true });
+
 function choices(entries: Iterable<Choice>): Choice[] {
-  return [...new Map(entries)].sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+  return [...new Map(entries)].sort((a, b) => numericCollator.compare(a[1], b[1]));
 }
 
 function choiceNames(values: Iterable<string>): Choice[] {

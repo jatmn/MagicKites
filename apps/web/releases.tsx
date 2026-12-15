@@ -144,21 +144,27 @@ export function createReleases(container: HTMLElement) {
       unchanged = refusal?.error === "unchanged" ? { poolId: pool.poolId, version, digest, message } : null;
       render();
     }
-    await load();
+    await load(true);
   }
 
-  async function load() {
+  async function load(force = false) {
     const current = ++request;
     loadedAt = Date.now();
+    const queryKey = ["manager-releases", accessGeneration] as const;
     try {
       // Readback after a write must start a fresh request if an earlier poll is still pending.
+      if (force) {
+        await queries.cancelQueries({ queryKey, exact: true });
+        queries.removeQueries({ queryKey, exact: true });
+      }
       const latest = await queries.fetchQuery({
-        queryKey: ["manager-releases", accessGeneration, current],
+        queryKey,
+        staleTime: force ? 0 : 30_000,
         queryFn: ({ signal }) => fetchJson<ReleasesView>("/v1/releases", signal),
       });
       if (current !== request) return;
       view = latest;
-      renderKey++;
+      if (force) renderKey++;
       // An overlapping write may have committed after the manager answered `unchanged`; any later read wins.
       const pin = unchanged;
       const shown = pin && changeStatus === pin.message ? latest.pools.find(({ poolId }) => poolId === pin.poolId) : undefined;
@@ -196,7 +202,7 @@ export function createReleases(container: HTMLElement) {
       queries.removeQueries({ queryKey: ["manager-releases"] });
       root.render(null);
     },
-    refresh: () => { if (!container.hidden) void load(); },
+    refresh: () => { if (!container.hidden) void load(true); },
     poll: () => {
       const editing = container.contains(document.activeElement) || container.querySelector("input:checked") !== null;
       if (!container.hidden && !editing && Date.now() - loadedAt >= 60_000) void load();

@@ -108,7 +108,7 @@ const generationRefusals = new Map<string, number>([
 ]);
 
 function CreatePool({ dialog, session, refresh, active, dismiss }: {
-  dialog: HTMLDialogElement; session: EditorSession; refresh: () => void; active: () => boolean; dismiss: () => void;
+  dialog: HTMLDialogElement; session: EditorSession; refresh: (createdId?: string) => void; active: () => boolean; dismiss: () => void;
 }) {
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
@@ -141,8 +141,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
-  const [initialPolicy, setInitialPolicy] = useState(false);
-  const [scalingMode, setScalingMode] = useState("fixed");
+  const [initialPolicy, setInitialPolicy] = useState(true);
+  const [scalingMode, setScalingMode] = useState("queue");
   const manualRepository = { namespace: manualImageParts.namespace.trim(), name: manualImageParts.name.trim() };
   const badManualField = !imagePartPattern.test(manualRepository.namespace) ? "namespace"
     : !imagePartPattern.test(manualRepository.name) ? "imageName" : null;
@@ -183,6 +183,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       if (available?.length === 1) setRegion((previous) => previous || available[0]!.id);
       const defaultRegistry = options.releaseRegistryId ?? (options.registries?.length === 1 ? options.registries[0]!.id : "");
       if (defaultRegistry) setRegistryId((previous) => previous || defaultRegistry);
+      if (options.canGenerateAgentToken) setGenerateToken(true);
     }, () => { if (active()) setChoices(null); });
     return () => controller.abort();
   }, [active]);
@@ -412,7 +413,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         ];
         if (warnings.length) setSavedWarnings(warnings);
         else dismiss();
-        refresh();
+        refresh(warnings.length ? undefined : (value("id") || undefined));
         return;
       }
       const problem = await response.json().catch(() => null) as { error?: string; field?: string; message?: string } | null;
@@ -491,52 +492,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       setErrors((previous) => ({ ...previous, [target.name]: target.validationMessage || undefined }));
     }}>
       <fieldset className="form-group" disabled={pending}>
-        <legend>Pool and capacity</legend>
-        <div className="form-grid">
-          {field("id", { maxLength: 63, value: poolId ?? defaults.id, onChange: (event) => setPoolId(event.target.value),
-            hint: "Defaults from the queue. Use lowercase letters, digits and hyphens." })}
-          {field("namePattern", { maxLength: 64, value: namePattern ?? defaults.namePattern, onChange: (event) => setNamePattern(event.target.value),
-            hint: "Defaults from the queue. Include a slot such as %02d." })}
-          {field("region", { maxLength: 32, value: region, onChange: (event) => setRegion(event.target.value),
-            choices: discoverRegion ? regions : undefined, hint: discoverRegion ? undefined : "Enter a Magic Containers region code." })}
-          {regions.length > 0 && <label className="field-check">
-            <input type="checkbox" checked={!discoverRegion} onChange={(event) => {
-              setManualRegion(event.target.checked);
-              if (!event.target.checked && !regions.some(({ value }) => value === region)) setRegion("");
-            }} /> Enter region code manually
-          </label>}
-          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 1, hint: "Maximum runners the pool can start." })}
-        </div>
-      </fieldset>
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Scaling policy</legend>
-        <label className="field-check">
-          <input type="checkbox" checked={initialPolicy} onChange={(event) => setInitialPolicy(event.target.checked)} />
-          Save a scaling policy with the pool
-        </label>
-        {initialPolicy ? <>
-          <p className="muted">{scalingMode === "queue" ? queueScalingHint : "Runner counts must fit the pool ceiling. New pools are on. Starting runners requires provider writes."}</p>
-          <div className="form-grid">
-            {field("mode", { value: scalingMode, onChange: (event) => setScalingMode(event.target.value), choices: scalingModes })}
-            {scalingMode === "fixed"
-              ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
-              : <>
-                {scalingMode === "activity" && field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                {/* The defaults fit the smallest pool runner ceiling. */}
-                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                <CreateField key={scalingMode} name="poolIdleMinutes" error={errors.poolIdleMinutes}
-                  type="number" min={1} step={1} defaultValue={scalingMode === "queue" ? 5 : 60} />
-              </>}
-          </div>
-        </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}
-      </fieldset>
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Runner resource limits</legend>
-        <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} /></div>
-      </fieldset>
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Buildkite queue</legend>
+        <legend>1. Buildkite queue &amp; token</legend>
         <div className="form-grid">
           {discoverQueue ? <>
             <label className="field">Cluster
@@ -591,7 +547,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
         </div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
-        <legend>Runner image</legend>
+        <legend>2. Runner image</legend>
         <div className="form-grid">
           {field("registryId", { maxLength: 128, value: registryId, onChange: (event) => {
             setRegistryId(event.target.value);
@@ -649,6 +605,50 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           <p>Create pool saves this digest for {imageRepository?.namespace}/{imageRepository?.name}:{tag} in {registries.find(({ value }) => value === registryId)?.label ?? registryId}.</p>
         </div>}
       </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>3. Pool identity, region &amp; capacity</legend>
+        <div className="form-grid">
+          {field("id", { maxLength: 63, value: poolId ?? defaults.id, onChange: (event) => setPoolId(event.target.value),
+            hint: "Auto-filled from the queue above. Use lowercase letters, digits and hyphens." })}
+          {field("namePattern", { maxLength: 64, value: namePattern ?? defaults.namePattern, onChange: (event) => setNamePattern(event.target.value),
+            hint: "Auto-filled from the queue above. Include a slot such as %02d." })}
+          {field("region", { maxLength: 32, value: region, onChange: (event) => setRegion(event.target.value),
+            choices: discoverRegion ? regions : undefined, hint: discoverRegion ? undefined : "Enter a Magic Containers region code." })}
+          {regions.length > 0 && <label className="field-check">
+            <input type="checkbox" checked={!discoverRegion} onChange={(event) => {
+              setManualRegion(event.target.checked);
+              if (!event.target.checked && !regions.some(({ value }) => value === region)) setRegion("");
+            }} /> Enter region code manually
+          </label>}
+          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 2, hint: "Maximum runners the pool can start." })}
+        </div>
+      </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>4. Scaling policy (cost control)</legend>
+        <label className="field-check">
+          <input type="checkbox" checked={initialPolicy} onChange={(event) => setInitialPolicy(event.target.checked)} />
+          Save a scaling policy with the pool (recommended: Queue scale-to-zero)
+        </label>
+        {initialPolicy ? <>
+          <p className="muted">{scalingMode === "queue" ? queueScalingHint : "Runner counts must fit the pool ceiling. New pools are on. Starting runners requires provider writes."}</p>
+          <div className="form-grid">
+            {field("mode", { value: scalingMode, onChange: (event) => setScalingMode(event.target.value), choices: scalingModes })}
+            {scalingMode === "fixed"
+              ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
+              : <>
+                {scalingMode === "activity" && field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
+                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
+                <CreateField key={scalingMode} name="poolIdleMinutes" error={errors.poolIdleMinutes}
+                  type="number" min={1} step={1} defaultValue={scalingMode === "queue" ? 2 : 60} />
+              </>}
+          </div>
+        </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}
+      </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>5. Runner resource limits</legend>
+        <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource. Setting tight limits prevents runaway CPU/RAM bills.</p>
+        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} /></div>
+      </fieldset>
       <div className="form-footer dialog-footer">
         <Button type="submit" variant="default" disabled={pending}>Create pool</Button>
         <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
@@ -657,7 +657,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   </>;
 }
 
-export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSession, refresh: () => void, onDismiss: () => void) {
+export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSession, refresh: (createdId?: string) => void, onDismiss: () => void) {
   dialog.removeAttribute("closedby");
   return openDialog(dialog, heading, (active, dismiss) => <CreatePool dialog={dialog} session={session} refresh={refresh} active={active} dismiss={dismiss} />, onDismiss);
 }

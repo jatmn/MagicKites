@@ -17,7 +17,7 @@ async function fixture(poolCount = 2) {
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   let now = 1_800_000_000_000;
   const filename = join(directory, "store.sqlite");
-  const store = new SqliteControlStore(filename, () => now);
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
   cleanup.push(() => store.close());
   const lease = store.claimLease("activity-test", 86_400_000)!;
   store.applyMigrations(lease);

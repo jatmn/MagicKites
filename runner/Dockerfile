@@ -1,8 +1,5 @@
 FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553 AS base
 
-ARG RUNNER_RELEASE=dev
-LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
-
 # The upstream image declares /buildkite as a volume. Keep the runner's state
 # and configuration outside it so a runtime mount cannot hide their ownership.
 RUN groupadd --gid 10001 buildkite-agent \
@@ -10,12 +7,7 @@ RUN groupadd --gid 10001 buildkite-agent \
     && install -d -m 0750 -o buildkite-agent -g buildkite-agent \
         /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
         /var/lib/buildkite-agent/telemetry \
-    && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks \
-    && case "$RUNNER_RELEASE" in \
-        ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
-       esac \
-    && printf '%s\n' "$RUNNER_RELEASE" > /etc/buildkite-agent/runner-release \
-    && chmod 0444 /etc/buildkite-agent/runner-release
+    && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks /usr/share/doc/magickites
 
 COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
 # Trust GitHub's published host keys for native SSH checkout on a fresh pod.
@@ -32,6 +24,14 @@ COPY --chmod=0555 hooks/ /etc/buildkite-agent/hooks/
 # Image recipients get the project license. Builds pass the repository root as
 # the "project" build context.
 COPY --from=project --chmod=0444 LICENSE.md /usr/share/doc/magickites/LICENSE.md
+
+ARG RUNNER_RELEASE=dev
+LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
+RUN case "$RUNNER_RELEASE" in \
+        ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
+    esac \
+    && printf '%s\n' "$RUNNER_RELEASE" > /etc/buildkite-agent/runner-release \
+    && chmod 0444 /etc/buildkite-agent/runner-release
 
 ENV HOME=/home/buildkite-agent \
     TMPDIR=/var/lib/buildkite-agent/tmp \

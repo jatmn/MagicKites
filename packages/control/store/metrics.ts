@@ -216,6 +216,60 @@ export async function readPodMinutes(
   };
 }
 
+/** Read pod lifetimes and all four stored metrics for a window in a single batch. */
+export async function readAllPodMinutes(
+  store: BatchRunner,
+  query: { poolIds: "*" | readonly string[]; from: number; to: number },
+): Promise<{ pods: PodLifetime[]; rows: PodMinuteRow[] }> {
+  const pools = {
+    $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+    $from: query.from, $to: query.to,
+  };
+  const selected = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
+  const unconfirmed = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
+    SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
+  const [pods, rows] = await store.runBatch([
+    {
+      sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
+          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed,
+          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
+            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
+        FROM pods JOIN runners ON runners.runner_id = pods.runner_id
+        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
+          AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
+      args: { ...pools, $confirm: confirmAfterMs },
+    },
+    {
+      sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
+          fetched_at AS fetchedAt
+        FROM pod_minutes WHERE minute_start >= $from - 60000 AND minute_start < $to AND ${selected}`,
+      args: pools,
+    },
+  ]);
+  return {
+    pods: pods!.map((pod) => ({
+      podId: String(pod.podId),
+      poolId: String(pod.poolId),
+      region: String(pod.region),
+      workerName: typeof pod.workerName === "string" ? pod.workerName : null,
+      activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
+      activeUntil: Math.max(
+        Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
+        Number(pod.unconfirmed) === 1 ? Math.ceil(query.to / minute) * minute : 0,
+      ),
+    })),
+    rows: rows!.map((row) => ({
+      podId: String(row.podId),
+      poolId: String(row.poolId),
+      metric: row.metric as StoredMetric,
+      minuteStart: Number(row.minuteStart),
+      value: row.value === null ? null : Number(row.value),
+      partial: Number(row.partial) === 1,
+      fetchedAt: Number(row.fetchedAt),
+    })),
+  };
+}
+
 export interface BucketRow {
   tier: BucketTier;
   scopeKind: "fleet" | "pool" | "pod";
@@ -230,6 +284,8 @@ export interface BucketRow {
   fetchedAt: number;
 }
 
+const bucketInsertChunk = 32;
+
 export async function recordBuckets(
   store: BatchRunner,
   lease: LeaseIdentity,
@@ -238,25 +294,41 @@ export async function recordBuckets(
   bucket: { tier: BucketTier; start: number },
   removalRevision: number,
 ): Promise<void> {
+  const inserts: BatchStatement[] = [];
+  for (let offset = 0; offset < rows.length; offset += bucketInsertChunk) {
+    const chunk = rows.slice(offset, offset + bucketInsertChunk);
+    const args: Record<string, unknown> = {};
+    const values = chunk.map((row, index) => {
+      args[`$t${index}`] = row.tier;
+      args[`$k${index}`] = row.scopeKind;
+      args[`$i${index}`] = row.scopeId;
+      args[`$m${index}`] = row.metric;
+      args[`$s${index}`] = row.bucketStart;
+      args[`$a${index}`] = row.average;
+      args[`$p${index}`] = row.peak;
+      args[`$o${index}`] = row.total;
+      args[`$e${index}`] = row.expectedMinutes;
+      args[`$c${index}`] = row.completeMinutes;
+      args[`$f${index}`] = row.fetchedAt;
+      return `($t${index}, $k${index}, $i${index}, $m${index}, $s${index}, $a${index}, $p${index}, $o${index}, $e${index}, $c${index}, $f${index})`;
+    }).join(", ");
+    inserts.push({
+      sql: `INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
+          expected_minutes, complete_minutes, fetched_at)
+        VALUES ${values}
+        ON CONFLICT (tier, scope_kind, scope_id, metric, bucket_start) DO UPDATE SET average = excluded.average,
+          peak = excluded.peak, total = excluded.total, expected_minutes = excluded.expected_minutes,
+          complete_minutes = excluded.complete_minutes, fetched_at = excluded.fetched_at`,
+      args,
+    });
+  }
   await store.runBatch([
     leaseGuard(lease),
     guard("metric-app-removal", `coalesce((SELECT position FROM metric_watermarks WHERE name = $name), 0) = $revision`,
       { $name: missingAppRevision, $revision: removalRevision }),
     // A recomputed bucket replaces every row it had, so a pod no longer expected leaves no stale row.
     { sql: "DELETE FROM metric_buckets WHERE tier = $tier AND bucket_start = $start", args: { $tier: bucket.tier, $start: bucket.start } },
-    ...rows.map((row) => ({
-      sql: `INSERT INTO metric_buckets (tier, scope_kind, scope_id, metric, bucket_start, average, peak, total,
-          expected_minutes, complete_minutes, fetched_at)
-        VALUES ($tier, $kind, $id, $metric, $start, $average, $peak, $total, $expected, $complete, $fetchedAt)
-        ON CONFLICT (tier, scope_kind, scope_id, metric, bucket_start) DO UPDATE SET average = excluded.average,
-          peak = excluded.peak, total = excluded.total, expected_minutes = excluded.expected_minutes,
-          complete_minutes = excluded.complete_minutes, fetched_at = excluded.fetched_at`,
-      args: {
-        $tier: row.tier, $kind: row.scopeKind, $id: row.scopeId, $metric: row.metric, $start: row.bucketStart,
-        $average: row.average, $peak: row.peak, $total: row.total, $expected: row.expectedMinutes,
-        $complete: row.completeMinutes, $fetchedAt: row.fetchedAt,
-      },
-    })),
+    ...inserts,
     {
       sql: `INSERT INTO metric_watermarks (name, position) VALUES ($name, $position)
         ON CONFLICT (name) DO UPDATE SET position = max(position, excluded.position)`,
@@ -276,6 +348,15 @@ export async function startWatermark(store: BatchRunner, lease: LeaseIdentity, n
 export async function readWatermark(store: BatchRunner, name: string): Promise<number | null> {
   const [rows] = await store.runBatch([{ sql: "SELECT position FROM metric_watermarks WHERE name = $name", args: { $name: name } }]);
   return rows![0] ? Number(rows![0].position) : null;
+}
+
+export async function readWatermarks(store: BatchRunner, names: readonly string[]): Promise<Map<string, number>> {
+  if (!names.length) return new Map();
+  const [rows] = await store.runBatch([{
+    sql: "SELECT name, position FROM metric_watermarks WHERE name IN (SELECT value FROM json_each($names))",
+    args: { $names: JSON.stringify(names) },
+  }]);
+  return new Map(rows!.map((row) => [String(row.name), Number(row.position)]));
 }
 
 export async function readBuckets(
@@ -320,7 +401,7 @@ export async function pruneMetrics(store: BatchRunner, lease: LeaseIdentity, now
     // pods confirmed gone. Only apps no longer running lose it.
     {
       sql: `DELETE FROM metric_watermarks WHERE name LIKE 'collected:%' AND position < $cutoff
-        AND substr(name, 11) NOT IN (SELECT app_id FROM runners WHERE app_id IS NOT NULL AND state IN ('creating', 'starting', 'ready', 'draining', 'deleting'))`,
+        AND substr(name, 11) NOT IN (SELECT app_id FROM runners WHERE deleted_at IS NULL AND app_id IS NOT NULL AND state IN ('creating', 'starting', 'ready', 'draining', 'deleting'))`,
       args: { $cutoff: now - 2 * day },
     },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'five-minute' AND bucket_start < $cutoff", args: { $cutoff: now - 35 * day } },
