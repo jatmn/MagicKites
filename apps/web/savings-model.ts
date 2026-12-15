@@ -207,7 +207,7 @@ export function evaluateRightSizing(input: {
     let warning: string;
     if (atCeiling) {
       const ceilingGiB = Number((maxRam! / 1024).toFixed(2));
-      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. This pool is already at the Bunny pod memory ceiling (${ceilingGiB} GiB); consider splitting jobs or reducing per-job memory usage.`;
+      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. This pool is already at the Bunny pod maximum memory (${ceilingGiB} GiB); consider splitting jobs or reducing per-job memory usage.`;
     } else {
       const base = Math.max(currentRam ?? 0, input.ram?.peak ?? 0);
       let target = base > 0 ? Math.ceil(base * 1.5 / 64) * 64 : 1024;
@@ -283,7 +283,7 @@ export function evaluateRightSizing(input: {
     let warning: string;
     if (atCeiling) {
       const ceilingCores = Number((maxCpu! / 1000).toFixed(2));
-      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). This pool is already at the Bunny pod CPU ceiling (${ceilingCores} cores); consider splitting jobs or reducing per-job concurrency.`;
+      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). This pool is already at the Bunny pod maximum CPU (${ceilingCores} cores); consider splitting jobs or reducing per-job concurrency.`;
     } else {
       const base = Math.max(currentCpu ?? 0, input.cpu?.peak ?? 0);
       let target = base > 0 ? Math.ceil(base * 1.25 / 100) * 100 : 1000;

@@ -152,10 +152,11 @@ export function describeScalingClamps(
   if (!scaling || !effectiveScaling) return [];
   const opAtEffective = operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
   const ceilingAtEffective = adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
-  const limitSource = opAtEffective && ceilingAtEffective ? "maximum runners right now and maximum runners"
-    : opAtEffective ? "maximum runners right now"
-    : ceilingAtEffective ? "maximum runners"
-    : "effective runner limit";
+  const limitReason = opAtEffective && ceilingAtEffective
+    ? "by both the pool Maximum runners cap and Maximum runners right now"
+    : opAtEffective ? "by Maximum runners right now"
+    : ceilingAtEffective ? "by the pool Maximum runners cap"
+    : "by the effective runner limit";
   const orderedKeys = [
     "fixedCount",
     "idleMin",
@@ -169,7 +170,7 @@ export function describeScalingClamps(
     if (typeof saved === "number" && typeof effective === "number" && effective !== saved) {
       const label = labels[key] ?? key;
       const reason = effective === effectiveOperatingMaximum
-        ? `by the ${limitSource}`
+        ? limitReason
         : `(effective limit: ${effectiveOperatingMaximum})`;
       messages.push(`${label} is saved as ${saved}, clamped to ${effective} ${reason}.`);
     }

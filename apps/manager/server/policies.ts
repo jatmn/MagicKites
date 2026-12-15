@@ -203,7 +203,7 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
             const schedule = parseSchedule(body.schedule);
             if (schedule.openingTarget > operatingMaximum) {
               throw new RequestError(422, "exceeds-operating-maximum", "openingTarget",
-                `Enter at most ${operatingMaximum}, the pool's operating maximum.`);
+                `Enter at most ${operatingMaximum}, the pool's maximum runners right now.`);
             }
             scheduleJson = JSON.stringify(schedule);
             // A persistent stop remains in force until explicitly changed.

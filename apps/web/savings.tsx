@@ -289,7 +289,7 @@ export default function Savings({
     <Card><CardTitle>Runner sizing</CardTitle>
       {!pool ? <p>Select a pool to review individual runner peaks.</p> : <>
         <p>{pool.name} · {pool.region} · last seven days
-          {pool.resourceLimits ? ` · current limits: ${pool.resourceLimits.cpuMillis != null ? formatCores(pool.resourceLimits.cpuMillis) : "pod max"} CPU, ${pool.resourceLimits.memoryMiB != null ? formatGiB(pool.resourceLimits.memoryMiB) : "pod max"} RAM` : " · using full Bunny pod ceiling"}</p>
+          {pool.resourceLimits ? ` · current limits: ${pool.resourceLimits.cpuMillis != null ? formatCores(pool.resourceLimits.cpuMillis) : "pod max"} CPU, ${pool.resourceLimits.memoryMiB != null ? formatGiB(pool.resourceLimits.memoryMiB) : "pod max"} RAM` : " · using full Bunny pod maximum"}</p>
         <RunnerSizing
           poolId={pool.id}
           runners={pool.runners}
@@ -419,7 +419,7 @@ function ObservedSizing({
           <strong>CPU throttled:</strong>{" "}
           {cpu ? `CPU peaked at ${Math.ceil(cpu.peak)} mCPU (${formatCores(Math.ceil(cpu.peak))}). ` : ""}
           {advice.cpu.atCeiling
-            ? "Already at the Bunny pod CPU ceiling — split jobs or reduce per-job concurrency."
+            ? "Already at the Bunny pod maximum CPU — split jobs or reduce per-job concurrency."
             : advice.cpu.recommendedMillis !== null
               ? `Consider raising CPU to ${formatCores(advice.cpu.recommendedMillis)} (${advice.cpu.recommendedMillis} mCPU).`
               : "Do not shrink CPU."}
@@ -438,7 +438,7 @@ function ObservedSizing({
           <strong>OOM risk:</strong>{" "}
           {ram ? `Memory peaked at ${Math.ceil(ram.peak)} MiB (${formatGiB(Math.ceil(ram.peak))}). ` : ""}
           {advice.ram.atCeiling
-            ? "Already at the Bunny pod memory ceiling — split jobs or reduce per-job memory usage."
+            ? "Already at the Bunny pod maximum memory — split jobs or reduce per-job memory usage."
             : advice.ram.recommendedMiB !== null
               ? `Do not shrink memory — raise limit to ${formatGiB(advice.ram.recommendedMiB)} (${advice.ram.recommendedMiB} MiB).`
               : "Do not shrink memory."}

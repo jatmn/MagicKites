@@ -345,7 +345,7 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
       {describePolicyIssues(pool.control.policyNotice.issues)}
     </SettingsNotice>}
     {pool.capped && <SettingsNotice open={openSettings}>
-      Scaling asks for {count(pool.capped.requested)} runners, but the pool’s operating maximum is {count(pool.capped.maximum)}.
+      Scaling asks for {count(pool.capped.requested)} runners, but the pool’s maximum runners right now is {count(pool.capped.maximum)}.
     </SettingsNotice>}
     {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
     <PoolPower pool={pool} controls={actions.power} />

@@ -234,9 +234,9 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Agent ID", agent?.id ?? "Unknown"],
     ]),
     section("Pod resources", [
-      ["CPU used / Bunny ceiling", formatUsage(cpu.used, cpu.ceiling, cores)],
+      ["CPU used / Bunny pod maximum", formatUsage(cpu.used, cpu.ceiling, cores)],
       ["Configured CPU", cpu.configured],
-      ["RAM used / Bunny ceiling", formatUsage(ram.used, ram.ceiling, bytes)],
+      ["RAM used / Bunny pod maximum", formatUsage(ram.used, ram.ceiling, bytes)],
       ["Configured RAM", ram.configured],
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
       ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],

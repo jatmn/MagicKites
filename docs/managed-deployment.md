@@ -400,7 +400,7 @@ resuming sign-in. Keep the restriction in place if the check failed.
 ## Configure the first pool
 
 1. As an installation Admin, open **Fleet capacity** in **Settings**. Enter the
-   Bunny application quota from the dashboard and a fleet ceiling. The quota
+   Bunny application quota from the dashboard and **Fleet maximum runners**. The quota
    includes other apps in the same account, including the manager.
 2. Under **New pool**, choose **Create pool**. Choose a Buildkite cluster and
    self-hosted queue. The manager fills the queue UUID and key together and
@@ -448,13 +448,13 @@ resuming sign-in. Keep the restriction in place if the check failed.
    **Agent Tokens** before retrying, and revoke any unused token. A refused
    generation can be retried with a manually created queue-scoped token.
 
-   Set the pool ceiling and choose a runner name pattern distinct from your
+   Set **Maximum runners** and choose a runner name pattern distinct from your
    manually deployed runners. The manager checks the pattern against existing
    Bunny apps.
 3. Save a scaling policy, either with **Save a scaling policy with the pool**
    in **Create pool** or afterwards: in **Pools**, open the pool and choose
    **Settings**. Start with a Fixed target of one runner for the pilot. Automatic scaling
-   requires a saved policy, a pool ceiling, and a fleet ceiling. Provider
+   requires a saved policy, **Maximum runners**, and **Fleet maximum runners**. Provider
    writes must be enabled for the manager to launch runners.
    [Pool and operation reference](../apps/manager/server/README.md#pools-and-operations)
 4. In Fleet, confirm the first runner registers on the intended Buildkite
@@ -501,16 +501,16 @@ scaling policy.
 
 An override applies to the numeric slot in the runner name and carries forward
 when that slot is reused. Each blank override field inherits the pool default.
-A blank pool default leaves that resource governed by Bunny's ceiling.
+A blank pool default leaves that resource governed by Bunny's per-pod maximum.
 
-Bunny provides a fixed ceiling per pod. It is normally **8 cores and 32 GiB**
+Bunny provides a fixed maximum per pod. It is normally **8 cores and 32 GiB**
 and is **1 core and 4 GiB** on trial accounts. For each resource, the manager
-keeps the last verified account ceiling through read failures and uses an
-observed app allocation only until it verifies the account ceiling. Without
-either value, the trial allowance is the validation ceiling. New and edited
-limits must fit that ceiling. A save can keep an existing value for the
+keeps the last verified account maximum through read failures and uses an
+observed app allocation only until it verifies the account maximum. Without
+either value, the trial allowance is the validation maximum. New and edited
+limits must fit that maximum. A save can keep an existing value for the
 same resource at the same pool or runner slot. Fleet shows observed pod
-usage, the settings resolved at runner launch, and the Bunny ceiling. Pod
+usage, the settings resolved at runner launch, and the Bunny pod maximum. Pod
 readings use the app overview's allocation when available, and Fleet uses
 the standard account allowance as its display fallback. A configured value
 describes what the runner was asked to apply. Check the runner logs for
@@ -522,12 +522,25 @@ with a minimum of one and retains a maximum of one agent per pod for reliable
 registration and drain. The bundled native bootstrap joins a Linux cgroup v2
 with the configured CPU bandwidth and memory limits before starting checkout,
 hooks, or job commands. The agent and reporter run in a separate cgroup under
-the pod's own ceiling. Telemetry reads throttling from the job cgroup once
+the pod's own maximum. Telemetry reads throttling from the job cgroup once
 the latest job reports attachment to its CPU quota and uses the pod counter
 otherwise. If the bootstrap or writable controllers are unavailable, the
-runner warns and continues under Bunny's ceiling. External services need
+runner warns and continues under Bunny's pod maximum. External services need
 their own limits. Job code shares the agent's user, so the limits are for
 trusted workloads.
+
+## Limits glossary
+
+MagicKites uses one operator-facing name for each capacity and resource limit:
+
+| Limit | Scope | What it caps |
+| --- | --- | --- |
+| **Maximum runners** | Pool (Admin) | Hard cap on how many runners the pool can run at once. Lowering it also clamps active targets and **Maximum runners right now** without rewriting the saved scaling policy. |
+| **Maximum runners right now** | Pool (Manager or Admin) | Temporary day-to-day cap on live runners in the pool. Cannot exceed the pool's **Maximum runners**. |
+| **Fleet maximum runners** | Installation (Admin) | Hard cap on total runners across all managed pools combined. |
+| **Bunny application quota** | Installation (Admin) | Total Bunny Magic Containers apps allowed in the account, including the manager and any non-runner apps. |
+| **Maximum CPU** | Pool default or runner slot | Per-runner CPU limit in cores (0.001-core increments), up to Bunny's per-pod maximum CPU (normally 8 cores, or 1 core on trial accounts). |
+| **Maximum memory** | Pool default or runner slot | Per-runner memory limit in whole MiB, up to Bunny's per-pod maximum memory (normally 32 GiB, or 4 GiB on trial accounts). |
 
 ## Validate retirement after the first smoke build
 
@@ -568,7 +581,7 @@ Prefer Activity for immediate dispatch or if advanced queue metrics are unavaila
    Once both the queue and agents stay idle for the configured time, normal retirement
    drains the entire pool. If metrics are stale, missing or dispatch is paused, demand holds
    at the current count, which may be zero. Use a manual start or switch to Fixed to recover.
-   Power controls, explicit overrides, ceilings, schedules and budget holds still apply.
+   Power controls, explicit overrides, capacity limits, schedules and budget holds still apply.
 
 [Bunny prices](https://bunny.net/docs/magic-containers/pricing) CPU by consumption and
 RAM in hourly 64 MB blocks including overhead. Removing a runner saves its future idle
@@ -587,8 +600,8 @@ and preview **Economy**, **Balanced**, **Performance**, and **Scheduled** drafts
    registry configured for the pool. Use SemVer tags without a leading `v`
    or build metadata, such as `0.1.0-pilot.1` and `0.1.0-pilot.2`. Record
    their Linux AMD64 digests and start the pilot pool on the first version.
-2. For a Fixed target of one, set the pool ceiling and operating maximum to at
-   least two. Leave a spare runner slot under the fleet ceiling and a spare app
+2. For a Fixed target of one, set **Maximum runners** and **Maximum runners right now** to at
+   least two. Leave a spare runner slot under **Fleet maximum runners** and a spare app
    slot under Bunny's account quota. Any enforcing budget must allow the
    extra runner while both versions are up.
 3. With writes enabled and the five retirement checks recorded, create a

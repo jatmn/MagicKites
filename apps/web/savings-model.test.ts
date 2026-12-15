@@ -138,9 +138,9 @@ test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, 
     insights: riskyInsights,
   });
   expect(atCeiling.ram).toMatchObject({ status: "oom-risk", atCeiling: true, recommendedMiB: null });
-  expect(atCeiling.ram.warning).toContain("already at the Bunny pod memory ceiling");
+  expect(atCeiling.ram.warning).toContain("already at the Bunny pod maximum memory");
   expect(atCeiling.cpu).toMatchObject({ status: "cpu-throttled", atCeiling: true, recommendedMillis: null });
-  expect(atCeiling.cpu.warning).toContain("already at the Bunny pod CPU ceiling");
+  expect(atCeiling.cpu.warning).toContain("already at the Bunny pod maximum CPU");
 });
 
 test("buildPoolLeaderboard sorts pools by idle waste descending and handles partial analytics", () => {

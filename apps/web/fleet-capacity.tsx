@@ -74,26 +74,26 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
   applicationQuota: number | null;
 }) {
   const usage = fleetCeilingUtilization(snapshot, fleetCeiling);
-  const badge = usage.fleetCeiling === null ? { tone: "inactive", label: "Ceiling not set" }
-    : usage.fleetCeiling === 0 ? { tone: "critical", label: "Ceiling set to 0" }
-    : usage.atCeiling ? { tone: "critical", label: "At fleet ceiling" }
-    : usage.nearCeiling ? { tone: "attention", label: "Near ceiling (≥85%)" }
+  const badge = usage.fleetCeiling === null ? { tone: "inactive", label: "Maximum not set" }
+    : usage.fleetCeiling === 0 ? { tone: "critical", label: "Maximum set to 0" }
+    : usage.atCeiling ? { tone: "critical", label: "At fleet maximum" }
+    : usage.nearCeiling ? { tone: "attention", label: "Near maximum (≥85%)" }
     : { tone: "good", label: "Headroom available" };
   const meterMax = usage.fleetCeiling !== null && usage.fleetCeiling > 0 ? usage.fleetCeiling : 1;
   const meterValue = usage.fleetCeiling !== null ? Math.min(usage.activeRunners, meterMax) : 0;
 
-  return <section className="grid gap-2.5 mb-3" aria-label="Fleet ceiling utilization">
+  return <section className="grid gap-2.5 mb-3" aria-label="Fleet maximum runners utilization">
     <div className="panel-section-heading">
-      <h3>Fleet ceiling utilization</h3>
+      <h3>Fleet maximum runners utilization</h3>
       <span className={`badge ${badge.tone}`}>{badge.label}</span>
     </div>
     <dl className="stat-tiles">
       <div>
-        <dt>Runners vs fleet ceiling</dt>
+        <dt>Runners vs fleet maximum</dt>
         <dd>
           {usage.activeRunners} / {usage.fleetCeiling ?? "—"}
           {usage.fleetCeiling !== null && <meter className="metric-track mt-1.5" min={0} max={meterMax} value={meterValue}
-            aria-label={`Fleet ceiling utilization: ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`} />}
+            aria-label={`Fleet maximum runners utilization: ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`} />}
           <small>{usage.observedRunners !== null && usage.observedRunners !== usage.inFlightRunners
             ? `${usage.inFlightRunners} in flight · ${usage.observedRunners} observed running`
             : `${usage.inFlightRunners} running / in-flight`}</small>
@@ -103,7 +103,7 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
         <dt>Allocated</dt>
         <dd>
           {usage.percent === null ? "—" : `${usage.percent}%`}
-          <small>{usage.fleetCeiling === null ? "Set a fleet ceiling below" : `of ${usage.fleetCeiling}-runner ceiling`}</small>
+          <small>{usage.fleetCeiling === null ? "Set a fleet maximum below" : `of ${usage.fleetCeiling}-runner maximum`}</small>
         </dd>
       </div>
       <div>
@@ -118,13 +118,13 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
     </dl>
     {usage.nearCeiling && usage.fleetCeiling !== null && <p className="notice !mb-0" data-tone="warning">
       {usage.fleetCeiling === 0
-        ? "Fleet ceiling is set to 0. No new runners can start until the ceiling is raised."
+        ? "Fleet maximum runners is set to 0. No new runners can start until the maximum is raised."
         : usage.atCeiling
-        ? `Fleet is at its ${usage.fleetCeiling}-runner ceiling. Raise the ceiling or wait for idle runners to retire before new builds start.`
-        : `Fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner ceiling (${usage.headroom} ${usage.headroom === 1 ? "slot" : "slots"} remaining).`}
+        ? `Fleet is at its ${usage.fleetCeiling}-runner maximum. Raise the maximum or wait for idle runners to retire before new builds start.`
+        : `Fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner maximum (${usage.headroom} ${usage.headroom === 1 ? "slot" : "slots"} remaining).`}
     </p>}
     {applicationQuota !== null && usage.fleetCeiling !== null && usage.fleetCeiling > applicationQuota && <p className="muted text-xs">
-      Fleet ceiling ({usage.fleetCeiling}) exceeds the Bunny application quota ({applicationQuota}); Bunny quota will cap scale-out first.
+      Fleet maximum runners ({usage.fleetCeiling}) exceeds the Bunny application quota ({applicationQuota}); Bunny quota will cap scale-out first.
     </p>}
   </section>;
 }
@@ -164,7 +164,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         <div className="form-grid">
           <NumberField label="Bunny application quota" name="quota" defaultValue={current.applicationQuota ?? ""}
             hint="From the Bunny dashboard. Counts every app in the account." />
-          <NumberField label="Fleet ceiling" name="ceiling" defaultValue={current.fleetCeiling ?? ""}
+          <NumberField label="Fleet maximum runners" name="ceiling" defaultValue={current.fleetCeiling ?? ""}
             hint="The most runners all pools together can run." />
         </div>
         <Button type="submit" variant="default">Save fleet capacity</Button>
@@ -265,7 +265,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     const quota = wholeNumber(String(fields.get("quota") ?? ""));
     const ceiling = wholeNumber(String(fields.get("ceiling") ?? ""));
     if (quota === null || ceiling === null) {
-      status = "Enter both the quota and the fleet ceiling as whole numbers.";
+      status = "Enter both the quota and the fleet maximum runners as whole numbers.";
       render();
       return;
     }

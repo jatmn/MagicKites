@@ -288,6 +288,13 @@ function who(actor: string): string {
   return actor.replace(/^system:/, "");
 }
 
+export function describeOperationCode(code: string | null | undefined): string | null {
+  if (!code) return null;
+  if (code === "pool-ceiling") return "pool maximum runners reached";
+  if (code === "fleet-ceiling") return "fleet maximum runners reached";
+  return null;
+}
+
 /** One line for an activity entry: what happened, where, its progress and who started it. */
 export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
@@ -303,10 +310,11 @@ export function describeActivity(entry: ActivityView): string {
       ? `${writeRefusal[1] === "delete-app" ? "Bunny refused to delete the app" : writeRefusal[1] === "pause-agent"
         ? "Buildkite refused to pause the agent" : "Buildkite refused to resume the agent"}${refusedRunner ? ` for ${refusedRunner}` : ""} (${writeRefusal[2]}${writeRefusal[3] ? `, HTTP ${writeRefusal[3]}` : ""})`
       : null;
-    const latest = registrationError ?? refusal ?? lastOutcome;
+    const capacityLimit = describeOperationCode(code);
+    const latest = registrationError ?? refusal ?? capacityLimit ?? lastOutcome;
     const state = !finished ? `in progress (${phase})${latest ? `: ${latest}` : ""}`
       : phase === "done" ? "done"
-      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? refusal ?? errorCode}` : ""}`;
+      : `${phase.replace("_", " ")}${errorCode ? `: ${registrationError ?? refusal ?? capacityLimit ?? errorCode}` : ""}`;
     const confirmation = uncertain
       ? `, still being confirmed${finished && lastOutcome && lastOutcome !== errorCode ? ` (${lastOutcome})` : ""}`
       : "";

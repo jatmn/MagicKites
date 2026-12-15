@@ -173,14 +173,14 @@ Bunny gives each pod **8 CPU cores and 32 GiB** on a standard account or
 **1 CPU core and 4 GiB** on a trial account. For a manually deployed runner,
 set `BK_BUNNY_JOB_CPU_MILLIS` and `BK_BUNNY_JOB_MEMORY_MIB` as container
 environment variables. For example, `1500` means 1.5 cores and `2048` means
-2 GiB. Use positive whole numbers within your account ceiling. Omit either
-variable to leave that resource at Bunny's ceiling.
+2 GiB. Use positive whole numbers within your account's per-pod maximum. Omit either
+variable to leave that resource at Bunny's pod maximum.
 
 The image derives a spawn cap from whole CPU cores with a minimum of one.
 The runner starts at most one agent per pod. With writable cgroup v2
 controllers, the bundled bootstrap puts native job processes in a limited
 child cgroup. The agent and telemetry reporter stay under the pod's own
-ceiling. Telemetry reads throttling from the job cgroup when the latest job
+maximum. Telemetry reads throttling from the job cgroup when the latest job
 attached to its CPU quota and uses the pod counter otherwise. Check the
 runner logs for a warning if the runtime cannot enforce a configured limit.
 Jobs on external services need limits set there. For a manager-controlled

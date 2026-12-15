@@ -84,8 +84,8 @@ test("ephemeral pools with sparse samples or seriesLimited still size with parti
   const ceilingHtml = renderToStaticMarkup(
     <RunnerSizing poolId="pool-a" runners={[]} podCeiling={{ cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 }} jobInsights={insights} />,
   );
-  expect(ceilingHtml).toContain("Already at the Bunny pod CPU ceiling");
-  expect(ceilingHtml).toContain("Already at the Bunny pod memory ceiling");
+  expect(ceilingHtml).toContain("Already at the Bunny pod maximum CPU");
+  expect(ceilingHtml).toContain("Already at the Bunny pod maximum memory");
   expect(ceilingHtml).not.toContain("Consider raising CPU");
 
   // Clean telemetry on an over-provisioned pool shows headroom and estimated monthly savings from Bunny metric buckets.
