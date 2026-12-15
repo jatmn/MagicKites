@@ -46,15 +46,22 @@ export type SizingConfidence = "high" | "partial";
 
 export interface SizingResult {
   peak: number;
+  /** Peak observed strictly from Bunny metric buckets, or null when only runner-reported telemetry exists. */
+  metricPeak: number | null;
   suggested: number;
-  samples: number;
+  /** Suggested limit computed strictly from Bunny metric buckets, or null when no metric peak exists. */
+  metricSuggested: number | null;
+  /** Valid Bunny metric buckets observed across runner series. */
+  metricSamples: number;
+  /** Runner-reported jobs contributing advisory telemetry peak (0 when unused). */
+  jobSamples: number;
   measuredRunners: number;
   confidence: SizingConfidence;
   source: "metrics" | "job-telemetry" | "combined";
 }
 
 export interface SizingOptions {
-  /** Optional runner-reported job peak in the same output units (mCPU or MiB). */
+  /** Optional runner-reported job peak in the same output units (mCPU or MiB). Advisory only. */
   telemetryPeak?: number | null;
   /** Number of runner-reported jobs contributing to `telemetryPeak`. */
   telemetryJobs?: number;
@@ -65,7 +72,7 @@ export interface SizingOptions {
 /**
  * Use individual runners' peaks across all available samples (including short-lived
  * ephemeral/Economy runners and optional runner-reported job telemetry), surfacing
- * confidence rather than returning null for sparse runners.
+ * confidence and separate metric-bucket vs job counts rather than returning null.
  */
 export function sizing(
   report: AnalyticsResponse | undefined,
@@ -77,7 +84,7 @@ export function sizing(
   if (!runners) return null;
   const measuredIds = new Set<string>();
   let metricsPeak = 0;
-  let samples = 0;
+  let metricSamples = 0;
   let measuredRunners = 0;
   let allDense = true;
 
@@ -86,7 +93,7 @@ export function sizing(
     for (const point of series.points) {
       if (point.value === null || point.samples <= 0) continue;
       seriesSamples++;
-      samples++;
+      metricSamples++;
       metricsPeak = Math.max(metricsPeak, point.value * units);
     }
     if (seriesSamples > 0) {
@@ -108,50 +115,64 @@ export function sizing(
     : metricsPeak > 0 ? "metrics" : "job-telemetry";
   const highConfidence = metricsPeak > 0 && measuredRunners > 0 && !report?.missingRunners &&
     !options?.seriesLimited && allActiveMeasured && allDense;
-  const totalSamples = samples + (telemetryPeak > 0 ? Math.max(1, options?.telemetryJobs ?? 1) : 0);
+  const jobSamples = telemetryPeak > 0 ? Math.max(1, options?.telemetryJobs ?? 1) : 0;
+  const metricPeak = metricsPeak > 0 ? metricsPeak : null;
+  const metricSuggested = metricPeak !== null ? Math.ceil(metricPeak * 1.25 / step) * step : null;
 
   return {
     peak,
+    metricPeak,
     suggested: Math.ceil(peak * 1.25 / step) * step,
-    samples: totalSamples,
+    metricSuggested,
+    metricSamples,
+    jobSamples,
     measuredRunners,
     confidence: highConfidence ? "high" : "partial",
     source,
   };
 }
 
-export type CpuSizingStatus = "cpu-throttled" | "over-provisioned" | "under-provisioned" | "right-sized" | "insufficient";
-export type RamSizingStatus = "oom-risk" | "over-provisioned" | "under-provisioned" | "right-sized" | "insufficient";
+export type CpuSizingStatus = "cpu-throttled" | "over-provisioned" | "under-provisioned" | "right-sized" | "advisory-only" | "insufficient";
+export type RamSizingStatus = "oom-risk" | "over-provisioned" | "under-provisioned" | "right-sized" | "advisory-only" | "insufficient";
 
 export interface RightSizingAdvice {
   cpu: {
     status: CpuSizingStatus;
     peakMillis: number | null;
+    metricPeakMillis: number | null;
     currentMillis: number | null;
     recommendedMillis: number | null;
     headroomPercent: number | null;
     confidence: SizingConfidence | null;
-    samples: number;
+    metricSamples: number;
+    jobSamples: number;
+    atCeiling: boolean;
     warning: string | null;
   };
   ram: {
     status: RamSizingStatus;
     peakMiB: number | null;
+    metricPeakMiB: number | null;
     currentMiB: number | null;
     recommendedMiB: number | null;
     headroomPercent: number | null;
     confidence: SizingConfidence | null;
-    samples: number;
+    metricSamples: number;
+    jobSamples: number;
+    atCeiling: boolean;
     warning: string | null;
   };
+  /** Estimated upper-bound monthly envelope savings computed strictly from Bunny metric buckets. */
   estimatedMonthlySavingsMicrodollars: number | null;
 }
 
 const bytesPerMiB = 1024 * 1024;
 
 /**
- * Cross-check observed runner peaks and runner-reported job telemetry (OOM kills,
- * CPU throttling) against pool resource limits to produce safe right-sizing advice.
+ * Cross-check observed Bunny runner peaks and runner-reported job telemetry (OOM kills,
+ * CPU throttling) against pool resource limits. Over-provisioned classification and
+ * estimated dollar savings derive strictly from Bunny metric buckets; runner-reported
+ * job telemetry is used only for safety guardrails and advisory peak context.
  */
 export function evaluateRightSizing(input: {
   cpu: SizingResult | null;
@@ -166,8 +187,10 @@ export function evaluateRightSizing(input: {
   const currentRam = input.limits?.memoryMiB ?? null;
   const ceilingCpu = input.podCeiling?.cpuMillis ?? null;
   const ceilingRam = input.podCeiling ? Math.floor(input.podCeiling.memoryBytes / bytesPerMiB) : null;
-  const clampCpu = (value: number) => ceilingCpu ? Math.min(value, Math.floor(ceilingCpu / 100) * 100) : value;
-  const clampRam = (value: number) => ceilingRam ? Math.min(value, Math.floor(ceilingRam / 64) * 64) : value;
+  const maxCpu = ceilingCpu !== null ? Math.floor(ceilingCpu / 100) * 100 : null;
+  const maxRam = ceilingRam !== null ? Math.floor(ceilingRam / 64) * 64 : null;
+  const clampCpu = (value: number) => maxCpu !== null ? Math.min(value, maxCpu) : value;
+  const clampRam = (value: number) => maxRam !== null ? Math.min(value, maxRam) : value;
 
   const oomKills = input.insights?.oomKills ?? 0;
   const throttledJobs = input.insights?.throttledJobs ?? 0;
@@ -175,22 +198,36 @@ export function evaluateRightSizing(input: {
 
   let ramAdvice: RightSizingAdvice["ram"];
   if (oomKills > 0) {
-    const base = Math.max(currentRam ?? 0, input.ram?.peak ?? 0);
-    let target = base > 0 ? Math.ceil(base * 1.5 / 64) * 64 : 1024;
-    if (currentRam !== null && target <= currentRam) target = Math.ceil((currentRam + 256) / 64) * 64;
+    const effectiveRam = currentRam ?? maxRam;
+    const atCeiling = maxRam !== null && effectiveRam !== null && effectiveRam >= maxRam;
+    let recommendedMiB: number | null = null;
+    let warning: string;
+    if (atCeiling) {
+      const ceilingGiB = Number((maxRam! / 1024).toFixed(2));
+      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. This pool is already at the Bunny pod memory ceiling (${ceilingGiB} GiB); consider splitting jobs or reducing per-job memory usage.`;
+    } else {
+      const base = Math.max(currentRam ?? 0, input.ram?.peak ?? 0);
+      let target = base > 0 ? Math.ceil(base * 1.5 / 64) * 64 : 1024;
+      if (currentRam !== null && target <= currentRam) target = Math.ceil((currentRam + 256) / 64) * 64;
+      recommendedMiB = clampRam(target);
+      warning = `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. Increase memory instead of shrinking.`;
+    }
     ramAdvice = {
       status: "oom-risk",
       peakMiB: input.ram ? Math.ceil(input.ram.peak) : null,
+      metricPeakMiB: input.ram?.metricPeak != null ? Math.ceil(input.ram.metricPeak) : null,
       currentMiB: currentRam,
-      recommendedMiB: clampRam(target),
-      headroomPercent: currentRam && input.ram ? Math.round((1 - input.ram.peak / currentRam) * 100) : null,
+      recommendedMiB,
+      headroomPercent: currentRam && input.ram?.metricPeak != null ? Math.round((1 - input.ram.metricPeak / currentRam) * 100) : null,
       confidence: input.ram?.confidence ?? "partial",
-      samples: input.ram?.samples ?? input.insights?.jobCount ?? 0,
-      warning: `OOM risk: ${oomKills} OOM kill${oomKills === 1 ? "" : "s"} reported in runner job telemetry over the last 7 days. Increase memory instead of shrinking.`,
+      metricSamples: input.ram?.metricSamples ?? 0,
+      jobSamples: input.ram?.jobSamples || (input.insights?.jobCount ?? 0),
+      atCeiling,
+      warning,
     };
-  } else if (input.ram) {
-    const recommendedMiB = clampRam(input.ram.suggested);
-    const headroomPercent = currentRam && currentRam > 0 ? Math.round((1 - input.ram.peak / currentRam) * 100) : null;
+  } else if (input.ram && input.ram.metricPeak !== null && input.ram.metricSuggested !== null) {
+    const recommendedMiB = clampRam(input.ram.metricSuggested);
+    const headroomPercent = currentRam && currentRam > 0 ? Math.round((1 - input.ram.metricPeak / currentRam) * 100) : null;
     const status: RamSizingStatus = currentRam !== null && recommendedMiB < currentRam
       ? "over-provisioned"
       : currentRam !== null && recommendedMiB > currentRam
@@ -199,38 +236,70 @@ export function evaluateRightSizing(input: {
     ramAdvice = {
       status,
       peakMiB: Math.ceil(input.ram.peak),
+      metricPeakMiB: Math.ceil(input.ram.metricPeak),
       currentMiB: currentRam,
       recommendedMiB,
       headroomPercent,
       confidence: input.ram.confidence,
-      samples: input.ram.samples,
+      metricSamples: input.ram.metricSamples,
+      jobSamples: input.ram.jobSamples,
+      atCeiling: false,
+      warning: null,
+    };
+  } else if (input.ram) {
+    // Advisory runner-reported peak only (no Bunny metric buckets): never classify as over-provisioned or estimate savings.
+    ramAdvice = {
+      status: "advisory-only",
+      peakMiB: Math.ceil(input.ram.peak),
+      metricPeakMiB: null,
+      currentMiB: currentRam,
+      recommendedMiB: clampRam(input.ram.suggested),
+      headroomPercent: null,
+      confidence: input.ram.confidence,
+      metricSamples: 0,
+      jobSamples: input.ram.jobSamples,
+      atCeiling: false,
       warning: null,
     };
   } else {
     ramAdvice = {
-      status: "insufficient", peakMiB: null, currentMiB: currentRam, recommendedMiB: null,
-      headroomPercent: null, confidence: null, samples: 0, warning: null,
+      status: "insufficient", peakMiB: null, metricPeakMiB: null, currentMiB: currentRam, recommendedMiB: null,
+      headroomPercent: null, confidence: null, metricSamples: 0, jobSamples: 0, atCeiling: false, warning: null,
     };
   }
 
   let cpuAdvice: RightSizingAdvice["cpu"];
   if (throttledJobs > 0 || throttledSeconds >= 5) {
-    const base = Math.max(currentCpu ?? 0, input.cpu?.peak ?? 0);
-    let target = base > 0 ? Math.ceil(base * 1.25 / 100) * 100 : 1000;
-    if (currentCpu !== null && target <= currentCpu) target = Math.ceil((currentCpu + 500) / 100) * 100;
+    const effectiveCpu = currentCpu ?? maxCpu;
+    const atCeiling = maxCpu !== null && effectiveCpu !== null && effectiveCpu >= maxCpu;
+    let recommendedMillis: number | null = null;
+    let warning: string;
+    if (atCeiling) {
+      const ceilingCores = Number((maxCpu! / 1000).toFixed(2));
+      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). This pool is already at the Bunny pod CPU ceiling (${ceilingCores} cores); consider splitting jobs or reducing per-job concurrency.`;
+    } else {
+      const base = Math.max(currentCpu ?? 0, input.cpu?.peak ?? 0);
+      let target = base > 0 ? Math.ceil(base * 1.25 / 100) * 100 : 1000;
+      if (currentCpu !== null && target <= currentCpu) target = Math.ceil((currentCpu + 500) / 100) * 100;
+      recommendedMillis = clampCpu(target);
+      warning = `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). Raise CPU cores instead of shrinking.`;
+    }
     cpuAdvice = {
       status: "cpu-throttled",
       peakMillis: input.cpu ? Math.ceil(input.cpu.peak) : null,
+      metricPeakMillis: input.cpu?.metricPeak != null ? Math.ceil(input.cpu.metricPeak) : null,
       currentMillis: currentCpu,
-      recommendedMillis: clampCpu(target),
-      headroomPercent: currentCpu && input.cpu ? Math.round((1 - input.cpu.peak / currentCpu) * 100) : null,
+      recommendedMillis,
+      headroomPercent: currentCpu && input.cpu?.metricPeak != null ? Math.round((1 - input.cpu.metricPeak / currentCpu) * 100) : null,
       confidence: input.cpu?.confidence ?? "partial",
-      samples: input.cpu?.samples ?? input.insights?.jobCount ?? 0,
-      warning: `CPU throttling detected (${throttledJobs} throttled job${throttledJobs === 1 ? "" : "s"}, ${throttledSeconds.toFixed(1)}s throttled in runner telemetry). Raise CPU cores instead of shrinking.`,
+      metricSamples: input.cpu?.metricSamples ?? 0,
+      jobSamples: input.cpu?.jobSamples || (input.insights?.jobCount ?? 0),
+      atCeiling,
+      warning,
     };
-  } else if (input.cpu) {
-    const recommendedMillis = clampCpu(input.cpu.suggested);
-    const headroomPercent = currentCpu && currentCpu > 0 ? Math.round((1 - input.cpu.peak / currentCpu) * 100) : null;
+  } else if (input.cpu && input.cpu.metricPeak !== null && input.cpu.metricSuggested !== null) {
+    const recommendedMillis = clampCpu(input.cpu.metricSuggested);
+    const headroomPercent = currentCpu && currentCpu > 0 ? Math.round((1 - input.cpu.metricPeak / currentCpu) * 100) : null;
     const status: CpuSizingStatus = currentCpu !== null && recommendedMillis < currentCpu
       ? "over-provisioned"
       : currentCpu !== null && recommendedMillis > currentCpu
@@ -239,17 +308,34 @@ export function evaluateRightSizing(input: {
     cpuAdvice = {
       status,
       peakMillis: Math.ceil(input.cpu.peak),
+      metricPeakMillis: Math.ceil(input.cpu.metricPeak),
       currentMillis: currentCpu,
       recommendedMillis,
       headroomPercent,
       confidence: input.cpu.confidence,
-      samples: input.cpu.samples,
+      metricSamples: input.cpu.metricSamples,
+      jobSamples: input.cpu.jobSamples,
+      atCeiling: false,
+      warning: null,
+    };
+  } else if (input.cpu) {
+    cpuAdvice = {
+      status: "advisory-only",
+      peakMillis: Math.ceil(input.cpu.peak),
+      metricPeakMillis: null,
+      currentMillis: currentCpu,
+      recommendedMillis: clampCpu(input.cpu.suggested),
+      headroomPercent: null,
+      confidence: input.cpu.confidence,
+      metricSamples: 0,
+      jobSamples: input.cpu.jobSamples,
+      atCeiling: false,
       warning: null,
     };
   } else {
     cpuAdvice = {
-      status: "insufficient", peakMillis: null, currentMillis: currentCpu, recommendedMillis: null,
-      headroomPercent: null, confidence: null, samples: 0, warning: null,
+      status: "insufficient", peakMillis: null, metricPeakMillis: null, currentMillis: currentCpu, recommendedMillis: null,
+      headroomPercent: null, confidence: null, metricSamples: 0, jobSamples: 0, atCeiling: false, warning: null,
     };
   }
 

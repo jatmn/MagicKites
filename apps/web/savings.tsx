@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import type { Pool } from "./fleet-model.ts";
@@ -41,6 +41,15 @@ export function planSavingsRefresh(currentTo: number, nextTo: number, poolCount:
     refetchWeek: !rolledOver,
     refetchPoolWeek: !rolledOver && poolCount > 0,
   };
+}
+
+export function projectMonthlyRunnerHours(data: UsageResponse | undefined, poolId: string | undefined): number | null {
+  if (!data || !poolId || data.estimate.forecastUnavailable !== null) return null;
+  const entry = data.estimate.pools.find((p) => p.poolId === poolId);
+  const elapsedMs = data.estimate.through - data.period.start;
+  const periodMs = data.period.end - data.period.start;
+  if (!entry || elapsedMs <= 0 || periodMs <= 0) return null;
+  return entry.runnerHours * (Math.max(elapsedMs, periodMs) / elapsedMs);
 }
 
 export async function runEconomyApply(target: { name: string }, apply: () => Promise<string>): Promise<string> {
@@ -144,8 +153,17 @@ export default function Savings({
   const [overhead, setOverhead] = useState("");
   const [economyBusyPoolId, setEconomyBusyPoolId] = useState<string | null>(null);
   const [economyStatus, setEconomyStatus] = useState("");
-  // Stabilize the 7-day analytics window boundary so slider interactions never shift React Query keys.
+  // Stabilize the 7-day analytics window boundary so slider interactions never shift React Query keys,
+  // while advancing automatically when an hour boundary crosses and the tab is visible.
   const [to, setTo] = useState(alignedHour);
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const next = alignedHour();
+      setTo((current) => (current === next ? current : next));
+    }, 60_000);
+    return () => clearInterval(id);
+  }, []);
 
   const pool = selected === null
     ? (pools.length === 1 ? pools[0] : undefined)
@@ -175,14 +193,7 @@ export default function Savings({
   const selectedPoolInsights = pool
     ? data?.jobInsights?.pools.find((entry) => entry.poolId === pool.id) ?? null
     : null;
-  const selectedPoolEstimate = pool
-    ? data?.estimate.pools.find((entry) => entry.poolId === pool.id) ?? null
-    : null;
-  const elapsedMs = data ? Math.max(1, data.estimate.through - data.period.start) : 0;
-  const periodMs = data ? Math.max(elapsedMs, data.period.end - data.period.start) : 0;
-  const projectedMonthlyRunnerHours = selectedPoolEstimate && elapsedMs > 0 && periodMs > 0
-    ? selectedPoolEstimate.runnerHours * (periodMs / elapsedMs)
-    : null;
+  const projectedMonthlyRunnerHours = projectMonthlyRunnerHours(data, pool?.id);
 
   function triggerApplyEconomy(target: Pool) {
     if (!applyEconomy) return;
@@ -323,9 +334,25 @@ export function RunnerSizing(props: RunnerSizingProps) {
   return <ObservedSizing {...props} runners={props.runners} />;
 }
 
-function ConfidenceBadge({ confidence, samples }: { confidence: "high" | "partial"; samples: number }) {
+function formatSampleCounts(metricSamples: number, jobSamples: number): string {
+  const parts: string[] = [];
+  if (metricSamples > 0) parts.push(`${metricSamples} bucket${metricSamples === 1 ? "" : "s"}`);
+  if (jobSamples > 0) parts.push(`${jobSamples} job${jobSamples === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
+function ConfidenceBadge({
+  confidence,
+  metricSamples,
+  jobSamples,
+}: {
+  confidence: "high" | "partial";
+  metricSamples: number;
+  jobSamples: number;
+}) {
+  const counts = formatSampleCounts(metricSamples, jobSamples);
   return <Badge
-    label={`${confidence === "high" ? "High" : "Partial"} · ${samples} sample${samples === 1 ? "" : "s"}`}
+    label={`${confidence === "high" ? "High" : "Partial"}${counts ? ` · ${counts}` : ""}`}
     tone={confidence === "high" ? "good" : "attention"}
   />;
 }
@@ -388,34 +415,46 @@ function ObservedSizing({
     )}
     <ul className="grid gap-2 pl-5 my-2">
       <li>
-        {advice.cpu.status === "cpu-throttled" && advice.cpu.recommendedMillis !== null ? <>
+        {advice.cpu.status === "cpu-throttled" ? <>
           <strong>CPU throttled:</strong>{" "}
           {cpu ? `CPU peaked at ${Math.ceil(cpu.peak)} mCPU (${formatCores(Math.ceil(cpu.peak))}). ` : ""}
-          Consider raising CPU to {formatCores(advice.cpu.recommendedMillis)} ({advice.cpu.recommendedMillis} mCPU).
-          {" "}{advice.cpu.confidence && <ConfidenceBadge confidence={advice.cpu.confidence} samples={advice.cpu.samples} />}
+          {advice.cpu.atCeiling
+            ? "Already at the Bunny pod CPU ceiling — split jobs or reduce per-job concurrency."
+            : advice.cpu.recommendedMillis !== null
+              ? `Consider raising CPU to ${formatCores(advice.cpu.recommendedMillis)} (${advice.cpu.recommendedMillis} mCPU).`
+              : "Do not shrink CPU."}
+          {" "}{advice.cpu.confidence && <ConfidenceBadge confidence={advice.cpu.confidence} metricSamples={advice.cpu.metricSamples} jobSamples={advice.cpu.jobSamples} />}
         </> : cpu ? <>
           CPU peaked at {Math.ceil(cpu.peak)} mCPU ({formatCores(Math.ceil(cpu.peak))}). Review a{" "}
           {formatCores(advice.cpu.recommendedMillis ?? cpu.suggested)} ({advice.cpu.recommendedMillis ?? cpu.suggested} mCPU) limit
-          {advice.cpu.headroomPercent !== null ? ` (${advice.cpu.headroomPercent}% headroom)` : ""}.
-          {" "}<ConfidenceBadge confidence={cpu.confidence} samples={cpu.samples} />
+          {advice.cpu.status === "advisory-only"
+            ? " (advisory from runner-reported jobs only)"
+            : advice.cpu.headroomPercent !== null ? ` (${advice.cpu.headroomPercent}% headroom)` : ""}.
+          {" "}<ConfidenceBadge confidence={cpu.confidence} metricSamples={cpu.metricSamples} jobSamples={cpu.jobSamples} />
         </> : "Insufficient CPU samples."}
       </li>
       <li>
-        {advice.ram.status === "oom-risk" && advice.ram.recommendedMiB !== null ? <>
+        {advice.ram.status === "oom-risk" ? <>
           <strong>OOM risk:</strong>{" "}
           {ram ? `Memory peaked at ${Math.ceil(ram.peak)} MiB (${formatGiB(Math.ceil(ram.peak))}). ` : ""}
-          Do not shrink memory — raise limit to {formatGiB(advice.ram.recommendedMiB)} ({advice.ram.recommendedMiB} MiB).
-          {" "}{advice.ram.confidence && <ConfidenceBadge confidence={advice.ram.confidence} samples={advice.ram.samples} />}
+          {advice.ram.atCeiling
+            ? "Already at the Bunny pod memory ceiling — split jobs or reduce per-job memory usage."
+            : advice.ram.recommendedMiB !== null
+              ? `Do not shrink memory — raise limit to ${formatGiB(advice.ram.recommendedMiB)} (${advice.ram.recommendedMiB} MiB).`
+              : "Do not shrink memory."}
+          {" "}{advice.ram.confidence && <ConfidenceBadge confidence={advice.ram.confidence} metricSamples={advice.ram.metricSamples} jobSamples={advice.ram.jobSamples} />}
         </> : ram ? <>
           Memory peaked at {Math.ceil(ram.peak)} MiB ({formatGiB(Math.ceil(ram.peak))}). Review a{" "}
           {formatGiB(advice.ram.recommendedMiB ?? ram.suggested)} ({advice.ram.recommendedMiB ?? ram.suggested} MiB) limit
-          {advice.ram.headroomPercent !== null ? ` (${advice.ram.headroomPercent}% headroom)` : ""}.
-          {" "}<ConfidenceBadge confidence={ram.confidence} samples={ram.samples} />
+          {advice.ram.status === "advisory-only"
+            ? " (advisory from runner-reported jobs only)"
+            : advice.ram.headroomPercent !== null ? ` (${advice.ram.headroomPercent}% headroom)` : ""}.
+          {" "}<ConfidenceBadge confidence={ram.confidence} metricSamples={ram.metricSamples} jobSamples={ram.jobSamples} />
         </> : "Insufficient memory samples."}
       </li>
     </ul>
     <p className="muted">
-      Suggestions add 25% headroom above observed peaks across available runner metrics and runner-reported job telemetry (advisory only) over the last seven days.
+      Over-provisioned savings estimates derive strictly from Bunny metric buckets (adding 25% headroom). Runner-reported job telemetry provides advisory safety guardrails and peak context only.
       Compare with pod limits before changing new runners. A lower CPU limit can extend builds.
     </p>
   </>;

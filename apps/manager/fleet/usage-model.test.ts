@@ -122,14 +122,97 @@ test("computes runway, detects anomalies, maps regional egress, and exports CSV/
   expect(json.regions).toHaveLength(1);
 });
 
-test("neutralizes CSV formula prefixes while preserving negative numbers", async () => {
+test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge cases", async () => {
+  const { computeBudgetRunway, dailyBurnRate, detectSpendAnomaly } = await import("../../web/usage-model.ts");
+  const hour = 3_600_000;
+  const day = 86_400_000;
+  const from = Date.UTC(2026, 10, 1);
+  const periodEnd = Date.UTC(2026, 11, 1);
+
+  // Forecast daily average takes precedence when present.
+  expect(dailyBurnRate({
+    forecast: { dailyAverageMicrodollars: 1_250_000 },
+    days: [{ dayStart: from, cost: { total: 5_000_000 } }],
+    through: from + 2 * day,
+  })).toBe(1_250_000);
+
+  // Fallback averages up to 7 trailing complete priced UTC days, ignoring unpriced-only and in-progress days.
+  const days = [
+    ...Array.from({ length: 9 }, (_, i) => ({ dayStart: from + i * day, cost: { total: (i + 1) * 1_000_000 } })),
+    { dayStart: from + 9 * day, cost: { total: 0 }, pricedMinutes: { any: 0 }, unpricedPodMinutes: 60 },
+    { dayStart: from + 10 * day, cost: { total: 99_000_000 } },
+  ];
+  expect(dailyBurnRate({ forecast: null, days, through: from + 10 * day + 12 * hour })).toBe(6_000_000);
+  expect(dailyBurnRate({ forecast: null, days: [{ dayStart: from, cost: { total: 1_000_000 } }], through: from + 12 * hour })).toBeNull();
+
+  // Runway statuses: on-track, projected-overrun, zero-burn, exceeded, insufficient-data.
+  const midMonth = from + 10 * day;
+  expect(computeBudgetRunway({
+    limitMicrodollars: 100_000_000, spendMicrodollars: 20_000_000, dailyAverageMicrodollars: 2_000_000,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  })).toEqual({
+    dailyBurnRateMicrodollars: 2_000_000, projectedMonthEndMicrodollars: 60_000_000, projectedOverrunMicrodollars: 0,
+    daysRemainingInPeriod: 20, daysUntilExhaustion: 40, status: "on-track",
+  });
+  expect(computeBudgetRunway({
+    limitMicrodollars: 100_000_000, spendMicrodollars: 50_000_000, dailyAverageMicrodollars: 5_000_000,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  })).toEqual({
+    dailyBurnRateMicrodollars: 5_000_000, projectedMonthEndMicrodollars: 150_000_000, projectedOverrunMicrodollars: 50_000_000,
+    daysRemainingInPeriod: 20, daysUntilExhaustion: 10, status: "projected-overrun",
+  });
+  expect(computeBudgetRunway({
+    limitMicrodollars: 100_000_000, spendMicrodollars: 10_000_000, dailyAverageMicrodollars: 0,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  })).toMatchObject({ status: "on-track", daysUntilExhaustion: null });
+  expect(computeBudgetRunway({
+    limitMicrodollars: 100_000_000, spendMicrodollars: 105_000_000, dailyAverageMicrodollars: 5_000_000,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  })).toMatchObject({ status: "exceeded", daysUntilExhaustion: 0, projectedOverrunMicrodollars: 105_000_000 });
+  expect(computeBudgetRunway({
+    limitMicrodollars: null, spendMicrodollars: 10_000_000, dailyAverageMicrodollars: 1_000_000,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  }).status).toBe("insufficient-data");
+  expect(computeBudgetRunway({
+    limitMicrodollars: 100_000_000, spendMicrodollars: 10_000_000, dailyAverageMicrodollars: null,
+    nowMs: midMonth, periodEndMs: periodEnd,
+  }).status).toBe("insufficient-data");
+
+  // Spend anomaly detection: >= 2x baseline AND >= $0.50 floor, excluding in-progress day.
+  const baseline = Array.from({ length: 7 }, (_, i) => ({ dayStart: from + i * day, cost: { total: 1_000_000 } }));
+  expect(detectSpendAnomaly([
+    ...baseline,
+    { dayStart: from + 7 * day, cost: { total: 2_400_000 } },
+    { dayStart: from + 8 * day, cost: { total: 500_000 } },
+  ], from + 8 * day + 4 * hour)).toEqual({
+    dayStart: from + 7 * day, spendMicrodollars: 2_400_000, baselineAverageMicrodollars: 1_000_000,
+    baselineDays: 7, deltaMicrodollars: 1_400_000, multiplier: 2.4,
+  });
+  expect(detectSpendAnomaly([...baseline, { dayStart: from + 7 * day, cost: { total: 1_990_000 } }], from + 8 * day)).toBeNull();
+  // Micro-spend noise below $0.50 floor does not trigger.
+  expect(detectSpendAnomaly([
+    { dayStart: from, cost: { total: 100_000 } },
+    { dayStart: from + day, cost: { total: 400_000 } },
+  ], from + 2 * day)).toBeNull();
+  // Exact 2x + $0.50 threshold triggers.
+  expect(detectSpendAnomaly([
+    { dayStart: from, cost: { total: 500_000 } },
+    { dayStart: from + day, cost: { total: 1_000_000 } },
+  ], from + 2 * day)).toMatchObject({ multiplier: 2, deltaMicrodollars: 500_000 });
+});
+
+test("neutralizes CSV formula prefixes (including leading whitespace) while preserving negative numbers", async () => {
   const { buildUsageCsv, csvCell } = await import("../../web/usage-model.ts");
   expect(csvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+  expect(csvCell("  =1+1")).toBe("'  =1+1");
+  expect(csvCell(" +SUM(A1:A2)")).toBe("' +SUM(A1:A2)");
+  expect(csvCell(" -foo")).toBe("' -foo");
   expect(csvCell("+SUM(A1:A2)")).toBe("'+SUM(A1:A2)");
   expect(csvCell("@HYPERLINK(\"https://evil.test\")")).toBe("\"'@HYPERLINK(\"\"https://evil.test\"\")\"");
   expect(csvCell("-foo")).toBe("'-foo");
   expect(csvCell("\t=1+1")).toBe("'\t=1+1");
   expect(csvCell("\r=1+1")).toBe("\"'\r=1+1\"");
+  expect(csvCell("\n=1+1")).toBe("\"'\n=1+1\"");
   // Valid negative numbers remain unprefixed.
   expect(csvCell("-1.25")).toBe("-1.25");
   expect(csvCell(-42)).toBe("-42");

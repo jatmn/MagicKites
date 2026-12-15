@@ -33,16 +33,18 @@ test("sizing handles long-lived pools with high confidence and ephemeral/limited
   expect(sizing(series(60, [0, 0, 0, 0, 0, 0]), runners, 1024, 64)).toBeNull();
   expect(sizing(series(60, [1, 1, 1, 1, 1, 2]), null, 1024, 64)).toBeNull();
 
-  // Dense >=6 intervals with all active runners measured yields high confidence.
+  // Dense >=6 intervals with all active runners measured yields high confidence and pure metricSamples.
   const pool = series(60, [1, 1, 1, 1, 1, 2]);
   expect(sizing(pool, runners, 1024, 64)).toEqual({
-    peak: 2048, suggested: 2560, samples: 6, measuredRunners: 1, confidence: "high", source: "metrics",
+    peak: 2048, metricPeak: 2048, suggested: 2560, metricSuggested: 2560,
+    metricSamples: 6, jobSamples: 0, measuredRunners: 1, confidence: "high", source: "metrics",
   });
 
   // Short-lived ephemeral runner (<6 intervals) still produces a recommendation with partial confidence.
   const ephemeral = series(60, [1.5, 2, null]);
   expect(sizing(ephemeral, [], 1024, 64)).toEqual({
-    peak: 2048, suggested: 2560, samples: 2, measuredRunners: 1, confidence: "partial", source: "metrics",
+    peak: 2048, metricPeak: 2048, suggested: 2560, metricSuggested: 2560,
+    metricSamples: 2, jobSamples: 0, measuredRunners: 1, confidence: "partial", source: "metrics",
   });
 
   // Newly started runner not yet in measuredIds or missingRunners downgrades confidence to partial instead of returning null.
@@ -50,22 +52,30 @@ test("sizing handles long-lived pools with high confidence and ephemeral/limited
   expect(sizing(pool, [...runners, { id: "new-runner" }], 1024, 64)?.confidence).toBe("partial");
   expect(sizing(pool, runners, 1024, 64, { seriesLimited: true })?.confidence).toBe("partial");
 
-  // Runner-reported job telemetry peak provides sizing even when metrics series are absent or truncated.
+  // Runner-reported job telemetry peak provides advisory sizing with null metricPeak and separate jobSamples.
   expect(sizing(undefined, [], 1024, 64, { telemetryPeak: 1500, telemetryJobs: 8 })).toEqual({
-    peak: 1500, suggested: 1920, samples: 8, measuredRunners: 0, confidence: "partial", source: "job-telemetry",
+    peak: 1500, metricPeak: null, suggested: 1920, metricSuggested: null,
+    metricSamples: 0, jobSamples: 8, measuredRunners: 0, confidence: "partial", source: "job-telemetry",
   });
 
-  // Combined mode picks the higher peak across Bunny metrics and runner-reported job telemetry.
-  expect(sizing(pool, runners, 1024, 64, { telemetryPeak: 3000, telemetryJobs: 4 })).toMatchObject({
-    peak: 3000, suggested: 3776, source: "combined", samples: 10,
+  // Combined mode keeps metricPeak/metricSamples separate from telemetry peak/jobSamples.
+  expect(sizing(pool, runners, 1024, 64, { telemetryPeak: 3000, telemetryJobs: 4 })).toEqual({
+    peak: 3000, metricPeak: 2048, suggested: 3776, metricSuggested: 2560,
+    metricSamples: 6, jobSamples: 4, measuredRunners: 1, confidence: "high", source: "combined",
   });
 });
 
-test("evaluateRightSizing enforces OOM and CPU throttling guardrails and estimates over-provisioned savings", () => {
-  const cpuPeak = { peak: 800, suggested: 1000, samples: 12, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const };
-  const ramPeak = { peak: 1024, suggested: 1280, samples: 12, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const };
+test("evaluateRightSizing enforces trust boundaries, OOM/throttling guardrails, and pod-ceiling handling", () => {
+  const cpuPeak = {
+    peak: 800, metricPeak: 800, suggested: 1000, metricSuggested: 1000,
+    metricSamples: 12, jobSamples: 0, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const,
+  };
+  const ramPeak = {
+    peak: 1024, metricPeak: 1024, suggested: 1280, metricSuggested: 1280,
+    metricSamples: 12, jobSamples: 0, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const,
+  };
 
-  // Over-provisioned pool with clean telemetry recommends shrinking and estimates monthly envelope savings.
+  // Over-provisioned pool with clean telemetry recommends shrinking and estimates monthly envelope savings from Bunny metrics.
   const over = evaluateRightSizing({
     cpu: cpuPeak,
     ram: ramPeak,
@@ -73,31 +83,64 @@ test("evaluateRightSizing enforces OOM and CPU throttling guardrails and estimat
     rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
     monthlyRunnerHours: 100,
   });
-  expect(over.cpu).toMatchObject({ status: "over-provisioned", recommendedMillis: 1000, headroomPercent: 80, warning: null });
-  expect(over.ram).toMatchObject({ status: "over-provisioned", recommendedMiB: 1280, headroomPercent: 75, warning: null });
+  expect(over.cpu).toMatchObject({ status: "over-provisioned", recommendedMillis: 1000, headroomPercent: 80, atCeiling: false, warning: null });
+  expect(over.ram).toMatchObject({ status: "over-provisioned", recommendedMiB: 1280, headroomPercent: 75, atCeiling: false, warning: null });
   // Saved 3 cores * $0.02 * 100h = $6.00 + saved 44 blocks (64-20) * $0.001 * 100h = $4.40 -> $10.40 = 10_400_000.
   expect(over.estimatedMonthlySavingsMicrodollars).toBe(10_400_000);
 
+  // Runner-reported job telemetry alone (no Bunny metric buckets) NEVER classifies as over-provisioned or estimates dollar savings.
+  const telemetryOnly = evaluateRightSizing({
+    cpu: {
+      peak: 500, metricPeak: null, suggested: 700, metricSuggested: null,
+      metricSamples: 0, jobSamples: 6, measuredRunners: 0, confidence: "partial", source: "job-telemetry",
+    },
+    ram: {
+      peak: 512, metricPeak: null, suggested: 640, metricSuggested: null,
+      metricSamples: 0, jobSamples: 6, measuredRunners: 0, confidence: "partial", source: "job-telemetry",
+    },
+    limits: { cpuMillis: 4000, memoryMiB: 4096 },
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
+    monthlyRunnerHours: 100,
+  });
+  expect(telemetryOnly.cpu.status).toBe("advisory-only");
+  expect(telemetryOnly.ram.status).toBe("advisory-only");
+  expect(telemetryOnly.estimatedMonthlySavingsMicrodollars).toBeNull();
+
   // OOM kills NEVER recommend shrinking RAM, and CPU throttling NEVER recommends shrinking CPU.
+  const riskyInsights = {
+    poolId: "pool-a", jobCount: 10, maxPeakMemoryBytes: 1800 * 1024 * 1024, p95PeakMemoryBytes: 1500 * 1024 * 1024,
+    avgCpuCores: 1.2, maxCpuCores: 1.9, oomKills: 2, throttledSeconds: 8.5, throttledJobs: 3,
+    avgCheckoutSeconds: 4, avgArtifactSeconds: 2, maxDiskGrowthBytes: 1024,
+  };
   const risky = evaluateRightSizing({
     cpu: cpuPeak,
     ram: ramPeak,
     limits: { cpuMillis: 2000, memoryMiB: 2048 },
-    insights: {
-      poolId: "pool-a", jobCount: 10, maxPeakMemoryBytes: 1800 * 1024 * 1024, p95PeakMemoryBytes: 1500 * 1024 * 1024,
-      avgCpuCores: 1.2, maxCpuCores: 1.9, oomKills: 2, throttledSeconds: 8.5, throttledJobs: 3,
-      avgCheckoutSeconds: 4, avgArtifactSeconds: 2, maxDiskGrowthBytes: 1024,
-    },
+    podCeiling: { cpuMillis: 8000, memoryBytes: 32 * 1024 ** 3 },
+    insights: riskyInsights,
     rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
     monthlyRunnerHours: 100,
   });
-  expect(risky.ram.status).toBe("oom-risk");
+  expect(risky.ram).toMatchObject({ status: "oom-risk", atCeiling: false });
   expect(risky.ram.recommendedMiB).toBeGreaterThan(2048);
   expect(risky.ram.warning).toContain("OOM risk");
-  expect(risky.cpu.status).toBe("cpu-throttled");
+  expect(risky.cpu).toMatchObject({ status: "cpu-throttled", atCeiling: false });
   expect(risky.cpu.recommendedMillis).toBeGreaterThan(2000);
   expect(risky.cpu.warning).toContain("CPU throttling");
   expect(risky.estimatedMonthlySavingsMicrodollars).toBeNull();
+
+  // When already at Bunny pod ceiling (explicitly or via unset limits), emit atCeiling with null target instead of recommending same value.
+  const atCeiling = evaluateRightSizing({
+    cpu: cpuPeak,
+    ram: ramPeak,
+    limits: undefined,
+    podCeiling: { cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 },
+    insights: riskyInsights,
+  });
+  expect(atCeiling.ram).toMatchObject({ status: "oom-risk", atCeiling: true, recommendedMiB: null });
+  expect(atCeiling.ram.warning).toContain("already at the Bunny pod memory ceiling");
+  expect(atCeiling.cpu).toMatchObject({ status: "cpu-throttled", atCeiling: true, recommendedMillis: null });
+  expect(atCeiling.cpu.warning).toContain("already at the Bunny pod CPU ceiling");
 });
 
 test("buildPoolLeaderboard sorts pools by idle waste descending and handles partial analytics", () => {

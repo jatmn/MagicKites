@@ -332,10 +332,10 @@ export interface UsageExportInput {
   jobInsights?: { source: "runner-reported"; windowDays: number; from: number; to: number; pools: PoolJobInsightsView[] };
 }
 
-/** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes. */
+/** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes (including after leading whitespace). */
 export function csvCell(value: string | number): string {
   const raw = String(value);
-  const safe = /^[=+@\t\r]/.test(raw) || (raw.startsWith("-") && !/^-\d+(\.\d+)?$/.test(raw))
+  const safe = /^[\t\r\n ]*[=+@]|^[\t\r\n ]*-(?!\d+(?:\.\d+)?$)|^[\t\r]/.test(raw)
     ? `'${raw}`
     : raw;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;

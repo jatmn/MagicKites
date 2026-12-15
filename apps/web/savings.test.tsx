@@ -2,7 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
-import { PoolEfficiencyLeaderboard, RunnerSizing, planSavingsRefresh, runEconomyApply } from "./savings.tsx";
+import {
+  PoolEfficiencyLeaderboard, RunnerSizing, planSavingsRefresh, projectMonthlyRunnerHours, runEconomyApply,
+} from "./savings.tsx";
+import type { UsageResponse } from "./usage.tsx";
 import type { PoolJobInsightsView } from "./usage-model.ts";
 
 const queryKey = ["savings", "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=pool-a"];
@@ -71,13 +74,21 @@ test("ephemeral pools with sparse samples or seriesLimited still size with parti
   const riskyHtml = renderToStaticMarkup(
     <RunnerSizing poolId="pool-a" runners={[]} resourceLimits={{ cpuMillis: 2000, memoryMiB: 2048 }} jobInsights={insights} />,
   );
-  expect(riskyHtml).toContain("Partial");
+  expect(riskyHtml).toContain("Partial · 2 buckets · 5 jobs");
   expect(riskyHtml).toContain("OOM risk");
   expect(riskyHtml).toContain("Do not shrink memory");
   expect(riskyHtml).toContain("CPU throttling detected");
   expect(riskyHtml).toContain("Consider raising CPU");
 
-  // Clean telemetry on an over-provisioned pool shows headroom and estimated monthly savings.
+  // When already at Bunny pod ceiling, renders ceiling-specific guidance instead of suggesting raising to the same value.
+  const ceilingHtml = renderToStaticMarkup(
+    <RunnerSizing poolId="pool-a" runners={[]} podCeiling={{ cpuMillis: 4000, memoryBytes: 8 * 1024 ** 3 }} jobInsights={insights} />,
+  );
+  expect(ceilingHtml).toContain("Already at the Bunny pod CPU ceiling");
+  expect(ceilingHtml).toContain("Already at the Bunny pod memory ceiling");
+  expect(ceilingHtml).not.toContain("Consider raising CPU");
+
+  // Clean telemetry on an over-provisioned pool shows headroom and estimated monthly savings from Bunny metric buckets.
   const cleanHtml = renderToStaticMarkup(
     <RunnerSizing
       poolId="pool-a"
@@ -87,6 +98,7 @@ test("ephemeral pools with sparse samples or seriesLimited still size with parti
       monthlyRunnerHours={100}
     />,
   );
+  expect(cleanHtml).toContain("Partial · 2 buckets");
   expect(cleanHtml).toContain("75% headroom");
   expect(cleanHtml).toContain("Estimated envelope reduction");
 });
@@ -141,4 +153,25 @@ test("runEconomyApply catches rejections and planSavingsRefresh avoids disabled 
   expect(planSavingsRefresh(3_600_000, 7_200_000, 2)).toEqual({
     updateTo: 7_200_000, refetchUsage: true, refetchWeek: false, refetchPoolWeek: false,
   });
+
+  // Monthly runner-hour extrapolation is suppressed whenever forecastUnavailable is non-null.
+  const start = Date.UTC(2026, 10, 1);
+  const end = Date.UTC(2026, 11, 1);
+  const baseUsage = {
+    period: { start, end, current: true },
+    estimate: {
+      through: start + 10 * 86_400_000,
+      pools: [{ poolId: "pool-a", runnerHours: 20 }],
+      forecastUnavailable: null,
+    },
+  } as unknown as UsageResponse;
+  expect(projectMonthlyRunnerHours(baseUsage, "pool-a")).toBeCloseTo(60, 6);
+  expect(projectMonthlyRunnerHours({
+    ...baseUsage,
+    estimate: { ...baseUsage.estimate, forecastUnavailable: "too-early" },
+  }, "pool-a")).toBeNull();
+  expect(projectMonthlyRunnerHours({
+    ...baseUsage,
+    estimate: { ...baseUsage.estimate, forecastUnavailable: "insufficient-coverage" },
+  }, "pool-a")).toBeNull();
 });

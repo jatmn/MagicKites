@@ -162,4 +162,15 @@ test("enforces poolIds RBAC scope and [from, to) time window strictly", async ()
   // Empty pool grant or invalid range returns [] immediately.
   expect(await readPoolJobInsights(store, { poolIds: [], from, to })).toEqual([]);
   expect(await readPoolJobInsights(store, { poolIds: "*", from: to, to })).toEqual([]);
+
+  // Aggregates in SQL in one batch returning at most 1 row per pool per statement.
+  const rowCounts: number[][] = [];
+  await readPoolJobInsights({
+    async runBatch(statements) {
+      const results = await store.runBatch(statements);
+      rowCounts.push(results.map((r) => r.length));
+      return results;
+    },
+  }, { poolIds: "*", from, to });
+  expect(rowCounts).toEqual([[2, 2]]);
 });
