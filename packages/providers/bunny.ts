@@ -1,4 +1,7 @@
-import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, sendProviderWrite, type ProviderFetch } from "./http.ts";
+import {
+  invalidWrite, ProviderError, providerFailure, ProviderWriteError, readProviderJson, sendProviderWrite,
+  type ProviderFailure, type ProviderFetch,
+} from "./http.ts";
 
 const apiRoot = "https://api.bunny.net/mc/";
 const pageSize = 100;
@@ -277,13 +280,11 @@ export class BunnyClient {
       fetch: this.#fetch,
       signal,
       headers: { AccessKey: this.#accessKey },
-      ...(path === "apps" ? {
-        errorCode: {
-          status: 403,
-          read: (body: unknown) => body && typeof body === "object" && "errorKey" in body &&
-            body.errorKey === "scopedApiKey.forbidden" ? body.errorKey : undefined,
-        },
-      } : {}),
+      errorCode: {
+        status: 403,
+        read: (body: unknown) => body && typeof body === "object" && "errorKey" in body &&
+          body.errorKey === "scopedApiKey.forbidden" ? body.errorKey : undefined,
+      },
     });
   }
 
@@ -402,26 +403,26 @@ export class BunnyClient {
     throw new ProviderError("invalid-response");
   }
 
-  async getApp(appId: string) {
-    const app = parseApp(await this.#read(appPath(appId)));
+  async getApp(appId: string, signal?: AbortSignal) {
+    const app = parseApp(await this.#read(appPath(appId), undefined, signal));
     if (app.id !== appId) throw new ProviderError("invalid-response");
     return app;
   }
 
-  async getOverview(appId: string) {
-    return parseOverview(await this.#read(`${appPath(appId)}/overview`));
+  async getOverview(appId: string, signal?: AbortSignal) {
+    return parseOverview(await this.#read(`${appPath(appId)}/overview`, undefined, signal));
   }
 
-  async getCharts(appId: string, options: BunnyChartsQuery) {
+  async getCharts(appId: string, options: BunnyChartsQuery, signal?: AbortSignal) {
     const query = rangeParams(options, "fromDate", "toDate");
     if (!["Minute", "Hourly", "Daily"].includes(options.granularity)) {
       throw new ProviderError("invalid-request");
     }
     query.set("granularity", options.granularity);
-    return parseCharts(await this.#read(`${appPath(appId)}/statistics/charts`, query));
+    return parseCharts(await this.#read(`${appPath(appId)}/statistics/charts`, query, signal));
   }
 
-  async getLogs(appId: string, options: BunnyLogsQuery) {
+  async getLogs(appId: string, options: BunnyLogsQuery, signal?: AbortSignal) {
     const query = rangeParams(options, "from", "to");
     const limit = options.limit ?? 100;
     const offset = options.offset ?? 0;
@@ -439,7 +440,7 @@ export class BunnyClient {
     query.set("limit", String(limit));
     query.set("offset", String(offset));
 
-    const result = record(await this.#read(`${appPath(appId)}/logs`, query));
+    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal));
     const logs = items(result.items);
     const nextOffset = result.meta == null ? null : optionalCount(record(result.meta).nextOffset);
     if (logs.length > limit ||
@@ -449,10 +450,153 @@ export class BunnyClient {
     return { items: logs.map(parseLog), nextOffset };
   }
 
-  async getSummary(appId: string) {
-    const summary = record(await this.#read(`${appPath(appId)}/summary`));
+  async getSummary(appId: string, signal?: AbortSignal) {
+    const summary = record(await this.#read(`${appPath(appId)}/summary`, undefined, signal));
     return { monthlyCost: quantity(summary.monthlyCost) };
   }
+}
+
+export type BunnyPermissionName = "Read" | "Statistics";
+export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary";
+export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "unavailable" | "skipped";
+
+export interface BunnyPermissionCheck {
+  readonly id: BunnyPermissionCheckId;
+  readonly label: string;
+  readonly permission: BunnyPermissionName;
+  readonly status: BunnyPermissionCheckStatus;
+  readonly failure?: ProviderFailure;
+  readonly detail?: string;
+}
+
+export interface BunnyPermissionsReport {
+  readonly checkedAt: number;
+  readonly probedAppId: string | null;
+  readonly checks: readonly BunnyPermissionCheck[];
+  readonly missingPermissions: readonly BunnyPermissionName[];
+}
+
+export type BunnyPermissionProbeClient = Pick<BunnyClient, "listApps" | "getApp" | "getCharts" | "getSummary">;
+
+export interface ProbeBunnyPermissionsOptions {
+  /** Preferred app ID to probe when available (for example a managed runner app). */
+  preferredAppId?: string | null;
+  /** Clock used for checkedAt and the statistics/charts query window. */
+  now?: () => number;
+  signal?: AbortSignal;
+}
+
+const permissionCheckMeta: ReadonlyArray<{
+  readonly id: BunnyPermissionCheckId;
+  readonly label: string;
+  readonly permission: BunnyPermissionName;
+}> = [
+  { id: "listApps", label: "List apps", permission: "Read" },
+  { id: "getApp", label: "Read app", permission: "Read" },
+  { id: "getCharts", label: "Metrics charts", permission: "Statistics" },
+  { id: "getSummary", label: "Cost summary", permission: "Statistics" },
+];
+
+export function isBunnyMissingPermissionFailure(failure: ProviderFailure): boolean {
+  return failure.kind === "forbidden" || failure.status === 403 || failure.providerCode === "scopedApiKey.forbidden";
+}
+
+export function missingBunnyPermissions(checks: readonly BunnyPermissionCheck[]): BunnyPermissionName[] {
+  const missing: BunnyPermissionName[] = [];
+  for (const permission of ["Read", "Statistics"] as const) {
+    if (checks.some((check) => check.permission === permission && check.status === "missing-permission")) {
+      missing.push(permission);
+    }
+  }
+  return missing;
+}
+
+function classifyPermissionProbeFailure(
+  id: BunnyPermissionCheckId,
+  error: unknown,
+): BunnyPermissionCheck {
+  const meta = permissionCheckMeta.find((entry) => entry.id === id)!;
+  const failure = providerFailure(error);
+  return {
+    ...meta,
+    status: isBunnyMissingPermissionFailure(failure) ? "missing-permission" : "unavailable",
+    failure,
+  };
+}
+
+/**
+ * Non-destructive read-only probe of the Bunny scoped API key permissions
+ * required by the manager: list apps (Read), read one app (Read), statistics
+ * charts with fromDate and granularity (Statistics), and cost summary (Statistics).
+ */
+export async function probeBunnyPermissions(
+  client: BunnyPermissionProbeClient,
+  options: ProbeBunnyPermissionsOptions = {},
+): Promise<BunnyPermissionsReport> {
+  const checkedAt = (options.now ?? Date.now)();
+  const signal = options.signal;
+  const preferredAppId = options.preferredAppId?.trim() || null;
+
+  let listCheck: BunnyPermissionCheck;
+  let listedApps: Array<{ id: string }> | null = null;
+  try {
+    listedApps = await client.listApps(signal);
+    listCheck = { id: "listApps", label: "List apps", permission: "Read", status: "ok" };
+  } catch (error) {
+    listCheck = classifyPermissionProbeFailure("listApps", error);
+  }
+
+  const probedAppId = listedApps !== null
+    ? (preferredAppId && listedApps.some((app) => app.id === preferredAppId)
+      ? preferredAppId
+      : listedApps[0]?.id ?? null)
+    : preferredAppId;
+
+  if (probedAppId === null) {
+    const detail = listedApps !== null
+      ? "No Magic Containers apps exist in the account yet to probe."
+      : "Skipped because app inventory could not be listed.";
+    const checks: BunnyPermissionCheck[] = [
+      listCheck,
+      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail },
+    ];
+    return {
+      checkedAt,
+      probedAppId: null,
+      checks,
+      missingPermissions: missingBunnyPermissions(checks),
+    };
+  }
+
+  const chartsRange: BunnyChartsQuery = {
+    from: new Date(checkedAt - 15 * 60_000),
+    to: new Date(checkedAt),
+    granularity: "Minute",
+  };
+  const [appCheck, chartsCheck, summaryCheck] = await Promise.all([
+    client.getApp(probedAppId, signal).then(
+      (): BunnyPermissionCheck => ({ id: "getApp", label: "Read app", permission: "Read", status: "ok" }),
+      (error) => classifyPermissionProbeFailure("getApp", error),
+    ),
+    client.getCharts(probedAppId, chartsRange, signal).then(
+      (): BunnyPermissionCheck => ({ id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "ok" }),
+      (error) => classifyPermissionProbeFailure("getCharts", error),
+    ),
+    client.getSummary(probedAppId, signal).then(
+      (): BunnyPermissionCheck => ({ id: "getSummary", label: "Cost summary", permission: "Statistics", status: "ok" }),
+      (error) => classifyPermissionProbeFailure("getSummary", error),
+    ),
+  ]);
+
+  const checks: BunnyPermissionCheck[] = [listCheck, appCheck, chartsCheck, summaryCheck];
+  return {
+    checkedAt,
+    probedAppId,
+    checks,
+    missingPermissions: missingBunnyPermissions(checks),
+  };
 }
 
 export interface RunnerAppRequest {

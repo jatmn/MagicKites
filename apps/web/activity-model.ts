@@ -136,7 +136,12 @@ export function safeAlertLink(alert: AlertView): { href: string; label: string }
     href = `#/pools/${encodeURIComponent(alert.poolId)}`;
   } else if (alert.kind.startsWith("budget")) {
     href = "#/usage/budgets";
-  } else if (alert.kind === "quota-hold" || alert.kind === "database-size" || alert.kind === "inventory-startup-failed") {
+  } else if (
+    alert.kind === "quota-hold" ||
+    alert.kind === "database-size" ||
+    alert.kind === "inventory-startup-failed" ||
+    alert.kind === "bunny-statistics-permission-missing"
+  ) {
     href = "#/settings";
   } else if (alert.kind === "heartbeat-late") {
     href = "#/activity";

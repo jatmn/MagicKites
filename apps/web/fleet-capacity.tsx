@@ -7,11 +7,35 @@ import { failure, send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
+export type BunnyPermissionName = "Read" | "Statistics";
+export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary";
+export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "unavailable" | "skipped";
+
+export interface BunnyPermissionCheckView {
+  id: BunnyPermissionCheckId;
+  label: string;
+  permission: BunnyPermissionName;
+  status: BunnyPermissionCheckStatus;
+  failure?: { kind: string; status?: number; providerCode?: string };
+  detail?: string;
+}
+
+export interface BunnyPermissionsReportView {
+  checkedAt: number;
+  probedAppId: string | null;
+  checks: readonly BunnyPermissionCheckView[];
+  missingPermissions: readonly BunnyPermissionName[];
+}
+
+export const bunnyKeyRotationRunbookUrl =
+  "https://github.com/jatmn/MagicKites/blob/main/docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
+
 interface Policy {
   revision: number;
   applicationQuota: number | null;
   fleetCeiling: number | null;
   actorId: string | null;
+  bunnyPermissions?: BunnyPermissionsReportView | null;
 }
 
 export interface FleetCapacitySnapshot {
@@ -129,6 +153,86 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
   </section>;
 }
 
+function permissionCheckBadge(check: BunnyPermissionCheckView): { tone: string; label: string } {
+  switch (check.status) {
+    case "ok":
+      return { tone: "good", label: "OK" };
+    case "missing-permission":
+      return { tone: "critical", label: `Missing ${check.permission}` };
+    case "unavailable":
+      return { tone: "attention", label: "Unavailable" };
+    case "skipped":
+      return { tone: "inactive", label: "Skipped" };
+  }
+}
+
+function permissionCheckDetail(check: BunnyPermissionCheckView): string | null {
+  if (check.detail) return check.detail;
+  if (!check.failure) return null;
+  const parts = [
+    check.failure.status === undefined ? undefined : `HTTP ${check.failure.status}`,
+    check.failure.providerCode ?? check.failure.kind,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+export function BunnyPermissionsHealth({ report, checking = false, error = "", onRecheck }: {
+  report: BunnyPermissionsReportView;
+  checking?: boolean;
+  error?: string;
+  onRecheck?: () => void;
+}) {
+  const missing = report.missingPermissions;
+  const hasUnavailable = report.checks.some((check) => check.status === "unavailable");
+  const hasSkipped = report.checks.some((check) => check.status === "skipped");
+  const overall = missing.length > 0
+    ? { tone: "critical", label: `Missing ${missing.join(", ")}` }
+    : hasUnavailable
+      ? { tone: "attention", label: "Check unavailable" }
+      : hasSkipped
+        ? { tone: "inactive", label: "Partially verified" }
+        : { tone: "good", label: "All checked permissions OK" };
+
+  return <section className="grid gap-2.5 mt-4" aria-label="Bunny API key permissions">
+    <div className="panel-section-heading">
+      <h3>Bunny API key permissions</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`badge ${overall.tone}`}>{overall.label}</span>
+        {onRecheck && <Button type="button" variant="outline" disabled={checking} onClick={onRecheck}>
+          {checking ? "Checking…" : "Re-check permissions"}
+        </Button>}
+      </div>
+    </div>
+    {missing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
+      Bunny API key is missing required Magic Containers permission{missing.length === 1 ? "" : "s"}:{" "}
+      <strong>{missing.join(", ")}</strong>.
+      {missing.includes("Statistics")
+        ? " CPU, RAM and cost readings are disabled until the key is rotated."
+        : " App inventory reads require Read access."}
+      {" "}Bunny scoped key permissions cannot be edited after creation.{" "}
+      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Rotate the Bunny scoped API key →</a>
+    </p>}
+    {error && <p className="notice !mb-0" data-tone="error" role="status">{error}</p>}
+    <dl className="stat-tiles">
+      {report.checks.map((check) => {
+        const badge = permissionCheckBadge(check);
+        const detail = permissionCheckDetail(check);
+        return <div key={check.id}>
+          <dt>{check.label} ({check.permission})</dt>
+          <dd>
+            <span className={`badge ${badge.tone}`}>{badge.label}</span>
+            {detail && <small>{detail}</small>}
+          </dd>
+        </div>;
+      })}
+    </dl>
+    <p className="muted text-xs">
+      Required scoped permissions: Create, Read, Delete, Statistics on {"{\"MagicContainers\":[\"*\"]}"} with Global Allow off.{" "}
+      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Key rotation runbook →</a>
+    </p>
+  </section>;
+}
+
 const path = "/v1/policies/fleet";
 
 export interface FleetCapacityOptions {
@@ -145,16 +249,32 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
   let formKey = 0;
   let saving = false;
   let reloading = false;
+  let recheckingPermissions = false;
+  let permissionsError = "";
   let obsolete = false;
   let dirty = false;
   let retry = false;
   let retryMessage = "";
   let status = "";
 
+  const canEditCapacity = () => session?.capabilities.installation.includes("set-application-quota") ?? false;
   const editing = () => dirty || container.querySelector("form:focus-within") !== null;
 
   function render() {
     const current = policy;
+    const editable = canEditCapacity();
+    const permissions = current?.bunnyPermissions ?? null;
+    if (!editable) {
+      if (!permissions) {
+        container.hidden = true;
+        root.render(null);
+        return;
+      }
+      root.render(<BunnyPermissionsHealth report={permissions} checking={recheckingPermissions}
+        error={permissionsError} onRecheck={() => void recheckPermissions()} />);
+      container.hidden = false;
+      return;
+    }
     root.render(<>
       <CardTitle>Fleet capacity</CardTitle>
       {current && fleetSnapshot && <FleetCeilingMeter snapshot={fleetSnapshot}
@@ -173,8 +293,38 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
       <p className="notice fleet-capacity-status" role="status"
         data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
       {retry && <Button disabled={reloading} onClick={() => void retryLoad()}>Retry</Button>}
+      {permissions && <BunnyPermissionsHealth report={permissions} checking={recheckingPermissions}
+        error={permissionsError} onRecheck={() => void recheckPermissions()} />}
     </>);
     container.hidden = false;
+  }
+
+  async function recheckPermissions() {
+    const generation = lifetime;
+    if (recheckingPermissions) return;
+    recheckingPermissions = true;
+    permissionsError = "";
+    render();
+    try {
+      const next = await fetchJson<Policy>(`${path}?checkPermissions=1`).catch(() => null);
+      if (lifetime !== generation) return;
+      if (!next?.bunnyPermissions) {
+        permissionsError = "Could not re-check Bunny API key permissions right now.";
+        return;
+      }
+      if (policy && !obsolete && editing()) {
+        policy = { ...policy, bunnyPermissions: next.bunnyPermissions };
+      } else {
+        policy = next;
+        formKey++;
+      }
+      queries.setQueryData(["manager-capacity"], policy);
+    } finally {
+      if (lifetime === generation) {
+        recheckingPermissions = false;
+        render();
+      }
+    }
   }
 
   async function load(message = "", preserveDraft = false, force = false): Promise<boolean> {
@@ -219,6 +369,8 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
       return false;
     }
     if (preserveDraft && policy && !obsolete && editing()) {
+      const permissionsChanged = JSON.stringify(policy.bunnyPermissions ?? null) !== JSON.stringify(next.bunnyPermissions ?? null);
+      if (permissionsChanged) policy = { ...policy, bunnyPermissions: next.bunnyPermissions };
       const snapshotChanged = prevSnapshot?.inFlightRunners !== fleetSnapshot?.inFlightRunners
         || prevSnapshot?.observedRunners !== fleetSnapshot?.observedRunners
         || (prevSnapshot === null) !== (fleetSnapshot === null);
@@ -226,7 +378,7 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         retry = false;
         status = message;
         render();
-      } else if (snapshotChanged) {
+      } else if (snapshotChanged || permissionsChanged) {
         render();
       }
       return true;
@@ -302,6 +454,8 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
     session = null;
     saving = false;
     reloading = false;
+    recheckingPermissions = false;
+    permissionsError = "";
     obsolete = false;
     dirty = false;
     retry = false;
@@ -316,7 +470,9 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
   return {
     hide,
     async update(next: EditorSession) {
-      if (!next.capabilities.installation.includes("set-application-quota")) {
+      const allowed = next.capabilities.installation.includes("set-application-quota") ||
+        next.capabilities.installation.includes("view-policy");
+      if (!allowed) {
         hide();
         return true;
       }

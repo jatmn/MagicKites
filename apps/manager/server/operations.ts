@@ -7,7 +7,7 @@ import { matchesRunnerName, namePrefix, validNamePattern } from "../../../packag
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { ProviderError, ProviderWriteError } from "../../../packages/providers/http.ts";
 import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
-import type { BunnyClient } from "../../../packages/providers/bunny.ts";
+import type { BunnyClient, BunnyPermissionsReport } from "../../../packages/providers/bunny.ts";
 import {
   minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot,
   type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits,
@@ -49,6 +49,7 @@ export interface OperationRoutesOptions {
     Pick<BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest"> &
     Pick<BuildkiteWriteClient, "createQueueAgentToken">> & { releaseRegistryId?: string };
   readPodCeiling?(): Promise<PodResourceCeiling>;
+  readBunnyPermissions?(options: { refresh: boolean; signal: AbortSignal }): Promise<BunnyPermissionsReport | null>;
   listApps(signal?: AbortSignal): Promise<readonly { name: string }[]>;
   poolSaveBudgetMs?: number;
   preflightAgentToken: BuildkiteReadClient["preflightAgentToken"];
@@ -472,7 +473,17 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const user = await principal(request);
     if (request.method === "GET") {
       require(user, "view-policy");
-      return reply(await readFleetCapacity(options.store));
+      const refresh = new URL(request.url).searchParams.get("checkPermissions") === "1";
+      const [capacity, bunnyPermissions] = await Promise.all([
+        readFleetCapacity(options.store),
+        options.readBunnyPermissions
+          ? options.readBunnyPermissions({
+            refresh,
+            signal: AbortSignal.any([request.signal, AbortSignal.timeout(poolSaveBudgetMs)]),
+          }).catch(() => null)
+          : Promise.resolve(undefined),
+      ]);
+      return reply(bunnyPermissions === undefined ? capacity : { ...capacity, bunnyPermissions });
     }
     require(user, "set-application-quota");
     require(user, "set-capacity-ceiling");

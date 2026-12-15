@@ -4189,3 +4189,189 @@ test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaxim
     id: "pool-b", scalingMode: null, effectiveOperatingMaximum: 0,
   }));
 });
+
+test("startup Bunny permission probe logs missing Statistics with runbook, exposes Settings health check, alerts installation viewers, and clears after re-check", async () => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({
+    grants: "1234:admin:*",
+    log: (event, detail) => events.push({ event, detail }),
+  });
+  let statsForbidden = true;
+  f.parts.bunny.listApps = async () => [{ id: "app-1", name: "ci-01", status: "active" }];
+  f.parts.bunny.getApp = async (appId) => ({ id: appId, name: "ci-01", status: "active", containers: [] });
+  f.parts.bunny.getCharts = async () => {
+    if (statsForbidden) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    return {
+      instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [],
+      ephemeralStorageBytes: [], ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
+    };
+  };
+  f.parts.bunny.getSummary = async () => {
+    if (statsForbidden) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    return { monthlyCost: 1.25 };
+  };
+
+  await f.checkInventoryAtStartup();
+  expect(events).toContainEqual({
+    event: "bunny-permissions-missing",
+    detail: {
+      level: "warn",
+      missing: "Statistics",
+      runbook: "docs/managed-deployment.md#rotating-a-bunny-scoped-api-key",
+      message: expect.stringContaining("docs/managed-deployment.md#rotating-a-bunny-scoped-api-key"),
+    },
+  });
+
+  await f.lease.step();
+  const adminCookie = await signIn(f.send);
+  const policyRes = await f.send("/v1/policies/fleet", { headers: { Cookie: adminCookie } });
+  expect(policyRes.status).toBe(200);
+  expect((await policyRes.json()).bunnyPermissions).toMatchObject({
+    probedAppId: "app-1",
+    missingPermissions: ["Statistics"],
+    checks: [
+      { id: "listApps", permission: "Read", status: "ok" },
+      { id: "getApp", permission: "Read", status: "ok" },
+      { id: "getCharts", permission: "Statistics", status: "missing-permission", failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" } },
+      { id: "getSummary", permission: "Statistics", status: "missing-permission", failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" } },
+    ],
+  });
+
+  const alertsRes = await f.send("/v1/alerts", { headers: { Cookie: adminCookie } });
+  expect(alertsRes.status).toBe(200);
+  expect((await alertsRes.json()).alerts).toContainEqual(expect.objectContaining({
+    key: "bunny-statistics-permission-missing",
+    kind: "bunny-statistics-permission-missing",
+    severity: "warning",
+    link: "#/settings",
+    message: expect.stringContaining("Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled"),
+  }));
+
+  // Single-pool viewer does not see fleet-only permission alerts and gets 403 on installation fleet policy.
+  const poolViewer = await fixture({ grants: "1234:read-only:pool-a" });
+  poolViewer.parts.bunny.listApps = async () => [{ id: "app-1", name: "ci-01", status: "active" }];
+  poolViewer.parts.bunny.getApp = async (appId) => ({ id: appId, name: "ci-01", status: "active", containers: [] });
+  poolViewer.parts.bunny.getCharts = async () => { throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"); };
+  poolViewer.parts.bunny.getSummary = async () => { throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden"); };
+  await poolViewer.checkInventoryAtStartup();
+  await poolViewer.lease.step();
+  const poolCookie = await signIn(poolViewer.send);
+  const poolAlerts = await (await poolViewer.send("/v1/alerts", { headers: { Cookie: poolCookie } })).json();
+  expect(poolAlerts.alerts.some((a: { kind: string }) => a.kind === "bunny-statistics-permission-missing")).toBe(false);
+  expect((await poolViewer.send("/v1/policies/fleet", { headers: { Cookie: poolCookie } })).status).toBe(403);
+
+  // After rotating the Bunny key, clicking Re-check permissions updates Settings health and resolves the alert.
+  statsForbidden = false;
+  const recheckRes = await f.send("/v1/policies/fleet?checkPermissions=1", { headers: { Cookie: adminCookie } });
+  expect(recheckRes.status).toBe(200);
+  expect((await recheckRes.json()).bunnyPermissions).toMatchObject({
+    probedAppId: "app-1",
+    missingPermissions: [],
+    checks: [
+      { id: "listApps", status: "ok" },
+      { id: "getApp", status: "ok" },
+      { id: "getCharts", status: "ok" },
+      { id: "getSummary", status: "ok" },
+    ],
+  });
+  const afterRecheck = await (await f.send("/v1/alerts", { headers: { Cookie: adminCookie } })).json();
+  expect(afterRecheck.alerts.some((a: { kind: string }) => a.kind === "bunny-statistics-permission-missing")).toBe(false);
+  expect(afterRecheck.resolved).toContainEqual(expect.objectContaining({ kind: "bunny-statistics-permission-missing", status: "resolved" }));
+});
+
+test("zero-app startup skips per-app probes, live 403 collection raises the specific Statistics alert (keeping transient errors), and live 200 clears it", async () => {
+  const events: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({
+    grants: "1234:admin:*",
+    log: (event, detail) => events.push({ event, detail }),
+  });
+  f.parts.bunny.listApps = async () => [];
+  await f.checkInventoryAtStartup();
+  await f.lease.step();
+  const cookie = await signIn(f.send);
+
+  // Zero-app account: no false alarm at startup.
+  const initialPolicy = await (await f.send("/v1/policies/fleet", { headers: { Cookie: cookie } })).json();
+  expect(initialPolicy.bunnyPermissions).toMatchObject({
+    probedAppId: null,
+    missingPermissions: [],
+    checks: [
+      { id: "listApps", status: "ok" },
+      { id: "getApp", status: "skipped" },
+      { id: "getCharts", status: "skipped" },
+      { id: "getSummary", status: "skipped" },
+    ],
+  });
+  const initialAlerts = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
+  expect(initialAlerts.alerts.some((a: { kind: string }) => a.kind === "bunny-statistics-permission-missing")).toBe(false);
+
+  // Seed two pools: pool-a hits 403 forbidden on charts/summary, pool-b hits 503 unavailable on charts.
+  seed(f.observe);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'req-b', 1)`);
+
+  let forbiddenA = true;
+  f.parts.bunny.getCharts = async (appId) => {
+    if (appId === "app-a" && forbiddenA) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    if (appId === "app-b" && forbiddenA) throw new ProviderError("unavailable", 503);
+    return {
+      instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [],
+      ephemeralStorageBytes: [], ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
+    };
+  };
+  f.parts.bunny.getSummary = async (appId) => {
+    if (appId === "app-a" && forbiddenA) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    return { monthlyCost: 1.0 };
+  };
+
+  await f.loop.pass();
+  await f.loop.stop();
+
+  const duringForbidden = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
+  expect(duringForbidden.alerts).toContainEqual(expect.objectContaining({
+    kind: "bunny-statistics-permission-missing",
+    severity: "warning",
+    link: "#/settings",
+  }));
+  // pool-a's generic collection warnings are suppressed; pool-b's transient 503 metrics warning still appears.
+  expect(duringForbidden.alerts.some((a: { kind: string; poolId?: string }) =>
+    (a.kind === "metrics-collection-unavailable" || a.kind === "cost-collection-unavailable") && a.poolId === "pool-a")).toBe(false);
+  expect(duringForbidden.alerts).toContainEqual(expect.objectContaining({
+    kind: "metrics-collection-unavailable",
+    poolId: "pool-b",
+  }));
+  const policyDuringForbidden = await (await f.send("/v1/policies/fleet", { headers: { Cookie: cookie } })).json();
+  expect(policyDuringForbidden.bunnyPermissions.missingPermissions).toEqual(["Statistics"]);
+  expect(events).toContainEqual(expect.objectContaining({ event: "bunny-permissions-missing" }));
+
+  // Live 200 metrics recovery clears the stale missing-permission flag and resolves the alert.
+  forbiddenA = false;
+  const f2 = await fixture({ grants: "1234:admin:*" });
+  await f2.lease.step();
+  seed(f2.observe);
+  let statsBlocked = true;
+  f2.parts.bunny.getCharts = async () => {
+    if (statsBlocked) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    return {
+      instances: [], cpuPercent: [], ramBytes: [], trafficBytes: [],
+      ephemeralStorageBytes: [], ephemeralStorageLimitBytes: [], volumeCapacity: [], releases: [],
+    };
+  };
+  f2.parts.bunny.getSummary = async () => {
+    if (statsBlocked) throw new ProviderError("forbidden", 403, undefined, "scopedApiKey.forbidden");
+    return { monthlyCost: 1.0 };
+  };
+  const cookie2 = await signIn(f2.send);
+  await f2.loop.pass();
+  // Wait for background metrics/cost jobs to settle without permanently stopping the loop.
+  await Bun.sleep(20);
+  expect((await (await f2.send("/v1/policies/fleet", { headers: { Cookie: cookie2 } })).json()).bunnyPermissions.missingPermissions)
+    .toEqual(["Statistics"]);
+  statsBlocked = false;
+  await f2.loop.pass();
+  await f2.loop.stop();
+  expect((await (await f2.send("/v1/policies/fleet", { headers: { Cookie: cookie2 } })).json()).bunnyPermissions.missingPermissions)
+    .toEqual([]);
+  const recoveredAlerts = await (await f2.send("/v1/alerts", { headers: { Cookie: cookie2 } })).json();
+  expect(recoveredAlerts.alerts.some((a: { kind: string }) => a.kind === "bunny-statistics-permission-missing")).toBe(false);
+});

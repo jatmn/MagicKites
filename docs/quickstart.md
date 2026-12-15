@@ -1,6 +1,6 @@
 # Run a Buildkite agent on Bunny Magic Containers
 
-This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools, see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
+This walkthrough deploys one runner through the Bunny and Buildkite dashboards. For scheduled or automatically scaled pools—which use a scoped Bunny API key (`BUNNY_API_KEY`) with Magic Containers **Create**, **Read**, **Delete**, and **Statistics** permissions on `{"MagicContainers":["*"]}` and `GlobalAllow` off—see the [manager deployment guide](managed-deployment.md). Use a disposable self-hosted queue and a trusted pilot repository. Jobs share the agent's user and writable directories for the lifetime of the container. Jobs that need Docker, Compose, or Testcontainers need a different queue or a remote service.
 
 ## Build and check the image
 
