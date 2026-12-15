@@ -1,4 +1,9 @@
 import { expect, test } from "bun:test";
+import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import {
+  analyticsJsonReport, computeTrendDelta, formatDurationSeconds, formatPercent,
+  formatTrendDelta, isRunnerReportedMetric, mergeChartReports,
+} from "./analytics-model.ts";
 import { formatBucket, historyLines } from "./history-model.ts";
 
 test("keeps missing data as gaps and distinguishes measured zeros", () => {
@@ -21,4 +26,76 @@ test("labels bucket sizes", () => {
   expect(formatBucket(300_000)).toBe("5 min");
   expect(formatBucket(7_200_000)).toBe("2 h");
   expect(formatBucket(86_400_000)).toBe("1 d");
+});
+
+test("computes period-over-period trend deltas with polarity and formats them", () => {
+  const fasterQueue = computeTrendDelta(15, 20, "lower-is-better")!;
+  expect(fasterQueue).toMatchObject({ direction: "down", sentiment: "good", absolute: -5, percent: -25 });
+  expect(formatTrendDelta(fasterQueue, "s")).toBe("-25%");
+
+  const higherSuccess = computeTrendDelta(99, 90, "higher-is-better")!;
+  expect(higherSuccess).toMatchObject({ direction: "up", sentiment: "good", absolute: 9, percent: 10 });
+  expect(formatTrendDelta(higherSuccess)).toBe("+10%");
+
+  const newOoms = computeTrendDelta(3, 0, "lower-is-better")!;
+  expect(newOoms).toMatchObject({ direction: "up", sentiment: "bad", absolute: 3, percent: null });
+  expect(formatTrendDelta(newOoms)).toBe("+3");
+
+  expect(computeTrendDelta(10, 10, "higher-is-better")).toMatchObject({ direction: "flat", sentiment: "neutral", percent: 0 });
+  expect(computeTrendDelta(null, 10, "lower-is-better")).toBeNull();
+});
+
+test("formats executive durations and percentages cleanly", () => {
+  expect(formatDurationSeconds(null)).toBe("Unknown");
+  expect(formatDurationSeconds(12.44)).toBe("12.4 s");
+  expect(formatDurationSeconds(135)).toBe("2m 15s");
+  expect(formatDurationSeconds(3660)).toBe("1h 1m");
+  expect(formatPercent(98.76)).toBe("98.8%");
+  expect(formatPercent(undefined)).toBe("Unknown");
+});
+
+test("deduplicates overlapping live cpuPeak/ramPeak lines while keeping both for stored data", () => {
+  const makeReport = (source: "live" | "stored", val: number): AnalyticsResponse => ({
+    from: 0, to: 60_000, width: 10_000, source,
+    current: [{ id: "*", label: "Visible fleet", points: [{ at: 0, to: 10_000, value: val, samples: 1 }] }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  });
+  const liveMerged = mergeChartReports(["cpuCores", "cpuPeak"], {
+    cpuCores: makeReport("live", 1.5),
+    cpuPeak: makeReport("live", 1.5),
+  }, []);
+  expect(liveMerged!.current).toHaveLength(1);
+  expect(liveMerged!.current[0]!.label).toBe("Visible fleet");
+
+  const storedMerged = mergeChartReports(["cpuCores", "cpuPeak"], {
+    cpuCores: makeReport("stored", 1.5),
+    cpuPeak: makeReport("stored", 3.2),
+  }, []);
+  expect(storedMerged!.current).toHaveLength(2);
+  expect(storedMerged!.current.map(({ label }) => label)).toEqual([
+    "CPU average · Visible fleet",
+    "CPU peak · Visible fleet",
+  ]);
+});
+
+test("exports structured JSON report preserving runnerReported metadata", () => {
+  expect(isRunnerReportedMetric("oomKills")).toBe(true);
+  expect(isRunnerReportedMetric("cpuCores")).toBe(false);
+  const report: AnalyticsResponse = {
+    from: 1000, to: 2000, width: 1000, source: "stored",
+    current: [{ id: "a", label: "a", points: [{ at: 1000, to: 2000, value: 2, samples: 1 }] }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  };
+  const parsed = JSON.parse(analyticsJsonReport({
+    exportedAt: "2026-01-01T00:00:00.000Z",
+    view: "jobHealth",
+    group: "pool",
+    range: "24h",
+    filters: { pool: "a" },
+    events: [],
+    reports: { oomKills: report, cpuCores: report },
+  }));
+  expect(parsed.exportedAt).toBe("2026-01-01T00:00:00.000Z");
+  expect(parsed.reports.oomKills).toMatchObject({ label: "OOM kills", unit: "kills", runnerReported: true });
+  expect(parsed.reports.cpuCores).toMatchObject({ label: "CPU average", unit: "cores", runnerReported: false });
 });

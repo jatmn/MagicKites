@@ -3,11 +3,12 @@ import {
   type AnalyticsResponse, type AnalyticsSeries, type AnalyticsSummary,
 } from "../../../packages/metrics/analytics.ts";
 import { bucketStart, isTimestamp, planMetricsReads, selectMetricsRange, type MetricsRange, type MetricsRangeRequest } from "../../../packages/metrics/ranges.ts";
-import { analyticsEventLimit, readAnalyticsEvents } from "../../../packages/control/store/analytics-events.ts";
+import { analyticsEventLimit, buildAnalyticsEventsQuery, parseAnalyticsEventRows, readAnalyticsEvents } from "../../../packages/control/store/analytics-events.ts";
 import {
-  analyticsSeriesLimit, buildAnalyticsJobMeanQuery, buildAnalyticsSpendQuery, buildAnalyticsValueQuery,
-  parseAnalyticsValueRows, readAnalyticsChoices, readAnalyticsContainerTimes, TooManyAnalyticsSeries,
-  type AnalyticsRange, type AnalyticsValue,
+  analyticsSeriesLimit, buildAnalyticsChoicesQueries, buildAnalyticsSpendQuery, buildAnalyticsSummaryQueries,
+  buildAnalyticsValueQuery, parseAnalyticsChoicesRows, parseAnalyticsSummaryKpis, parseAnalyticsValueRows,
+  planCoalescedAnalyticsQueries, readAnalyticsChoices, readAnalyticsContainerTimes, TooManyAnalyticsSeries,
+  type AnalyticsMetricRequest, type AnalyticsRange, type AnalyticsValue,
 } from "../../../packages/control/store/analytics.ts";
 import type { BatchStatement } from "../../../packages/control/store/batch.ts";
 import { tierWidths } from "../../../packages/control/store/metrics.ts";
@@ -21,6 +22,7 @@ const fiveMinutes = 5 * minute;
 const hour = 60 * minute;
 const day = 24 * hour;
 const maxRange = 366 * day;
+const maxMetricsPerRequest = 16;
 const presets = new Set(["5m", "30m", "1h", "5h", "12h", "24h", "3d", "7d", "30d", "90d", "1y"]);
 const dimensions = Object.keys(analyticsDimensions).filter((key): key is AnalyticsFilter => key !== "fleet");
 const safeId = /^[^\x00-\x1f\x7f]{1,256}$/;
@@ -72,7 +74,8 @@ function mapSeries(values: AnalyticsValue[], interval: AnalyticsRange, labels: M
 }
 
 async function summary(
-  store: BatchRunner, selection: AnalyticsSelection, range: MetricsRange, now: number, canSeeCost: boolean, live?: AnalyticsLive,
+  store: BatchRunner, selection: AnalyticsSelection, range: MetricsRange, now: number,
+  canSeeCost: boolean, compare: boolean, live?: AnalyticsLive,
 ): Promise<AnalyticsSummary> {
   const fleet = { ...selection, group: "fleet" as const };
   const date = new Date(now);
@@ -83,7 +86,15 @@ async function summary(
     { from: today, to: now, now, native: false, bucketMilliseconds: day, readTier: "hourly" })) - 1 : -1;
   const monthIdx = month !== today && month < now && canSeeCost ? statements.push(buildAnalyticsSpendQuery(fleet,
     { from: month, to: now, now, native: false, bucketMilliseconds: day, readTier: "hourly" })) - 1 : -1;
-  const jobMeanIdx = statements.push(buildAnalyticsJobMeanQuery(fleet, range.from, range.to)) - 1;
+  const currentKpiStart = statements.length;
+  const currentKpiStmts = buildAnalyticsSummaryQueries(fleet, range.from, range.to);
+  statements.push(...currentKpiStmts);
+
+  const priorFrom = Math.max(0, 2 * range.from - range.to);
+  const includePrevious = compare && priorFrom < range.from;
+  const priorKpiStart = includePrevious ? statements.length : -1;
+  if (includePrevious) statements.push(...buildAnalyticsSummaryQueries(fleet, priorFrom, range.from));
+
   const results = await store.runBatch(statements);
   const spendAt = (idx: number) => {
     if (idx < 0) return null;
@@ -92,12 +103,16 @@ async function summary(
   };
   const todaySpend = spendAt(todayIdx);
   const monthSpend = month === today ? todaySpend : spendAt(monthIdx);
-  const averageRow = results[jobMeanIdx]![0];
-  const averageJobSeconds = typeof averageRow?.average === "number" ? averageRow.average as number : null;
+  const currentKpis = parseAnalyticsSummaryKpis(results.slice(currentKpiStart, currentKpiStart + currentKpiStmts.length));
+  const previous = includePrevious
+    ? parseAnalyticsSummaryKpis(results.slice(priorKpiStart, priorKpiStart + currentKpiStmts.length))
+    : null;
   return {
-    containers: live?.currentContainers(fleet, now) ?? null, averageJobSeconds,
+    containers: live?.currentContainers(fleet, now) ?? null,
     todayCost: todaySpend?.value ?? null, todayCostIncomplete: todaySpend?.incomplete ?? false,
     monthCost: monthSpend?.value ?? null, monthCostIncomplete: monthSpend?.incomplete ?? false,
+    ...currentKpis,
+    ...(compare ? { previous } : {}),
   };
 }
 
@@ -125,7 +140,7 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   selection.group = group as AnalyticsSelection["group"];
   const many = params.has("metrics");
   const metrics = [...new Set(many ? params.get("metrics")!.split(",") : [params.get("metric") ?? "runners"])] as AnalyticsMetric[];
-  if (metrics.length > 10 || metrics.some((metric) => !Object.hasOwn(analyticsMetrics, metric))) {
+  if (metrics.length > maxMetricsPerRequest || metrics.some((metric) => !Object.hasOwn(analyticsMetrics, metric))) {
     return reply({ error: "invalid-metric" }, 400);
   }
   const canSeeCost = grant.capabilities.installation.includes("view-usage") || grant.capabilities.pool.includes("view-usage");
@@ -149,32 +164,27 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
   } catch {
     return reply({ error: "invalid-range" }, 400);
   }
-  if (params.get("summary") === "1") return reply(await summary(store, selection, interval, now, canSeeCost, live));
-  if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
   const compare = params.get("compare") === "1";
+  if (params.get("summary") === "1") return reply(await summary(store, selection, interval, now, canSeeCost, compare, live));
+  if (params.get("containers") === "1") return reply(await readAnalyticsContainerTimes(store, selection, interval.from, interval.to));
+
   const starting = compare ? Math.max(0, 2 * interval.from - interval.to) : interval.from;
+  const optionsOnly = params.get("options") === "1";
+  if (optionsOnly) {
+    return reply(await readAnalyticsChoices(store, { ...selection, filters: {} }, starting, interval.to));
+  }
+
   // Reuse the label lookup as the pool roster, including runners retired during this period.
   // Comparisons and narrower filters have different rosters. Keep selector options fleet-wide.
   const poolRoster = group === "runner" && selection.filters.pool !== undefined &&
-    Object.keys(selection.filters).length === 1 && !compare && params.get("options") !== "1";
-  const optionsOnly = params.get("options") === "1";
-  const needChoices = optionsOnly || selection.group !== "fleet";
-  const [choices, events, rates] = await Promise.all([
-    needChoices
-      ? readAnalyticsChoices(store, poolRoster ? selection : { ...selection, filters: {} }, starting, interval.to)
-      : Promise.resolve({ pool: [], runner: [], region: [], release: [] }),
-    optionsOnly ? [] : readAnalyticsEvents(store, selection, interval.from, preset === "5m" ? now : interval.to),
-    !optionsOnly && metrics.some((metric) => analyticsMetrics[metric].type === "cost" && metric !== "providerCost") ? store.runBatch([{
-      sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: interval.to },
-    }]) : null,
-  ]);
-  if (optionsOnly) return reply(choices);
-  const labels = new Map((selection.group === "fleet" ? [{ id: "*", label: "Visible fleet" }] : choices[selection.group])
-    .map(({ id, label }) => [id, label]));
-  const eventPage = events.slice(0, analyticsEventLimit);
-  const moreEvents = events.length > analyticsEventLimit;
-  const reports: AnalyticsDashboardResponse["reports"] = {};
-  const seriesLimited: AnalyticsMetric[] = [];
+    Object.keys(selection.filters).length === 1 && !compare;
+  const choiceDimensions: readonly AnalyticsFilter[] = selection.group === "fleet" ? [] : [selection.group];
+  const choiceScope = poolRoster ? selection : { ...selection, filters: {} };
+
+  const liveTo = bucketStart(now, liveAnalyticsBucket);
+  const liveFrom = liveTo - 5 * minute;
+  const liveCurrentAll = preset === "5m" && live ? live.readMany(selection, liveFrom, liveTo, metrics) : null;
+  const livePriorAll = liveCurrentAll && compare ? live!.readMany(selection, liveFrom - 5 * minute, liveFrom, metrics) : null;
   const shorter = preset === "5m" || preset === "30m";
 
   interface PlannedMetric {
@@ -186,11 +196,11 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     useLive: boolean;
     liveCurrent: AnalyticsValue[] | null;
     livePrior: AnalyticsValue[] | null;
-    currentIdx: number;
-    priorIdx: number;
+    currentKey: string | null;
+    priorKey: string | null;
   }
 
-  const batchStatements: BatchStatement[] = [];
+  const storedRequests: AnalyticsMetricRequest[] = [];
   const planned: PlannedMetric[] = metrics.map((metric) => {
     const definition = analyticsMetrics[metric];
     const width = Math.max(interval.bucketMilliseconds,
@@ -224,34 +234,92 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
     const mode = alignment(both, metric);
     range.native = prior.native = mode === "native";
 
-    const liveTo = bucketStart(now, liveAnalyticsBucket);
-    const liveFrom = liveTo - 5 * minute;
-    const liveCurrent = preset === "5m" && live ? live.read(selection, liveFrom, liveTo, metric) : null;
-    const livePrior = liveCurrent && compare ? live!.read(selection, liveFrom - 5 * minute, liveFrom, metric) : null;
+    const liveCurrent = liveCurrentAll?.[metric] ?? null;
+    const livePrior = liveCurrent && compare ? livePriorAll?.[metric] ?? null : null;
     const useLive = liveCurrent !== null && (!compare || livePrior !== null);
     if (useLive) {
       range = { ...range, from: liveFrom, to: liveTo, bucketMilliseconds: liveAnalyticsBucket, native: false };
       prior = { ...range, from: liveFrom - 5 * minute, to: liveFrom };
     }
-    let currentIdx = -1;
-    let priorIdx = -1;
+    let currentKey: string | null = null;
+    let priorKey: string | null = null;
     if (!useLive) {
-      const currentQuery = buildAnalyticsValueQuery(selection, range, metric);
-      if (currentQuery) currentIdx = batchStatements.push(currentQuery) - 1;
+      currentKey = `cur:${metric}`;
+      storedRequests.push({ key: currentKey, metric, range });
       if (compare) {
-        const priorQuery = buildAnalyticsValueQuery(selection, prior, metric);
-        if (priorQuery) priorIdx = batchStatements.push(priorQuery) - 1;
+        priorKey = `pri:${metric}`;
+        storedRequests.push({ key: priorKey, metric, range: prior });
       }
     }
-    return { metric, definition, range, prior, mode, useLive, liveCurrent, livePrior, currentIdx, priorIdx };
+    return { metric, definition, range, prior, mode, useLive, liveCurrent, livePrior, currentKey, priorKey };
   });
 
-  const batchResults = batchStatements.length ? await store.runBatch(batchStatements) : [];
+  // Coalesce choices, events, rate-card check, and all stored metrics into one store batch.
+  const batchStatements: BatchStatement[] = [];
+  const choiceBuilt = choiceDimensions.length ? buildAnalyticsChoicesQueries(choiceScope, starting, interval.to, choiceDimensions) : null;
+  const choiceStart = choiceBuilt ? batchStatements.length : -1;
+  if (choiceBuilt) batchStatements.push(...choiceBuilt.statements);
+
+  const eventsIdx = batchStatements.push(buildAnalyticsEventsQuery(selection, interval.from, preset === "5m" ? now : interval.to)) - 1;
+  const needRates = metrics.some((metric) => analyticsMetrics[metric].type === "cost" && metric !== "providerCost");
+  const ratesIdx = needRates ? batchStatements.push({
+    sql: "SELECT 1 AS rated FROM rate_cards WHERE effective_from < $to LIMIT 1", args: { $to: interval.to },
+  }) - 1 : -1;
+
+  const metricPlan = planCoalescedAnalyticsQueries(selection, storedRequests);
+  const metricsStart = batchStatements.length;
+  batchStatements.push(...metricPlan.statements);
+
+  const batchResults = await store.runBatch(batchStatements);
+  const choices = choiceBuilt
+    ? parseAnalyticsChoicesRows(choiceBuilt.dimensions, batchResults.slice(choiceStart, choiceStart + choiceBuilt.statements.length))
+    : { pool: [], runner: [], region: [], release: [] };
+  const events = parseAnalyticsEventRows(batchResults[eventsIdx]!);
+  const rateCardMissing = ratesIdx >= 0 && batchResults[ratesIdx]!.length === 0;
+  const { values: extracted, retryRequests } = metricPlan.extract(batchResults.slice(metricsStart));
+  if (retryRequests.length) {
+    const retryPairs = retryRequests.flatMap((req) => {
+      const stmt = buildAnalyticsValueQuery(selection, req.range, req.metric);
+      return stmt ? [{ req, stmt }] : [];
+    });
+    const retryResults = retryPairs.length ? await store.runBatch(retryPairs.map(({ stmt }) => stmt)) : [];
+    retryPairs.forEach(({ req }, index) => {
+      try {
+        extracted.set(req.key, parseAnalyticsValueRows(retryResults[index]!));
+      } catch (error) {
+        if (error instanceof TooManyAnalyticsSeries) extracted.set(req.key, error);
+        else throw error;
+      }
+    });
+  }
+
+  const labels = new Map((selection.group === "fleet" ? [{ id: "*", label: "Visible fleet" }] : choices[selection.group])
+    .map(({ id, label }) => [id, label]));
+  const eventPage = events.slice(0, analyticsEventLimit);
+  const moreEvents = events.length > analyticsEventLimit;
+  const reports: AnalyticsDashboardResponse["reports"] = {};
+  const seriesLimited: AnalyticsMetric[] = [];
+
   for (const plan of planned) {
-    const { metric, definition, range, prior, mode, useLive, liveCurrent, livePrior, currentIdx, priorIdx } = plan;
+    const { metric, definition, range, prior, mode, useLive, liveCurrent, livePrior, currentKey, priorKey } = plan;
     try {
-      const current = useLive ? liveCurrent! : currentIdx >= 0 ? parseAnalyticsValueRows(batchResults[currentIdx]!) : [];
-      const previous = useLive ? livePrior : !compare ? null : priorIdx >= 0 ? parseAnalyticsValueRows(batchResults[priorIdx]!) : [];
+      let current: AnalyticsValue[];
+      let previous: AnalyticsValue[] | null;
+      if (useLive) {
+        current = liveCurrent!;
+        previous = livePrior;
+      } else {
+        const curRaw = currentKey ? extracted.get(currentKey) ?? [] : [];
+        if (curRaw instanceof Error) throw curRaw;
+        current = curRaw;
+        if (!compare) {
+          previous = null;
+        } else {
+          const priRaw = priorKey ? extracted.get(priorKey) ?? [] : [];
+          if (priRaw instanceof Error) throw priRaw;
+          previous = priRaw;
+        }
+      }
       const ids = new Set([...current, ...previous ?? []].map(({ id }) => id));
       if (ids.size > analyticsSeriesLimit) {
         throw new TooManyAnalyticsSeries();
@@ -266,7 +334,7 @@ export async function readAnalytics(store: BatchRunner, grant: GrantSummary, par
           ? { missingRunners: true } : {}),
         previous: previous === null ? null : { from: prior.from, to: prior.to, series: mapSeries(previous, prior, labels, cumulative) },
         events: many ? [] : eventPage.filter(({ at }) => at >= range.from && at < range.to), moreEvents,
-        rateCardMissing: definition.type === "cost" && metric !== "providerCost" && rates !== null && rates[0]!.length === 0,
+        rateCardMissing: definition.type === "cost" && metric !== "providerCost" && rateCardMissing,
       };
     } catch (error) {
       if (error instanceof TooManyAnalyticsSeries) seriesLimited.push(metric);

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
-import type { AnalyticsDashboardResponse, AnalyticsResponse } from "../../../packages/metrics/analytics.ts";
+import type { BatchRunner, BatchStatement } from "../../../packages/control/store/batch.ts";
+import type { AnalyticsDashboardResponse, AnalyticsResponse, AnalyticsSummary } from "../../../packages/metrics/analytics.ts";
 import { GitHubGrants } from "../auth/grants.ts";
 import type { PoolSnapshot } from "../fleet/routes.ts";
 import { AnalyticsLive } from "./analytics-live.ts";
@@ -279,5 +280,311 @@ test("short job presets keep zero only inside known, closed coverage", async () 
     expect(await values("5m")).toEqual([null, null, null, null, 1]);
     expect(await values("30m")).toEqual([...Array(25).fill(0), null, null, null, null, 1]);
     expect(await values("5m", "failed")).toBeUndefined();
+  });
+});
+
+test("surfaces runner-reported job_resources telemetry with grant scoping and coalesced SQL", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const to = now;
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [from, to]);
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-b', 'b', 'app-b', 'US', ?, ?)", [from, to]);
+    const job1 = "11111111-1111-1111-1111-111111111111";
+    const job2 = "22222222-2222-2222-2222-222222222222";
+    const job3 = "33333333-3333-3333-3333-333333333333";
+    const gib = 1073741824;
+    db.run(`INSERT INTO job_resources VALUES (?, 'a', 'a', 'pod-a', 100, 160, ?, 12.5, ?, 2, 4.5, 10.0, 6.0, ?)`,
+      [job1, 2 * gib, gib, from + 2 * minute]);
+    db.run(`INSERT INTO job_resources VALUES (?, 'a', 'a', 'pod-a', 200, 260, ?, 10.0, ?, 1, 1.5, 20.0, 14.0, ?)`,
+      [job2, 4 * gib, 3 * gib, from + 2 * minute + 10_000]);
+    // Pool b should remain invisible to pool-a grant.
+    db.run(`INSERT INTO job_resources VALUES (?, 'b', 'b', 'pod-b', 100, 160, ?, 50.0, ?, 99, 99.0, 99.0, 99.0, ?)`,
+      [job3, 16 * gib, 16 * gib, from + 2 * minute]);
+
+    const res = await read(`metrics=oomKills,cpuThrottled,checkoutSeconds,artifactSeconds,jobPeakMemory,jobDiskGrowth&from=${from}&to=${to}&region=DE&group=pool`);
+    expect(res.status).toBe(200);
+    const { reports } = await res.json() as AnalyticsDashboardResponse;
+    const firstNonNull = (m: keyof typeof reports) =>
+      reports[m]!.current[0]!.points.find(({ value }) => value !== null)?.value;
+    expect(firstNonNull("oomKills")).toBe(3);
+    expect(firstNonNull("cpuThrottled")).toBe(6);
+    expect(firstNonNull("checkoutSeconds")).toBe(15);
+    expect(firstNonNull("artifactSeconds")).toBe(10);
+    expect(firstNonNull("jobPeakMemory")).toBe(4);
+    expect(firstNonNull("jobDiskGrowth")).toBe(3);
+    // Pool b data must not leak into pool-a scoped query.
+    expect(reports.oomKills!.current.map(({ id }) => id)).toEqual(["a"]);
+  });
+});
+
+test("summary returns exact p50/p95 percentiles, job breakdown, idle share, telemetry, and previous period comparison", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const prior = from - hour;
+    // Current period: 4 jobs with durations [10, 20, 30, 40] s and queue waits [2, 4, 6, 8] s
+    const currentJobs = [
+      ["c1", 10, 2, "passed"],
+      ["c2", 20, 4, "passed"],
+      ["c3", 30, 6, "failed"],
+      ["c4", 40, 8, "timed-out"],
+      ["c5", 50, 10, "canceled"],
+    ] as const;
+    // Note: durations across all 5 jobs: [10, 20, 30, 40, 50] -> p50 = 30, p95 = 1 + 0.95*4 = 4.8 -> 40*0.2 + 50*0.8 = 48
+    // queue waits across all 5 jobs: [2, 4, 6, 8, 10] -> p50 = 6, p95 = 8*0.2 + 10*0.8 = 9.6
+    currentJobs.forEach(([id, dur, wait, outcome], i) => {
+      const fin = from + (i + 1) * minute;
+      const start = fin - dur * 1000;
+      const run = start - wait * 1000;
+      db.run("INSERT INTO analytics_jobs VALUES (?, 'a', 'a', 'DE', ?, ?, ?, ?)", [id, run, start, fin, outcome]);
+    });
+    // Prior period: 2 jobs with durations [100, 200] s -> p50 = 150, p95 = 195; 100% passed
+    db.run("INSERT INTO analytics_jobs VALUES ('p1', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 50_000, prior + 60_000, prior + 160_000]);
+    db.run("INSERT INTO analytics_jobs VALUES ('p2', 'a', 'a', 'DE', ?, ?, ?, 'passed')", [prior + 20_000, prior + 40_000, prior + 240_000]);
+    // Pool b job must be excluded from pool-a summary
+    db.run("INSERT INTO analytics_jobs VALUES ('b1', 'b', 'b', 'DE', ?, ?, ?, 'failed')", [from, from + 1000, from + 999_000]);
+
+    // Registration latency: 10s in current
+    db.run("INSERT INTO analytics_registrations VALUES ('a', 'a', 'DE', ?, 10000)", [from + minute]);
+
+    // Idle share: 3 samples in current (1 idle, 1 paused, 1 busy => 2/3)
+    for (const [offset, activity] of [[0, "idle"], [5, "paused"], [10, "busy"]] as const) {
+      const slot = from + offset * minute;
+      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)", [slot, slot + 1, JSON.stringify([{ runnerId: "a", activity }])]);
+    }
+    // Prior period: 1 busy sample => idleShare = 0
+    db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)", [prior, prior + 1, JSON.stringify([{ runnerId: "a", activity: "busy" }])]);
+
+    // Runner-reported OOM & CPU throttle
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [prior, now]);
+    db.run("INSERT INTO job_resources VALUES ('11111111-1111-1111-1111-111111111111', 'a', 'a', 'pod-a', 1, 2, 100, 1, 0, 2, 7.5, 1, 1, ?)", [from + minute]);
+    db.run("INSERT INTO job_resources VALUES ('22222222-2222-2222-2222-222222222222', 'a', 'a', 'pod-a', 1, 2, 100, 1, 0, 5, 15.0, 1, 1, ?)", [prior + minute]);
+
+    const res = await read(`summary=1&compare=1&from=${from}&to=${now}`);
+    expect(res.status).toBe(200);
+    const data = await res.json() as AnalyticsSummary;
+    expect(data).toMatchObject({
+      totalJobs: 5,
+      passedJobs: 2,
+      failedJobs: 2,
+      timedOutJobs: 1,
+      canceledJobs: 1,
+      successRate: 50,
+      averageJobSeconds: 30,
+      durationP50Seconds: 30,
+      registrationP50Seconds: 10,
+      registrationP95Seconds: 10,
+      oomKills: 2,
+      throttledSeconds: 7.5,
+    });
+    expect(data.durationP95Seconds).toBeCloseTo(48, 6);
+    expect(data.queueWaitP50Seconds).toBeCloseTo(6, 6);
+    expect(data.queueWaitP95Seconds).toBeCloseTo(9.6, 6);
+    expect(data.idleShare).toBeCloseTo(2 / 3, 6);
+    expect(data.previous).toMatchObject({
+      totalJobs: 2,
+      passedJobs: 2,
+      failedJobs: 0,
+      successRate: 100,
+      durationP50Seconds: 150,
+      idleShare: 0,
+      oomKills: 5,
+      throttledSeconds: 15,
+    });
+    expect(data.previous!.durationP95Seconds).toBeCloseTo(195, 6);
+  });
+});
+
+test("idleCost pairs five-minute usage with five-minute activity samples so busy bursts do not bleed into idle spend", async () => {
+  await withStore(async (db, read) => {
+    const first = now - hour;
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('p', 'a', 'app-a', 'DE', ?, ?)",
+      [first, now - minute]);
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?), ('collected:app-a', ?)", [now, now, now]);
+    // $1 / CPU core-hour, $0 RAM, $0 egress
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [first, first]);
+    // 12 five-minute buckets: slot 0 is busy at 12 cores ($1.00 for 5 min); slots 1..11 are idle at 0.12 cores ($0.01 each = $0.11)
+    for (let i = 0; i < 12; i++) {
+      const slot = first + i * 5 * minute;
+      const busy = i === 0;
+      const cpu = busy ? 12 : 0.12;
+      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', ?)",
+        [slot, slot + 1, JSON.stringify([{ runnerId: "a", activity: busy ? "busy" : "idle" }])]);
+      for (const [metric, avg] of [["cpuCores", cpu], ["ramBytes", 0], ["outboundBytes", 0]] as const) {
+        db.run("INSERT INTO metric_buckets VALUES ('five-minute', 'pod', 'p', ?, ?, ?, ?, 0, 5, 5, ?)",
+          [metric, slot, avg, avg, now]);
+      }
+    }
+    // Also seed the rolled-up hourly bucket so we prove five-minute pairing is chosen over coarse hourly averaging.
+    for (const [metric, avg] of [["cpuCores", (12 + 11 * 0.12) / 12], ["ramBytes", 0], ["outboundBytes", 0]] as const) {
+      db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'p', ?, ?, ?, ?, 0, 60, 60, ?)", [metric, first, avg, avg, now]);
+    }
+    const { reports } = await (await read(`metrics=cost,cumulativeCost,idleCost,busyCost&from=${first}&to=${now}`)).json() as AnalyticsDashboardResponse;
+    expect(reports.cost!.current[0]!.points[0]!.value).toBeCloseTo(1.11, 5);
+    expect(reports.cumulativeCost!.current[0]!.points[0]!.value).toBeCloseTo(1.11, 5);
+    expect(reports.busyCost!.current[0]!.points[0]!.value).toBeCloseTo(1.0, 5);
+    expect(reports.idleCost!.current[0]!.points[0]!.value).toBeCloseTo(0.11, 5);
+  });
+});
+
+test("coalesces utilization, resource, and cost queries into one store batch and skips region scan when unneeded", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "analytics-coalesce-"));
+  const path = join(directory, "analytics.db");
+  const store = new SqliteControlStore(path, () => now, { synchronous: "OFF", journalMode: "MEMORY" });
+  const grant = new GitHubGrants("1:read-only:*").summarize(1)!;
+  let batchCalls = 0;
+  let statementsExecuted: BatchStatement[] = [];
+  const spyStore: BatchRunner = {
+    async runBatch(statements) {
+      batchCalls++;
+      statementsExecuted.push(...statements);
+      return await store.runBatch(statements);
+    },
+  };
+  try {
+    const lease = store.claimLease("holder", 60_000)!;
+    store.applyMigrations(lease);
+    const res = await readAnalytics(
+      spyStore, grant,
+      new URLSearchParams(`metrics=running,starting,draining,busy,idle,paused,cpuCores,cpuPeak,ramBytes,ramPeak,cost,cumulativeCost,idleCost,busyCost&group=pool&from=${now - hour}&to=${now}`),
+      now,
+    );
+    expect(res.status).toBe(200);
+    // Single store.runBatch() round-trip for choices + events + rate_cards + all 14 metrics!
+    expect(batchCalls).toBe(1);
+    // 1 pool choice + 1 events + 1 rate_cards + 1 utilization (6 metrics!) + 1 cpu (2) + 1 ram (2) + 1 cost-base (2) + 1 cost-idle (2) = 8 statements total instead of 20+
+    expect(statementsExecuted.length).toBe(8);
+    // Region choice scan over analytics_samples must be skipped for group=pool
+    expect(statementsExecuted.some(({ sql }) => sql.includes("SELECT DISTINCT p.region"))).toBe(false);
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("AnalyticsLive streams outboundBytes egress, leaves oomKills to stored job_resources, and strictly bounds buffer size", () => {
+  const live = new AnalyticsLive();
+  // Record 90 buckets (> 72 maxPoints) to verify eviction loop keeps map strictly bounded
+  for (let i = 0; i < 90; i++) {
+    const t = now - (89 - i) * 10_000;
+    const snap = poolSnapshot("a", 0.5, t);
+    const withEgress: PoolSnapshot = {
+      ...snap,
+      current: {
+        runners: [{
+          ...snap.current!.runners[0]!,
+          pods: [{
+            ...snap.current!.runners[0]!.pods[0]!,
+            egressBytesPerSecond: 50_000_000, // 50 MB/s * 10s = 0.5 GB per 10s bucket
+          }],
+        }],
+      },
+    };
+    live.record([withEgress], t, true);
+  }
+  const batch = live.readMany(
+    { pools: "*", group: "fleet", filters: {} },
+    now - 5 * minute, now + 10_000,
+    ["cpuCores", "outboundBytes", "oomKills"],
+  );
+  expect(batch.cpuCores!.at(-1)!.value).toBe(0.5);
+  expect(batch.outboundBytes!.at(-1)!.value).toBeCloseTo(0.5, 6);
+  // oomKills is excluded from liveGetters so 5m mode reads stored per-job job_resources consistently
+  expect(batch.oomKills).toBeNull();
+  // Points older than 12m retention must have been evicted
+  expect(live.read({ pools: "*", group: "fleet", filters: {} }, now - 15 * minute, now - 13 * minute, "cpuCores")).toBeNull();
+});
+
+test("runner reporting a foreign pool pod_id in job_resources cannot spoof or read that pod's region", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const to = now;
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [from, to]);
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-b', 'b', 'app-b', 'SECRET', ?, ?)", [from, to]);
+    // Runner 'a' falsely reports pod-b (owned by runner 'b' in pool 'b', region 'SECRET')
+    db.run(`INSERT INTO job_resources VALUES ('44444444-4444-4444-4444-444444444444', 'a', 'a', 'pod-b', 100, 160, 1024, 1.0, 0, 3, 5.0, 1.0, 1.0, ?)`,
+      [from + 2 * minute]);
+
+    // Must fall back to runner 'a's own pod region ('DE'), NEVER 'SECRET'
+    const byRegion = await report(await read(`metric=oomKills&group=region&from=${from}&to=${to}`));
+    expect(byRegion.current.map(({ id }) => id)).toEqual(["DE"]);
+    expect(byRegion.current[0]!.points.find(({ value }) => value !== null)?.value).toBe(3);
+
+    const secretFiltered = await report(await read(`metric=oomKills&region=SECRET&from=${from}&to=${to}`));
+    expect(secretFiltered.current).toEqual([]);
+
+    const secretSummary = await (await read(`summary=1&region=SECRET&from=${from}&to=${to}`)).json() as AnalyticsSummary;
+    expect(secretSummary.oomKills).toBeNull();
+    expect(secretSummary.throttledSeconds).toBeNull();
+  });
+});
+
+test("fineStart is scoped to queried pods, skipped for multi-hour buckets, and never drops hourly cost coverage", async () => {
+  await withStore(async (db, read) => {
+    const first = now - 2 * hour;
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?), ('collected:app-a', ?), ('collected:app-b', ?)", [now, now, now, now]);
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [first, first]);
+    // Pool 'a' only has hourly buckets; pool 'b' has five-minute buckets in the same window.
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-a', 'a', 'app-a', 'DE', ?, ?)", [first, now - minute]);
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-b', 'b', 'app-b', 'DE', ?, ?)", [first, now - minute]);
+    for (const at of [first, first + hour]) {
+      db.run("INSERT INTO analytics_samples VALUES ('a', ?, ?, 'DE', '[{\"runnerId\":\"a\",\"activity\":\"idle\"}]')", [at, at + 1]);
+      for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+        db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', 'pod-a', ?, ?, 2, 2, 0, 60, 60, ?)", [metric, at, now]);
+      }
+    }
+    for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+      db.run("INSERT INTO metric_buckets VALUES ('five-minute', 'pod', 'pod-b', ?, ?, 5, 5, 0, 5, 5, ?)", [metric, first, now]);
+    }
+    // Pool 'a' query must ignore pool 'b's five-minute rows and retain pool 'a's hourly idleCost & cost!
+    const { reports } = await (await read(`metrics=cost,idleCost&from=${first}&to=${now}`)).json() as AnalyticsDashboardResponse;
+    expect(reports.cost!.current[0]!.points.map(({ value }) => value)).toEqual([2, 2]);
+    expect(reports.idleCost!.current[0]!.points.map(({ value }) => value)).toEqual([2, 2]);
+
+    // On a 30d window (bucketMilliseconds = 2h > 1h), idleCost uses hourly tier + idleByHour instead of 5m blow-up.
+    // Even if pod-a has 1 stray five-minute row, 30d hourly idleCost must still use hourly buckets!
+    for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+      db.run("INSERT INTO metric_buckets VALUES ('five-minute', 'pod', 'pod-a', ?, ?, 2, 2, 0, 5, 5, ?)", [metric, first, now]);
+    }
+    const wide = await (await read("metrics=cost,idleCost&range=30d")).json() as AnalyticsDashboardResponse;
+    const costVal = wide.reports.cost!.current[0]!.points.find(({ value }) => value !== null)?.value;
+    const idleVal = wide.reports.idleCost!.current[0]!.points.find(({ value }) => value !== null)?.value;
+    expect(costVal).toBeCloseTo(4, 5);
+    expect(idleVal).toBeCloseTo(4, 5);
+  });
+});
+
+test("sparse metrics are not falsely series-limited by dense sibling metrics", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const to = now;
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?)", [now, now]);
+    db.run("INSERT INTO rate_cards VALUES (?, 1000000, 0, 0, 'operator', ?)", [from, from]);
+    // Seed 26 runners in pool 'a' (> analyticsSeriesLimit = 24) with cost & checkoutSeconds,
+    // but only 1 runner with jobs (perJob) and oom_kills!
+    for (let i = 1; i <= 26; i++) {
+      const rid = `r-${i}`;
+      const pid = `pod-${i}`;
+      db.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at, release_version)
+        VALUES (?, 'a', ?, ?, ?, 'sha256:fixture', 'ready', ?, 1, '1.0.0')`, [rid, i + 10, `ci-${i}`, `app-${i}`, `key-${i}`]);
+      db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES (?, ?, ?, 'DE', ?, ?)",
+        [pid, rid, `app-${i}`, from, to - minute]);
+      for (const metric of ["cpuCores", "ramBytes", "outboundBytes"]) {
+        db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, 1, 1, 0, 60, 60, ?)", [pid, metric, from, now]);
+      }
+      const jobUuid = `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`;
+      db.run("INSERT INTO job_resources VALUES (?, ?, 'a', ?, 1, 2, NULL, NULL, NULL, ?, NULL, 12.0, NULL, ?)",
+        [jobUuid, rid, pid, i === 1 ? 2 : null, from + minute]);
+    }
+    db.run("INSERT INTO analytics_jobs VALUES ('only-job', 'r-1', 'a', 'DE', ?, ?, ?, 'passed')", [from, from + 1000, from + 61_000]);
+
+    const res = await (await read(`metrics=cost,perJob,checkoutSeconds,oomKills&group=runner&from=${from}&to=${to}`)).json() as AnalyticsDashboardResponse;
+    expect(res.seriesLimited).toContain("cost");
+    expect(res.seriesLimited).toContain("checkoutSeconds");
+    expect(res.seriesLimited).not.toContain("perJob");
+    expect(res.seriesLimited).not.toContain("oomKills");
+    expect(res.reports.perJob!.current).toHaveLength(1);
+    expect(res.reports.perJob!.current[0]!.points[0]!.value).toBeCloseTo(1, 5);
+    expect(res.reports.oomKills!.current).toHaveLength(1);
+    expect(res.reports.oomKills!.current[0]!.points.find(({ value }) => value !== null)?.value).toBe(2);
   });
 });

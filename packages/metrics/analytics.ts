@@ -44,9 +44,46 @@ export const analyticsMetrics = {
   idleCost: { label: "Estimated idle cost", unit: "USD", type: "cost", field: "idleCost" },
   perJob: { label: "Estimated cost per observed job", unit: "USD", type: "cost", field: "perJob" },
   perBuildMinute: { label: "Estimated cost per observed build minute", unit: "USD", type: "cost", field: "perBuildMinute" },
+  oomKills: { label: "OOM kills", unit: "kills", type: "jobTelemetry", field: "oomKills", runnerReported: true },
+  cpuThrottled: { label: "CPU throttled", unit: "s", type: "jobTelemetry", field: "cpuThrottled", runnerReported: true },
+  checkoutSeconds: { label: "Checkout time", unit: "s", type: "jobTelemetry", field: "checkoutSeconds", runnerReported: true },
+  artifactSeconds: { label: "Artifact time", unit: "s", type: "jobTelemetry", field: "artifactSeconds", runnerReported: true },
+  jobPeakMemory: { label: "Job peak memory", unit: "GiB", type: "jobTelemetry", field: "jobPeakMemory", runnerReported: true },
+  jobDiskGrowth: { label: "Job disk growth", unit: "GiB", type: "jobTelemetry", field: "jobDiskGrowth", runnerReported: true },
 } as const;
 
 export type AnalyticsMetric = keyof typeof analyticsMetrics;
+
+export function isRunnerReportedMetric(metric: AnalyticsMetric): boolean {
+  const definition = analyticsMetrics[metric];
+  return "runnerReported" in definition && definition.runnerReported === true;
+}
+
+export type TrendPolarity = "higher-is-better" | "lower-is-better" | "neutral";
+
+export interface TrendDelta {
+  current: number;
+  previous: number;
+  absolute: number;
+  percent: number | null;
+  direction: "up" | "down" | "flat";
+  sentiment: "good" | "bad" | "neutral";
+}
+
+export function computeTrendDelta(
+  current: number | null | undefined,
+  previous: number | null | undefined,
+  polarity: TrendPolarity = "neutral",
+): TrendDelta | null {
+  if (current == null || previous == null || !Number.isFinite(current) || !Number.isFinite(previous)) return null;
+  const absolute = current - previous;
+  const percent = previous === 0 ? (current === 0 ? 0 : null) : (absolute / Math.abs(previous)) * 100;
+  const direction: TrendDelta["direction"] = Math.abs(absolute) < 1e-9 ? "flat" : absolute > 0 ? "up" : "down";
+  const sentiment: TrendDelta["sentiment"] =
+    direction === "flat" || polarity === "neutral" ? "neutral"
+      : (direction === "up") === (polarity === "higher-is-better") ? "good" : "bad";
+  return { current, previous, absolute, percent, direction, sentiment };
+}
 
 export interface AnalyticsPoint {
   at: number;
@@ -106,13 +143,34 @@ export interface AnalyticsContainerTime {
   ended: boolean;
 }
 
-export interface AnalyticsSummary {
+export interface AnalyticsSummaryKpis {
+  totalJobs: number;
+  passedJobs: number;
+  failedJobs: number;
+  timedOutJobs: number;
+  canceledJobs: number;
+  successRate: number | null;
+  averageJobSeconds: number | null;
+  durationP50Seconds: number | null;
+  durationP95Seconds: number | null;
+  queueWaitP50Seconds: number | null;
+  queueWaitP95Seconds: number | null;
+  registrationP50Seconds: number | null;
+  registrationP95Seconds: number | null;
+  idleShare: number | null;
+  /** Runner-reported totals over the selected range (diagnostic only). */
+  oomKills: number | null;
+  throttledSeconds: number | null;
+}
+
+export interface AnalyticsSummary extends Partial<AnalyticsSummaryKpis> {
   containers: number | null;
   todayCost: number | null;
   todayCostIncomplete: boolean;
   monthCost: number | null;
   monthCostIncomplete: boolean;
   averageJobSeconds: number | null;
+  previous?: AnalyticsSummaryKpis | null;
   observedRunnerHours?: number | null;
   containersList?: AnalyticsContainerTime[];
   moreContainers?: boolean;
