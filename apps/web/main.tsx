@@ -688,7 +688,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     return fleetData?.pools.find((pool) => pool.id === id);
   }
 
-  async function applyEconomyScaling(pool: Pool, session: Session): Promise<string> {
+  async function applyScaleToZeroScaling(pool: Pool, session: Session): Promise<string> {
     if (!sameAccess(currentSession, session)) return "Session changed. Refresh and try again.";
     try {
       const currentRes = await read(`/v1/pools/${encodeURIComponent(pool.id)}/settings`);
@@ -706,7 +706,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         };
       };
       const ceiling = settings.effectiveOperatingMaximum;
-      if (ceiling < 1) return "Set a pool capacity limit of at least 1 in Pool settings first.";
+      if (ceiling < 1) return "Set a maximum runners limit of at least 1 in Pool settings first.";
       const busyTarget = Math.min(ceiling, Math.max(1, settings.scaling?.busyTarget ?? settings.scaling?.fixedCount ?? Math.min(ceiling, 2)));
       const res = await send(`/v1/pools/${encodeURIComponent(pool.id)}/scaling-policy`, session, "PUT", {
         revision: settings.policyRevision,
@@ -721,7 +721,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (res.ok) {
         void poll(true);
         void queries.invalidateQueries({ queryKey: ["savings"] });
-        return `Saved Economy scale-to-zero (up to ${busyTarget} ${busyTarget === 1 ? "runner" : "runners"}, 2 min idle) for ${pool.name}.`;
+        return `Saved scale-to-zero when idle (up to ${busyTarget} ${busyTarget === 1 ? "runner" : "runners"}, after 2 min idle) for ${pool.name}.`;
       }
       if (res.status === 409) return "Pool settings changed while saving. Try again.";
       const problem = await res.json().catch(() => null) as { message?: string } | null;
@@ -813,7 +813,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         pools={data.pools}
         openSettings={canViewPolicy ? (target) => openSettingsDialog(target, session, "savings") : undefined}
         openConfiguration={canEditConfig ? (target) => openConfigurationDialog(target, session, "savings") : undefined}
-        applyEconomy={canEditScaling ? (target) => applyEconomyScaling(target, session) : undefined}
+        applyScaleToZero={canEditScaling ? (target) => applyScaleToZeroScaling(target, session) : undefined}
       /></Suspense>;
     } else if (section === "fleet" && data) {
       const fleetRows = ensureRows();

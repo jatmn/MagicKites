@@ -7,6 +7,7 @@ import { missingPilotGates, type EngineDependencies } from "../../../packages/co
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { readArchivedPools, readFleetCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
+import { readPoolPolicySummaries } from "../../../packages/control/store/policy.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
@@ -116,9 +117,11 @@ export function createManager(parts: ManagerParts) {
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
   const readPools: typeof observePools = async (scope) => {
-    const [pools, facts] = await Promise.all([
+    const poolScope = "allPools" in scope ? "*" : scope.poolIds;
+    const [pools, facts, policySummaries] = await Promise.all([
       observePools(scope),
-      readPoolControlFacts(parts.store, "allPools" in scope ? "*" : scope.poolIds),
+      readPoolControlFacts(parts.store, poolScope),
+      readPoolPolicySummaries(parts.store, poolScope),
     ]);
     const time = now();
     const allPools = "allPools" in scope;
@@ -143,11 +146,16 @@ export function createManager(parts: ManagerParts) {
     }
     return pools.map((pool) => {
       const { capacityTarget, ...control } = facts.get(pool.id) ?? {};
+      const policySummary = policySummaries.get(pool.id);
       // A changed setting or a late control pass must not show a target for older inputs.
       const currentTarget = capacityTarget && capacityTarget.revision === pool.revision &&
         capacityTarget.observedAt <= time && time - capacityTarget.observedAt <= poolObservationFreshnessMs;
       return {
         ...pool,
+        ...(policySummary ? {
+          scalingMode: policySummary.scalingMode,
+          effectiveOperatingMaximum: policySummary.effectiveOperatingMaximum,
+        } : {}),
         ...(pool.power?.off ? { desired: 0 } : currentTarget ? {
           desired: capacityTarget.count, ...(capacityTarget.capped ? { capped: capacityTarget.capped } : {}),
         } : {}),

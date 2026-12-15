@@ -4167,3 +4167,25 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   const afterDismiss = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
   expect(afterDismiss.alerts.some((a: { key: string }) => a.key === unregistered.key)).toBe(false);
 });
+
+test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaximum from capacity_policy", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(
+    `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, scaling_json,
+      actor_type, actor_id, changed_at) VALUES
+      ('pool', 'pool-a', 1, 5, 3, ?, 'github', '1234', 1),
+      ('pool', 'pool-b', 1, 4, 0, NULL, 'github', '1234', 1)`,
+    [JSON.stringify({ mode: "queue", busyTarget: 3, poolIdleMinutes: 2, shutdownQuietMinutes: 10, runnerRefreshMinutes: null })],
+  );
+  const write = await sessionWithCsrf(f.send);
+  const cookie = write(null).headers.Cookie;
+  const fleet = await (await f.send("/v1/fleet", { headers: { Cookie: cookie } })).json();
+  expect(fleet.pools).toContainEqual(expect.objectContaining({
+    id: "pool-a", scalingMode: "queue", effectiveOperatingMaximum: 3,
+  }));
+  expect(fleet.pools).toContainEqual(expect.objectContaining({
+    id: "pool-b", scalingMode: null, effectiveOperatingMaximum: 0,
+  }));
+});

@@ -50,10 +50,14 @@ Enter a monthly share of manager and database fees to model total costs.
 Provider figures stay separate. Select a pool for sizing suggestions from
 per-runner CPU and RAM peaks. Each metric needs six measured intervals for
 every runner in the pool, including those retired during the week.
-Suggestions do not change resource limits.
+Suggestions do not change resource limits. The pool efficiency leaderboard ranks
+pools by seven-day idle waste and offers a **Scale to zero when idle** (after
+2 min idle) action only for pools with observed idle waste that do not already
+scale to zero and have a runner maximum above 0; other pools display their
+plain-language status instead.
 
-In **Settings → Scaling**, open the profile preview. Economy and Balanced
-need a dedicated Queue with advanced metrics. Balanced uses the median
+In **Settings → Scaling**, open the profile preview. Scale-to-zero presets (2 min
+idle and Balanced) need a dedicated Queue with advanced metrics. Balanced uses the median
 observed gap of up to an hour between bursts plus five minutes, rounded up
 to whole minutes and capped at 30. If the last day has fewer than three such
 gaps, Balanced defaults to ten minutes. It stays disabled while activity

@@ -1,3 +1,4 @@
+import { parseStoredScalingPolicy } from "../activity/policy.ts";
 import { guard, GuardFailedError, type BatchRow, type BatchRunner } from "./batch";
 
 export const fleetStopReason = "fleet-stop";
@@ -99,6 +100,47 @@ function parsePoolEvent(row: BatchRow) {
     occurredAt: Number(row.occurredAt), actor: `${row.actorType}:${row.actorId}`, kind: String(row.kind),
     before: JSON.parse(String(row.beforeJson)), after: JSON.parse(String(row.afterJson)),
   };
+}
+
+export type PoolScalingMode = "queue" | "fixed" | "activity" | "invalid" | null;
+
+export interface PoolPolicySummary {
+  readonly scalingMode: PoolScalingMode;
+  readonly effectiveOperatingMaximum: number;
+}
+
+const poolPolicySummariesSql = `SELECT p.pool_id AS poolId, c.admin_ceiling AS adminCeiling,
+    c.operating_maximum AS operatingMaximum, c.scaling_json AS scalingJson
+  FROM pools AS p
+  LEFT JOIN capacity_policy AS c ON c.scope_kind = 'pool' AND c.scope_id = p.pool_id
+    AND c.revision = (SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = p.pool_id)
+  WHERE p.archived_at IS NULL AND ($all = 1 OR p.pool_id IN (SELECT value FROM json_each($pools)))`;
+
+/** Read each selected pool's effective operating maximum and scaling mode for fleet views. */
+export async function readPoolPolicySummaries(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+): Promise<Map<string, PoolPolicySummary>> {
+  const [rows] = await store.runBatch([{
+    sql: poolPolicySummariesSql,
+    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+  }]);
+  const summaries = new Map<string, PoolPolicySummary>();
+  for (const row of rows!) {
+    const ceiling = int(row.adminCeiling) ?? 0;
+    const operatingMaximum = int(row.operatingMaximum);
+    const effectiveOperatingMaximum = Math.min(operatingMaximum ?? ceiling, ceiling);
+    let scalingMode: PoolScalingMode = null;
+    if (typeof row.scalingJson === "string") {
+      try {
+        scalingMode = parseStoredScalingPolicy(row.scalingJson).mode;
+      } catch {
+        scalingMode = "invalid";
+      }
+    }
+    summaries.set(String(row.poolId), { scalingMode, effectiveOperatingMaximum });
+  }
+  return summaries;
 }
 
 export async function readPoolPolicy(store: BatchRunner, poolId: string): Promise<PoolPolicy | null> {

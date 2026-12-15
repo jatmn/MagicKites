@@ -1,4 +1,5 @@
 import type { AnalyticsDashboardResponse, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import type { PoolScalingMode } from "../../packages/control/store/policy.ts";
 import type { PoolJobInsightsView } from "./usage-model.ts";
 
 export function measured(report?: AnalyticsResponse) {
@@ -71,7 +72,7 @@ export interface SizingOptions {
 
 /**
  * Use individual runners' peaks across all available samples (including short-lived
- * ephemeral/Economy runners and optional runner-reported job telemetry), surfacing
+ * ephemeral/scale-to-zero runners and optional runner-reported job telemetry), surfacing
  * confidence and separate metric-bucket vs job counts rather than returning null.
  */
 export function sizing(
@@ -373,9 +374,28 @@ export interface PoolLeaderboardInput {
   region: string;
   desired?: number | null;
   observed?: number | null;
+  scalingMode?: PoolScalingMode;
+  effectiveOperatingMaximum?: number;
   power?: { off: boolean; remaining: number };
   control?: { policyNotice?: { issues: readonly string[] } };
 }
+
+export interface ScaleToZeroMetrics {
+  spendUsd: number | null;
+  idleWasteUsd: number | null;
+  busyCostUsd?: number | null;
+  passedJobs?: number | null;
+  failedJobs?: number | null;
+  scalingSummary?: string;
+}
+
+export type ScaleToZeroActionState =
+  | { readonly kind: "action"; readonly label: "Scale to zero when idle"; readonly detail: "after 2 min idle" }
+  | {
+    readonly kind: "status";
+    readonly reason: "already-scale-to-zero" | "maximum-zero" | "no-idle-data" | "no-idle-waste";
+    readonly text: string;
+  };
 
 export interface PoolEfficiencyRow {
   poolId: string;
@@ -390,6 +410,7 @@ export interface PoolEfficiencyRow {
   failedJobs: number | null;
   costPerJobUsd: number | null;
   costPerBuildMinuteUsd: number | null;
+  scaleToZeroAction?: ScaleToZeroActionState;
 }
 
 function sumPoolMetric(report: AnalyticsResponse | undefined, poolId: string): number | null {
@@ -423,11 +444,60 @@ function meanPoolMetric(report: AnalyticsResponse | undefined, poolId: string): 
 function describePoolScaling(pool: PoolLeaderboardInput): string {
   if (pool.power?.off) return "Powered off";
   const issues = pool.control?.policyNotice?.issues;
-  if (issues?.includes("missing-scaling-policy")) return "No policy";
-  if (issues?.includes("invalid-scaling-policy")) return "Invalid policy";
-  if (pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
+  if (pool.scalingMode === "invalid" || issues?.includes("invalid-scaling-policy")) return "Invalid policy";
+  if (pool.scalingMode === null || issues?.includes("missing-scaling-policy")) return "No policy";
+  if (pool.scalingMode === "queue") {
+    if (pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
+    if (pool.desired !== null && pool.desired !== undefined) return `Scale-to-zero (target ${pool.desired})`;
+    return "Scale-to-zero";
+  }
+  if (pool.scalingMode === undefined && pool.desired === 0 && (pool.observed ?? 0) === 0) return "Scale-to-zero (idle)";
   if (pool.desired !== null && pool.desired !== undefined) return `Active (target ${pool.desired})`;
   return "Observed";
+}
+
+/** Decide whether a pool should offer the Scale to zero when idle action or plain-language status text. */
+export function evaluateScaleToZeroAction(
+  pool: Pick<PoolLeaderboardInput, "scalingMode" | "effectiveOperatingMaximum" | "desired" | "observed" | "power" | "control">,
+  metrics: ScaleToZeroMetrics,
+): ScaleToZeroActionState {
+  const issues = pool.control?.policyNotice?.issues;
+  const missingOrInvalidPolicy = pool.scalingMode === null || pool.scalingMode === "invalid" ||
+    Boolean(issues?.includes("missing-scaling-policy") || issues?.includes("invalid-scaling-policy"));
+
+  const alreadyScaleToZero = pool.scalingMode === "queue" || (
+    pool.scalingMode === undefined && (
+      metrics.scalingSummary?.startsWith("Scale-to-zero") ||
+      (!pool.power?.off && !missingOrInvalidPolicy && pool.desired === 0 && (pool.observed ?? 0) === 0)
+    )
+  );
+  if (alreadyScaleToZero) {
+    return { kind: "status", reason: "already-scale-to-zero", text: "Already scales to zero" };
+  }
+
+  const maximumZero = (pool.effectiveOperatingMaximum !== undefined && pool.effectiveOperatingMaximum < 1) ||
+    (pool.effectiveOperatingMaximum === undefined && Boolean(issues?.includes("missing-pool-ceiling")));
+  if (maximumZero) {
+    return { kind: "status", reason: "maximum-zero", text: "Set maximum runners first" };
+  }
+
+  const idleWaste = metrics.idleWasteUsd;
+  if (idleWaste === null || !Number.isFinite(idleWaste)) {
+    return { kind: "status", reason: "no-idle-data", text: "No idle data yet" };
+  }
+
+  if (idleWaste <= 0) {
+    const hasObservedUsage =
+      (metrics.spendUsd !== null && Number.isFinite(metrics.spendUsd) && metrics.spendUsd > 0) ||
+      (metrics.busyCostUsd !== undefined && metrics.busyCostUsd !== null && Number.isFinite(metrics.busyCostUsd) && metrics.busyCostUsd > 0) ||
+      ((metrics.passedJobs ?? 0) + (metrics.failedJobs ?? 0) > 0);
+    if (hasObservedUsage) {
+      return { kind: "status", reason: "no-idle-waste", text: "No idle waste" };
+    }
+    return { kind: "status", reason: "no-idle-data", text: "No idle data yet" };
+  }
+
+  return { kind: "action", label: "Scale to zero when idle", detail: "after 2 min idle" };
 }
 
 /** Build a per-pool cost and efficiency leaderboard sorted by idle waste descending. */
@@ -449,12 +519,13 @@ export function buildPoolLeaderboard(
       ? spendUsd / totalJobs
       : meanPoolMetric(reports?.perJob, pool.id);
     const costPerBuildMinuteUsd = meanPoolMetric(reports?.perBuildMinute, pool.id);
+    const scalingSummary = describePoolScaling(pool);
 
     return {
       poolId: pool.id,
       poolName: pool.name,
       region: pool.region,
-      scalingSummary: describePoolScaling(pool),
+      scalingSummary,
       spendUsd,
       idleWasteUsd,
       busyCostUsd,
@@ -463,6 +534,14 @@ export function buildPoolLeaderboard(
       failedJobs,
       costPerJobUsd,
       costPerBuildMinuteUsd,
+      scaleToZeroAction: evaluateScaleToZeroAction(pool, {
+        spendUsd,
+        idleWasteUsd,
+        busyCostUsd,
+        passedJobs,
+        failedJobs,
+        scalingSummary,
+      }),
     };
   });
 

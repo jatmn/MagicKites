@@ -1,5 +1,6 @@
 import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
+import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
 
@@ -98,6 +99,10 @@ export interface PoolSnapshot {
   readonly queue: string;
   readonly region: string;
   readonly resourceLimits?: RunnerResourceLimits;
+  /** The pool's saved scaling policy mode, or null when none is saved. */
+  readonly scalingMode?: PoolScalingMode;
+  /** The pool's current effective runner maximum after pool limits apply. */
+  readonly effectiveOperatingMaximum?: number;
   /** The current control-loop target, when there is a decision for this pool. */
   readonly desired?: number;
   /** With a current target, when the pool's ceiling or operating maximum holds it below what scaling asks for. */
@@ -213,6 +218,8 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     region: pool.region,
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
+    ...(pool.scalingMode !== undefined ? { scalingMode: pool.scalingMode } : {}),
+    ...(pool.effectiveOperatingMaximum !== undefined ? { effectiveOperatingMaximum: pool.effectiveOperatingMaximum } : {}),
     desired: pool.desired ?? null,
     ...(pool.capped ? { capped: pool.capped } : {}),
     inFlight: pool.inFlight,
