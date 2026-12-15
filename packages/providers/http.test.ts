@@ -177,3 +177,27 @@ test("aborts stalled non-JSON error streams when signal fires and cancels them o
   })).rejects.toMatchObject({ kind: "invalid-request", status: 400, details: { uncertain: false } });
   expect(writeStreamCancelled).toBe(true);
 });
+
+test("cancels stalled error bodies within the short drain budget without obscuring the provider status", async () => {
+  let streamCancelled = false;
+  const stalled403Fetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        streamCancelled = true;
+      },
+    });
+    return new Response(stream, { status: 403, headers: { "Content-Type": "text/plain" } });
+  };
+
+  const startedAt = performance.now();
+  await expect(readProviderJson({
+    url: new URL("https://provider.example/stalled-403"),
+    fetch: stalled403Fetch,
+    headers: {},
+  })).rejects.toMatchObject({ kind: "forbidden", status: 403 });
+  const elapsedMs = performance.now() - startedAt;
+
+  expect(streamCancelled).toBe(true);
+  // Must cancel on the short 250ms drain budget rather than waiting for the 5s attempt timeout.
+  expect(elapsedMs).toBeLessThan(2_000);
+});

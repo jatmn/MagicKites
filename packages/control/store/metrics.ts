@@ -1,4 +1,4 @@
-import { guard, leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
+import { guard, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 
 export type StoredMetric = "cpuCores" | "ramBytes" | "ephemeralStorageBytes" | "outboundBytes";
@@ -160,6 +160,79 @@ export interface PodLifetime {
   activeUntil: number;
 }
 
+const unconfirmedPodSql = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
+  SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
+
+const selectedPoolSql = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
+
+function parsePodLifetimeRows(rows: readonly BatchRow[], to: number, includeWorkerName: boolean): PodLifetime[] {
+  const ceilTo = Math.ceil(to / minute) * minute;
+  return rows.map((pod) => ({
+    podId: String(pod.podId),
+    poolId: String(pod.poolId),
+    region: String(pod.region),
+    workerName: includeWorkerName && typeof pod.workerName === "string" ? pod.workerName : null,
+    activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
+    activeUntil: Math.max(
+      Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
+      Number(pod.unconfirmed) === 1 ? ceilTo : 0,
+    ),
+  }));
+}
+
+function parsePodMinuteRows(rows: readonly BatchRow[]): PodMinuteRow[] {
+  return rows.map((row) => ({
+    podId: String(row.podId),
+    poolId: String(row.poolId),
+    metric: row.metric as StoredMetric,
+    minuteStart: Number(row.minuteStart),
+    value: row.value === null ? null : Number(row.value),
+    partial: Number(row.partial) === 1,
+    fetchedAt: Number(row.fetchedAt),
+  }));
+}
+
+/** Build the two statements that read pod lifetimes and stored minutes for one metric. */
+export function buildPodMinutesStatements(
+  query: { poolIds: "*" | readonly string[]; metric: StoredMetric; from: number; to: number },
+): [BatchStatement, BatchStatement] {
+  // Bunny Database refuses parameters a statement doesn't use, so each statement gets its own.
+  const pools = {
+    $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+    $from: query.from, $to: query.to,
+  };
+  return [
+    {
+      sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
+          pods.last_seen_at AS lastSeenAt, ${unconfirmedPodSql} AS unconfirmed,
+          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
+            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
+        FROM pods JOIN runners ON runners.runner_id = pods.runner_id
+        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodSql}) AND pods.first_seen_at < $to
+          AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
+      args: { ...pools, $confirm: confirmAfterMs },
+    },
+    {
+      sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
+          fetched_at AS fetchedAt
+        FROM pod_minutes WHERE metric = $metric AND minute_start >= $from - 60000 AND minute_start < $to AND ${selectedPoolSql}`,
+      args: { ...pools, $metric: query.metric },
+    },
+  ];
+}
+
+/** Parse the two result sets produced by `buildPodMinutesStatements`. */
+export function parsePodMinutesResults(
+  podsRows: readonly BatchRow[],
+  minuteRows: readonly BatchRow[],
+  to: number,
+): { pods: PodLifetime[]; rows: PodMinuteRow[] } {
+  return {
+    pods: parsePodLifetimeRows(podsRows, to, true),
+    rows: parsePodMinuteRows(minuteRows),
+  };
+}
+
 /**
  * Pods alive in the range, their lifetimes and stored minutes, for the given
  * pools. A pod is expected from its first closed minute through its last.
@@ -173,54 +246,8 @@ export async function readPodMinutes(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; metric: StoredMetric; from: number; to: number },
 ): Promise<{ pods: PodLifetime[]; rows: PodMinuteRow[] }> {
-  // Bunny Database refuses parameters a statement doesn't use, so each statement gets its own.
-  const pools = {
-    $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
-    $from: query.from, $to: query.to,
-  };
-  const selected = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
-  const unconfirmed = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
-    SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
-  const [pods, rows] = await store.runBatch([
-    {
-      sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed,
-          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
-            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
-        FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
-          AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
-      args: { ...pools, $confirm: confirmAfterMs },
-    },
-    {
-      sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
-          fetched_at AS fetchedAt
-        FROM pod_minutes WHERE metric = $metric AND minute_start >= $from - 60000 AND minute_start < $to AND ${selected}`,
-      args: { ...pools, $metric: query.metric },
-    },
-  ]);
-  return {
-    pods: pods!.map((pod) => ({
-      podId: String(pod.podId),
-      poolId: String(pod.poolId),
-      region: String(pod.region),
-      workerName: typeof pod.workerName === "string" ? pod.workerName : null,
-      activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
-      activeUntil: Math.max(
-        Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
-        Number(pod.unconfirmed) === 1 ? Math.ceil(query.to / minute) * minute : 0,
-      ),
-    })),
-    rows: rows!.map((row) => ({
-      podId: String(row.podId),
-      poolId: String(row.poolId),
-      metric: row.metric as StoredMetric,
-      minuteStart: Number(row.minuteStart),
-      value: row.value === null ? null : Number(row.value),
-      partial: Number(row.partial) === 1,
-      fetchedAt: Number(row.fetchedAt),
-    })),
-  };
+  const [pods, rows] = await store.runBatch(buildPodMinutesStatements(query));
+  return parsePodMinutesResults(pods!, rows!, query.to);
 }
 
 /** Read pod lifetimes and all four stored metrics for a window in a single batch. */
@@ -232,47 +259,26 @@ export async function readAllPodMinutes(
     $all: query.poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
     $from: query.from, $to: query.to,
   };
-  const selected = "($all = 1 OR pool_id IN (SELECT value FROM json_each($poolIds)))";
-  const unconfirmed = `(runners.state IN ('starting', 'ready', 'draining') AND coalesce((
-    SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
   const [pods, rows] = await store.runBatch([
     {
       // Used strictly by rollupTiers, which discards workerName and only stores aggregate metric_buckets.
       sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
+          pods.last_seen_at AS lastSeenAt, ${unconfirmedPodSql} AS unconfirmed
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
+        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodSql}) AND pods.first_seen_at < $to
           AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
       args: { ...pools, $confirm: confirmAfterMs },
     },
     {
       sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
           fetched_at AS fetchedAt
-        FROM pod_minutes WHERE minute_start >= $from - 60000 AND minute_start < $to AND ${selected}`,
+        FROM pod_minutes WHERE minute_start >= $from - 60000 AND minute_start < $to AND ${selectedPoolSql}`,
       args: pools,
     },
   ]);
   return {
-    pods: pods!.map((pod) => ({
-      podId: String(pod.podId),
-      poolId: String(pod.poolId),
-      region: String(pod.region),
-      workerName: null,
-      activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
-      activeUntil: Math.max(
-        Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
-        Number(pod.unconfirmed) === 1 ? Math.ceil(query.to / minute) * minute : 0,
-      ),
-    })),
-    rows: rows!.map((row) => ({
-      podId: String(row.podId),
-      poolId: String(row.poolId),
-      metric: row.metric as StoredMetric,
-      minuteStart: Number(row.minuteStart),
-      value: row.value === null ? null : Number(row.value),
-      partial: Number(row.partial) === 1,
-      fetchedAt: Number(row.fetchedAt),
-    })),
+    pods: parsePodLifetimeRows(pods!, query.to, false),
+    rows: parsePodMinuteRows(rows!),
   };
 }
 
@@ -365,11 +371,11 @@ export async function readWatermarks(store: BatchRunner, names: readonly string[
   return new Map(rows!.map((row) => [String(row.name), Number(row.position)]));
 }
 
-export async function readBuckets(
-  store: BatchRunner,
+/** Build the statement that reads stored rolled-up buckets for a tier and scope set. */
+export function buildBucketsStatement(
   query: { tier: BucketTier; scopeKind: "fleet" | "pool" | "pod"; scopeIds: readonly string[]; metric: StoredMetric; from: number; to: number },
-): Promise<BucketRow[]> {
-  const [rows] = await store.runBatch([{
+): BatchStatement {
+  return {
     sql: `SELECT tier, scope_kind AS scopeKind, scope_id AS scopeId, metric, bucket_start AS bucketStart, average, peak,
         total, expected_minutes AS expectedMinutes, complete_minutes AS completeMinutes, fetched_at AS fetchedAt
       FROM metric_buckets
@@ -380,8 +386,12 @@ export async function readBuckets(
       $tier: query.tier, $kind: query.scopeKind, $ids: JSON.stringify(query.scopeIds), $metric: query.metric,
       $from: query.from, $to: query.to,
     },
-  }]);
-  return rows!.map((row) => ({
+  };
+}
+
+/** Parse the rows returned by `buildBucketsStatement`. */
+export function parseBucketsResult(rows: readonly BatchRow[]): BucketRow[] {
+  return rows.map((row) => ({
     tier: row.tier as BucketTier,
     scopeKind: row.scopeKind as BucketRow["scopeKind"],
     scopeId: String(row.scopeId),
@@ -394,6 +404,14 @@ export async function readBuckets(
     completeMinutes: Number(row.completeMinutes),
     fetchedAt: Number(row.fetchedAt),
   }));
+}
+
+export async function readBuckets(
+  store: BatchRunner,
+  query: { tier: BucketTier; scopeKind: "fleet" | "pool" | "pod"; scopeIds: readonly string[]; metric: StoredMetric; from: number; to: number },
+): Promise<BucketRow[]> {
+  const [rows] = await store.runBatch([buildBucketsStatement(query)]);
+  return parseBucketsResult(rows!);
 }
 
 /** Delete history past each tier's retention. */

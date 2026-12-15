@@ -67,6 +67,7 @@ interface ReadOptions {
 
 const attemptTimeoutMs = 5_000;
 const totalTimeoutMs = 16_000;
+const drainTimeoutMs = 250;
 const attempts = 3;
 const digitsPattern = /^\d+$/;
 const textDecoder = new TextDecoder();
@@ -99,9 +100,14 @@ function retryAfterDelayMs(header: string | null): number | undefined {
 
 /**
  * Drain a small unread response body to EOF without decoding or retaining bytes so
- * HTTP keep-alive connections can be reused cleanly; cancel oversized or aborted streams.
+ * HTTP keep-alive connections can be reused cleanly; cancel oversized, slow, or aborted streams.
  */
-async function drainBody(response: Response, limit = maxErrorBodyBytes, signal?: AbortSignal): Promise<void> {
+async function drainBody(
+  response: Response,
+  limit = maxErrorBodyBytes,
+  signal?: AbortSignal,
+  timeoutMs = drainTimeoutMs,
+): Promise<void> {
   const body = response.body;
   if (!body || response.bodyUsed) return;
   const contentLength = response.headers.get("Content-Length");
@@ -110,23 +116,31 @@ async function drainBody(response: Response, limit = maxErrorBodyBytes, signal?:
     return;
   }
   const reader = body.getReader();
-  const onAbort = () => { void reader.cancel().catch(() => {}); };
-  signal?.addEventListener("abort", onAbort, { once: true });
+  let cancelPromise: Promise<void> | undefined;
+  let aborted = false;
+  const cancelReader = () => {
+    aborted = true;
+    cancelPromise ??= reader.cancel().catch(() => {});
+  };
+  const timer = setTimeout(cancelReader, timeoutMs);
+  signal?.addEventListener("abort", cancelReader, { once: true });
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return;
+      if (done || aborted) return;
       size += value.byteLength;
       if (size > limit) {
-        await reader.cancel().catch(() => {});
+        cancelReader();
         return;
       }
     }
   } catch {
-    await reader.cancel().catch(() => {});
+    cancelReader();
   } finally {
-    signal?.removeEventListener("abort", onAbort);
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancelReader);
+    await cancelPromise;
     reader.releaseLock();
   }
 }
@@ -165,7 +179,7 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       if (response && error instanceof SyntaxError) {
         throw new ProviderError("invalid-response", response.status);
       }
-      failure = new ProviderError("unavailable");
+      failure = undefined;
       response = undefined;
     }
 
@@ -189,9 +203,8 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
     }
 
-    const currentFailure = failure ?? new ProviderError("unavailable");
-    failure = currentFailure;
-    if (options.retry === false || options.signal?.aborted || (currentFailure.kind !== "unavailable" && currentFailure.kind !== "rate-limited")) break;
+    const retryable = failure === undefined || failure.kind === "unavailable" || failure.kind === "rate-limited";
+    if (options.retry === false || options.signal?.aborted || !retryable) break;
     const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
     try {
@@ -201,7 +214,8 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       break;
     }
   }
-  throw options.signal?.aborted || !failure ? new ProviderError("unavailable") : failure;
+  if (!options.signal?.aborted && failure) throw failure;
+  throw new ProviderError("unavailable");
 }
 
 export async function readProviderJson(options: ReadOptions): Promise<unknown> {

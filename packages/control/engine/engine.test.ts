@@ -3201,7 +3201,7 @@ test("deleting a runner keeps uncovered reservations open and stamps released_at
   expect((await run(f, retire1, false, 60)).at(-1)).toBe("done");
   expect(openCount()).toBe(2);
 
-  // Advance usage coverage past covered_until on both fleet and pool scopes, then delete the second runner.
+  // Advance usage coverage and the five-minute roll-up watermark past covered_until, then delete the second runner.
   f.advanceTime(20 * 60_000);
   const coveredUsage = JSON.stringify({
     periodStartMs: utcBudgetPeriod(f.now).startMs, coveredThroughMs: f.now,
@@ -3212,6 +3212,8 @@ test("deleting a runner keeps uncovered reservations open and stamps released_at
       VALUES (?, ?, NULL, 0, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET usage_json = excluded.usage_json,
       evaluated_at = excluded.evaluated_at, version = version + 1`, [kind, id, coveredUsage, f.now]);
   }
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ?)
+    ON CONFLICT (name) DO UPDATE SET position = excluded.position`, [f.now]);
   const retire2 = await f.submit("pool-a", "retire-runner", { runnerId: ready[1]!.id }, ready[1]!.id);
   expect((await run(f, retire2, false, 60)).at(-1)).toBe("done");
   expect(openCount()).toBe(0);
@@ -3221,6 +3223,56 @@ test("deleting a runner keeps uncovered reservations open and stamps released_at
     expect(row.released_at).not.toBeNull();
     expect(row.released_at!).toBeGreaterThanOrEqual(row.reserved_at);
   }
+});
+
+test("a missing-app metric rewind does not release reservations whose covered_until falls in or after the rewound range", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 10_000_000, spend: 0, allowance: 300_000 });
+  const ready = await poolOf(f, 2);
+  const openCount = () => (f.observe.query(
+    "SELECT count(*) AS n FROM capacity_reservations WHERE released_at IS NULL",
+  ).get() as { n: number }).n;
+  const maxCoveredUntil = (f.observe.query(
+    "SELECT max(covered_until) AS until FROM capacity_reservations",
+  ).get() as { until: number }).until;
+  expect(openCount()).toBe(2);
+
+  // Record a pod for runner 1 whose last closed minute sits before covered_until so missing-app
+  // reconciliation rewinds rollup:five-minute back below covered_until.
+  const podLastSeen = maxCoveredUntil - 10 * 60_000;
+  f.observe.run(
+    "INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-missing', ?, ?, 'DE', ?, ?)",
+    [ready[0]!.id, ready[0]!.appId!, podLastSeen - 60_000, podLastSeen],
+  );
+
+  // Simulate both budget_state.coveredThroughMs and rollup:five-minute having previously advanced past covered_until.
+  f.advanceTime(20 * 60_000);
+  const ahead = maxCoveredUntil + 10 * 60_000;
+  const staleCoveredUsage = JSON.stringify({
+    periodStartMs: utcBudgetPeriod(f.now).startMs, coveredThroughMs: ahead,
+    spendMicrodollars: 600_000, complete: true, source: "validated-estimate",
+  });
+  for (const [kind, id] of [["fleet", "*"], ["pool", "pool-a"]] as const) {
+    f.observe.run(`INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+      VALUES (?, ?, NULL, 0, ?, ?, 1) ON CONFLICT (scope_kind, scope_id) DO UPDATE SET usage_json = excluded.usage_json,
+      evaluated_at = excluded.evaluated_at, version = version + 1`, [kind, id, staleCoveredUsage, f.now]);
+  }
+  f.observe.run(`INSERT INTO metric_watermarks (name, position) VALUES ('rollup:five-minute', ?)
+    ON CONFLICT (name) DO UPDATE SET position = excluded.position`, [ahead]);
+
+  // Reconciling the missing app rewinds rollup:five-minute below covered_until and must NOT stamp reservations released.
+  await markRunnerAppMissing(f.store, f.deps.lease()!, ready[0]!.id, ready[0]!.appId!, f.now);
+  const rewoundMark = (f.observe.query(
+    "SELECT position FROM metric_watermarks WHERE name = 'rollup:five-minute'",
+  ).get() as { position: number }).position;
+  expect(rewoundMark).toBeLessThan(maxCoveredUntil);
+  expect(openCount()).toBe(2);
+
+  // Even a subsequent runner deletion before the next budget pass lowers coveredThroughMs must
+  // respect the rewound rollup:five-minute watermark and keep reservations open.
+  const retire = await f.submit("pool-a", "retire-runner", { runnerId: ready[1]!.id }, ready[1]!.id);
+  expect((await run(f, retire, false, 60)).at(-1)).toBe("done");
+  expect(openCount()).toBe(2);
 });
 
 test("retirement skips redundant readback polls and reuses the step overview during final-usage collection", async () => {
@@ -3324,4 +3376,44 @@ test("analytics collection skips incomplete agent records and batches all writes
   });
   expect(batches).toBe(1);
   expect(fetched).toEqual([]);
+});
+
+test("analytics collection flushes already-fetched agent job reads when a mid-pass failure aborts the loop", async () => {
+  const f = await fixture({ poolCeiling: 5, fleetCeiling: 5 });
+  const ready = await poolOf(f, 3);
+  const slot = Math.floor(f.now / 300_000) * 300_000;
+  f.observe.run("UPDATE runners SET created_at = ?", [slot - 600_000]);
+  const analyticsAgents = ready.map((runner, i) => ({
+    runnerId: runner.id, region: "DE",
+    agent: { id: `agent-${i + 1}`, graphqlId: `gql-${i + 1}` },
+  }));
+  f.observe.run(`INSERT INTO pool_activity (pool_id, generation, state, observed_at, snapshot_json)
+    VALUES ('pool-a', 1, 'idle', ?, ?)`, [slot, JSON.stringify({ analyticsAgents })]);
+
+  // Agent #3 hits a mid-pass fatal error (thrown outside getAgentJobs catch, e.g. from log after a Buildkite error).
+  // Agents #1 and #2 must still be flushed in a single batch before the error propagates.
+  await expect(collectAnalyticsJobs({
+    store: f.store,
+    lease: () => f.deps.lease(),
+    now: () => slot,
+    buildkite: {
+      getAgentJobs: async (agent) => {
+        if (agent.id === "agent-3") throw new ProviderError("unavailable", 503);
+        return {
+          connectedAt: slot - 500_000,
+          complete: true,
+          jobs: [{
+            id: `job-${agent.id}`,
+            runnableAt: slot - 400_000, startedAt: slot - 390_000, finishedAt: slot - 350_000, outcome: "passed",
+          }],
+        };
+      },
+    },
+    log: () => {
+      throw new Error("logger-sink-failed");
+    },
+  })).rejects.toThrow("logger-sink-failed");
+
+  expect(f.observe.query("SELECT job_id FROM analytics_jobs ORDER BY job_id").all())
+    .toEqual([{ job_id: "job-agent-1" }, { job_id: "job-agent-2" }]);
 });

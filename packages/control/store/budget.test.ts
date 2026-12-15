@@ -81,7 +81,7 @@ test("a hold is cleared only at the generation, version and policy revision that
   expect(await release({ expectedVersion: held.version + 1 })).toBe(false);
 });
 
-test("readBudgetEventsForScopes returns partitioned events for fleet and pool scopes in one query", async () => {
+test("readBudgetEventsForScopes returns partitioned events for fleet and pool scopes in one batch", async () => {
   const f = await fixture();
   await f.policy(0, 1_000);
   await setBudgetPolicy(f.store, {
@@ -163,4 +163,100 @@ test("recordBudgetEvaluations batches multi-scope writes atomically and rolls ba
   const unchanged = await readBudgets(f.store, ["pool-a"]);
   expect(unchanged.fleet.version).toBe(after.fleet.version);
   expect(unchanged.pools.get("pool-a")!.version).toBe(after.pools.get("pool-a")!.version);
+});
+
+test("recordBudgetEvaluations chunks >100 scopes atomically and rolls back chunk 1 on a version mismatch in chunk 2", async () => {
+  const f = await fixture();
+  const poolCount = 104; // fleet + 104 pools = 105 distinct scopes (> 100 chunk boundary)
+  const poolIds = Array.from({ length: poolCount }, (_, i) => `pool-${String(i).padStart(3, "0")}`);
+  await f.store.runBatch(poolIds.map((poolId, i) => ({
+    sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+            name_pattern, encrypted_agent_token, desired_version)
+          VALUES ($poolId, 'o', 'c', $queueId, $poolId, 'DE', '1', $pattern, x'01', '1')`,
+    args: { $poolId: poolId, $queueId: `queue-${i}`, $pattern: `p${i}-%02d` },
+  })));
+
+  const scopes = [{ kind: "fleet" as const, id: "*" as const }, ...poolIds.map((id) => ({ kind: "pool" as const, id }))];
+  const hold = (i: number) => ({
+    mode: "block" as const, latchedAtMs: f.now, periodStartMs: 0, policyRevision: 1,
+    reason: "exhausted" as const, spendMicrodollars: 100 + i, coveredThroughMs: f.now,
+  });
+
+  // First 105-scope write crosses the 100-row chunk boundary, including hold-latched events in both chunks.
+  await recordBudgetEvaluations(
+    f.store,
+    f.lease,
+    scopes.map((scope, i) => ({
+      scope,
+      expectedVersion: 0,
+      hold: i === 0 || i === 102 ? hold(i) : null,
+      holdGeneration: i === 0 || i === 102 ? 1 : 0,
+      usage: null,
+      latched: i === 0 || i === 102,
+    })),
+    f.now + 5,
+  );
+
+  const after = await readBudgets(f.store, poolIds);
+  expect(after.fleet.version).toBe(1);
+  expect(after.fleet.hold).toEqual(hold(0));
+  expect(after.pools.get("pool-000")!.version).toBe(1);
+  expect(after.pools.get("pool-101")!.version).toBe(1);
+  expect(after.pools.get("pool-101")!.hold).toEqual(hold(102));
+  expect(after.pools.get("pool-103")!.version).toBe(1);
+
+  // Version mismatch in chunk 2 (index 102 -> pool-101) must atomically roll back all 100 updates from chunk 1.
+  await expect(recordBudgetEvaluations(
+    f.store,
+    f.lease,
+    scopes.map((scope, i) => ({
+      scope,
+      expectedVersion: i === 102 ? 0 : 1,
+      hold: null,
+      holdGeneration: i === 0 || i === 102 ? 1 : 0,
+      usage: null,
+      latched: false,
+    })),
+    f.now + 10,
+  )).rejects.toBeInstanceOf(GuardFailedError);
+
+  const rolledBack = await readBudgets(f.store, poolIds);
+  expect(rolledBack.fleet.version).toBe(1);
+  expect(rolledBack.pools.get("pool-000")!.version).toBe(1);
+  expect(rolledBack.pools.get("pool-099")!.version).toBe(1);
+  expect(rolledBack.pools.get("pool-101")!.version).toBe(1);
+  expect(rolledBack.pools.get("pool-103")!.version).toBe(1);
+});
+
+test("readBudgetEventsForScopes uses the window-function fallback for >32 scopes and enforces per-scope limits", async () => {
+  const f = await fixture();
+  const poolCount = 34; // fleet + 34 pools = 35 scopes (> 32 fallback threshold)
+  const poolIds = Array.from({ length: poolCount }, (_, i) => `ev-pool-${String(i).padStart(2, "0")}`);
+  const inserts = [
+    { kind: "fleet", id: "*", at: f.now + 1, label: "fleet-old" },
+    { kind: "fleet", id: "*", at: f.now + 2, label: "fleet-mid" },
+    { kind: "fleet", id: "*", at: f.now + 3, label: "fleet-new" },
+    // Seed 3 events on pool-00 and pool-33, and 1 event on pool-15; leave other pools empty.
+    { kind: "pool", id: "ev-pool-00", at: f.now + 10, label: "p0-1" },
+    { kind: "pool", id: "ev-pool-00", at: f.now + 20, label: "p0-2" },
+    { kind: "pool", id: "ev-pool-00", at: f.now + 30, label: "p0-3" },
+    { kind: "pool", id: "ev-pool-15", at: f.now + 15, label: "p15-1" },
+    { kind: "pool", id: "ev-pool-33", at: f.now + 40, label: "p33-1" },
+    { kind: "pool", id: "ev-pool-33", at: f.now + 50, label: "p33-2" },
+    { kind: "pool", id: "ev-pool-33", at: f.now + 60, label: "p33-3" },
+  ];
+  await f.store.runBatch(inserts.map((ev) => ({
+    sql: `INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
+          VALUES ($kind, $id, $at, 'system', 'test', 'policy-changed', $detail)`,
+    args: { $kind: ev.kind, $id: ev.id, $at: ev.at, $detail: JSON.stringify({ label: ev.label }) },
+  })));
+
+  const scopes = [{ kind: "fleet" as const, id: "*" as const }, ...poolIds.map((id) => ({ kind: "pool" as const, id }))];
+  const byScope = await readBudgetEventsForScopes(f.store, scopes, 2);
+  expect(byScope.size).toBe(35);
+  expect(byScope.get("fleet:*")!.map((e) => (e.detail as { label: string }).label)).toEqual(["fleet-new", "fleet-mid"]);
+  expect(byScope.get("pool:ev-pool-00")!.map((e) => (e.detail as { label: string }).label)).toEqual(["p0-3", "p0-2"]);
+  expect(byScope.get("pool:ev-pool-15")!.map((e) => (e.detail as { label: string }).label)).toEqual(["p15-1"]);
+  expect(byScope.get("pool:ev-pool-33")!.map((e) => (e.detail as { label: string }).label)).toEqual(["p33-3", "p33-2"]);
+  expect(byScope.get("pool:ev-pool-01")).toEqual([]);
 });

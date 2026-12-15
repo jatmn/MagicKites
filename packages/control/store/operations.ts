@@ -36,7 +36,8 @@ function invalidateMissingRunnerMetrics(
 /**
  * Stamp `released_at` on reservations already covered by rolled-up budget usage
  * so they exit the `capacity_reservations_open` partial index. Uncovered
- * reservations remain open until measured usage catches up.
+ * reservations remain open until measured usage and the five-minute roll-up
+ * watermark both catch up.
  */
 function releaseCoveredReservations(
   now: number,
@@ -47,7 +48,8 @@ function releaseCoveredReservations(
     sql: `UPDATE capacity_reservations SET released_at = max(reserved_at, $now)
       WHERE released_at IS NULL AND (${scopePredicate})
         AND covered_until <= coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
-          WHERE scope_kind = capacity_reservations.scope_kind AND scope_id = capacity_reservations.scope_id), 0)`,
+          WHERE scope_kind = capacity_reservations.scope_kind AND scope_id = capacity_reservations.scope_id), 0)
+        AND covered_until <= coalesce((SELECT position FROM metric_watermarks WHERE name = 'rollup:five-minute'), -1)`,
     args: { ...args, $now: now },
   };
 }
@@ -66,11 +68,6 @@ export async function markRunnerAppMissing(
         WHERE ${runner}`,
       args: { ...args, $now: now },
     },
-    releaseCoveredReservations(
-      now,
-      "(scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = (SELECT pool_id FROM runners WHERE runner_id = $runnerId))",
-      { $runnerId: runnerId },
-    ),
   ]);
 }
 
