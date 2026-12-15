@@ -114,6 +114,8 @@ export interface SqliteControlStoreOptions {
   busyTimeoutMs?: number;
   /** Optional SQLite synchronous mode override. Omit to keep SQLite's rollback-journal default (FULL); tests may pass OFF to avoid per-commit fsync barriers. */
   synchronous?: "OFF" | "NORMAL" | "FULL";
+  /** Optional SQLite journal mode override. Omit to keep SQLite's default (DELETE); tests may pass MEMORY to avoid journal file churn. */
+  journalMode?: "DELETE" | "WAL" | "MEMORY";
 }
 
 export class SqliteControlStore implements SessionStore, BatchRunner {
@@ -127,6 +129,7 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
     try {
       this.#db.run("PRAGMA foreign_keys = ON");
       this.#db.run(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`);
+      if (options.journalMode) this.#db.run(`PRAGMA journal_mode = ${options.journalMode}`);
       if (options.synchronous) this.#db.run(`PRAGMA synchronous = ${options.synchronous}`);
       this.#db.run("PRAGMA temp_store = MEMORY");
       immediate(this.#db, () => this.#db.exec(bootstrap));

@@ -16,7 +16,7 @@ async function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "budget-store-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const now = 1_800_000_000_000;
-  const store = new SqliteControlStore(join(directory, "store.sqlite"), () => now, { synchronous: "OFF" });
+  const store = new SqliteControlStore(join(directory, "store.sqlite"), () => now, { synchronous: "OFF", journalMode: "MEMORY" });
   cleanup.push(() => store.close());
   const lease = store.claimLease("budget-test", 86_400_000)!;
   store.applyMigrations(lease);

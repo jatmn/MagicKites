@@ -32,7 +32,7 @@ async function fixture(scaling: object | null, options: { schedule?: object; cei
   const filename = join(directory, "store.sqlite");
   // Monday 2026-11-30 10:00 UTC.
   let now = Date.parse("2026-11-30T10:00:00Z");
-  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF", journalMode: "MEMORY" });
   const observe = new Database(filename);
   observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());

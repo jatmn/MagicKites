@@ -2,28 +2,25 @@ FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee270
 
 # The upstream image declares /buildkite as a volume. Keep the runner's state
 # and configuration outside it so a runtime mount cannot hide their ownership.
-RUN groupadd --gid 10001 buildkite-agent \
+# Install all static runner files and LICENSE.md in a single layer for faster pulls.
+RUN --mount=type=bind,source=.,target=/tmp/runner-ctx \
+    --mount=type=bind,from=project,source=LICENSE.md,target=/tmp/LICENSE.md \
+    groupadd --gid 10001 buildkite-agent \
     && useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent \
     && install -d -m 0750 -o buildkite-agent -g buildkite-agent \
         /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
         /var/lib/buildkite-agent/telemetry \
-    && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks /usr/share/doc/magickites
-
-COPY --chmod=0444 buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg
-# Trust GitHub's published host keys for native SSH checkout on a fresh pod.
-COPY --chmod=0444 github_known_hosts /etc/ssh/magickites_github_known_hosts
-COPY --chmod=0444 github_ssh_config /etc/ssh/ssh_config.d/50-magickites-github.conf
-COPY --chmod=0555 entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint
-COPY --chmod=0555 bootstrap.sh /usr/local/bin/bunny-buildkite-bootstrap
-COPY --chmod=0555 supervise-bootstrap.py /usr/local/bin/bunny-supervise-bootstrap
-# Runner telemetry: the reporter the entrypoint starts when the manager set it
-# up, and the global hooks that record job phases for it.
-COPY --chmod=0555 telemetry.sh /usr/local/bin/bunny-telemetry-reporter
-COPY --chmod=0555 telemetry-mark.sh /usr/local/bin/bunny-telemetry-mark
-COPY --chmod=0555 hooks/ /etc/buildkite-agent/hooks/
-# Image recipients get the project license. Builds pass the repository root as
-# the "project" build context.
-COPY --from=project --chmod=0444 LICENSE.md /usr/share/doc/magickites/LICENSE.md
+    && install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks /etc/ssh/ssh_config.d /usr/share/doc/magickites \
+    && install -m 0444 /tmp/runner-ctx/buildkite-agent.cfg /etc/buildkite-agent/buildkite-agent.cfg \
+    && install -m 0444 /tmp/runner-ctx/github_known_hosts /etc/ssh/magickites_github_known_hosts \
+    && install -m 0444 /tmp/runner-ctx/github_ssh_config /etc/ssh/ssh_config.d/50-magickites-github.conf \
+    && install -m 0555 /tmp/runner-ctx/entrypoint.sh /usr/local/bin/bunny-buildkite-entrypoint \
+    && install -m 0555 /tmp/runner-ctx/bootstrap.sh /usr/local/bin/bunny-buildkite-bootstrap \
+    && install -m 0555 /tmp/runner-ctx/supervise-bootstrap.py /usr/local/bin/bunny-supervise-bootstrap \
+    && install -m 0555 /tmp/runner-ctx/telemetry.sh /usr/local/bin/bunny-telemetry-reporter \
+    && install -m 0555 /tmp/runner-ctx/telemetry-mark.sh /usr/local/bin/bunny-telemetry-mark \
+    && install -m 0555 /tmp/runner-ctx/hooks/* /etc/buildkite-agent/hooks/ \
+    && install -m 0444 /tmp/LICENSE.md /usr/share/doc/magickites/LICENSE.md
 
 ARG RUNNER_RELEASE=dev
 LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
