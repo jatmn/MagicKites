@@ -13,7 +13,11 @@ const transactionSeconds = 5 * 60;
 const sessionSeconds = 60 * 60;
 const sessionStoreTimeoutMs = 5_000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
+const transactionCookiePattern = /^[A-Za-z0-9_-]{39,1024}$/;
+const oauthCodePattern = /^[\x21-\x7e]{1,512}$/;
+const accessTokenPattern = /^[\x21-\x7e]{1,2048}$/;
 const text = new TextEncoder();
+const textDecoder = new TextDecoder();
 const authorizeUrl = "https://github.com/login/oauth/authorize";
 const tokenUrl = "https://github.com/login/oauth/access_token";
 const userUrl = "https://api.github.com/user";
@@ -81,11 +85,11 @@ function randomToken(): string {
   return encode(crypto.getRandomValues(new Uint8Array(32)));
 }
 
-async function digest(value: string): Promise<string> {
-  return encode(await crypto.subtle.digest("SHA-256", text.encode(value)));
+function digest(value: string): string {
+  return new Bun.CryptoHasher("sha256").update(value).digest("base64url");
 }
 
-async function csrfFor(sessionToken: string): Promise<string> {
+function csrfFor(sessionToken: string): string {
   return digest(`csrf-token:${sessionToken}`);
 }
 
@@ -100,10 +104,22 @@ function cookiesFor(name: string, value: string, maxAge: number): string {
 }
 
 function readCookie(request: Request, name: string): string | null {
-  const matches = (request.headers.get("Cookie") ?? "").split(";")
-    .map((cookie) => cookie.trim())
-    .filter((cookie) => cookie.startsWith(`${name}=`));
-  return matches.length === 1 ? matches[0]!.slice(name.length + 1) : null;
+  const header = request.headers.get("Cookie");
+  if (!header) return null;
+  const prefix = `${name}=`;
+  let found: string | null = null;
+  let start = 0;
+  while (start < header.length) {
+    let end = header.indexOf(";", start);
+    if (end === -1) end = header.length;
+    const entry = header.slice(start, end).trim();
+    if (entry.startsWith(prefix)) {
+      if (found !== null) return null;
+      found = entry.slice(prefix.length);
+    }
+    start = end + 1;
+  }
+  return found;
 }
 
 function readSessionToken(request: Request): string | null {
@@ -154,7 +170,9 @@ async function withStoreDeadline<T>(
 
 export class GitHubAuth {
   readonly #origin: URL;
+  readonly #originPrefix: string;
   readonly #callbackUrl: string;
+  readonly #callbackUrlBytes: Uint8Array<ArrayBuffer>;
   readonly #key: Promise<CryptoKey>;
   readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now" | "sessionStoreTimeoutMs">;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
@@ -167,7 +185,9 @@ export class GitHubAuth {
     sessionStoreTimeoutMs: storeTimeoutMs = sessionStoreTimeoutMs, ...config
   }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
+    this.#originPrefix = `${this.#origin.origin}/`;
     this.#callbackUrl = new URL("/auth/github/callback", this.#origin).href;
+    this.#callbackUrlBytes = text.encode(this.#callbackUrl);
     if (!tokenPattern.test(sessionKey)) throw new Error("Invalid SESSION_KEY");
     const key = Uint8Array.from(Buffer.from(sessionKey, "base64url"));
     if (key.byteLength !== 32 || encode(key) !== sessionKey) throw new Error("Invalid SESSION_KEY");
@@ -179,23 +199,29 @@ export class GitHubAuth {
     this.#storeTimeoutMs = storeTimeoutMs;
   }
 
-  #isCanonical(request: Request): boolean {
+  #isCanonicalHost(request: Request): boolean {
     const host = request.headers.get("Host");
-    return new URL(request.url).origin === this.#origin.origin &&
-      (host === null || host.toLowerCase() === this.#origin.host);
+    return host === null || host.toLowerCase() === this.#origin.host;
+  }
+
+  #isCanonical(request: Request): boolean {
+    if (!this.#isCanonicalHost(request)) return false;
+    return request.url.startsWith(this.#originPrefix) || new URL(request.url).origin === this.#origin.origin;
   }
 
   async handle(request: Request, limitLogoutRead?: () => number): Promise<Response> {
-    if (!this.#isCanonical(request)) return fail(400, "invalid-host");
+    if (!this.#isCanonicalHost(request)) return fail(400, "invalid-host");
+    const url = new URL(request.url);
+    if (url.origin !== this.#origin.origin) return fail(400, "invalid-host");
 
     try {
       // Session reads and browser mutations share the same canonical origin.
-      switch (new URL(request.url).pathname) {
+      switch (url.pathname) {
         case "/auth/github/start":
           if (request.method === "GET") return await this.#start(request);
           break;
         case "/auth/github/callback":
-          if (request.method === "GET") return await this.#callback(request);
+          if (request.method === "GET") return await this.#callback(request, url);
           break;
         case "/v1/session":
           if (request.method === "GET") return await this.#session(request);
@@ -223,7 +249,7 @@ export class GitHubAuth {
     const csrf = safeMethod ? null : this.#csrfHeader(request);
     if (!safeMethod && csrf === null) return null;
     const session = await this.#readSession(readSessionToken(request));
-    if (!session || (csrf !== null && !equalToken(await digest(csrf), session.record.csrfVerifier))) {
+    if (!session || (csrf !== null && !equalToken(digest(csrf), session.record.csrfVerifier))) {
       return null;
     }
     const { githubUserId, login } = session.record;
@@ -257,7 +283,7 @@ export class GitHubAuth {
     };
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const sealed = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: text.encode(this.#callbackUrl) },
+      { name: "AES-GCM", iv, additionalData: this.#callbackUrlBytes },
       await this.#key,
       text.encode(JSON.stringify(transaction)),
     );
@@ -268,7 +294,7 @@ export class GitHubAuth {
       client_id: this.#config.clientId,
       redirect_uri: this.#callbackUrl,
       state: transaction.state,
-      code_challenge: await digest(transaction.verifier),
+      code_challenge: digest(transaction.verifier),
       code_challenge_method: "S256",
     }).toString();
 
@@ -278,16 +304,16 @@ export class GitHubAuth {
   }
 
   async #openTransaction(value: string): Promise<Transaction | null> {
-    if (!/^[A-Za-z0-9_-]{39,1024}$/.test(value)) return null;
+    if (!transactionCookiePattern.test(value)) return null;
     const bytes = Uint8Array.from(Buffer.from(value, "base64url"));
     if (encode(bytes) !== value) return null;
     try {
       const opened = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: text.encode(this.#callbackUrl) },
+        { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: this.#callbackUrlBytes },
         await this.#key,
         bytes.slice(12),
       );
-      const parsed = JSON.parse(new TextDecoder().decode(opened)) as Partial<Transaction> | null;
+      const parsed = JSON.parse(textDecoder.decode(opened)) as Partial<Transaction> | null;
       if (
         !parsed ||
         typeof parsed.state !== "string" || !tokenPattern.test(parsed.state) ||
@@ -307,9 +333,9 @@ export class GitHubAuth {
     }
   }
 
-  async #callback(request: Request): Promise<Response> {
+  async #callback(request: Request, url: URL): Promise<Response> {
     const headers = noStoreHeaders();
-    const params = new URL(request.url).searchParams;
+    const params = url.searchParams;
     const state = params.get("state");
     if (!state || !tokenPattern.test(state) || params.getAll("state").length !== 1) {
       return fail(400, "invalid-oauth-transaction", headers);
@@ -326,7 +352,7 @@ export class GitHubAuth {
 
     // Let the browser expire the slot. A late deletion could clear a newer transaction.
     const code = params.get("code");
-    if (!code || !/^[\x21-\x7e]{1,512}$/.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
+    if (!code || !oauthCodePattern.test(code) || params.getAll("code").length !== 1 || params.has("error")) {
       return fail(400, "invalid-oauth-transaction", headers);
     }
 
@@ -341,10 +367,10 @@ export class GitHubAuth {
     try {
       const sessionToken = randomToken();
       const record: SessionRecord = {
-        tokenHash: await digest(sessionToken),
+        tokenHash: digest(sessionToken),
         githubUserId: identity.id,
         login: identity.login,
-        csrfVerifier: await digest(await csrfFor(sessionToken)),
+        csrfVerifier: digest(csrfFor(sessionToken)),
         expiresAt: this.#now() + sessionSeconds * 1000,
         revokedAt: null,
       };
@@ -371,7 +397,7 @@ export class GitHubAuth {
       }),
     }));
     const token = tokenResponse.access_token;
-    if (typeof token !== "string" || !/^[\x21-\x7e]{1,2048}$/.test(token) || tokenResponse.token_type !== "bearer") {
+    if (typeof token !== "string" || !accessTokenPattern.test(token) || tokenResponse.token_type !== "bearer") {
       throw new Error("Invalid GitHub OAuth response");
     }
     // A reused OAuth app can receive scopes from an earlier authorization.
@@ -399,7 +425,7 @@ export class GitHubAuth {
 
   async #readSession(token: string | null) {
     if (!token) return null;
-    const key = await digest(token);
+    const key = digest(token);
     const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal), this.#storeTimeoutMs);
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
         !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
@@ -415,7 +441,7 @@ export class GitHubAuth {
     if (!grant) return fail(401, "authentication-required");
 
     return Response.json(
-      { githubUserId, login, expiresAt, ...grant, csrfToken: await csrfFor(session.token) },
+      { githubUserId, login, expiresAt, ...grant, csrfToken: csrfFor(session.token) },
       { headers: noStoreHeaders() },
     );
   }
@@ -435,7 +461,7 @@ export class GitHubAuth {
     }
     const session = await this.#readSession(token);
     if (!session) return fail(401, "authentication-required");
-    if (!equalToken(await digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
+    if (!equalToken(digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
 
     await withStoreDeadline((signal) => this.#config.sessions.revoke(session.record.tokenHash, this.#now(), signal), this.#storeTimeoutMs);
     const headers = noStoreHeaders();

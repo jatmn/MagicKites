@@ -105,3 +105,29 @@ test.each([
 test("rejects conflicting roles for the same account instead of promoting access", () => {
   expect(() => new GitHubGrants("101:read-only:linux,101:admin:*")).toThrow("Conflicting role");
 });
+
+test("memoizes frozen grant summaries for configured accounts and returns null for unknown IDs", () => {
+  const grants = new GitHubGrants("101:manager:linux,101:manager:macOS,102:admin:*");
+  const first = grants.summarize(101);
+  const second = grants.summarize(101);
+  expect(first).not.toBeNull();
+  expect(second).toBe(first);
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first!.pools)).toBe(true);
+  expect(Object.isFrozen(first!.capabilities)).toBe(true);
+  expect(Object.isFrozen(first!.capabilities.pool)).toBe(true);
+  expect(Object.isFrozen(first!.capabilities.installation)).toBe(true);
+  expect(first).toEqual({
+    role: "manager",
+    pools: ["linux", "macOS"],
+    capabilities: { pool: [...viewerActions, ...managerActions], installation: [] },
+  });
+
+  const adminSummary = grants.summarize(102);
+  expect(adminSummary).toBe(grants.summarize(102));
+  expect(adminSummary?.pools).toBe("*");
+  expect(grants.summarize(999_999)).toBeNull();
+  expect(grants.hasInstallationAdmin()).toBe(true);
+  expect(new GitHubGrants("101:admin:linux").hasInstallationAdmin()).toBe(false);
+  expect(new GitHubGrants("").hasInstallationAdmin()).toBe(false);
+});

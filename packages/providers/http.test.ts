@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readProviderJson, readProviderResponse } from "./http.ts";
+import { readProviderJson, readProviderResponse, sendProviderWrite } from "./http.ts";
 
 let server: ReturnType<typeof Bun.serve> | undefined;
 
@@ -62,4 +62,118 @@ test("classifies authorization and malformed responses without exposing provider
     status: 200,
     message: "Provider read failed (invalid-response)",
   });
+});
+
+test("drains small retryable error bodies to EOF and cancels oversized error streams cleanly", async () => {
+  let smallDrained = false;
+  let calls = 0;
+  const mockFetch = async () => {
+    calls++;
+    if (calls === 1) {
+      let sent = false;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(new TextEncoder().encode("rate-limited-secret"));
+          } else {
+            smallDrained = true;
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, { status: 429, headers: { "Retry-After": "0" } });
+    }
+    return Response.json({ ok: true });
+  };
+
+  expect(await readProviderJson({
+    url: new URL("https://provider.example/test"),
+    fetch: mockFetch,
+    headers: {},
+  })).toEqual({ ok: true });
+  expect(smallDrained).toBe(true);
+
+  let cancelled = false;
+  let chunksPulled = 0;
+  const oversizedFetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled++;
+        controller.enqueue(new Uint8Array(8 * 1024));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    return new Response(stream, { status: 403 });
+  };
+  await expect(readProviderJson({
+    url: new URL("https://provider.example/test"),
+    fetch: oversizedFetch,
+    headers: {},
+  })).rejects.toMatchObject({ kind: "forbidden", status: 403 });
+  expect(cancelled).toBe(true);
+  expect(chunksPulled).toBeLessThanOrEqual(4);
+});
+
+test("sendProviderWrite decodes bounded JSON and handles 204 responses cleanly", async () => {
+  const options = serve((request) => {
+    if (request.method === "DELETE") return new Response(null, { status: 204 });
+    return Response.json({ id: "app-1" }, { status: 201 });
+  });
+
+  expect(await sendProviderWrite({
+    ...options,
+    method: "POST",
+    body: { name: "runner-1" },
+  })).toEqual({ status: 201, data: { id: "app-1" } });
+
+  expect(await sendProviderWrite({
+    ...options,
+    method: "DELETE",
+  })).toEqual({ status: 204, data: undefined });
+});
+
+test("aborts stalled non-JSON error streams when signal fires and cancels them on writes", async () => {
+  let readStreamCancelled = false;
+  const controller = new AbortController();
+  const stalledReadFetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start() {
+        setTimeout(() => controller.abort(), 20);
+      },
+      cancel() {
+        readStreamCancelled = true;
+      },
+    });
+    return new Response(stream, { status: 400, headers: { "Content-Type": "text/plain" } });
+  };
+  await expect(readProviderJson({
+    url: new URL("https://provider.example/stalled"),
+    fetch: stalledReadFetch,
+    headers: {},
+    signal: controller.signal,
+    errorCode: { status: 400, read: () => undefined },
+  })).rejects.toMatchObject({ kind: "unavailable" });
+  expect(readStreamCancelled).toBe(true);
+
+  let writeStreamCancelled = false;
+  const stalledWriteFetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      cancel() {
+        writeStreamCancelled = true;
+      },
+    });
+    return new Response(stream, { status: 400, headers: { "Content-Type": "text/plain" } });
+  };
+  await expect(sendProviderWrite({
+    url: new URL("https://provider.example/stalled-write"),
+    method: "POST",
+    fetch: stalledWriteFetch,
+    headers: {},
+    body: { name: "runner-1" },
+    inspectError: () => ({}),
+  })).rejects.toMatchObject({ kind: "invalid-request", status: 400, details: { uncertain: false } });
+  expect(writeStreamCancelled).toBe(true);
 });

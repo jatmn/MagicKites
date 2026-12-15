@@ -70,11 +70,18 @@ export function cpuPercentToCores(percent: number, allocatedCores: number): numb
   return cores;
 }
 
+const SOURCE_BUILDKITE = 1;
+const SOURCE_BUNNY = 2;
+
+function sourceBit(source: MinuteSource): number {
+  return source === "buildkite-minute" ? SOURCE_BUILDKITE : SOURCE_BUNNY;
+}
+
 type TrackedPod = { pod: PodHistory; first: number; until: number };
-type Minute = { reported: number; partial: number; sum: number; sources: Set<MinuteSource>; latestFetchedAt: number };
+type Minute = { reported: number; partial: number; sum: number; sources: number; latestFetchedAt: number };
 type Revision = { sample: PodMinute; conflicting: boolean };
 
-function matchingPods(request: MinuteRollupRequest, first: number, until: number): Map<string, TrackedPod> {
+function matchingPods(request: MinuteRollupRequest, first: number, until: number, observedUntil: number): Map<string, TrackedPod> {
   const tracked = new Map<string, TrackedPod>();
   for (const pod of request.pods) {
     if (!request.allowedPoolIds.has(pod.poolId)) continue;
@@ -85,7 +92,7 @@ function matchingPods(request: MinuteRollupRequest, first: number, until: number
       throw new RangeError("invalid pod history");
     }
 
-    if (pod.activeFrom >= Math.min(request.to, request.now)
+    if (pod.activeFrom >= observedUntil
       || (pod.activeUntil !== undefined && pod.activeUntil <= request.from)) continue;
 
     const firstForPod = Math.max(first, bucketStart(pod.activeFrom, MINUTE_MS));
@@ -124,8 +131,11 @@ function newestByPodMinute(request: MinuteRollupRequest, tracked: Map<string, Tr
       newest.set(sample.podId, podMinutes);
     }
     const previous = podMinutes.get(sample.minuteStart);
-    if (!previous || previous.sample.fetchedAt < sample.fetchedAt) {
+    if (!previous) {
       podMinutes.set(sample.minuteStart, { sample, conflicting: false });
+    } else if (previous.sample.fetchedAt < sample.fetchedAt) {
+      previous.sample = sample;
+      previous.conflicting = false;
     } else if (previous.sample.fetchedAt === sample.fetchedAt && (
       previous.sample.partial !== sample.partial || previous.sample.value !== sample.value || previous.sample.source !== sample.source
     )) {
@@ -138,16 +148,17 @@ function newestByPodMinute(request: MinuteRollupRequest, tracked: Map<string, Tr
 function sumByMinute(request: MinuteRollupRequest, tracked: Map<string, TrackedPod>): Map<number, Minute> {
   const minutes = new Map<number, Minute>();
   const revisions = newestByPodMinute(request, tracked);
-  for (const podId of [...revisions.keys()].sort()) {
-    for (const { sample, conflicting } of revisions.get(podId)!.values()) {
+  const sortedPodIds = Array.from(revisions.keys()).sort();
+  for (let i = 0; i < sortedPodIds.length; i++) {
+    for (const { sample, conflicting } of revisions.get(sortedPodIds[i]!)!.values()) {
       if (conflicting) throw new RangeError("conflicting observations have the same latest fetch time");
       let minute = minutes.get(sample.minuteStart);
       if (!minute) {
-        minute = { reported: 0, partial: 0, sum: 0, sources: new Set(), latestFetchedAt: sample.fetchedAt };
+        minute = { reported: 0, partial: 0, sum: 0, sources: 0, latestFetchedAt: sample.fetchedAt };
         minutes.set(sample.minuteStart, minute);
       }
-      minute.sources.add(sample.source);
-      minute.latestFetchedAt = Math.max(minute.latestFetchedAt, sample.fetchedAt);
+      minute.sources |= sourceBit(sample.source);
+      if (sample.fetchedAt > minute.latestFetchedAt) minute.latestFetchedAt = sample.fetchedAt;
       if (sample.partial || sample.fetchedAt < sample.minuteStart + MINUTE_MS) {
         minute.partial += 1;
       } else if (sample.value !== null) {
@@ -172,7 +183,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
   const first = bucketStart(from, MINUTE_MS);
   const until = Math.ceil(observedUntil / MINUTE_MS) * MINUTE_MS;
 
-  const tracked = matchingPods(request, first, until);
+  const tracked = matchingPods(request, first, until, observedUntil);
   const selectedPod = request.scope.kind === "pod" ? tracked.get(request.scope.podId) : undefined;
   if (request.scope.kind === "pod" && !selectedPod) return { pods: [], points: [] };
   const visibleFrom = selectedPod?.first ?? first;
@@ -191,6 +202,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
     membership.set(until, (membership.get(until) ?? 0) - 1);
   }
   const readings = sumByMinute(request, tracked);
+  const additive = metricDefinitions[request.metric].additiveOverTime;
 
   const points: MetricPoint[] = [];
   let expectedPods = 0;
@@ -206,7 +218,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
     let reportedPodMinutes = 0;
     let partialPodMinutes = 0;
     let latestFetchedAt: number | null = null;
-    const sources = new Set<MinuteSource>();
+    let sourceMask = 0;
 
     for (let minute = coveredFrom; minute < coveredUntil; minute += MINUTE_MS) {
       expectedPods += membership.get(minute) ?? 0;
@@ -221,7 +233,7 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
       latestFetchedAt = latestFetchedAt === null
         ? reading.latestFetchedAt
         : Math.max(latestFetchedAt, reading.latestFetchedAt);
-      for (const source of reading.sources) sources.add(source);
+      sourceMask |= reading.sources;
       if (reading.reported !== expectedPods) continue;
 
       completeMinutes += 1;
@@ -231,29 +243,35 @@ export function rollupMinuteSeries(request: MinuteRollupRequest): { pods: PodHis
     if (!Number.isFinite(sum)) throw new RangeError("roll-up exceeds the measurement range");
     const closed = end <= now;
     const complete = from <= start && observedUntil >= end && completeMinutes > 0 && completeMinutes === expectedMinutes;
+    const sources: MinuteSource[] = [];
+    if (sourceMask & SOURCE_BUILDKITE) sources.push("buildkite-minute");
+    if (sourceMask & SOURCE_BUNNY) sources.push("bunny-minute");
     points.push({
       bucketStart: start,
       bucketEnd: end,
       average: completeMinutes ? sum / completeMinutes : null,
       peak,
-      total: metricDefinitions[request.metric].additiveOverTime && closed && complete ? sum : null,
+      total: additive && closed && complete ? sum : null,
       closed,
       expectedPodMinutes,
       reportedPodMinutes,
       partialPodMinutes,
       expectedMinutes,
       completeMinutes,
-      sources: [...sources].sort(),
+      sources,
       latestFetchedAt,
     });
   }
-  const pods = [...tracked.values()].map(({ pod }) => ({
-    podId: pod.podId,
-    poolId: pod.poolId,
-    region: pod.region,
-    workerName: pod.workerName,
-    activeFrom: pod.activeFrom,
-    activeUntil: pod.activeUntil,
-  }));
+  const pods: PodHistory[] = [];
+  for (const { pod } of tracked.values()) {
+    pods.push({
+      podId: pod.podId,
+      poolId: pod.poolId,
+      region: pod.region,
+      workerName: pod.workerName,
+      activeFrom: pod.activeFrom,
+      activeUntil: pod.activeUntil,
+    });
+  }
   return { pods, points };
 }

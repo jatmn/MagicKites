@@ -553,3 +553,30 @@ test("rejects a GitHub token with prior scopes before using it", async () => {
   expect(requests.map(({ url }) => url)).toEqual([tokenUrl]);
   expect(records.size).toBe(0);
 });
+
+test("parses session cookies cleanly across surrounding cookies and rejects duplicates or spoofed origins", async () => {
+  const { auth, lookups } = fixture();
+  const { session } = await signIn(auth);
+  lookups.length = 0;
+
+  // Surrounding cookies and whitespace still resolve the session.
+  expect(await auth.readPrincipal(request("/v1/pools", {
+    headers: { Cookie: `other=1;  ${session} ; trailing=2;` },
+  }))).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
+  expect(lookups).toHaveLength(1);
+
+  // Explicit default HTTPS port matches canonical origin.
+  expect(await auth.readPrincipal(new Request("https://ci-admin.example.org:443/v1/pools", {
+    headers: { Cookie: session },
+  }))).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
+  expect(lookups).toHaveLength(2);
+
+  // Duplicate session cookie and spoofed-prefix origin are rejected before any store lookup.
+  expect(await auth.readPrincipal(request("/v1/pools", {
+    headers: { Cookie: `${session}; ${session}` },
+  }))).toBeNull();
+  expect(await auth.readPrincipal(new Request("https://ci-admin.example.org.evil.invalid/v1/pools", {
+    headers: { Cookie: session },
+  }))).toBeNull();
+  expect(lookups).toHaveLength(2);
+});

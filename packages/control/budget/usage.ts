@@ -96,10 +96,95 @@ function finish(total: Accumulator): UsageTotals {
   return { ...rest, runnerHours: rest.expectedPodMinutes / 60, cost };
 }
 
-function cardAt(cards: readonly UsageRateCard[], at: number): UsageRateCard | null {
-  let found: UsageRateCard | null = null;
-  for (const card of cards) if (card.effectiveFrom <= at && (!found || card.effectiveFrom > found.effectiveFrom)) found = card;
-  return found;
+function sortRateCards(cards: readonly UsageRateCard[]): readonly UsageRateCard[] {
+  if (cards.length <= 1) return cards;
+  const sorted = [...cards].sort((a, b) => a.effectiveFrom - b.effectiveFrom);
+  // Keep the first card for any duplicate effectiveFrom to preserve strict-greater tie-breaking.
+  const unique: UsageRateCard[] = [sorted[0]!];
+  for (let i = 1; i < sorted.length; i++) {
+    const card = sorted[i]!;
+    if (card.effectiveFrom !== unique[unique.length - 1]!.effectiveFrom) unique.push(card);
+  }
+  return unique;
+}
+
+function cardAt(sortedCards: readonly UsageRateCard[], at: number): UsageRateCard | null {
+  const count = sortedCards.length;
+  if (count === 0) return null;
+  if (count === 1) return sortedCards[0]!.effectiveFrom <= at ? sortedCards[0]! : null;
+  let lo = 0;
+  let hi = count - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sortedCards[mid]!.effectiveFrom <= at) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found === -1 ? null : sortedCards[found]!;
+}
+
+interface BucketGroup {
+  poolId: string;
+  region: string;
+  bucketStart: number;
+  hourly: boolean;
+  expected: number;
+  cpu: UsageBucket | undefined;
+  ram: UsageBucket | undefined;
+  egress: UsageBucket | undefined;
+}
+
+function measuredMinutes(bucket: UsageBucket | undefined): number {
+  return bucket && bucket.average !== null ? bucket.completeMinutes : 0;
+}
+
+function getOrCreate<K>(map: Map<K, Accumulator>, key: K): Accumulator {
+  let acc = map.get(key);
+  if (!acc) {
+    acc = empty();
+    map.set(key, acc);
+  }
+  return acc;
+}
+
+function addGroupTo(
+  target: Accumulator,
+  coreHours: number,
+  ramBlockHours: number,
+  ramGbHours: number,
+  egressGb: number,
+  expected: number,
+  complete: number,
+  priced: boolean,
+  availableMinutes: number,
+  cpuMinutes: number,
+  ramMinutes: number,
+  egressMinutes: number,
+  cpuCost: number,
+  ramCost: number,
+  egressCost: number,
+): void {
+  target.coreHours += coreHours;
+  target.ramBlockHours += ramBlockHours;
+  target.ramGbHours += ramGbHours;
+  target.egressGb += egressGb;
+  target.expectedPodMinutes += expected;
+  target.completePodMinutes += complete;
+  if (priced) {
+    target.pricedMinutes.any += availableMinutes;
+    target.pricedMinutes.cpu += cpuMinutes;
+    target.pricedMinutes.ram += ramMinutes;
+    target.pricedMinutes.egress += egressMinutes;
+    target.cpuCost += cpuCost;
+    target.ramCost += ramCost;
+    target.egressCost += egressCost;
+  } else {
+    target.unpricedPodMinutes += availableMinutes;
+  }
 }
 
 /**
@@ -121,11 +206,11 @@ export function estimateUsage(input: {
   periodEnd: number;
 }): UsageEstimate {
   const { from, through } = input;
-  const width = (tier: UsageBucket["tier"]) => tier === "hourly" ? hour : 5 * minute;
   // Pick one tier per pod hour.
-  const hourlyByPod = new Map<string, Set<number>>();
+  let hourlyByPod: Map<string, Set<number>> | undefined;
   for (const bucket of input.buckets) {
     if (bucket.tier === "hourly") {
+      hourlyByPod ??= new Map();
       let hours = hourlyByPod.get(bucket.podId);
       if (!hours) {
         hours = new Set();
@@ -135,45 +220,59 @@ export function estimateUsage(input: {
     }
   }
   // Group the chosen buckets by pod and start, so a bucket's three metrics are read together.
-  const groups = new Map<string, UsageBucket[]>();
-  const coveredHoursByPod = new Map<string, Set<number>>();
-  const coveredFivesByPod = new Map<string, Set<number>>();
+  const groupsByPod = new Map<string, Map<number, BucketGroup>>();
+  const groupList: BucketGroup[] = [];
   for (const bucket of input.buckets) {
-    if (bucket.bucketStart < from || bucket.bucketStart + width(bucket.tier) > through) continue;
+    const isHourly = bucket.tier === "hourly";
+    const bucketWidth = isHourly ? hour : 5 * minute;
+    if (bucket.bucketStart < from || bucket.bucketStart + bucketWidth > through) continue;
     const hourStart = Math.floor(bucket.bucketStart / hour) * hour;
-    const useHourly = hourlyByPod.get(bucket.podId)?.has(hourStart) === true;
-    if ((bucket.tier === "hourly") !== useHourly) continue;
-    const key = `${bucket.podId}\0${bucket.tier}\0${bucket.bucketStart}`;
-    let list = groups.get(key);
-    if (!list) {
-      list = [];
-      groups.set(key, list);
-      const map = bucket.tier === "hourly" ? coveredHoursByPod : coveredFivesByPod;
-      let set = map.get(bucket.podId);
-      if (!set) {
-        set = new Set();
-        map.set(bucket.podId, set);
-      }
-      set.add(bucket.bucketStart);
+    const useHourly = hourlyByPod?.get(bucket.podId)?.has(hourStart) === true;
+    if (isHourly !== useHourly) continue;
+    let podGroups = groupsByPod.get(bucket.podId);
+    if (!podGroups) {
+      podGroups = new Map();
+      groupsByPod.set(bucket.podId, podGroups);
     }
-    list.push(bucket);
+    let group = podGroups.get(bucket.bucketStart);
+    if (!group) {
+      group = {
+        poolId: bucket.poolId,
+        region: bucket.region,
+        bucketStart: bucket.bucketStart,
+        hourly: isHourly,
+        expected: bucket.expectedMinutes,
+        cpu: undefined,
+        ram: undefined,
+        egress: undefined,
+      };
+      podGroups.set(bucket.bucketStart, group);
+      groupList.push(group);
+    } else if (bucket.expectedMinutes > group.expected) {
+      group.expected = bucket.expectedMinutes;
+    }
+    if (bucket.metric === "cpuCores") {
+      if (group.cpu === undefined) group.cpu = bucket;
+    } else if (bucket.metric === "ramBytes") {
+      if (group.ram === undefined) group.ram = bucket;
+    } else if (bucket.metric === "outboundBytes") {
+      if (group.egress === undefined) group.egress = bucket;
+    }
   }
 
+  const sortedCards = sortRateCards(input.rateCards);
   const totals = empty();
   const pools = new Map<string, Accumulator>();
   const regions = new Map<string, Accumulator>();
   const days = new Map<number, Accumulator>();
-  for (const group of groups.values()) {
-    const { poolId, region, bucketStart } = group[0]!;
-    const metric = (name: UsageBucket["metric"]) => group.find((bucket) => bucket.metric === name);
-    const cpu = metric("cpuCores");
-    const ram = metric("ramBytes");
-    const egress = metric("outboundBytes");
-    const expected = Math.max(...group.map(({ expectedMinutes }) => expectedMinutes));
-    const measured = (bucket: UsageBucket | undefined) => bucket && bucket.average !== null ? bucket.completeMinutes : 0;
+  for (let i = 0; i < groupList.length; i++) {
+    const group = groupList[i]!;
+    const { poolId, region, bucketStart, expected, cpu, ram, egress } = group;
     // Minutes where all three were measured. Buckets don't say which minutes each metric missed, so
     // count the fewest the three can share.
-    const cpuMinutes = measured(cpu), ramMinutes = measured(ram), egressMinutes = measured(egress);
+    const cpuMinutes = measuredMinutes(cpu);
+    const ramMinutes = measuredMinutes(ram);
+    const egressMinutes = measuredMinutes(egress);
     const availableMinutes = Math.max(cpuMinutes, ramMinutes, egressMinutes);
     const complete = Math.max(0, cpuMinutes + ramMinutes + egressMinutes - 2 * expected);
     const coreHours = cpu?.average != null ? cpu.average * cpu.completeMinutes / 60 : 0;
@@ -183,59 +282,52 @@ export function estimateUsage(input: {
       : ram?.average != null ? Math.ceil(ram.average / ramBlockBytes) * ram.completeMinutes / 60 : 0;
     const ramGbHours = ram?.average != null ? ram.average / gigabyte * ram.completeMinutes / 60 : 0;
     const egressGb = egress?.average != null ? egress.average * egress.completeMinutes / gigabyte : 0;
-    const card = cardAt(input.rateCards, bucketStart);
+    const card = cardAt(sortedCards, bucketStart);
+    const priced = card !== null;
+    const cpuCost = card ? coreHours * card.cpuCoreHour : 0;
+    const ramCost = card ? ramBlockHours * card.ramBlockHour : 0;
+    const egressCost = card ? egressGb * card.egressGb : 0;
     const dayStart = Math.floor(bucketStart / day) * day;
-    for (const target of [
-      totals,
-      pools.get(poolId) ?? pools.set(poolId, empty()).get(poolId)!,
-      regions.get(region) ?? regions.set(region, empty()).get(region)!,
-      days.get(dayStart) ?? days.set(dayStart, empty()).get(dayStart)!,
-    ]) {
-      target.coreHours += coreHours;
-      target.ramBlockHours += ramBlockHours;
-      target.ramGbHours += ramGbHours;
-      target.egressGb += egressGb;
-      target.expectedPodMinutes += expected;
-      target.completePodMinutes += complete;
-      if (card) {
-        target.pricedMinutes.any += availableMinutes;
-        target.pricedMinutes.cpu += cpuMinutes;
-        target.pricedMinutes.ram += ramMinutes;
-        target.pricedMinutes.egress += egressMinutes;
-        target.cpuCost += coreHours * card.cpuCoreHour;
-        target.ramCost += ramBlockHours * card.ramBlockHour;
-        target.egressCost += egressGb * card.egressGb;
-      } else {
-        target.unpricedPodMinutes += availableMinutes;
-      }
-    }
+    addGroupTo(
+      totals, coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
+      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
+    );
+    addGroupTo(
+      getOrCreate(pools, poolId), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
+      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
+    );
+    addGroupTo(
+      getOrCreate(regions, region), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
+      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
+    );
+    addGroupTo(
+      getOrCreate(days, dayStart), coreHours, ramBlockHours, ramGbHours, egressGb, expected, complete,
+      priced, availableMinutes, cpuMinutes, ramMinutes, egressMinutes, cpuCost, ramCost, egressCost,
+    );
   }
 
   // Five-minute slots of a pod's life that no chosen bucket covers were never measured.
   for (const pod of input.pods ?? []) {
     const start = Math.max(from, Math.floor(pod.activeFrom / (5 * minute)) * 5 * minute);
     const limit = Math.min(through, pod.activeUntil);
-    const podHours = coveredHoursByPod.get(pod.podId);
-    const podFives = coveredFivesByPod.get(pod.podId);
+    const podGroups = groupsByPod.get(pod.podId);
+    let podPool: Accumulator | undefined;
+    let podRegion: Accumulator | undefined;
     for (let at = start; at < limit; ) {
       const hourStart = Math.floor(at / hour) * hour;
-      if (podHours?.has(hourStart)) {
+      if (podGroups?.get(hourStart)?.hourly) {
         // Entire hour is covered by an hourly bucket — skip straight to the next hour.
         at = hourStart + hour;
         continue;
       }
-      if (!podFives?.has(at)) {
+      if (!podGroups?.has(at)) {
         const missing = Math.round((Math.min(at + 5 * minute, pod.activeUntil, through) - Math.max(at, pod.activeFrom)) / minute);
         if (missing > 0) {
           const dayStart = Math.floor(at / day) * day;
-          for (const target of [
-            totals,
-            pools.get(pod.poolId) ?? pools.set(pod.poolId, empty()).get(pod.poolId)!,
-            regions.get(pod.region) ?? regions.set(pod.region, empty()).get(pod.region)!,
-            days.get(dayStart) ?? days.set(dayStart, empty()).get(dayStart)!,
-          ]) {
-            target.expectedPodMinutes += missing;
-          }
+          totals.expectedPodMinutes += missing;
+          (podPool ??= getOrCreate(pools, pod.poolId)).expectedPodMinutes += missing;
+          (podRegion ??= getOrCreate(regions, pod.region)).expectedPodMinutes += missing;
+          getOrCreate(days, dayStart).expectedPodMinutes += missing;
         }
       }
       at += 5 * minute;
