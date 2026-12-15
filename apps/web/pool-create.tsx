@@ -4,7 +4,9 @@ import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice 
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
-import { agentTokenPreflightHint, PoolTokenWarnings } from "./pool-token-warnings.tsx";
+import {
+  agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
+} from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import { minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../packages/control/store/runner-resources.ts";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
@@ -113,7 +115,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [pending, setPending] = useState(false);
   const saving = useRef(false);
   const [status, setStatus] = useState("");
-  const [savedWarnings, setSavedWarnings] = useState<string[]>([]);
+  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>([]);
   // Keyed by input name: the create fields and the runner limit inputs.
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const [focusField, setFocusField] = useState<string>();
@@ -408,10 +410,12 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
           agentTokenPreflight?: AgentTokenPreflight; scalingPolicy?: unknown;
         } | null;
         if (!active()) return;
-        const warnings = [
-          ...result?.agentTokenPreflight?.warnings ?? [],
+        const warnings: PoolTokenWarningDetail[] = [
+          ...preflightWarningDetails(result?.agentTokenPreflight),
           // A manager that didn't save the policy says so, or doesn't know the field.
-          ...scalingPolicy && result?.scalingPolicy !== "saved" ? [unconfirmedPolicy] : [],
+          ...scalingPolicy && result?.scalingPolicy !== "saved"
+            ? [{ code: "scaling-policy-unconfirmed", message: unconfirmedPolicy }]
+            : [],
         ];
         if (warnings.length) setSavedWarnings(warnings);
         else dismiss();
@@ -478,7 +482,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
 
   if (savedWarnings.length) return <>
     <DialogHeading id={heading} close={dismiss}>Pool created</DialogHeading>
-    <PoolTokenWarnings warnings={savedWarnings} />
+    <PoolTokenWarnings warnings={savedWarnings.map(({ message }) => message)} warningDetails={savedWarnings} />
   </>;
 
   return <>

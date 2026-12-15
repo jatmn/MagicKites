@@ -21,7 +21,7 @@ beforeAll(() => {
   writeFileSync(
     wrapper,
     original
-      .replace("< /etc/buildkite-agent/runner-release", '< "$TEST_RUNNER_RELEASE_FILE"')
+      .replaceAll("/etc/buildkite-agent/runner-release", '"$TEST_RUNNER_RELEASE_FILE"')
       .replace("exec /usr/local/bin/buildkite-agent-entrypoint", 'exec "$TEST_UPSTREAM_ENTRYPOINT"')
       .replace("/usr/local/bin/bunny-telemetry-reporter", '"$TEST_REPORTER"')
       .replace("mount=/sys/fs/cgroup", 'mount="$TEST_CGROUP_MOUNT"')
@@ -195,6 +195,25 @@ test("defaults the name and works without Bunny metadata", () => {
   expect(result.code).toBe(0);
   expect(result.out).toContain("name=bunny-%random\n");
   expect(result.out).toContain("tags=runner-release=0.1.0-pilot.1\n");
+});
+
+test("allows an empty runner-release file and aborts when the file is missing", () => {
+  const emptyRelease = join(fixtureDir, "empty-runner-release");
+  writeFileSync(emptyRelease, "");
+  const empty = run(["start"], { ...credentials, TEST_RUNNER_RELEASE_FILE: emptyRelease });
+  expect(empty.code).toBe(0);
+  expect(empty.out).toContain("tags=runner-release=\n");
+
+  const noNewlineRelease = join(fixtureDir, "no-newline-runner-release");
+  writeFileSync(noNewlineRelease, "0.1.0-pilot.2");
+  const noNewline = run(["start"], { ...credentials, TEST_RUNNER_RELEASE_FILE: noNewlineRelease });
+  expect(noNewline.code).toBe(0);
+  expect(noNewline.out).toContain("tags=runner-release=0.1.0-pilot.2\n");
+
+  const missing = run(["start"], { ...credentials, TEST_RUNNER_RELEASE_FILE: join(fixtureDir, "missing-runner-release") });
+  expect(missing.code).toBe(64);
+  expect(missing.out).toBe("");
+  expect(missing.error).toContain("missing runner-release metadata");
 });
 
 test.each(["bunny-pod-id=hidden", "RUNNER-RELEASE=hidden", "queue=hidden", "x=bad=value"])(
@@ -459,6 +478,61 @@ test("global hooks fast-path when telemetry is off and never fail a job when tel
     expect(failSource.stdout.toString()).toBe("survived\n");
     expect(failSource.stderr.toString()).toBe(`Runner telemetry could not record ${phase}.\n`);
     rmSync(join(state, "curl.conf"));
+    expectedCalls.push(phase);
+  }
+
+  expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(expectedCalls);
+});
+
+test("global hooks match telemetry-mark's default state path when BK_BUNNY_TELEMETRY_STATE is unset", () => {
+  const defaultStatePath = "/var/lib/buildkite-agent/telemetry";
+  const markText = readFileSync(markSource, "utf8");
+  expect(markText).toContain(`state=\${BK_BUNNY_TELEMETRY_STATE:-${defaultStatePath}}`);
+
+  const hookPhases: Record<string, string> = {
+    environment: "job-start",
+    "pre-checkout": "checkout-start",
+    "post-checkout": "checkout-end",
+    "pre-artifact": "artifact-start",
+    "post-artifact": "artifact-end",
+    "pre-exit": "finished",
+  };
+  expect(readdirSync(hooksDir).sort()).toEqual(Object.keys(hookPhases).sort());
+
+  const root = mkdtempSync(join(fixtureDir, "hooks-default-"));
+  const defaultState = join(root, "default-state");
+  mkdirSync(defaultState);
+  const callsLog = join(root, "calls.log");
+  const fakeMark = join(root, "fake-mark");
+  writeFileSync(fakeMark, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callsLog}"\n`, { mode: 0o755 });
+
+  const expectedCalls: string[] = [];
+  for (const [hookName, phase] of Object.entries(hookPhases)) {
+    const original = readFileSync(join(hooksDir, hookName), "utf8");
+    expect(original).toContain(`\${BK_BUNNY_TELEMETRY_STATE:-${defaultStatePath}}/curl.conf`);
+
+    const hookCopy = join(root, hookName);
+    writeFileSync(
+      hookCopy,
+      original
+        .replace(defaultStatePath, defaultState)
+        .replace("/usr/local/bin/bunny-telemetry-mark", fakeMark),
+      { mode: 0o755 },
+    );
+
+    // With BK_BUNNY_TELEMETRY_STATE unset and no default curl.conf, the hook fast-paths without calling mark.
+    const offResult = Bun.spawnSync(["sh", hookCopy], { env: { PATH: process.env.PATH } });
+    expect(offResult.exitCode).toBe(0);
+    expect(offResult.stderr.toString()).toBe("");
+    const loggedBefore = existsSync(callsLog) ? readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean) : [];
+    expect(loggedBefore).toEqual(expectedCalls);
+
+    // With BK_BUNNY_TELEMETRY_STATE unset and default curl.conf present, the hook invokes mark for its phase.
+    writeFileSync(join(defaultState, "curl.conf"), "");
+    const onResult = Bun.spawnSync(["sh", hookCopy], { env: { PATH: process.env.PATH } });
+    expect(onResult.exitCode).toBe(0);
+    expect(onResult.stderr.toString()).toBe("");
+    rmSync(join(defaultState, "curl.conf"));
     expectedCalls.push(phase);
   }
 

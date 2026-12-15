@@ -2,6 +2,18 @@ export const agentTokenPreflightHint =
   "On save, the manager checks the token against the Buildkite organization, cluster and queue. " +
   "If it’s unverified, confirm the first runner registers before scaling out.";
 
+export type PoolTokenWarningCode =
+  | "token-unverified"
+  | "token-missing-run-jobs"
+  | "queue-dispatch-paused"
+  | "token-ip-allow-list"
+  | "scaling-policy-unconfirmed";
+
+export interface PoolTokenWarningDetail {
+  code?: string;
+  message: string;
+}
+
 interface WarningClassification {
   label: string;
   tone: "attention" | "critical";
@@ -11,49 +23,64 @@ interface WarningClassification {
 
 const defaultNextStep = "Confirm the first runner registers in Fleet and review Activity before scaling out.";
 
-export function classifyPoolTokenWarning(warning: string): WarningClassification {
-  if (/unverified|could not verify/i.test(warning)) {
-    return {
-      label: "Token verification",
-      tone: "attention",
-      unverified: true,
-      nextStep: "Start one runner and confirm it connects in Fleet before scaling out.",
-    };
+const codeClassifications: Record<PoolTokenWarningCode, WarningClassification> = {
+  "token-unverified": {
+    label: "Token verification",
+    tone: "attention",
+    unverified: true,
+    nextStep: "Start one runner and confirm it connects in Fleet before scaling out.",
+  },
+  "token-missing-run-jobs": {
+    label: "Token permission",
+    tone: "critical",
+    nextStep: "Enable the Run jobs permission on this Buildkite agent token or rotate it.",
+  },
+  "queue-dispatch-paused": {
+    label: "Queue dispatch",
+    tone: "attention",
+    nextStep: "Resume job dispatch for this queue in Buildkite when ready to run jobs.",
+  },
+  "token-ip-allow-list": {
+    label: "IP allow list",
+    tone: "attention",
+    nextStep: "Verify the runner container’s outbound IP address is permitted by the token’s IP allow list.",
+  },
+  "scaling-policy-unconfirmed": {
+    label: "Scaling policy",
+    tone: "attention",
+    nextStep: "Open the pool’s Settings and save a scaling policy so runners can start.",
+  },
+};
+
+export function preflightWarningDetails(preflight?: {
+  warnings?: string[];
+  warningDetails?: PoolTokenWarningDetail[];
+}): PoolTokenWarningDetail[] {
+  if (preflight?.warningDetails?.length) return preflight.warningDetails;
+  return (preflight?.warnings ?? []).map((message) => ({ message }));
+}
+
+export function classifyPoolTokenWarning(warning: string, code?: string): WarningClassification {
+  if (code && Object.hasOwn(codeClassifications, code)) {
+    return codeClassifications[code as PoolTokenWarningCode];
   }
-  if (/run_jobs/i.test(warning)) {
-    return {
-      label: "Token permission",
-      tone: "critical",
-      nextStep: "Enable the Run jobs permission on this Buildkite agent token or rotate it.",
-    };
-  }
-  if (/dispatch is paused/i.test(warning)) {
-    return {
-      label: "Queue dispatch",
-      tone: "attention",
-      nextStep: "Resume job dispatch for this queue in Buildkite when ready to run jobs.",
-    };
-  }
-  if (/ip allow list|ip restriction/i.test(warning)) {
-    return {
-      label: "IP allow list",
-      tone: "attention",
-      nextStep: "Verify the runner container’s outbound IP address is permitted by the token’s IP allow list.",
-    };
-  }
-  if (/scaling policy/i.test(warning)) {
-    return {
-      label: "Scaling policy",
-      tone: "attention",
-      nextStep: "Open the pool’s Settings and save a scaling policy so runners can start.",
-    };
-  }
+  if (/unverified|could not verify/i.test(warning)) return codeClassifications["token-unverified"];
+  if (/run_jobs/i.test(warning)) return codeClassifications["token-missing-run-jobs"];
+  if (/dispatch is paused/i.test(warning)) return codeClassifications["queue-dispatch-paused"];
+  if (/ip allow list|ip restriction/i.test(warning)) return codeClassifications["token-ip-allow-list"];
+  if (/scaling policy/i.test(warning)) return codeClassifications["scaling-policy-unconfirmed"];
   return { label: "Preflight notice", tone: "attention" };
 }
 
-export function PoolTokenWarnings({ warnings }: { warnings: string[] }) {
-  if (warnings.length === 0) return null;
-  const items = warnings.map((warning) => ({ warning, ...classifyPoolTokenWarning(warning) }));
+export function PoolTokenWarnings({ warnings = [], warningDetails }: {
+  warnings?: string[];
+  warningDetails?: PoolTokenWarningDetail[];
+}) {
+  const entries: PoolTokenWarningDetail[] = warningDetails?.length
+    ? warningDetails
+    : warnings.map((message) => ({ message }));
+  if (entries.length === 0) return null;
+  const items = entries.map(({ message, code }) => ({ warning: message, ...classifyPoolTokenWarning(message, code) }));
   const hasCritical = items.some((item) => item.tone === "critical");
   const hasUnverified = items.some((item) => item.unverified);
   const summaryBadge = hasCritical
@@ -67,7 +94,7 @@ export function PoolTokenWarnings({ warnings }: { warnings: string[] }) {
   return <div className="notice grid gap-3" data-tone="warning" role="status">
     <div className="flex flex-wrap items-center gap-2">
       <span className={summaryBadge.className}>{summaryBadge.label}</span>
-      <strong>Saved with {warnings.length === 1 ? "1 warning" : `${warnings.length} warnings`}</strong>
+      <strong>Saved with {entries.length === 1 ? "1 warning" : `${entries.length} warnings`}</strong>
     </div>
     <ul className="grid gap-2 list-none p-0 m-0">
       {items.map((item, index) => <li key={`${index}-${item.warning}`} className="grid gap-1 justify-items-start">
