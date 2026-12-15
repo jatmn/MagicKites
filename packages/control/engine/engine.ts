@@ -31,7 +31,12 @@ import {
   type FinalUsageReceipt,
   type RetirementState,
 } from "../drain/retirement.ts";
-import { resolveRunnerLimits } from "../store/runner-resources.ts";
+import {
+  bytesPerMiB,
+  defaultPodResourceCeiling,
+  resolveRunnerLimits,
+  type RunnerResourceLimits,
+} from "../store/runner-resources.ts";
 import { freeSlot, namePrefix, runnerName } from "./names.ts";
 
 const second = 1_000;
@@ -1270,7 +1275,22 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
   };
 }
 
-/** Pick an idle runner to retire: an outdated release first, then the one idle longest. */
+const defaultMemoryMiB = Math.floor(defaultPodResourceCeiling.memoryBytes / bytesPerMiB);
+const cpuWeightUnit = 4_096;
+const memoryWeightUnit = 1_000;
+
+/**
+ * Relative resource cost weight for an effective runner envelope. Omitted dimensions
+ * are uncapped up to Bunny's default pod ceiling. Weighting aligns 1 core (1,000 cpuMillis)
+ * with 4 GiB (4,096 MiB), matching Bunny's default CPU-to-RAM pricing and pod ceiling ratio.
+ */
+export function runnerResourceWeight(limits: RunnerResourceLimits | undefined): number {
+  const cpuMillis = limits?.cpuMillis ?? defaultPodResourceCeiling.cpuMillis;
+  const memoryMiB = limits?.memoryMiB ?? defaultMemoryMiB;
+  return cpuMillis * cpuWeightUnit + memoryMiB * memoryWeightUnit;
+}
+
+/** Pick an idle runner to retire: an outdated release first, then highest resource envelope, then idle longest. */
 async function chooseRetirement(
   step: Stepper, live: readonly EngineRunner[], mode: "ordinary" | "shutdown" | "manual-cleanup" | "fleet-stop" = "ordinary",
 ): Promise<AdvanceResult> {
@@ -1369,9 +1389,14 @@ async function chooseRetirement(
       : candidate.registration.runnerRelease === state.pool.desiredVersion) ? 1 : 0;
   const idleSince = (candidate: { registration: BuildkiteRegistration }) =>
     candidate.registration.lastJobFinishedAt ? Date.parse(candidate.registration.lastJobFinishedAt) : 0;
+  const costWeight = (candidate: { runner: EngineRunner }) =>
+    runnerResourceWeight(candidate.runner.resourceLimits ?? resolveRunnerLimits(state.pool.runnerResources, candidate.runner.slot));
   const compare = (a: (typeof candidates)[number], b: (typeof candidates)[number]) =>
     Number(a.runner.state === "starting") - Number(b.runner.state === "starting") ||
-    current(a) - current(b) || idleSince(a) - idleSince(b) || b.runner.slot - a.runner.slot;
+    current(a) - current(b) ||
+    costWeight(b) - costWeight(a) ||
+    idleSince(a) - idleSince(b) ||
+    b.runner.slot - a.runner.slot;
   candidates.sort(compare);
   // If no idle runner can be bound, shutdown can pause a busy runner while its job finishes.
   if (shutdown) candidates.push(...busy.sort(compare));
@@ -1514,17 +1539,20 @@ async function bindRetirement(
     errorKind(error) === "not-found" ? null : undefined);
   if (app === null) return "absent";
   if (!app) return "unknown";
+  if (app.containers.length !== 1) return "invalid";
   let identity: { repository: string; digest: string | null; pods: string[] };
   let registrations: BuildkiteRegistration[];
   try {
-    const overview = await deps.bunny.getOverview(appId);
-    if (app.containers.length !== 1) return "invalid";
+    const [overview, queueRegistrations] = await Promise.all([
+      deps.bunny.getOverview(appId),
+      deps.buildkite.listAgents(state.pool.queueId),
+    ]);
     identity = {
       repository: repositoryOf(app.containers[0]!.image),
       digest: app.containers[0]!.imageDigest,
       pods: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
     };
-    registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === appId);
+    registrations = queueRegistrations.filter(({ bunnyAppId }) => bunnyAppId === appId);
   } catch {
     return "unknown";
   }
@@ -1820,23 +1848,39 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
     case "wait":
       return step.later(decision.nextAt, `drain-${decision.reason}`);
     case "collect-final-usage": {
-      // Final usage is a reading taken after the pause. Cost snapshots arrive with the usage step.
-      try {
-        await deps.bunny.getOverview(decision.appId);
-      } catch {
-        return step.later(now + pollMs, "final-usage-unavailable");
+      // Final usage is a reading taken after the pause. Reuse the overview already fetched
+      // during this step's observeDrain when it is strictly after pause confirmation and proves
+      // the bound pod is present; otherwise fetch a fresh overview now.
+      const alreadyRead = observation.observedAt > decision.after &&
+        observation.app.state === "present" &&
+        observation.app.appId === decision.appId &&
+        observation.app.podIds.includes(decision.podId);
+      let collectedAt = observation.observedAt;
+      if (!alreadyRead) {
+        try {
+          await deps.bunny.getOverview(decision.appId);
+        } catch {
+          return step.later(now + pollMs, "final-usage-unavailable");
+        }
+        collectedAt = deps.now();
       }
       const usage: FinalUsageReceipt = {
         appId: decision.appId, podId: decision.podId, agentId: decision.agentId,
-        activityGeneration: decision.activityGeneration, collectedAt: deps.now(), finalized: true,
+        activityGeneration: decision.activityGeneration, collectedAt, finalized: true,
       };
       // A newer observation than the receipt is needed before deletion.
       await record(progress.retirement, { nextAt: now + second, outcome: "final-usage-collected", usage, at: now });
       return { nextAt: now + second, outcome: "final-usage-collected" };
     }
     case "mutate": {
+      const { phase } = decision.state;
+      const readbackAt = "issued" in phase
+        ? phase.kind === "resume-readback" && phase.releaseVerifyBy !== undefined
+          ? Math.min(phase.releaseVerifyBy, phase.issued.readAfter + 1)
+          : phase.issued.readAfter + 1
+        : now + readbackDelayMs;
       // Persist the proposal under the fence before sending, so a restart reads it back.
-      await record(decision.state, { nextAt: now + readbackDelayMs, outcome: `${decision.command.kind}-proposed`, at: now });
+      await record(decision.state, { nextAt: readbackAt, outcome: `${decision.command.kind}-proposed`, at: now });
       const skip = async (outcome: string, refusal?: string) => {
         // Proven unsent, or refused outright: record it so the proposal can never be sent later.
         const at = deps.now();
@@ -1925,7 +1969,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
           return skip(`${command.kind}-refused`);
         }
       }
-      return { nextAt: now + readbackDelayMs, outcome: `${command.kind}-sent` };
+      return { nextAt: readbackAt, outcome: `${command.kind}-sent` };
     }
     case "transition": {
       const next = decision.state;
@@ -1938,8 +1982,10 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
         });
         return { nextAt: now + reconcileMs, outcome: "retirement-needs-attention" };
       }
-      await record(next, { nextAt: now, outcome: `drain-${next.phase.kind}`, at: now });
-      return { nextAt: now, outcome: `drain-${next.phase.kind}` };
+      // Final usage requires a timestamp strictly after pause confirmation.
+      const nextAt = next.phase.kind === "drain" ? Math.max(now, next.phase.pause.confirmedAt + 1) : now;
+      await record(next, { nextAt, outcome: `drain-${next.phase.kind}`, at: now });
+      return { nextAt, outcome: `drain-${next.phase.kind}` };
     }
     case "settled": {
       const { phase } = decision.state;

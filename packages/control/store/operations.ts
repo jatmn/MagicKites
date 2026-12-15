@@ -33,6 +33,25 @@ function invalidateMissingRunnerMetrics(
   ];
 }
 
+/**
+ * Stamp `released_at` on reservations already covered by rolled-up budget usage
+ * so they exit the `capacity_reservations_open` partial index. Uncovered
+ * reservations remain open until measured usage catches up.
+ */
+function releaseCoveredReservations(
+  now: number,
+  scopePredicate: string,
+  args: NonNullable<BatchStatement["args"]>,
+): BatchStatement {
+  return {
+    sql: `UPDATE capacity_reservations SET released_at = max(reserved_at, $now)
+      WHERE released_at IS NULL AND (${scopePredicate})
+        AND covered_until <= coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
+          WHERE scope_kind = capacity_reservations.scope_kind AND scope_id = capacity_reservations.scope_id), 0)`,
+    args: { ...args, $now: now },
+  };
+}
+
 /** Record a confirmed absence if the same app is still available for reconciliation. */
 export async function markRunnerAppMissing(
   store: BatchRunner, lease: LeaseIdentity, runnerId: string, appId: string, now: number,
@@ -47,6 +66,11 @@ export async function markRunnerAppMissing(
         WHERE ${runner}`,
       args: { ...args, $now: now },
     },
+    releaseCoveredReservations(
+      now,
+      "(scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = (SELECT pool_id FROM runners WHERE runner_id = $runnerId))",
+      { $runnerId: runnerId },
+    ),
   ]);
 }
 
@@ -86,6 +110,8 @@ export interface EngineRunner {
   powerDrainRetryAt: number | null;
   /** The control loop's activity generation for the runner, or 0 before it observed one. */
   activityGeneration: number;
+  /** Effective CPU/memory limits captured when the runner was created, if any. */
+  resourceLimits?: RunnerResourceLimits;
 }
 
 export interface EngineOperation {
@@ -209,7 +235,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           create_request_key AS createRequestKey, slot, planned_name AS plannedName, app_id AS appId,
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
-          coalesce(runner_activity.generation, 0) AS activityGeneration
+          coalesce(runner_activity.generation, 0) AS activityGeneration,
+          runners.resource_limits_json AS resourceLimitsJson
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
           AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
@@ -266,6 +293,9 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
         ? runner.registrationTimeout : null,
       powerDrainRetryAt: optionalInteger(runner.powerDrainRetryAt),
       activityGeneration: integer(runner.activityGeneration),
+      ...(typeof runner.resourceLimitsJson === "string"
+        ? { resourceLimits: JSON.parse(runner.resourceLimitsJson) as RunnerResourceLimits }
+        : {}),
     })),
     limits: {
       applicationQuota: optionalInteger(limit.applicationQuota),
@@ -381,12 +411,15 @@ function budgetStatements(operationId: string, now: number, admission: BudgetAdm
   const statements: BatchStatement[] = [];
   for (const scope of scopes) {
     const args = { $kind: scope.kind, $id: scope.id, $version: scope.version, $gross: scope.gross, $allowance: admission.allowance };
-    statements.push(guard("budget", `
-      coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version
-      AND ($gross IS NULL OR (SELECT coalesce(sum(allowance_microdollars), 0) FROM capacity_reservations
-        WHERE scope_kind = $kind AND scope_id = $id AND released_at IS NULL
-          AND covered_until > coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
-            WHERE scope_kind = $kind AND scope_id = $id), 0)) + $allowance <= $gross)`, args));
+    statements.push(
+      guard("budget", `
+        coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version
+        AND ($gross IS NULL OR (SELECT coalesce(sum(allowance_microdollars), 0) FROM capacity_reservations
+          WHERE scope_kind = $kind AND scope_id = $id AND released_at IS NULL
+            AND covered_until > coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
+              WHERE scope_kind = $kind AND scope_id = $id), 0)) + $allowance <= $gross)`, args),
+      releaseCoveredReservations(now, "scope_kind = $kind AND scope_id = $id", { $kind: scope.kind, $id: scope.id }),
+    );
     if (admission.allowance > 0) {
       // One allowance per runner this operation still has, the new one included, so a create that
       // failed and was retried doesn't reserve twice.
@@ -399,7 +432,8 @@ function budgetStatements(operationId: string, now: number, admission: BudgetAdm
           WHERE true
           ON CONFLICT (operation_id, scope_kind, scope_id) DO UPDATE SET instances = excluded.instances,
             allowance_microdollars = excluded.allowance_microdollars,
-            covered_until = max(covered_until, excluded.covered_until)`,
+            covered_until = max(covered_until, excluded.covered_until),
+            released_at = NULL`,
         args: { $operationId: operationId, $kind: scope.kind, $id: scope.id, $allowance: admission.allowance, $now: now, $until: admission.coveredUntil },
       });
     }
@@ -508,6 +542,11 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
             WHERE operation_id = $id AND ${never} AND ${live} > 0 AND ${live} < instances`,
           args: { $id: step.operationId, $runnerId: change.runnerId },
         },
+        releaseCoveredReservations(
+          change.deletedAt ?? step.now,
+          "(scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = (SELECT pool_id FROM operations WHERE id = $id))",
+          { $id: step.operationId },
+        ),
       );
     }
   }

@@ -321,7 +321,13 @@ function afterCommand(
   const alertDeadline = state.phase.kind !== "needs-attention" && phase.kind === "resume-readback"
     ? Math.min(commandDeadline, phase.releaseVerifyBy ?? commandDeadline)
     : commandDeadline;
-  if (input.now < alertDeadline) return wait(input.now, alertDeadline, "mutation-readback");
+  if (input.now < alertDeadline) {
+    if (input.now <= phase.issued.readAfter) {
+      // Evidence at or before readAfter is ignored; wake at the first eligible timestamp.
+      return { kind: "wait", reason: "mutation-readback", nextAt: Math.min(alertDeadline, phase.issued.readAfter + 1) };
+    }
+    return wait(input.now, alertDeadline, "mutation-readback");
+  }
   if (state.phase.kind === "needs-attention") {
     return { kind: "wait", reason: "mutation-readback", nextAt: input.now + verifyWindow };
   }
