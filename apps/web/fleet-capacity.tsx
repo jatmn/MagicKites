@@ -54,10 +54,17 @@ export function createFleetCapacity(container: HTMLElement) {
     container.hidden = false;
   }
 
-  async function load(message = "", preserveDraft = false): Promise<boolean> {
+  async function load(message = "", preserveDraft = false, force = false): Promise<boolean> {
     const current = ++request;
+    const queryKey = ["manager-capacity"] as const;
+    if (force) {
+      await queries.cancelQueries({ queryKey, exact: true });
+      if (current !== request) return true;
+      queries.removeQueries({ queryKey, exact: true });
+    }
     const next = await queries.fetchQuery({
-      queryKey: ["manager-capacity", current],
+      queryKey,
+      staleTime: force ? 0 : 30_000,
       queryFn: ({ signal }) => fetchJson<Policy>(path, signal),
     }).catch(() => null);
     if (current !== request) return true;
@@ -95,7 +102,7 @@ export function createFleetCapacity(container: HTMLElement) {
     reloading = true;
     render();
     try {
-      await load(retryMessage, !obsolete);
+      await load(retryMessage, !obsolete, true);
     } finally {
       if (lifetime === generation) {
         reloading = false;
@@ -128,7 +135,7 @@ export function createFleetCapacity(container: HTMLElement) {
       if (response?.ok || response?.status === 409) {
         obsolete = true;
         dirty = false;
-        await load(response.ok ? "Saved." : "Fleet capacity changed before this save.");
+        await load(response.ok ? "Saved." : "Fleet capacity changed before this save.", false, true);
       } else {
         const message = response ? await failure(response) : "The manager didn't answer.";
         if (lifetime === generation) status = message;

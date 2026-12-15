@@ -1,10 +1,9 @@
 import { bytesPerMiB } from "../../packages/control/store/runner-resources.ts";
 import { Component, createRef, useEffect, useMemo, useRef, type ReactNode, type RefObject } from "react";
-import { flexRender, getCoreRowModel, getFilteredRowModel, getSortedRowModel, useReactTable, type ColumnDef, type Row } from "@tanstack/react-table";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
-  bytes, compareContainers, containerStatusLabel, cores, count, filterContainers, metricFraction, poolOverview, safeJobUrl,
+  bytes, containerStatusLabel, cores, count, metricFraction, poolOverview, safeJobUrl, selectRows,
   type ContainerRow, type Filters, type FleetResponse, type Job, type Pool, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
@@ -203,8 +202,23 @@ export function runnerResourceReadings({ pool, runner, pod }: ContainerRow) {
   };
 }
 
+function runnerMetricReading({ pool, runner, pod }: ContainerRow, metric: "cpu" | "ram") {
+  if (metric === "cpu") {
+    return {
+      used: pod.cpuCores,
+      ceiling: pod.cpuLimitCores ?? pool.podCeiling.cpuMillis / 1_000,
+      configured: configuredCpu(runner.resourceLimits?.cpuMillis),
+    };
+  }
+  return {
+    used: pod.ramBytes,
+    ceiling: pod.ramLimitBytes ?? pool.podCeiling.memoryBytes,
+    configured: configuredMemory(runner.resourceLimits?.memoryMiB),
+  };
+}
+
 function RunnerResourceReading({ row, metric }: { row: ContainerRow; metric: "cpu" | "ram" }) {
-  const { used, ceiling, configured } = runnerResourceReadings(row)[metric];
+  const { used, ceiling, configured } = runnerMetricReading(row, metric);
   const format = metric === "cpu" ? cores : bytes;
   return <div className="runner-metric" title={`Configured ${configured} · Bunny per pod ${format(ceiling)}`}>
     {format(used)}
@@ -316,7 +330,11 @@ function AgentState({ row }: { row: ContainerRow }) {
   </>;
 }
 
-type RunnerRowsProps = { rows: Row<ContainerRow>[]; search: RefObject<HTMLInputElement | null> };
+type RunnerRowsProps = {
+  rows: readonly ContainerRow[];
+  open: (row: ContainerRow) => void;
+  search: RefObject<HTMLInputElement | null>;
+};
 type RowFocus = { control: HTMLElement; rowKey: string };
 
 class RunnerRows extends Component<RunnerRowsProps> {
@@ -338,11 +356,30 @@ class RunnerRows extends Component<RunnerRowsProps> {
   }
 
   render() {
-    return <tbody id="containers" ref={this.body}>{this.props.rows.map((row) => <tr key={row.id} data-row-key={row.id}>
-      {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
+    const { rows, open } = this.props;
+    return <tbody id="containers" ref={this.body}>{rows.map((row) => <tr key={row.key} data-row-key={row.key}>
+      <td>
+        <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+        <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
+          {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
+      </td>
+      <td><AgentState row={row} /></td>
+      <td><JobContent agent={row.agent} /></td>
+      <td><RunnerResourceReading row={row} metric="cpu" /></td>
+      <td><RunnerResourceReading row={row} metric="ram" /></td>
+      <td>{row.runner.release || "Unknown"}</td>
     </tr>)}</tbody>;
   }
 }
+
+const runnerColumns: ReadonlyArray<{ id: SortField | "job"; header: string; sortable: boolean }> = [
+  { id: "worker", header: "Worker", sortable: true },
+  { id: "state", header: "State", sortable: true },
+  { id: "job", header: "Current job", sortable: false },
+  { id: "cpu", header: "CPU", sortable: true },
+  { id: "ram", header: "RAM", sortable: true },
+  { id: "release", header: "Release", sortable: true },
+];
 
 export type RunnerTableState = { filter: Filters; sort: { id: SortField; desc: boolean } };
 export const initialRunnerTableState: RunnerTableState = { filter: emptyFilters, sort: { id: "worker", desc: false } };
@@ -355,7 +392,6 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
   const search = useRef<HTMLInputElement>(null);
   const setFilter = (filter: Filters) => onChange({ filter, sort });
   const setSort = (sort: RunnerTableState["sort"]) => onChange({ filter, sort });
-  const sorting = useMemo(() => [sort], [sort]);
   const options = useMemo<Record<Filter, Choice[]>>(() => ({
     pool: choices(pools.map((pool) => [pool.id, pool.name])),
     region: choiceNames(rows.map((row) => row.pod.region)),
@@ -373,42 +409,10 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     if ((Object.keys(filter) as Array<keyof Filters>).some((key) => filter[key] !== activeFilter[key])) setFilter(activeFilter);
   }, [activeFilter, filter]);
 
-  const columns = useMemo(() => {
-    const definitions: ColumnDef<ContainerRow>[] = [
-      { id: "worker", accessorKey: "worker", header: "Worker", cell: ({ row: { original: row } }) => <>
-        <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
-        <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
-          {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
-      </> },
-      { id: "state", header: "State", cell: ({ row }) => <AgentState row={row.original} /> },
-      { id: "job", header: "Current job", enableSorting: false, cell: ({ row }) => <JobContent agent={row.original.agent} /> },
-      { id: "cpu", header: "CPU", cell: ({ row }) => <RunnerResourceReading row={row.original} metric="cpu" /> },
-      { id: "ram", header: "RAM", cell: ({ row }) => <RunnerResourceReading row={row.original} metric="ram" /> },
-      { id: "release", header: "Release", cell: ({ row }) => row.original.runner.release || "Unknown" },
-    ];
-    return definitions.map<ColumnDef<ContainerRow>>((column) => ({
-      ...column,
-      accessorFn: column.id === "worker" ? undefined : (row: ContainerRow) => row.key,
-      enableGlobalFilter: column.id === "worker",
-      sortingFn: (a, b) => {
-        const comparison = compareContainers(a.original, b.original, sort.id, sort.desc ? "descending" : "ascending");
-        // The domain comparator keeps unknown metrics last and worker ties ascending in either direction.
-        return sort.desc ? -comparison : comparison;
-      },
-    }));
-  }, [open, sort]);
-  const table = useReactTable({
-    data: rows,
-    columns,
-    state: { globalFilter: activeFilter, sorting },
-    autoResetPageIndex: false,
-    globalFilterFn: (row, _id, value: Filters) => filterContainers(row.original, value),
-    getRowId: (row) => row.key,
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-  });
-  const visible = table.getRowModel().rows;
+  const visible = useMemo(
+    () => selectRows(rows, activeFilter, sort.id, sort.desc ? "descending" : "ascending"),
+    [rows, activeFilter, sort.id, sort.desc],
+  );
   const labels: Record<Filter, string> = { pool: "Pool", region: "Region", state: "State", release: "Release" };
   return <Card className="runner-table" aria-labelledby="runners-heading">
     <div className="section-heading">
@@ -430,15 +434,15 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     </div>
     <div className="table-wrap" hidden={rows.length === 0} tabIndex={0} role="region" aria-label="Runner containers table">
       <table>
-        <thead>{table.getHeaderGroups().map(({ id, headers }) => <tr key={id}>{headers.map((header) =>
-          <th key={header.id} scope="col" aria-sort={header.column.id === sort.id ? sort.desc ? "descending" : "ascending" : undefined}>
-            {header.column.getCanSort()
-              ? <button type="button" onClick={() => setSort({ id: header.column.id as SortField, desc: sort.id === header.column.id && !sort.desc })}>
-                {flexRender(header.column.columnDef.header, header.getContext())}
+        <thead><tr>{runnerColumns.map((column) =>
+          <th key={column.id} scope="col" aria-sort={column.id === sort.id ? sort.desc ? "descending" : "ascending" : undefined}>
+            {column.sortable
+              ? <button type="button" onClick={() => setSort({ id: column.id as SortField, desc: sort.id === column.id && !sort.desc })}>
+                {column.header}
               </button>
-              : flexRender(header.column.columnDef.header, header.getContext())}
-          </th>)}</tr>)}</thead>
-        <RunnerRows rows={visible} search={search} />
+              : column.header}
+          </th>)}</tr></thead>
+        <RunnerRows rows={visible} open={open} search={search} />
       </table>
     </div>
     {!visible.length && <div className="empty" role="status">

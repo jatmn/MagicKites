@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { brotliDecompressSync } from "node:zlib";
 import { createManagerApp, RateLimiter } from "./app.ts";
 
 function app() {
@@ -78,10 +79,21 @@ test("compresses static assets and large JSON responses when Accept-Encoding inc
     expect(plainAsset.headers.get("Content-Encoding")).toBeNull();
     expect(await plainAsset.text()).toBe(js);
 
-    const gzipAsset = await send("/main-abcd1234.js", "gzip, br");
+    const brAsset = await send("/main-abcd1234.js", "gzip, br");
+    expect(brAsset.headers.get("Content-Encoding")).toBe("br");
+    expect(brAsset.headers.get("Vary")).toContain("Accept-Encoding");
+    expect(new TextDecoder().decode(brotliDecompressSync(new Uint8Array(await brAsset.arrayBuffer())))).toBe(js);
+
+    const gzipAsset = await send("/main-abcd1234.js", "gzip");
     expect(gzipAsset.headers.get("Content-Encoding")).toBe("gzip");
     expect(gzipAsset.headers.get("Vary")).toContain("Accept-Encoding");
     expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await gzipAsset.arrayBuffer())))).toBe(js);
+
+    const qPreferredGzip = await send("/main-abcd1234.js", "gzip;q=1.0, br;q=0.1");
+    expect(qPreferredGzip.headers.get("Content-Encoding")).toBe("gzip");
+
+    const rejectedBr = await send("/main-abcd1234.js", "br;q=0, gzip");
+    expect(rejectedBr.headers.get("Content-Encoding")).toBe("gzip");
 
     const gzipApi = await send("/v1/fleet", "gzip");
     expect(gzipApi.headers.get("Content-Encoding")).toBe("gzip");

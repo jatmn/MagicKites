@@ -199,7 +199,7 @@ function ContainerTimes({ summary }: { summary: Pick<AnalyticsSummary, "containe
 
 /** History and monthly cost use the same authorized analytics and CSV contract. */
 export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
-  pools: readonly PoolChoice[]; active: boolean; billing?: { from: number; to: number; pool: string }; canSeeCost: boolean;
+  pools: readonly PoolChoice[]; active: boolean; billing?: { from: number; to: number; pool: string; live?: boolean }; canSeeCost: boolean;
 }) {
   const link = useId();
   const [view, setView] = useState<AnalyticsView>(billing ? "detail" : "overview");
@@ -228,12 +228,13 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
   if (compare) params.set("compare", "1");
   const ready = active && (billing ? billing.from < billing.to : range !== "custom" || custom !== undefined);
   const optionsPath = `/v1/analytics?${optionsParams}&options=1`;
+  const livePoll = billing ? billing.live !== false : range !== "custom";
   const choices = useQuery({
     queryKey: ["manager-history", optionsPath],
     queryFn: ({ signal }) => fetchAnalytics<AnalyticsChoices>(optionsPath, signal),
     enabled: ready,
     staleTime: 30_000,
-    refetchInterval: 60_000,
+    refetchInterval: livePoll ? 60_000 : false,
   }, queries);
   if (shownView === "detail") params.set("metric", selected);
   else params.set("metrics", panelMetrics.join(","));
@@ -249,22 +250,28 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
   summaryParams.delete("group");
   const summaryPath = `/v1/analytics?${summaryParams}&summary=1`;
   const containerPath = `/v1/analytics?${summaryParams}&containers=1`;
+  const refresh = range === "5m" && !billing ? 10_000 : range === "30m" && !billing ? 30_000 : 60_000;
+  const staleTime = Math.min(refresh, 30_000);
   const summary = useQuery({
     queryKey: ["manager-history", summaryPath],
     queryFn: ({ signal }) => fetchAnalytics<AnalyticsSummary>(summaryPath, signal),
-    enabled: ready && !billing, refetchInterval: 60_000,
+    enabled: ready && !billing,
+    staleTime,
+    refetchInterval: livePoll ? 60_000 : false,
   }, queries);
   const containers = useQuery({
     queryKey: ["manager-history", containerPath],
     queryFn: ({ signal }) => fetchAnalytics<AnalyticsSummary>(containerPath, signal),
-    enabled: ready && shownView === "containers", refetchInterval: 60_000,
+    enabled: ready && shownView === "containers",
+    staleTime,
+    refetchInterval: livePoll ? 60_000 : false,
   }, queries);
-  const refresh = range === "5m" && !billing ? 10_000 : range === "30m" && !billing ? 30_000 : 60_000;
   const series = useQuery({
     queryKey: ["manager-history", path],
     queryFn: ({ signal }) => fetchAnalytics<AnalyticsResponse | AnalyticsDashboardResponse>(path, signal),
     enabled: ready,
-    refetchInterval: refresh,
+    staleTime,
+    refetchInterval: livePoll ? refresh : false,
   }, queries);
   const grid = series.data && "reports" in series.data ? series.data : undefined;
   const data = series.data && "current" in series.data ? series.data : undefined;

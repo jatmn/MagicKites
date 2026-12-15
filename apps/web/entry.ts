@@ -1,8 +1,9 @@
 import { mountDashboard } from "./dashboard-shell.tsx";
+import { startDashboard } from "./main.tsx";
 
 mountDashboard();
 try {
-  await import("./main.tsx");
+  startDashboard();
 } catch {
   const notice = document.getElementById("notice");
   if (notice) {

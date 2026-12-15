@@ -2,7 +2,7 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./dashboard-navigation.css";
-@source "./";
+@source "./ui";
 
 :root {
   color-scheme: light dark;
