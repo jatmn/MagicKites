@@ -6,8 +6,12 @@ WORKDIR /src
 COPY apps/web/package.json apps/web/bun.lock apps/web/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     cd apps/web && bun install --frozen-lockfile --production
-COPY packages packages
-COPY apps/manager/fleet apps/manager/fleet
+# Copy only the runtime modules outside apps/web that Bun bundles into the dashboard
+# so unrelated server/control changes keep this stage cached.
+COPY packages/control/activity/policy.ts packages/control/activity/policy.ts
+COPY packages/control/store/runner-resources.ts packages/control/store/runner-resources.ts
+COPY packages/metrics/analytics.ts packages/metrics/analytics.ts
+COPY apps/manager/fleet/maintenance-preview.ts apps/manager/fleet/maintenance-preview.ts
 COPY apps/web apps/web
 RUN bun apps/web/build.ts /out/web \
     && find /out/web -type d -exec chmod 0755 {} + \
@@ -16,6 +20,8 @@ RUN bun apps/web/build.ts /out/web \
 FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS server-build
 
 WORKDIR /src
+COPY LICENSE.md /out/doc/magickites/LICENSE.md
+RUN chmod 0755 /out /out/doc /out/doc/magickites && chmod 0444 /out/doc/magickites/LICENSE.md
 COPY packages/control/store/package.json packages/control/store/bun.lock packages/control/store/
 RUN --mount=type=cache,target=/root/.bun/install/cache \
     cd packages/control/store && bun install --frozen-lockfile --production
@@ -24,10 +30,9 @@ COPY packages packages
 COPY apps/manager/auth apps/manager/auth
 COPY apps/manager/fleet apps/manager/fleet
 COPY apps/manager/server apps/manager/server
-COPY LICENSE.md /out/doc/magickites/LICENSE.md
-RUN bun build apps/manager/server/main.ts --target bun --outfile /out/app/server.js \
-    && chmod 0755 /out/app /out/doc /out/doc/magickites \
-    && chmod 0444 /out/app/server.js /out/doc/magickites/LICENSE.md
+RUN bun build apps/manager/server/main.ts --target bun --minify --keep-names --outfile /out/app/server.js \
+    && chmod 0755 /out/app \
+    && chmod 0444 /out/app/server.js
 
 FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7f561029e26cf9fbed23470
 

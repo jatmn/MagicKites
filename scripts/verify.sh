@@ -7,7 +7,8 @@ verify_packages() {
     git ls-files -z -- package.json ':(glob)tools/**/package.json' \
         ':(glob)packages/**/package.json' ':(glob)apps/**/package.json' | {
         local manifest directory lockfile jobs idx running=0 failed=0
-        local -a directories=() warm=() rest=() pids=() logs=() names=()
+        local -a directories=() warm=() ordered=() tail_dirs=() pids=() logs=() names=()
+        local -A is_warm=()
         while IFS= read -r -d '' manifest; do
             directory=$(dirname -- "$manifest")
             lockfile="$directory/bun.lock"
@@ -27,13 +28,34 @@ verify_packages() {
         # offline-preferring installs never contend on cold cache downloads.
         for directory in "${directories[@]}"; do
             case "$directory" in
-                .|apps/web|packages/control/store|apps/manager/auth) warm+=("$directory") ;;
-                *) rest+=("$directory") ;;
+                .|apps/web|packages/control/store|apps/manager/auth)
+                    warm+=("$directory")
+                    is_warm["$directory"]=1
+                    ;;
             esac
         done
         for directory in "${warm[@]}"; do
             (cd -- "$directory" && bun install --frozen-lockfile)
         done
+
+        # Schedule the heaviest test suites first so the critical path finishes earlier.
+        for directory in packages/control/engine apps/manager/server packages/control/loop . tools packages/control/store; do
+            for existing in "${directories[@]}"; do
+                if [[ "$existing" == "$directory" ]]; then
+                    ordered+=("$directory")
+                    break
+                fi
+            done
+        done
+        for directory in "${directories[@]}"; do
+            case "$directory" in
+                packages/control/engine|apps/manager/server|packages/control/loop|.|tools|packages/control/store) ;;
+                *) tail_dirs+=("$directory") ;;
+            esac
+        done
+        if (( ${#tail_dirs[@]} > 0 )); then
+            ordered+=("${tail_dirs[@]}")
+        fi
 
         jobs=${VERIFY_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
         if ! [[ "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=4; fi
@@ -42,42 +64,18 @@ verify_packages() {
         log_dir=$(mktemp -d)
         trap 'rm -rf -- "$log_dir"' EXIT
 
-        if (( ${#rest[@]} > 0 )); then
-            pids=()
-            logs=()
-            names=()
-            running=0
-            for idx in "${!rest[@]}"; do
-                directory=${rest[$idx]}
-                local log_file="$log_dir/install-$idx.log"
-                (cd -- "$directory" && bun install --frozen-lockfile --prefer-offline) >"$log_file" 2>&1 &
-                pids+=("$!")
-                logs+=("$log_file")
-                names+=("$directory")
-                running=$((running + 1))
-                if (( running >= jobs )); then
-                    wait -n || true
-                    running=$((running - 1))
-                fi
-            done
-            for idx in "${!pids[@]}"; do
-                if ! wait "${pids[$idx]}"; then
-                    printf 'Install failed in %s:\n' "${names[$idx]}" >&2
-                    cat -- "${logs[$idx]}" >&2
-                    failed=1
-                fi
-            done
-            if (( failed )); then return 1; fi
-        fi
-
         pids=()
         logs=()
         names=()
         running=0
-        for idx in "${!directories[@]}"; do
-            directory=${directories[$idx]}
+        for idx in "${!ordered[@]}"; do
+            directory=${ordered[$idx]}
             local log_file="$log_dir/check-$idx.log"
-            (cd -- "$directory" && bun run check && bun test) >"$log_file" 2>&1 &
+            if [[ -n "${is_warm[$directory]:-}" ]]; then
+                (cd -- "$directory" && bun run check && bun test) >"$log_file" 2>&1 &
+            else
+                (cd -- "$directory" && bun install --frozen-lockfile --prefer-offline > /dev/null && bun run check && bun test) >"$log_file" 2>&1 &
+            fi
             pids+=("$!")
             logs+=("$log_file")
             names+=("$directory")
@@ -137,22 +135,12 @@ verify_runner() {
         printf 'Verification image tag already exists (%s).\n' "$image" >&2
         exit 1
     fi
-    local -a cache_args=()
-    local cache_in="" cache_out=""
-    if [[ -n "${VERIFY_BUILDX_CACHE_DIR:-}" ]]; then
-        cache_in="${VERIFY_BUILDX_CACHE_DIR}-runner"
-        cache_out="${VERIFY_BUILDX_CACHE_DIR}-runner-new"
-        rm -rf -- "$cache_out"
-        if [[ -f "$cache_in/index.json" ]]; then
-            cache_args+=(--cache-from "type=local,src=$cache_in")
-        fi
-        cache_args+=(--cache-to "type=local,dest=$cache_out,mode=max")
+    local -a builder_args=()
+    if [[ -n "${VERIFY_BUILDX_CACHE_DIR:-}" ]] && docker buildx inspect default > /dev/null 2>&1; then
+        # Build directly in the host daemon so the runner image avoids tar-streaming through a docker-container builder.
+        builder_args=(--builder default)
     fi
-    docker buildx build --platform linux/amd64 --load "${cache_args[@]}" --label "$label" --tag "$image" --build-context project=. ./runner
-    if [[ -n "$cache_out" && -d "$cache_out" ]]; then
-        rm -rf -- "$cache_in"
-        mv -- "$cache_out" "$cache_in"
-    fi
+    docker buildx build "${builder_args[@]}" --platform linux/amd64 --load --label "$label" --tag "$image" --build-context project=. ./runner
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
 
     local -a run=(docker run --rm --platform linux/amd64 --pull never --network none --name "$container" --label "$label")
@@ -232,12 +220,14 @@ verify_manager() {
     local cache_in="" cache_out=""
     if [[ -n "${VERIFY_BUILDX_CACHE_DIR:-}" ]]; then
         cache_in="${VERIFY_BUILDX_CACHE_DIR}-manager"
-        cache_out="${VERIFY_BUILDX_CACHE_DIR}-manager-new"
-        rm -rf -- "$cache_out"
         if [[ -f "$cache_in/index.json" ]]; then
             cache_args+=(--cache-from "type=local,src=$cache_in")
         fi
-        cache_args+=(--cache-to "type=local,dest=$cache_out,mode=max")
+        if [[ "${VERIFY_BUILDX_CACHE_WRITE:-true}" == true ]]; then
+            cache_out="${VERIFY_BUILDX_CACHE_DIR}-manager-new"
+            rm -rf -- "$cache_out"
+            cache_args+=(--cache-to "type=local,dest=$cache_out,mode=max")
+        fi
     fi
     docker buildx build --platform linux/amd64 --load "${cache_args[@]}" --label "$label" --tag "$image" --file apps/manager/Dockerfile .
     if [[ -n "$cache_out" && -d "$cache_out" ]]; then

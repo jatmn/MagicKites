@@ -534,7 +534,12 @@ export function createUsage(container: HTMLElement) {
       {report && <UsageDetails key={renderKey} {...report} editor={editor} dirty={() => { dirty = true; }} notice={notice} />}
       {active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month &&
         <section className="panel-section" aria-label="Cost over time"><h3>Cost over time</h3><AnalyticsDashboard pools={pools} active canSeeCost
-          billing={{ from: report.data.period.start, to: Math.min(Math.floor(Date.now() / 60_000) * 60_000, report.data.period.end), pool: report.pool }} />
+          billing={{
+            from: report.data.period.start,
+            to: Math.min(Math.floor(Date.now() / 300_000) * 300_000, report.data.period.end),
+            pool: report.pool,
+            live: report.data.period.current,
+          }} />
         </section>}
     </>);
   }
@@ -596,10 +601,11 @@ export function createUsage(container: HTMLElement) {
     }
   }
 
-  function cancelReads() {
+  function cancelReads(clearCache = false) {
     request++;
     foreground = 0;
-    queries.removeQueries({ queryKey: ["manager-usage"] });
+    if (clearCache) queries.removeQueries({ queryKey: ["manager-usage"] });
+    else void queries.cancelQueries({ queryKey: ["manager-usage"] });
   }
 
   function refresh() {
@@ -611,11 +617,14 @@ export function createUsage(container: HTMLElement) {
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
+      clearInterval(timer);
       if (!active) {
-        cancelReads();
+        cancelReads(false);
         // A modal left open on a hidden page would keep the next page inert.
         for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
         dirty = false;
+      } else {
+        timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
       }
       if (active && session && !foreground && !editing()) void load();
       else render();
@@ -632,13 +641,15 @@ export function createUsage(container: HTMLElement) {
       if (!months.includes(month)) month = months[0]!;
       if (!pools.some(({ id }) => id === pool)) pool = "";
       container.hidden = false;
-      if (active) void load();
-      clearInterval(timer);
-      timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
+      if (active) {
+        void load();
+        clearInterval(timer);
+        timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
+      }
     },
     hide() {
       clearInterval(timer);
-      cancelReads();
+      cancelReads(true);
       accessGeneration++;
       dirty = false;
       session = null;

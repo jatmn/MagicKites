@@ -291,10 +291,11 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
       const id = detail ? parsePoolId(detail[1]!) : null;
       if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
       const query = id ? { poolIds: [id] } : scope;
-      const [snapshots, targetLimit, podCeiling] = await Promise.all([
+      const [snapshots, targetLimit, podCeiling, archivedPools] = await Promise.all([
         "poolIds" in query && query.poolIds.length === 0 ? [] : readPools(query),
         pathname === "/v1/fleet" && access.pools === "*" ? readTargetLimit() : null,
         readPodCeiling?.() ?? defaultPodResourceCeiling,
+        pathname === "/v1/fleet" ? archived?.(access.pools) : undefined,
       ]);
       const pools = snapshots.filter((pool) => allowed(query, pool.id));
 
@@ -304,7 +305,7 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
       }
       if (pathname === "/v1/fleet") {
         return reply({
-          ...makeFleet(access, pools, targetLimit, podCeiling, reported), archivedPools: await archived?.(access.pools), poolArchiveEnabled, runnerActions,
+          ...makeFleet(access, pools, targetLimit, podCeiling, reported), archivedPools, poolArchiveEnabled, runnerActions,
         });
       }
       return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) });

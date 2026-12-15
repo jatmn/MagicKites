@@ -71,7 +71,7 @@ async function fixture(options: {
   writeFileSync(join(directory, "notes.txt"), "not served");
   const filename = join(directory, "store.sqlite");
   let now = 1_800_000_000_000;
-  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF", journalMode: "MEMORY" });
   const observe = new Database(filename);
   observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());
@@ -1485,7 +1485,7 @@ test("shared pool creation claims prevent concurrent token creation and conflict
     return Response.json({ token: "fixture-private-generated-token", allow_all_queues: false, allowed_queue_ids: [queueId] }, { status: 201 });
   } });
   await f.lease.step();
-  const otherStore = new SqliteControlStore(join(f.directory, "store.sqlite"), f.parts.now!, { synchronous: "OFF" });
+  const otherStore = new SqliteControlStore(join(f.directory, "store.sqlite"), f.parts.now!, { synchronous: "OFF", journalMode: "MEMORY" });
   const other = createManager({ ...f.parts, holderId: "manager-b",
     store: { ...f.parts.store, runBatch: (batch) => otherStore.runBatch(batch) } });
   cleanup.push(() => otherStore.close(), () => other.lease.stop(), () => other.loop.stop());

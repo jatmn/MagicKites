@@ -1,6 +1,5 @@
 import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
 import { QueryObserver, useQuery } from "@tanstack/react-query";
-import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describeActivity, type ActivityView, type AlertView } from "./activity-model.ts";
@@ -18,6 +17,7 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
   const queryKey = ["manager-panel", path] as const;
   const observer = new QueryObserver<T>(queries, {
     queryKey, queryFn: ({ signal }) => fetchJson<T>(path, signal),
+    staleTime: 30_000,
     refetchInterval: refreshMs,
   });
   let unsubscribe: (() => void) | undefined;
@@ -47,9 +47,10 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
         refresh();
         return;
       }
-      update(undefined);
       unsubscribe = observer.subscribe(({ data, isError }) =>
         update(data, isError ? `${title} are unavailable right now.` : ""));
+      const { data, isError } = observer.getCurrentResult();
+      update(data, isError ? `${title} are unavailable right now.` : "");
     },
     hide() {
       unsubscribe?.();
@@ -67,8 +68,7 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
       update(undefined, message);
     },
     receive(data: T) {
-      if (!unsubscribe) return;
-      void queries.cancelQueries({ queryKey, exact: true }, { silent: true });
+      if (unsubscribe) void queries.cancelQueries({ queryKey, exact: true }, { silent: true });
       queries.setQueryData(queryKey, data);
     },
   };
@@ -88,14 +88,6 @@ export function createAlerts(container: HTMLElement) {
   });
 }
 
-const columns: ColumnDef<ActivityView>[] = [
-  {
-    accessorKey: "at", header: "When",
-    cell: ({ row: { original: { at } } }) => <time dateTime={new Date(at).toISOString()}>{dateTime.format(at)}</time>,
-  },
-  { id: "activity", header: "Event", cell: ({ row }) => describeActivity(row.original) },
-];
-
 type ActivityFilter = "all" | "operation" | "settings" | "budget" | "attention";
 
 function matchesFilter(entry: ActivityView, filter: ActivityFilter): boolean {
@@ -109,7 +101,6 @@ function matchesFilter(entry: ActivityView, filter: ActivityFilter): boolean {
 function ActivityTable({ entries }: { entries: ActivityView[] }) {
   const [filter, setFilter] = useState<ActivityFilter>("all");
   const filtered = entries.filter((entry) => matchesFilter(entry, filter));
-  const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
   if (!entries.length) return <p className="muted">Nothing has happened yet.</p>;
   return <>
     <div className="analytics-actions" role="group" aria-label="Filter activity">
@@ -124,13 +115,13 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
     </div>
     {filtered.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Recent activity">
       <table className="activity-table">
-        <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>
-          {group.headers.map((header) => <th scope="col" key={header.id}>
-            {flexRender(header.column.columnDef.header, header.getContext())}
-          </th>)}
-        </tr>)}</thead>
-        <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id}>
-          {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
+        <thead><tr>
+          <th scope="col">When</th>
+          <th scope="col">Event</th>
+        </tr></thead>
+        <tbody>{filtered.map((entry, index) => <tr key={`${entry.kind}:${entry.at}:${entry.poolId ?? ""}:${entry.action}:${index}`}>
+          <td><time dateTime={new Date(entry.at).toISOString()}>{dateTime.format(entry.at)}</time></td>
+          <td>{describeActivity(entry)}</td>
         </tr>)}</tbody>
       </table>
     </div> : <p className="muted">No matching activity entries.</p>}

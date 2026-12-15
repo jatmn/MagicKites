@@ -152,8 +152,10 @@ export async function readUsagePods(
       args: { ...pools, $from: query.from, $to: query.to, $confirm: confirmAfterMs },
     },
     {
-      sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w JOIN runners AS r ON w.name = 'collected:' || r.app_id
-        WHERE ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
+      sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w
+        JOIN runners AS r ON r.app_id = substr(w.name, 11)
+        WHERE w.name >= 'collected:' AND w.name < 'collected;'
+          AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
       args: pools,
     },
   ]);
@@ -306,8 +308,10 @@ export async function readUsagePeriodInputs(
     args: { ...poolArgs, $from: query.from, $to: through, $confirm: confirmAfterMs },
   }) - 1;
   const collectedIdx = statements.push({
-    sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w JOIN runners AS r ON w.name = 'collected:' || r.app_id
-      WHERE ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
+    sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w
+      JOIN runners AS r ON r.app_id = substr(w.name, 11)
+      WHERE w.name >= 'collected:' AND w.name < 'collected;'
+        AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
     args: poolArgs,
   }) - 1;
 

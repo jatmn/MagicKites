@@ -31,6 +31,7 @@ const backfillMs = 2 * 60 * minute;
 const metrics: StoredMetric[] = ["cpuCores", "ramBytes", "ephemeralStorageBytes", "outboundBytes"];
 const maxBucketsPerPass = 48;
 const collectConcurrency = 6;
+const pruneIntervalMs = 30 * minute;
 
 export interface MetricsDependencies {
   store: BatchRunner;
@@ -143,7 +144,7 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
   const [watermarkRows, oldestRows] = await deps.store.runBatch([
     {
       sql: "SELECT name, position FROM metric_watermarks WHERE name IN (SELECT value FROM json_each($names))",
-      args: { $names: JSON.stringify([missingAppRevision, ...tiers.map((tier) => `rollup:${tier}`)]) },
+      args: { $names: JSON.stringify([missingAppRevision, "metrics:pruned", ...tiers.map((tier) => `rollup:${tier}`)]) },
     },
     { sql: "SELECT min(minute_start) AS oldest FROM pod_minutes" },
   ]);
@@ -221,6 +222,9 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
       written += rows.length;
     }
   }
-  await pruneMetrics(deps.store, lease, now);
+  const lastPruned = marks.get("metrics:pruned") ?? null;
+  if (lastPruned === null || now - lastPruned >= pruneIntervalMs) {
+    await pruneMetrics(deps.store, lease, now);
+  }
   return written;
 }

@@ -83,11 +83,21 @@ interface Observed {
  * every runner app has exactly one connected registration whose job state
  * could be read.
  */
-async function observe(deps: LoopDependencies, pool: LoopPool, previous: PoolActivity | null): Promise<Observed> {
+async function observe(
+  deps: LoopDependencies,
+  pool: LoopPool,
+  previous: PoolActivity | null,
+  queueAgentsCache?: Map<string, Promise<BuildkiteRegistration[]>>,
+): Promise<Observed> {
   let registrations: BuildkiteRegistration[] | null = null;
   let readFailure: Observed["readFailure"];
   try {
-    registrations = (await deps.buildkite.listAgents(pool.queueId)).filter(({ queue }) => queue === pool.queueKey);
+    let pending = queueAgentsCache?.get(pool.queueId);
+    if (!pending) {
+      pending = deps.buildkite.listAgents(pool.queueId);
+      queueAgentsCache?.set(pool.queueId, pending);
+    }
+    registrations = (await pending).filter(({ queue }) => queue === pool.queueKey);
   } catch (error) {
     readFailure = "agent-list";
     deps.log?.("loop-buildkite-agent-list-error", { pool: pool.poolId, error: providerErrorKind(error) });
@@ -234,12 +244,13 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     return null;
   });
   const results: PoolPassResult[] = [];
+  const queueAgentsCache = new Map<string, Promise<BuildkiteRegistration[]>>();
   // Read independent pools in pairs. Decisions, submissions and writes remain
   // in pool order. Never leave an observation running beyond this pass.
   for (let offset = 0; offset < state.pools.length; offset += 2) {
     const pair = state.pools.slice(offset, offset + 2);
     const reads = await Promise.allSettled(pair.map(async pool =>
-      observe(deps, pool, pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null)));
+      observe(deps, pool, pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null, queueAgentsCache)));
     for (const [index, pool] of pair.entries()) {
       const read = reads[index]!;
       // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.

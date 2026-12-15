@@ -12,7 +12,7 @@ const freshMs = 60_000;
 const refillMs = 5_000;
 const burst = 3;
 /** A token's runner is remembered this long, so a deleted runner's token stops working within it. */
-const knownMs = 15_000;
+const knownMs = 45_000;
 /** Token lookups that miss that memory are limited to this many a second, with a burst, so a flood of made-up tokens can't load the database. */
 const lookupsPerSecond = 20;
 const lookupBurst = 100;

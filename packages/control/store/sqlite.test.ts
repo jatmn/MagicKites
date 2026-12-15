@@ -36,7 +36,7 @@ async function withStore(
   let now = 1_000;
   const clock = () => now;
   try {
-    const storeOptions = { synchronous: "OFF" as const, ...options };
+    const storeOptions = { synchronous: "OFF" as const, journalMode: "MEMORY" as const, ...options };
     const first = new SqliteControlStore(filename, clock, storeOptions);
     opened.push(first);
     const second = new SqliteControlStore(filename, clock, storeOptions);

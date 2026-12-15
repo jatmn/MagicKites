@@ -41,7 +41,7 @@ export function containerRows(pools: readonly Pool[]): ContainerRow[] {
   return pools.flatMap((pool) => (pool.runners ?? []).flatMap((runner) => runner.pods.flatMap((pod) => {
     const agent = pod.agent === "unknown" ? null : pod.agent;
     return pod.containers.map((container) => ({
-      key: JSON.stringify([pool.id, runner.id, pod.id, container.id]),
+      key: `${pool.id}\0${runner.id}\0${pod.id}\0${container.id}`,
       worker: agent?.name ?? runner.name,
       state: runnerState(runner, pod),
       pool, runner, pod, agent, container,
@@ -133,7 +133,14 @@ export function compareContainers(a: ContainerRow, b: ContainerRow, field: SortF
 export function selectRows(
   rows: readonly ContainerRow[], filters: Filters, field: SortField, direction: SortDirection,
 ): ContainerRow[] {
-  return rows.filter((row) => filterContainers(row, filters)).sort((a, b) => compareContainers(a, b, field, direction));
+  const query = filters.worker.trim().toLowerCase();
+  const filtered = rows.filter((row) =>
+    (!query || row.worker.toLowerCase().includes(query)) &&
+    (!filters.pool || row.pool.id === filters.pool) &&
+    (!filters.region || row.pod.region === filters.region) &&
+    (!filters.state || row.state === filters.state) &&
+    (!filters.release || row.runner.release === filters.release));
+  return filtered.sort((a, b) => compareContainers(a, b, field, direction));
 }
 
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });

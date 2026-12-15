@@ -1,10 +1,12 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 
 type Handler = (request: Request) => Promise<Response>;
 
 export interface StaticAsset {
   readonly body: Blob;
+  readonly br?: Blob;
   readonly gzip?: Blob;
   readonly type: string;
   /** Content-hashed files may be cached. Everything else is private and uncached. */
@@ -105,18 +107,54 @@ export async function loadAssets(directory: string): Promise<Map<string, StaticA
     if (!type) continue;
     const body = Bun.file(join(directory, entry.name));
     const raw = new Uint8Array(await body.arrayBuffer());
-    const compressed = raw.byteLength >= 512 ? Bun.gzipSync(raw) : undefined;
-    const gzip = compressed && compressed.byteLength < raw.byteLength ? new Blob([compressed]) : undefined;
-    if (entry.name === "index.html") assets.set("/", { body, gzip, type, immutable: false });
-    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, gzip, type, immutable: true });
+    let br: Blob | undefined;
+    let gzip: Blob | undefined;
+    if (raw.byteLength >= 512) {
+      const compressedBr = brotliCompressSync(raw, {
+        params: {
+          [zlibConstants.BROTLI_PARAM_QUALITY]: 9,
+          [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+          [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+        },
+      });
+      if (compressedBr.byteLength < raw.byteLength) br = new Blob([compressedBr]);
+      const compressedGzip = Bun.gzipSync(raw);
+      if (compressedGzip.byteLength < raw.byteLength) gzip = new Blob([compressedGzip]);
+    }
+    if (entry.name === "index.html") assets.set("/", { body, br, gzip, type, immutable: false });
+    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, br, gzip, type, immutable: true });
   }
   if (!assets.has("/")) throw new Error("The manager UI build has no index.html");
   return assets;
 }
 
-function acceptsGzip(request: Request): boolean {
+function encodingQuality(header: string | null, encoding: "br" | "gzip"): number {
+  if (!header) return 0;
+  let best = 0;
+  let explicitZero = false;
+  for (const part of header.split(",")) {
+    const [rawName, ...params] = part.trim().split(";");
+    if (rawName?.trim().toLowerCase() !== encoding) continue;
+    let q = 1;
+    for (const param of params) {
+      const [key, value] = param.trim().split("=");
+      if (key?.trim().toLowerCase() === "q" && value !== undefined) {
+        const parsed = Number(value.trim());
+        q = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : 0;
+      }
+    }
+    if (q === 0) explicitZero = true;
+    else if (q > best) best = q;
+  }
+  return explicitZero ? 0 : best;
+}
+
+function preferredStaticEncoding(request: Request, hasBr: boolean, hasGzip: boolean): "br" | "gzip" | null {
   const header = request.headers.get("Accept-Encoding");
-  return header !== null && /\bgzip\b/i.test(header) && !/\bgzip\s*;\s*q\s*=\s*0(?:\.0*)?\b/i.test(header);
+  const brQ = hasBr ? encodingQuality(header, "br") : 0;
+  const gzipQ = hasGzip ? encodingQuality(header, "gzip") : 0;
+  if (brQ === 0 && gzipQ === 0) return null;
+  return brQ >= gzipQ ? "br" : "gzip";
 }
 
 function json(status: number, error: string, headers: HeadersInit = {}): Response {
@@ -198,10 +236,11 @@ export function createManagerApp(options: ManagerAppOptions) {
     }
     const headers: Record<string, string> = { "Content-Type": asset.type, Vary: "Accept-Encoding" };
     if (path === "/") headers["Content-Security-Policy"] = contentSecurityPolicy;
-    const useGzip = asset.gzip !== undefined && acceptsGzip(request);
-    if (useGzip) headers["Content-Encoding"] = "gzip";
+    const chosen = preferredStaticEncoding(request, asset.br !== undefined, asset.gzip !== undefined);
+    if (chosen) headers["Content-Encoding"] = chosen;
+    const payload = chosen === "br" ? asset.br! : chosen === "gzip" ? asset.gzip! : asset.body;
     return {
-      response: new Response(request.method === "HEAD" ? null : (useGzip ? asset.gzip! : asset.body), { headers }),
+      response: new Response(request.method === "HEAD" ? null : payload, { headers }),
       cacheable: asset.immutable,
     };
   }
@@ -225,7 +264,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     if (
       request.method !== "HEAD" &&
       !headers.has("Content-Encoding") &&
-      acceptsGzip(request) &&
+      encodingQuality(request.headers.get("Accept-Encoding"), "gzip") > 0 &&
       contentType.startsWith("application/json") &&
       response.body !== null
     ) {
