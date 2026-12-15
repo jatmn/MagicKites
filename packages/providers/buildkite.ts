@@ -2,39 +2,13 @@ import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, read
 
 const restOrigin = "https://api.buildkite.com";
 const agentOrigin = restOrigin.replace("https://api.", "https://agent.");
-const graphQLUrl = new URL("https://graphql.buildkite.com/v1");
-const accessTokenUrl = new URL("/v2/access-token", restOrigin);
-const agentTokenUrl = new URL("/v3/token", agentOrigin);
+const graphQLEndpoint = "https://graphql.buildkite.com/v1";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxListPages = 100;
 const pageSize = 100;
 const tokenReadTimeoutMs = 2_000;
 export const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
-const asciiTokenPattern = /^[\x21-\x7e]+$/;
-const digitsPattern = /^\d+$/;
-const repositoryPattern = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
-const ipAllowListSplitPattern = /[\s,]+/;
-const descriptionPattern = /^[ -~]{1,100}$/;
-const agentTokenResponsePattern = /^[\x21-\x7e]{1,512}$/;
-const controlCharPattern = /[\x00-\x1f\x7f]/;
-const linkHeaderPattern = /(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g;
-const linkParamPattern = /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g;
-const quotedEscapePattern = /\\(.)/g;
-const whitespacePattern = /\s+/;
-const rateLimitQuotaHeaders = [
-  ["RateLimit-Remaining", "RateLimit-Warning", "RateLimit-Reset"],
-  ["RateLimit-User-Remaining", "RateLimit-User-Warning", "RateLimit-User-Reset"],
-] as const;
-const graphQLQuotaReserves = [
-  ["RateLimit-User-Remaining", "RateLimit-User-Reset", 1_000 + 55],
-  ["RateLimit-Remaining", "RateLimit-Reset", 4_000 + 55],
-] as const;
-const bunnyAppIdPrefix = "bunny-app-id=";
-const bunnyPodIdPrefix = "bunny-pod-id=";
-const bunnyRegionPrefix = "bunny-region=";
-const runnerReleasePrefix = "runner-release=";
-const ambiguousTag = Symbol("ambiguous");
 
 // A slug scopes the lookup to the configured organization. The returned IDs
 // must also agree with the registration observed through the REST API.
@@ -52,24 +26,6 @@ const statusFields = `{
     }
   }`;
 const agentStatusQuery = `query AgentStatus($slug: ID!) { agent(slug: $slug) ${statusFields} }`;
-const agentStatusesQueries = Array.from({ length: 9 }, (_, count) => {
-  if (count === 0) return "";
-  let args = "$s0: ID!";
-  let selections = `a0: agent(slug: $s0) ${statusFields}`;
-  for (let i = 1; i < count; i++) {
-    args += `, $s${i}: ID!`;
-    selections += `\na${i}: agent(slug: $s${i}) ${statusFields}`;
-  }
-  return `query AgentStatuses(${args}) { ${selections} }`;
-});
-const queueDemandQuery = `query QueueDemand($id: ID!) {
-          node(id: $id) { ... on ClusterQueue {
-            id uuid key hosted dispatchPaused metrics { timestamp waitingJobsCount runningJobsCount }
-          } }
-        }`;
-const queueSetupQuery = `query QueueSetup($id: ID!) {
-          node(id: $id) { ... on ClusterQueue { id uuid key hosted dispatchPaused useGithubAppToken } }
-        }`;
 
 const agentJobsQuery = `query AgentAnalyticsJobs($slug: ID!) {
   agent(slug: $slug) {
@@ -180,13 +136,6 @@ function timestamp(value: unknown): string | null {
   return result;
 }
 
-function timestampMs(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  const parsed = Date.parse(text(value));
-  if (!Number.isFinite(parsed)) throw new ProviderError("invalid-response");
-  return parsed;
-}
-
 function connectionState(value: unknown): ConnectionState {
   switch (value) {
     case "never_connected":
@@ -201,33 +150,18 @@ function connectionState(value: unknown): ConnectionState {
   }
 }
 
-type TagSlot = string | null | undefined | typeof ambiguousTag;
-
-function recordTag(current: TagSlot, value: string): TagSlot {
-  return current === undefined ? (value || null) : ambiguousTag;
-}
-
-function finalizeTag(slot: TagSlot): string | null {
-  return typeof slot === "string" ? slot : null;
+function runnerTag(tags: string[], key: string): string | null {
+  const prefix = `${key}=`;
+  const matches = tags.filter((tag) => tag.startsWith(prefix));
+  if (matches.length !== 1) return null;
+  return matches[0]?.slice(prefix.length) || null;
 }
 
 function parseRegistration(value: unknown): BuildkiteRegistration {
   const entry = object(value);
   const tags = entry.meta_data;
-  if (!Array.isArray(tags)) {
+  if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) {
     throw new ProviderError("invalid-response");
-  }
-  let bunnyAppId: TagSlot;
-  let bunnyPodId: TagSlot;
-  let bunnyRegion: TagSlot;
-  let runnerRelease: TagSlot;
-  for (let i = 0; i < tags.length; i++) {
-    const tag = tags[i];
-    if (typeof tag !== "string") throw new ProviderError("invalid-response");
-    if (tag.startsWith(bunnyAppIdPrefix)) bunnyAppId = recordTag(bunnyAppId, tag.slice(bunnyAppIdPrefix.length));
-    else if (tag.startsWith(bunnyPodIdPrefix)) bunnyPodId = recordTag(bunnyPodId, tag.slice(bunnyPodIdPrefix.length));
-    else if (tag.startsWith(bunnyRegionPrefix)) bunnyRegion = recordTag(bunnyRegion, tag.slice(bunnyRegionPrefix.length));
-    else if (tag.startsWith(runnerReleasePrefix)) runnerRelease = recordTag(runnerRelease, tag.slice(runnerReleasePrefix.length));
   }
   return {
     id: uuid(entry.id),
@@ -235,10 +169,10 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
     name: text(entry.name),
     queue: entry.queue == null ? null : text(entry.queue),
     connectionState: connectionState(entry.connection_state),
-    bunnyAppId: finalizeTag(bunnyAppId),
-    bunnyPodId: finalizeTag(bunnyPodId),
-    bunnyRegion: finalizeTag(bunnyRegion),
-    runnerRelease: finalizeTag(runnerRelease),
+    bunnyAppId: runnerTag(tags, "bunny-app-id"),
+    bunnyPodId: runnerTag(tags, "bunny-pod-id"),
+    bunnyRegion: runnerTag(tags, "bunny-region"),
+    runnerRelease: runnerTag(tags, "runner-release"),
     jobId: entry.job == null ? null : uuid(object(entry.job).id),
     lastJobFinishedAt: timestamp(entry.last_job_finished_at),
   };
@@ -248,16 +182,12 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
   if (!link) return null;
   let nextHref: string | undefined;
   // Commas in URI targets or quoted parameters are part of the same link.
-  for (const [, href, parameters] of link.matchAll(linkHeaderPattern)) {
-    let rel: RegExpExecArray | undefined;
-    for (const attribute of parameters!.matchAll(linkParamPattern)) {
-      if (attribute[1]!.toLowerCase() === "rel") {
-        rel = attribute;
-        break;
-      }
-    }
-    const relations = rel?.[2]?.replace(quotedEscapePattern, "$1") ?? rel?.[3];
-    if (!relations?.toLowerCase().split(whitespacePattern).includes("next")) continue;
+  const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+  for (const [, href, parameters] of links) {
+    const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
+    const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+    const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
+    if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
     if (nextHref !== undefined) throw new ProviderError("invalid-response");
     nextHref = href;
   }
@@ -289,11 +219,10 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
 
 function buildkiteRateLimitDelayMs(headers: Headers): number | undefined {
   let delayMs: number | undefined;
-  for (let i = 0; i < rateLimitQuotaHeaders.length; i++) {
-    const [remainingHeader, warningHeader, resetHeader] = rateLimitQuotaHeaders[i]!;
-    if (headers.get(remainingHeader) !== "0" && !headers.has(warningHeader)) continue;
-    const reset = headers.get(resetHeader);
-    if (reset === null || !digitsPattern.test(reset)) continue;
+  for (const quota of ["RateLimit", "RateLimit-User"]) {
+    if (headers.get(quota + "-Remaining") !== "0" && !headers.has(quota + "-Warning")) continue;
+    const reset = headers.get(quota + "-Reset");
+    if (reset === null || !/^\d+$/.test(reset)) continue;
     const resetMs = Number(reset) * 1_000;
     if (Number.isSafeInteger(resetMs)) delayMs = Math.max(delayMs ?? 0, resetMs);
   }
@@ -379,7 +308,7 @@ export class BuildkiteReadClient {
   constructor({ organization, token, fetch = globalThis.fetch, tokenReadTimeoutMs: timeout = tokenReadTimeoutMs }: BuildkiteReadOptions) {
     if (
       typeof organization !== "string" || !organizationPattern.test(organization) ||
-      typeof token !== "string" || !asciiTokenPattern.test(token)
+      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
     ) {
       throw new ProviderError("invalid-request");
     }
@@ -414,10 +343,16 @@ export class BuildkiteReadClient {
     }
     const { id, key } = identity;
     const envelope = object(await readProviderJson({
-      url: graphQLUrl, headers: this.#headers, fetch: this.#fetchGraphQL, signal,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       body: {
-        query: demand ? queueDemandQuery : queueSetupQuery,
+        query: demand ? `query QueueDemand($id: ID!) {
+          node(id: $id) { ... on ClusterQueue {
+            id uuid key hosted dispatchPaused metrics { timestamp waitingJobsCount runningJobsCount }
+          } }
+        }` : `query QueueSetup($id: ID!) {
+          node(id: $id) { ... on ClusterQueue { id uuid key hosted dispatchPaused useGithubAppToken } }
+        }`,
         variables: { id },
       },
     }));
@@ -454,7 +389,7 @@ export class BuildkiteReadClient {
 
   async getAccessTokenScopes(signal?: AbortSignal): Promise<string[]> {
     const token = object(await readProviderJson({
-      url: accessTokenUrl, headers: this.#headers, fetch: this.#fetch, signal,
+      url: new URL("/v2/access-token", restOrigin), headers: this.#headers, fetch: this.#fetch, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (!Array.isArray(token.scopes)) throw new ProviderError("invalid-response");
@@ -463,25 +398,21 @@ export class BuildkiteReadClient {
 
   async checkGitHubCodeAccess(repository: string, signal?: AbortSignal):
     Promise<"available" | "missing-provider" | "missing-repository" | "unverified"> {
-    if (!repositoryPattern.test(repository)) throw new ProviderError("invalid-request");
+    if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository)) throw new ProviderError("invalid-request");
     const collection = `/v2/organizations/${this.#organization}/repository_connections`;
     const read = (url: URL) => readProviderJson({
       url, headers: this.#headers, fetch: this.#fetch, signal, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     });
     const response = await read(new URL(collection, restOrigin));
     if (!Array.isArray(response)) throw new ProviderError("invalid-response");
-    const eligibleIds: string[] = [];
-    // The REST schema lists a legacy GitHub App type without a code-access guarantee.
-    let unverified = false;
-    for (const entry of response) {
+    const connections = response.map((entry) => {
       const connection = object(entry);
-      const id = uuid(connection.id);
-      const type = text(connection.type);
-      if (type === "github_code_access_app") eligibleIds.push(id);
-      else if (type === "github_app") unverified = true;
-    }
-    const targetRepo = repository.toLowerCase();
-    for (const id of eligibleIds) {
+      return { id: uuid(connection.id), type: text(connection.type) };
+    });
+    const eligible = connections.filter(({ type }) => type === "github_code_access_app");
+    // The REST schema lists a legacy GitHub App type without a code-access guarantee.
+    let unverified = connections.some(({ type }) => type === "github_app");
+    for (const { id } of eligible) {
       const url = new URL(`${collection}/${id}/repositories`, restOrigin);
       url.searchParams.set("repository", repository);
       let repositories: unknown;
@@ -493,12 +424,12 @@ export class BuildkiteReadClient {
         continue;
       }
       if (!Array.isArray(repositories)) throw new ProviderError("invalid-response");
-      if (repositories.some((entry) => text(object(entry).full_name).toLowerCase() === targetRepo)) {
+      if (repositories.some((entry) => text(object(entry).full_name).toLowerCase() === repository.toLowerCase())) {
         return "available";
       }
     }
     if (unverified) return "unverified";
-    return eligibleIds.length ? "missing-repository" : "missing-provider";
+    return eligible.length ? "missing-repository" : "missing-provider";
   }
 
   async listClusters(signal?: AbortSignal): Promise<BuildkiteClusterChoice[]> {
@@ -518,11 +449,8 @@ export class BuildkiteReadClient {
       const queue = object(entry);
       return { id: uuid(queue.id), key: text(queue.key), hosted: queue.hosted === true };
     }, signal);
-    const result: BuildkiteQueueChoice[] = [];
-    for (const { id, key, hosted } of queues) {
-      if (!hosted && queueKeyPattern.test(key)) result.push({ id, key });
-    }
-    return result;
+    return queues.filter(({ key, hosted }) => !hosted && queueKeyPattern.test(key))
+      .map(({ id, key }) => ({ id, key }));
   }
 
   /** Check a pasted agent token without registering an agent or using the manager's credentials on the Agent API. */
@@ -530,7 +458,7 @@ export class BuildkiteReadClient {
     agentToken: string, { clusterId, queueId, queueKey }: BuildkitePoolQueue, signal: AbortSignal, now = Date.now,
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
     const identityRead = readProviderJson({
-      url: agentTokenUrl,
+      url: new URL("/v3/token", agentOrigin),
       headers: { Authorization: `Token ${agentToken}` },
       fetch: this.#fetch,
       signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
@@ -627,7 +555,7 @@ export class BuildkiteReadClient {
           warnings.push("The Buildkite agent token lacks the run_jobs permission.");
         }
         const ipAllowList = typeof scope.allowed_ip_addresses === "string" ? scope.allowed_ip_addresses.trim() : "";
-        if (ipAllowList && !ipAllowList.split(ipAllowListSplitPattern).includes("0.0.0.0/0")) {
+        if (ipAllowList && !ipAllowList.split(/[\s,]+/).includes("0.0.0.0/0")) {
           warnings.push("The runner container’s egress must be inside the Buildkite agent token’s IP allow list.");
         }
         scopeVerified = (scope.allow_all_queues === true || allowedQueues !== null) && permissions !== null &&
@@ -690,16 +618,8 @@ export class BuildkiteReadClient {
     directlyChecked: ReadonlyMap<string, BuildkiteRegistration | null>;
   }> {
     const listed = await this.listAgents(queueId);
-    const listedIds = new Set<string>();
-    for (const agent of listed) listedIds.add(agent.id);
-    const seenMissing = new Set<string>();
-    const missing: string[] = [];
-    for (const id of knownAgentIds) {
-      if (!listedIds.has(id) && !seenMissing.has(id)) {
-        seenMissing.add(id);
-        missing.push(id);
-      }
-    }
+    const listedIds = new Set(listed.map(({ id }) => id));
+    const missing = [...new Set(knownAgentIds)].filter((id) => !listedIds.has(id));
     const directlyChecked = new Map<string, BuildkiteRegistration | null>();
     for (let offset = 0; offset < missing.length; offset += 6) {
       await Promise.all(missing.slice(offset, offset + 6).map(async (id) => {
@@ -718,12 +638,11 @@ export class BuildkiteReadClient {
   #fetchGraphQL: ProviderFetch = async (url, init) => {
     const response = await this.#fetch(url, init);
     let waitMs = response.status === 429 ? (buildkiteRateLimitDelayMs(response.headers) ?? 300_000) : 0;
-    for (let i = 0; i < graphQLQuotaReserves.length; i++) {
-      const [remainingHeader, resetHeader, threshold] = graphQLQuotaReserves[i]!;
-      const remaining = response.headers.get(remainingHeader);
-      if (remaining === null || !digitsPattern.test(remaining) || Number(remaining) > threshold) continue;
-      const reset = response.headers.get(resetHeader);
-      const reportedDelay = reset !== null && digitsPattern.test(reset) ? Number(reset) * 1_000 : NaN;
+    for (const [scope, reserve] of [["RateLimit-User", 1_000], ["RateLimit", 4_000]] as const) {
+      const remaining = response.headers.get(`${scope}-Remaining`);
+      const reset = response.headers.get(`${scope}-Reset`);
+      if (remaining === null || !/^\d+$/.test(remaining) || Number(remaining) > reserve + 55) continue;
+      const reportedDelay = reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 : NaN;
       waitMs = Math.max(waitMs, Number.isSafeInteger(reportedDelay) ? Math.max(1_000, reportedDelay) : 300_000);
     }
     if (waitMs > 0) this.#analyticsBlockedUntil = Math.max(this.#analyticsBlockedUntil, Date.now() + waitMs);
@@ -735,7 +654,7 @@ export class BuildkiteReadClient {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
     if (Date.now() < this.#analyticsBlockedUntil) throw new ProviderError("rate-limited");
     const envelope = object(await readProviderJson({
-      url: graphQLUrl, headers: this.#headers, fetch: this.#fetchGraphQL, signal, retry: false,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal, retry: false,
       body: { query: agentJobsQuery, variables: { slug: `${this.#organization}/${registration.id}` } },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
@@ -746,6 +665,10 @@ export class BuildkiteReadClient {
     const { edges } = connection;
     const { hasNextPage } = object(connection.pageInfo);
     if (!Array.isArray(edges) || edges.length > 25 || typeof hasNextPage !== "boolean") throw new ProviderError("invalid-response");
+    const ms = (value: unknown) => {
+      const date = timestamp(value);
+      return date === null ? null : Date.parse(date);
+    };
     const jobs: BuildkiteJobFact[] = [];
     let complete = !hasNextPage;
     for (const edge of edges) {
@@ -755,13 +678,13 @@ export class BuildkiteReadClient {
         complete = false;
         continue;
       }
-      const startedAt = timestampMs(node.startedAt);
-      const finishedAt = timestampMs(node.finishedAt) ?? (node.state === "CANCELED" ? timestampMs(node.canceledAt) : null);
+      const startedAt = ms(node.startedAt);
+      const finishedAt = ms(node.finishedAt) ?? (node.state === "CANCELED" ? ms(node.canceledAt) : null);
       if (startedAt === null || finishedAt === null || finishedAt < startedAt) {
         complete = false;
         continue;
       }
-      const runnableAt = timestampMs(node.runnableAt);
+      const runnableAt = ms(node.runnableAt);
       if (node.state === "FINISHED" && (typeof node.passed !== "boolean" || typeof node.softFailed !== "boolean")) {
         throw new ProviderError("invalid-response");
       }
@@ -771,7 +694,7 @@ export class BuildkiteReadClient {
           : node.softFailed ? "soft-failed" : node.passed ? "passed" : "failed",
       });
     }
-    return { connectedAt: timestampMs(agent.connectedAt), jobs, complete };
+    return { connectedAt: ms(agent.connectedAt), jobs, complete };
   }
 
   async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {
@@ -783,7 +706,7 @@ export class BuildkiteReadClient {
       variables: { slug: `${this.#organization}/${registration.id}` },
     };
     const envelope = object(await readProviderJson({
-      url: graphQLUrl, headers: this.#headers, fetch: this.#fetchGraphQL, body,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (envelope.errors !== undefined) {
@@ -795,27 +718,22 @@ export class BuildkiteReadClient {
 
   /** One GraphQL request per control-loop batch. Keep critical drain reads independent. */
   async getAgentStatuses(registrations: BuildkiteRegistration[]): Promise<(BuildkiteAgentStatus | null)[]> {
-    const count = registrations.length;
-    if (!count || count > 8) throw new ProviderError("invalid-request");
-    const variables: Record<string, string> = {};
-    for (let i = 0; i < count; i++) {
-      const registration = registrations[i]!;
-      if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
-      variables["s" + i] = `${this.#organization}/${registration.id}`;
-    }
+    if (!registrations.length || registrations.length > 8 ||
+        registrations.some(r => !uuidPattern.test(r.id) || !r.graphqlId)) throw new ProviderError("invalid-request");
+    const variables = Object.fromEntries(registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]));
+    const args = registrations.map((_, i) => "$s" + i + ": ID!").join(", ");
+    const selections = registrations.map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`).join("\n");
     const envelope = object(await readProviderJson({
-      url: graphQLUrl, headers: this.#headers, fetch: this.#fetchGraphQL,
-      body: { query: agentStatusesQueries[count]!, variables },
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL,
+      body: { query: `query AgentStatuses(${args}) { ${selections} }`, variables },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
     const data = object(envelope.data);
-    const results: (BuildkiteAgentStatus | null)[] = new Array(count);
-    for (let i = 0; i < count; i++) {
-      try { results[i] = this.#parseStatus(data["a" + i], registrations[i]!); }
-      catch { results[i] = null; }
-    }
-    return results;
+    return registrations.map((r, i) => {
+      try { return this.#parseStatus(data["a" + i], r); }
+      catch { return null; }
+    });
   }
 
   #parseStatus(value: unknown, registration: BuildkiteRegistration): BuildkiteAgentStatus {
@@ -872,8 +790,8 @@ export class BuildkiteWriteClient {
 
   constructor({ organization, token, fetch = globalThis.fetch }: BuildkiteReadOptions) {
     if (
-      typeof organization !== "string" || !organizationPattern.test(organization) ||
-      typeof token !== "string" || !asciiTokenPattern.test(token)
+      typeof organization !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
+      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
     ) {
       throw new ProviderError("invalid-request");
     }
@@ -885,7 +803,7 @@ export class BuildkiteWriteClient {
 
   /** Create a token for exactly one queue. Its value is only returned by this request. */
   async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal): Promise<string> {
-    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !descriptionPattern.test(description)) throw invalidWrite();
+    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !/^[ -~]{1,100}$/.test(description)) throw invalidWrite();
     const { status, data } = await sendProviderWrite({
       url: new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`, restOrigin),
       method: "POST",
@@ -898,7 +816,7 @@ export class BuildkiteWriteClient {
     const ids = result.allowed_queue_ids;
     if (status !== 201 || result.allow_all_queues !== false || !Array.isArray(ids) || ids.length !== 1 ||
         typeof ids[0] !== "string" || ids[0].toLowerCase() !== queueId.toLowerCase() ||
-        typeof result.token !== "string" || !agentTokenResponsePattern.test(result.token)) {
+        typeof result.token !== "string" || !/^[\x21-\x7e]{1,512}$/.test(result.token)) {
       throw new ProviderWriteError("invalid-response", status, { uncertain: true });
     }
     return result.token;
@@ -918,7 +836,7 @@ export class BuildkiteWriteClient {
 
   async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
     if (
-      typeof note !== "string" || !note.trim() || note.length > 255 || controlCharPattern.test(note) ||
+      typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
       !Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080
     ) {
       throw invalidWrite();

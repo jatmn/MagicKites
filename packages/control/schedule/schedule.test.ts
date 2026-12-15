@@ -187,22 +187,21 @@ test("caches frozen schedule state within a transition window and skips Temporal
   const schedule = parseSchedule({ ...office, openingTarget: 7 });
   const open = at("2026-11-27T17:00:00Z");
   const close = at("2026-11-28T01:00:00Z");
+  const first = evaluateSchedule(schedule, open);
+  expect(Object.isFrozen(first)).toBe(true);
+  expect(Object.isFrozen(first.currentTransition)).toBe(true);
+  expect(Object.isFrozen(first.nextTransition)).toBe(true);
+
   const fromEpoch = spyOn(Temporal.Instant, "fromEpochMilliseconds");
   try {
-    const first = evaluateSchedule(schedule, open);
-    expect(fromEpoch).toHaveBeenCalledTimes(1);
-    expect(Object.isFrozen(first)).toBe(true);
-    expect(Object.isFrozen(first.currentTransition)).toBe(true);
-    expect(Object.isFrozen(first.nextTransition)).toBe(true);
-
     expect(evaluateSchedule(schedule, open)).toBe(first);
     expect(evaluateSchedule(schedule, open + 60_000)).toBe(first);
     expect(evaluateSchedule(schedule, close - 1)).toBe(first);
-    expect(fromEpoch).toHaveBeenCalledTimes(1);
+    expect(fromEpoch).toHaveBeenCalledTimes(0);
 
     // Exact rollover at nextTransition.at recomputes and caches the new window.
     const closed = evaluateSchedule(schedule, close);
-    expect(fromEpoch).toHaveBeenCalledTimes(2);
+    expect(fromEpoch).toHaveBeenCalledTimes(1);
     expect(closed).not.toBe(first);
     expect(closed).toMatchObject({
       open: false,
@@ -210,14 +209,14 @@ test("caches frozen schedule state within a transition window and skips Temporal
       currentTransition: { kind: "close", at: close },
     });
     expect(evaluateSchedule(schedule, close + 1)).toBe(closed);
-    expect(fromEpoch).toHaveBeenCalledTimes(2);
+    expect(fromEpoch).toHaveBeenCalledTimes(1);
 
     // Backward clock jump before currentTransition.at recomputes the earlier window.
     const jumpedBack = evaluateSchedule(schedule, open + 1);
-    expect(fromEpoch).toHaveBeenCalledTimes(3);
+    expect(fromEpoch).toHaveBeenCalledTimes(2);
     expect(jumpedBack).toEqual(first);
     expect(evaluateSchedule(schedule, open + 2)).toBe(jumpedBack);
-    expect(fromEpoch).toHaveBeenCalledTimes(3);
+    expect(fromEpoch).toHaveBeenCalledTimes(2);
 
     // Non-integer timestamps bypass the cache and still throw RangeError.
     expect(() => evaluateSchedule(schedule, open + 0.5)).toThrow(RangeError);
@@ -269,20 +268,16 @@ test("bounds the schedule evaluation cache to 256 entries with LRU eviction", ()
 
 test("caches IANA time zone canonicalization in parseSchedule without caching invalid zones", () => {
   const zone = "Pacific/Chatham";
+  expect(parseSchedule({ ...office, timeZone: zone }).timeZone).toBe("Pacific/Chatham");
+
   const formatSpy = spyOn(Intl, "DateTimeFormat");
   try {
-    const first = parseSchedule({ ...office, timeZone: zone });
-    const callsAfterFirst = formatSpy.mock.calls.length;
-    expect(callsAfterFirst).toBe(1);
-    expect(first.timeZone).toBe("Pacific/Chatham");
-
-    const second = parseSchedule({ ...office, timeZone: zone });
-    expect(second.timeZone).toBe("Pacific/Chatham");
-    expect(formatSpy.mock.calls.length).toBe(callsAfterFirst);
+    expect(parseSchedule({ ...office, timeZone: zone }).timeZone).toBe("Pacific/Chatham");
+    expect(formatSpy).toHaveBeenCalledTimes(0);
 
     expect(() => parseSchedule({ ...office, timeZone: "Invalid/Not_A_Zone" })).toThrow(ScheduleFieldError);
     expect(() => parseSchedule({ ...office, timeZone: "Invalid/Not_A_Zone" })).toThrow(ScheduleFieldError);
-    expect(formatSpy.mock.calls.length).toBe(callsAfterFirst + 2);
+    expect(formatSpy).toHaveBeenCalledTimes(2);
   } finally {
     formatSpy.mockRestore();
   }

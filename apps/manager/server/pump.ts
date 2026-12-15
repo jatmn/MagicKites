@@ -76,8 +76,7 @@ export class OperationPump {
     if (this.#stopped || !this.#options.holdsLease()) return;
     const pending = await upcomingOperations(engine.store, batchSize + 1);
     let next = engine.now() + Math.min(30_000, intervalMs * 6);
-    for (let index = 0; index < pending.length; index++) {
-      const { id, due } = pending[index]!;
+    for (const [index, { id, due }] of pending.entries()) {
       if (index === batchSize || due > engine.now()) {
         next = Math.min(next, due);
         break;
