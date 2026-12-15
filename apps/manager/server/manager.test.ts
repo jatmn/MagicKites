@@ -2201,6 +2201,9 @@ test("an Admin can remove an empty settled pool and an archive-aware rollback ke
 
 test("an authorized replay returns its operation even after the pool has grown", async () => {
   const f = await fixture({ grants: "1234:admin:*", writes: true });
+  cleanup.push(() => f.pump.stop());
+  // Saving fleet limits kicks a budget evaluation that can defer the scale-up.
+  await f.loop.stop();
   await f.lease.step();
   const write = await sessionWithCsrf(f.send);
   await f.send("/v1/pools", write(newPool));
@@ -2221,7 +2224,6 @@ test("an authorized replay returns its operation even after the pool has grown",
     write({ action: "scale", runners: 2, revision: 3 }, "POST", { "Idempotency-Key": "scale-to-zero" }));
   expect(changed.status).toBe(409);
   expect(await changed.json()).toMatchObject({ error: "conflict-request_key" });
-  await f.pump.stop();
 });
 
 test("with every pilot check recorded, a Manager can scale down, retire and replace runners", async () => {
