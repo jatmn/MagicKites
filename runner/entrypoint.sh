@@ -18,7 +18,7 @@ append_bunny_tag() {
 }
 
 configure_start() {
-    local argument variable tags spawn=1 cpu_spawn_cap
+    local argument variable tags spawn=1 cpu_spawn_cap runner_release=
     local -a missing=()
     local tag_list='^[a-zA-Z0-9_.-]+(=[^=,[:cntrl:]]+)?(,[a-zA-Z0-9_.-]+(=[^=,[:cntrl:]]+)?)*$'
     local reserved='(^|,)(queue|bunny-app-id|bunny-pod-id|bunny-region|runner-release)(=|,|$)'
@@ -53,7 +53,7 @@ configure_start() {
             export BUILDKITE_GIT_CLONE_MIRROR_FLAGS="-v"
             export BUILDKITE_GIT_FETCH_FLAGS="-v --prune"
             export BUILDKITE_GIT_MIRRORS_PATH="$HOME/git-mirrors"
-            mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH" || fail "could not create Git mirror directory"
+            [[ -d $BUILDKITE_GIT_MIRRORS_PATH ]] || mkdir -p -- "$BUILDKITE_GIT_MIRRORS_PATH" || fail "could not create Git mirror directory"
             [[ -w $BUILDKITE_GIT_MIRRORS_PATH && -x $BUILDKITE_GIT_MIRRORS_PATH ]] \
                 || fail "Git mirror directory must be writable and searchable"
             ;;
@@ -70,7 +70,8 @@ configure_start() {
     append_bunny_tag bunny-app-id BUNNYNET_MC_APPID
     append_bunny_tag bunny-pod-id BUNNYNET_MC_PODID
     append_bunny_tag bunny-region BUNNYNET_MC_REGION
-    tags="${tags:+$tags,}runner-release=$(</etc/buildkite-agent/runner-release)"
+    IFS= read -r runner_release < /etc/buildkite-agent/runner-release || [[ -n $runner_release ]]
+    tags="${tags:+$tags,}runner-release=$runner_release"
 
     export BUILDKITE_AGENT_NAME="${BUILDKITE_AGENT_NAME:-bunny-%random}"
     export BUILDKITE_AGENT_TAGS="$tags"
