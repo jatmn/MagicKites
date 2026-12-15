@@ -1,10 +1,12 @@
 # Fleet dashboard
 
-The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **New pool**, **Activity**, **Analytics**, **Usage**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
+The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **New pool**, **Activity**, **Analytics**, **Usage**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
 An installation Admin can create a pool from **New pool**, including on a new installation with no pools. Creation saves the pool's configuration and ceiling, and a scaling policy if one is chosen. Without one, no runners start: open the pool's details and choose **Settings** to save it, or use **Open Settings** on the pool's scaling warning. The pool card also warns, with the same action, when its operating maximum holds it below what its scaling policy asks for. From **Settings**, open a pool directly and choose **Scaling**, **Schedule** or **Capacity**. Each section shows its save result next to its Save button.
 
 The container dialog offers authorized users pause, resume, replacement and retirement for the selected runner. The panel shows provider-write and retirement gates and tracks the operation after submission. The Activity panel also shows operations after the container dialog closes.
+
+Modal dialogs (pool creation, pool settings, runner configuration, and fleet maintenance) restore focus to the triggering control when dismissed, support Escape dismissal unless the dialog sets `closedby="none"`, `data-busy="true"`, or disables its Close/Cancel button, and support backdrop-click dismissal while no form fields have unsaved edits. When creating a pool or rotating an agent token produces preflight warnings, the dialog displays categorized status badges and concrete next steps before scaling out.
 
 The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fleet` routes. Each pool card opens its settings (schedule, start or stop, operating limit, scaling policy and, for Admins, the ceiling) through the pool settings routes, and Admins also see the fleet capacity form. Analytics loads the chart renderer on demand. Fleet keeps alerts live and leaves usage, budgets and releases to their own pages. A Releases panel shows the latest published release with its notes as plain text, the manager's own release with a notice when a newer one is out, and each pool's release with how many runners still run an older one; Admins upgrade a pool to the latest release, set it to any version and image digest, such as an unpublished pilot build, or roll it back to the one it ran before. Controls a role can't use are shown disabled or left out. A signed-out visitor can open `/auth/github/start`. In visible tabs the dashboard streams fleet and activity updates, including operation progress, and falls back to polling when stream events are unavailable. Provider observations are scoped to the pools the session can access.
 
@@ -21,6 +23,7 @@ Use Bun 1.4.4. From the repository root, validate and bundle the dashboard and c
 cd apps/web
 bun install --frozen-lockfile
 bun run check
+bun test
 bun run build
 cd ../manager/fleet
 bun install --frozen-lockfile
@@ -30,7 +33,7 @@ bun test
 
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
-The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. Missing provider readings are displayed as **Unknown**.
+The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. `index.html` declares `<meta name="color-scheme" content="light dark">` so dark-mode browsers avoid a light flash on initial load while keeping strict CSP with no inline scripts or styles; if dashboard initialization throws, `entry.ts` displays an error alert with a **Reload** button. Missing provider readings are displayed as **Unknown**.
 
 ## Savings and scaling profiles
 

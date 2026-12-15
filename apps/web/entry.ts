@@ -1,13 +1,33 @@
 import { mountDashboard } from "./dashboard-shell.tsx";
 import { startDashboard } from "./main.tsx";
 
-mountDashboard();
-try {
-  startDashboard();
-} catch {
-  const notice = document.getElementById("notice");
-  if (notice) {
-    notice.dataset.tone = "error";
-    notice.textContent = "Dashboard unavailable. Reload the page to retry.";
+function createReloadButton() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "button secondary";
+  button.textContent = "Reload";
+  button.addEventListener("click", () => window.location.reload());
+  return button;
+}
+
+function showStartupError() {
+  const existing = document.getElementById("notice");
+  const target = existing ?? document.createElement("p");
+  if (!existing) target.className = "notice";
+  target.hidden = false;
+  target.dataset.tone = "error";
+  target.setAttribute("role", "alert");
+  target.replaceChildren("Dashboard unavailable. Reload the page to retry. ", createReloadButton());
+  if (!existing) {
+    const container = document.getElementById("dashboard") ?? document.body;
+    container?.replaceChildren(target);
   }
+}
+
+try {
+  mountDashboard();
+  startDashboard();
+} catch (error) {
+  console.error("Dashboard failed to start.", error);
+  showStartupError();
 }

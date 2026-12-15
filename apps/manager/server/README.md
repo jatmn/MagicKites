@@ -186,3 +186,28 @@ wake its pump immediately. During a rollout or with multiple managers, a
 standby can accept a submission but cannot wake the leader. The leader can
 sleep for up to 30 seconds before checking the shared store again, up from
 five seconds. An in-flight step can delay pickup further.
+
+## Runner telemetry
+
+Managed runners receive `PUBLIC_URL/v1/telemetry` and a per-runner bearer token
+at creation and report in-pod metrics and job summaries to `POST /v1/telemetry`.
+The route caches live Bunny pod lookups per app for 60 seconds and verified
+`(app, pod)` pairs for 10 minutes so periodic reports avoid unnecessary database
+and provider reads.
+
+Telemetry is strictly runner-reported and informational: nothing that decides
+scaling, drains, budgets, or Bunny cost accounting reads it, and missing
+telemetry never blocks jobs. When runner-reported details do not appear in the
+container dialog, check:
+
+- **CDN forwarding and reachability.** Confirm the Pull Zone routes
+  `POST /v1/telemetry` to the manager with the `Authorization` header intact,
+  no `Cookie` header added (`400 cookies-not-accepted`), and `Content-Type: application/json`
+  (`415 json-required`), and that runner containers can reach `PUBLIC_URL`.
+- **Pod verification.** A brand-new pod not yet in stored charts is checked
+  against Bunny's live app overview. If Bunny cannot be reached, the manager
+  logs `telemetry-live-pods-error` and answers `503 live-pods-unavailable`; an
+  unmatched pod receives `403 unknown-pod`.
+- **Token and rate limits.** Retired or unrecognized tokens receive
+  `401 invalid-token`. Exceeding the per-runner cadence or flooding unknown
+  tokens returns `429 rate-limited` with `Retry-After: 5`.
