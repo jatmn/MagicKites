@@ -73,6 +73,97 @@ test("Bunny bootstrap and signalled sessions use the credentials selected at ope
   }
 });
 
+test("read-only batches use BEGIN DEFERRED, writes use BEGIN IMMEDIATE, and session calls reuse one Database client", async () => {
+  const beginSqls: string[] = [];
+  const signals: Array<AbortSignal | undefined> = [];
+  const recordRequest: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      const { requests: [{ batch: { steps } }] } = JSON.parse(String(init?.body)) as {
+        requests: [{ batch: { steps: Array<{ stmt: { sql: string } }> } }];
+      };
+      const begin = steps.find(({ stmt }) => stmt.sql.startsWith("BEGIN "));
+      if (begin) beginSqls.push(begin.stmt.sql);
+      return Response.json({ results: [{ type: "ok", response: { result: {
+        step_results: steps.map(() => ({ cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null })),
+        step_errors: steps.map(() => null),
+      } } }] });
+    },
+    { preconnect: fetch.preconnect },
+  );
+
+  const origBatch = Database.prototype.batch;
+  const batchSpy = spyOn(Database.prototype, "batch");
+  const seenInstances = new Set<Database>();
+  batchSpy.mockImplementation(function (this: Database, statements, options) {
+    seenInstances.add(this);
+    return origBatch.bind(this)(statements, options);
+  });
+
+  try {
+    const store = await BunnyControlStore.open({ url: "http://127.0.0.1:8080", fetch: recordRequest });
+    beginSqls.length = 0;
+
+    // Pure SELECT batch -> BEGIN DEFERRED
+    await store.runBatch([{ sql: "SELECT 1 AS ok" }]);
+    // listPools -> BEGIN DEFERRED
+    await store.listPools("*");
+    // find with AbortSignal -> BEGIN IMMEDIATE (reads primary for revocation visibility), reusing the same Database client
+    const c1 = new AbortController();
+    await store.find(Buffer.alloc(32, 1).toString("base64url"), c1.signal);
+    // write batch -> BEGIN IMMEDIATE
+    await store.runBatch([{ sql: "UPDATE pools SET revision = revision WHERE 1 = 0" }]);
+    // touch with AbortSignal -> BEGIN IMMEDIATE, still reusing the same Database client
+    const c2 = new AbortController();
+    await store.touch(Buffer.alloc(32, 1).toString("base64url"), Date.now() + 60_000, c2.signal);
+    // revoke with AbortSignal -> BEGIN IMMEDIATE, still reusing the same Database client
+    const c3 = new AbortController();
+    await store.revoke(Buffer.alloc(32, 2).toString("base64url"), Date.now(), c3.signal);
+
+    expect(beginSqls).toEqual([
+      "BEGIN DEFERRED",
+      "BEGIN DEFERRED",
+      "BEGIN IMMEDIATE",
+      "BEGIN IMMEDIATE",
+      "BEGIN IMMEDIATE",
+      "BEGIN IMMEDIATE",
+    ]);
+    expect(seenInstances.size).toBe(1);
+    expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+  } finally {
+    batchSpy.mockRestore();
+  }
+});
+
+test("BunnyControlStore preserves TIMEOUT client error code without leaking raw transport details", async () => {
+  const timeoutFetch: typeof fetch = Object.assign(
+    async () => {
+      const error = new Error("secret internal host 10.0.0.99 timed out");
+      error.name = "TimeoutError";
+      throw error;
+    },
+    { preconnect: fetch.preconnect },
+  );
+  const store = await BunnyControlStore.open({
+    url: "http://127.0.0.1:8080",
+    fetch: Object.assign(
+      async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const { requests: [{ batch: { steps } }] } = JSON.parse(String(init?.body)) as {
+          requests: [{ batch: { steps: unknown[] } }];
+        };
+        return Response.json({ results: [{ type: "ok", response: { result: {
+          step_results: steps.map(() => ({ cols: [], rows: [], affected_row_count: 0, last_insert_rowid: null })),
+          step_errors: steps.map(() => null),
+        } } }] });
+      },
+      { preconnect: fetch.preconnect },
+    ),
+  });
+  expect(store).toBeDefined();
+  await expect(BunnyControlStore.open({ url: "http://127.0.0.1:8080", fetch: timeoutFetch }))
+    .rejects.toMatchObject({ kind: "database", code: "TIMEOUT", message: "Bunny Database control batch failed (database)" });
+});
+
 test.skipIf(!referenceUrl)("runs the control store contract through the official SDK and sqld", async () => {
   const url = new URL(referenceUrl!);
   if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.port === "") {

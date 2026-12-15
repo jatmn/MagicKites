@@ -6,6 +6,10 @@ const agentOrigin = restOrigin.replace("https://api.", "https://agent.");
 const graphQLEndpoint = "https://graphql.buildkite.com/v1";
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxListPages = 100;
+const defaultInteractiveListPages = 5;
+const defaultFirstPageTimeoutMs = 2_000;
+const defaultListTotalBudgetMs = 4_000;
+const backgroundListBudgetMs = 20_000;
 const pageSize = 100;
 const tokenReadTimeoutMs = 2_000;
 export const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
@@ -315,6 +319,18 @@ function tokenTimestamp(value: unknown): number | null | undefined {
 const unclusteredTokenTypes = /^(?:unclustered|legacy|organization)(?:_agent)?(?:_token)?$/;
 const clusterTokenTypes = /^(?:(?:scoped_)?cluster(?:ed)?|scoped|(?:organization_)?queue)(?:_agent)?(?:_token)?$/;
 
+export interface ListAgentsOptions {
+  signal?: AbortSignal;
+  /** Maximum time allowed for page 1. Defaults to 2_000ms. */
+  firstPageTimeoutMs?: number;
+  /** Overall interactive budget across pages. Defaults to 4_000ms. */
+  totalBudgetMs?: number;
+  /** Maximum pages fetched interactively before continuing in background. */
+  maxPages?: number;
+  /** Invoked when remaining pages complete in the background to warm cache. */
+  onBackgroundComplete?: (registrations: BuildkiteRegistration[]) => void;
+}
+
 export class BuildkiteReadClient {
   readonly #organization: string;
   readonly #agentsUrl: URL;
@@ -602,11 +618,108 @@ export class BuildkiteReadClient {
   }
 
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
-  async listAgents(queueId: string): Promise<BuildkiteRegistration[]> {
+  async listAgents(queueId: string, signalOrOptions?: AbortSignal | ListAgentsOptions): Promise<BuildkiteRegistration[]> {
     if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(this.#agentsUrl);
     url.searchParams.set("cluster_queue_id", queueId);
-    return this.#list(url, parseRegistration);
+    const options: ListAgentsOptions = signalOrOptions instanceof AbortSignal
+      ? { signal: signalOrOptions }
+      : (signalOrOptions ?? {});
+    const callerSignal = options.signal;
+    const bounded =
+      options.firstPageTimeoutMs !== undefined ||
+      options.totalBudgetMs !== undefined ||
+      options.maxPages !== undefined ||
+      options.onBackgroundComplete !== undefined;
+    // Control-loop and engine callers opt out of tight interactive budgets so pause/resume
+    // readback always receives complete queue pagination with the standard transport timeout.
+    if (!bounded) return this.#list(url, parseRegistration, callerSignal);
+
+    const firstPageTimeoutMs = options.firstPageTimeoutMs ?? defaultFirstPageTimeoutMs;
+    const totalBudgetMs = options.totalBudgetMs ?? defaultListTotalBudgetMs;
+    const interactiveMaxPages = options.maxPages ?? (options.onBackgroundComplete ? defaultInteractiveListPages : maxListPages);
+    const deadline = performance.now() + totalBudgetMs;
+
+    url.searchParams.set("per_page", String(pageSize));
+    const entries = new Map<string, BuildkiteRegistration>();
+    let page: number | null = 1;
+    let fetched = 0;
+
+    const continueInBackground = (startPage: number) => {
+      if (!options.onBackgroundComplete || callerSignal?.aborted) return;
+      const notify = options.onBackgroundComplete;
+      const bgUrl = new URL(url);
+      const bgEntries = new Map(entries);
+      const bgSignal = AbortSignal.timeout(backgroundListBudgetMs);
+      void (async () => {
+        let next: number | null = startPage;
+        while (next !== null && !bgSignal.aborted) {
+          bgUrl.searchParams.set("page", String(next));
+          const { data, headers } = await readProviderResponse({
+            url: bgUrl, headers: this.#headers, fetch: this.#fetch, signal: bgSignal,
+            getRateLimitDelayMs: buildkiteRateLimitDelayMs, retry: false,
+          });
+          if (!Array.isArray(data)) return;
+          for (const entry of data) {
+            const parsed = parseRegistration(entry);
+            bgEntries.set(parsed.id, parsed);
+          }
+          next = nextPage(headers.get("Link"), bgUrl, next);
+        }
+        if (next === null) notify([...bgEntries.values()]);
+      })().catch(() => {});
+    };
+
+    while (page !== null) {
+      if (callerSignal?.aborted) throw new ProviderError("unavailable");
+      const remaining = deadline - performance.now();
+      if (fetched > 0 && (fetched >= interactiveMaxPages || remaining <= 0)) {
+        continueInBackground(page);
+        break;
+      }
+      const pageTimeout = fetched === 0 ? Math.min(firstPageTimeoutMs, totalBudgetMs) : remaining;
+      if (pageTimeout <= 0) {
+        if (fetched > 0) {
+          continueInBackground(page);
+          break;
+        }
+        throw new ProviderError("unavailable");
+      }
+      const currentPage = page;
+      url.searchParams.set("page", String(currentPage));
+      const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(pageTimeout)));
+      const pageSignal = callerSignal ? AbortSignal.any([callerSignal, budgetSignal]) : budgetSignal;
+      try {
+        const { data, headers } = await readProviderResponse({
+          url, headers: this.#headers, fetch: this.#fetch, signal: pageSignal,
+          getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        });
+        if (!Array.isArray(data)) throw new ProviderError("invalid-response");
+        for (const entry of data) {
+          const parsed = parseRegistration(entry);
+          if (entries.has(parsed.id)) throw new ProviderError("invalid-response");
+          entries.set(parsed.id, parsed);
+        }
+        fetched++;
+        // Follow the documented page number but never replay URLs or credentials from the header.
+        page = nextPage(headers.get("Link"), url, currentPage);
+      } catch (error) {
+        // If page 2+ exceeded the interactive budget (not caller abort or auth/invalid error),
+        // return what we have and finish remaining pages in the background.
+        if (
+          fetched > 0 &&
+          !callerSignal?.aborted &&
+          budgetSignal.aborted &&
+          error instanceof ProviderError &&
+          error.kind === "unavailable"
+        ) {
+          continueInBackground(currentPage);
+          break;
+        }
+        throw error;
+      }
+    }
+    return [...entries.values()];
   }
 
   async #list<T extends { id: string }>(url: URL, parse: (entry: unknown) => T, signal?: AbortSignal): Promise<T[]> {
@@ -631,11 +744,11 @@ export class BuildkiteReadClient {
     return [...entries.values()];
   }
 
-  async getAgent(agentId: string): Promise<BuildkiteRegistration> {
+  async getAgent(agentId: string, signal?: AbortSignal): Promise<BuildkiteRegistration> {
     if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
     const url = new URL(`${this.#agentsUrl.href}/${agentId}`);
     const agent = parseRegistration(await readProviderJson({
-      url, headers: this.#headers, fetch: this.#fetch,
+      url, headers: this.#headers, fetch: this.#fetch, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (agent.id !== agentId) throw new ProviderError("invalid-response");
@@ -730,7 +843,7 @@ export class BuildkiteReadClient {
     return { connectedAt: ms(agent.connectedAt), jobs, complete };
   }
 
-  async getAgentStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus> {
+  async getAgentStatus(registration: BuildkiteRegistration, signal?: AbortSignal): Promise<BuildkiteAgentStatus> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) {
       throw new ProviderError("invalid-request");
     }
@@ -739,7 +852,7 @@ export class BuildkiteReadClient {
       variables: { slug: `${this.#organization}/${registration.id}` },
     };
     const envelope = object(await readProviderJson({
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body, signal,
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));
     if (envelope.errors !== undefined) {
@@ -750,14 +863,14 @@ export class BuildkiteReadClient {
   }
 
   /** One GraphQL request per control-loop batch. Keep critical drain reads independent. */
-  async getAgentStatuses(registrations: BuildkiteRegistration[]): Promise<(BuildkiteAgentStatus | null)[]> {
+  async getAgentStatuses(registrations: BuildkiteRegistration[], signal?: AbortSignal): Promise<(BuildkiteAgentStatus | null)[]> {
     if (!registrations.length || registrations.length > 8 ||
         registrations.some(r => !uuidPattern.test(r.id) || !r.graphqlId)) throw new ProviderError("invalid-request");
     const variables = Object.fromEntries(registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]));
     const args = registrations.map((_, i) => "$s" + i + ": ID!").join(", ");
     const selections = registrations.map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`).join("\n");
     const envelope = object(await readProviderJson({
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL,
+      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
       body: { query: `query AgentStatuses(${args}) { ${selections} }`, variables },
       getRateLimitDelayMs: buildkiteRateLimitDelayMs,
     }));

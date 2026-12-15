@@ -806,3 +806,158 @@ export function safeJobUrl(value: string | null): string | null {
     return null;
   }
 }
+
+export interface FleetLoadErrorInfo {
+  readonly kind: "http" | "timeout" | "network" | "parse" | "render";
+  readonly target: "session" | "fleet";
+  readonly status?: number;
+  readonly reason?: string;
+  readonly hasExistingFleet: boolean;
+  readonly retryAfterSeconds?: number;
+}
+
+export interface FleetNotice {
+  readonly message: string;
+  readonly tone: "warning" | "loading" | "error";
+  readonly retry: boolean;
+}
+
+/** Map a session or fleet load failure into plain-language banner copy without exposing raw backend errors. */
+export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
+  if (info.kind === "parse" || info.kind === "render") {
+    return {
+      message: "The dashboard could not read or display the manager’s response. Reload the page or click Refresh to try again.",
+      tone: "error",
+      retry: false,
+    };
+  }
+  if (info.kind === "timeout") {
+    if (info.target === "session") {
+      return { message: "Checking your session timed out. Retrying…", tone: "warning", retry: true };
+    }
+    return {
+      message: info.hasExistingFleet
+        ? "Live refresh timed out — showing last known fleet state. Use Refresh to retry."
+        : "The manager did not answer in time. Retrying…",
+      tone: "warning",
+      retry: true,
+    };
+  }
+  if (info.kind === "network") {
+    if (info.target === "session") {
+      return { message: "Could not reach the manager to verify your session. Retrying…", tone: "warning", retry: true };
+    }
+    return {
+      message: info.hasExistingFleet
+        ? "Could not reach the manager — showing last known fleet state. Use Refresh to retry."
+        : "Could not reach the manager. Retrying…",
+      tone: "warning",
+      retry: true,
+    };
+  }
+
+  // HTTP error responses (structured 503 reasons or other non-ok status codes).
+  switch (info.reason) {
+    case "store-timeout":
+      return {
+        message: info.hasExistingFleet
+          ? "Live refresh failed — the manager's database did not answer in time. Showing last known fleet state."
+          : "The manager's database did not answer in time. Retrying…",
+        tone: "warning",
+        retry: true,
+      };
+    case "store-unavailable":
+      return {
+        message: info.hasExistingFleet
+          ? "Live refresh failed — the manager's database is temporarily unavailable. Showing last known fleet state."
+          : "The manager's database is temporarily unavailable. Retrying…",
+        tone: "warning",
+        retry: true,
+      };
+    case "provider-auth":
+      return {
+        message: "A provider API token was rejected. Check the manager's Bunny and Buildkite credentials.",
+        tone: "error",
+        retry: true,
+      };
+    case "rate-limited":
+      return {
+        message: info.hasExistingFleet
+          ? "A provider API rate limit was reached — showing last known fleet state. Retrying shortly…"
+          : "A provider API rate limit was reached. Retrying shortly…",
+        tone: "warning",
+        retry: true,
+      };
+    case "starting":
+      return {
+        message: "The manager is starting up. Retrying…",
+        tone: "loading",
+        retry: true,
+      };
+    case "budget":
+      return {
+        message: info.hasExistingFleet
+          ? "Live refresh took too long — showing last known fleet state. Retrying…"
+          : "Fleet observations are still loading. Retrying…",
+        tone: "loading",
+        retry: true,
+      };
+    case "internal":
+      return {
+        message: info.hasExistingFleet
+          ? "Live refresh failed because the manager hit an unexpected error. Showing last known fleet state."
+          : "Fleet could not load because the manager hit an unexpected error. Use Refresh to retry.",
+        tone: "error",
+        retry: true,
+      };
+    default:
+      break;
+  }
+
+  if (info.target === "session") {
+    return {
+      message: "The session is temporarily unavailable. Use Refresh to retry.",
+      tone: "warning",
+      retry: true,
+    };
+  }
+  if (info.status === 503 && !info.hasExistingFleet) {
+    return {
+      message: "Fleet observations are still loading. Retrying…",
+      tone: "loading",
+      retry: true,
+    };
+  }
+  if (info.hasExistingFleet) {
+    return {
+      message: "Live refresh failed — showing last known fleet state. Use Refresh to retry.",
+      tone: "warning",
+      retry: true,
+    };
+  }
+  return {
+    message: info.status
+      ? `The manager returned an error (HTTP ${info.status}). Use Refresh to retry.`
+      : "Fleet observations are temporarily unavailable. Use Refresh to retry.",
+    tone: "error",
+    retry: true,
+  };
+}
+
+export function describeProviderAuthIssue(issue: { provider: "bunny" | "buildkite"; status: 401 | 403 }): string {
+  const provider = issue.provider === "bunny" ? "Bunny" : "Buildkite";
+  return issue.status === 401
+    ? `${provider} API token rejected (HTTP 401)`
+    : `${provider} API permission denied (HTTP 403)`;
+}
+
+export function describeFleetAuthNotice(pools: readonly Pool[]): string | null {
+  const labels = new Set<string>();
+  for (const pool of pools) {
+    for (const issue of pool.providerAuthErrors ?? []) {
+      labels.add(describeProviderAuthIssue(issue));
+    }
+  }
+  if (labels.size === 0) return null;
+  return `${[...labels].join(" · ")}. Check the manager's configured credentials.`;
+}

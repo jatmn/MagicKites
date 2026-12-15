@@ -202,3 +202,114 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
   expect(b?.current?.runners).toHaveLength(12);
   expect(peak).toBe(6);
 });
+
+test("startup readiness serves 503 starting for API calls and auto-retrying HTML for browsers, and recovers via backoff", async () => {
+  const { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler } = await import("./app.ts");
+  const starting = createStartingHandler("https://ci-admin.example.test");
+
+  // Rejects foreign Host even while booting.
+  const wrongHost = await starting(new Request("http://10.0.0.5:3000/", { headers: { Host: "evil.example" } }));
+  expect(wrongHost.status).toBe(421);
+
+  // Browser navigation gets an auto-retrying HTML Starting page.
+  const htmlRes = await starting(new Request("http://10.0.0.5:3000/", {
+    headers: { Host: "ci-admin.example.test", Accept: "text/html" },
+  }));
+  expect(htmlRes.status).toBe(503);
+  expect(htmlRes.headers.get("Retry-After")).toBe("5");
+  expect(htmlRes.headers.get("Content-Type")).toContain("text/html");
+  const html = await htmlRes.text();
+  expect(html).toContain("Starting…");
+  expect(html).toContain('http-equiv="refresh"');
+
+  // API calls and /readyz get structured 503 starting JSON.
+  const fleetRes = await starting(new Request("http://10.0.0.5:3000/v1/fleet", {
+    headers: { Host: "ci-admin.example.test" },
+  }));
+  expect(fleetRes.status).toBe(503);
+  expect(fleetRes.headers.get("Retry-After")).toBe("5");
+  expect(await fleetRes.json()).toEqual({ error: "fleet-unavailable", reason: "starting" });
+
+  for (const path of ["/v1/session", "/readyz"]) {
+    const res = await starting(new Request(`http://10.0.0.5:3000${path}`, {
+      headers: { Host: "ci-admin.example.test" },
+    }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "starting", reason: "starting" });
+  }
+
+  // bootstrapWithBackoff retries initial failures with backoff and returns once DB opens.
+  let attempts = 0;
+  const retries: Array<{ attempt: number; delayMs: number }> = [];
+  const opened = await bootstrapWithBackoff(async () => {
+    attempts++;
+    if (attempts < 3) throw new Error("db unreachable");
+    return { ready: true };
+  }, {
+    initialDelayMs: 10,
+    maxDelayMs: 40,
+    onRetry: (attempt, delayMs) => retries.push({ attempt, delayMs }),
+  });
+  expect(opened).toEqual({ ready: true });
+  expect(attempts).toBe(3);
+  expect(retries).toEqual([{ attempt: 1, delayMs: 10 }, { attempt: 2, delayMs: 20 }]);
+
+  // Permanent failure hits the bounded cap instead of looping forever.
+  let boundedAttempts = 0;
+  await expect(bootstrapWithBackoff(async () => {
+    boundedAttempts++;
+    throw new Error("permanent database misconfiguration");
+  }, {
+    initialDelayMs: 5,
+    maxDelayMs: 10,
+    maxAttempts: 3,
+  })).rejects.toBeInstanceOf(BootstrapExhaustedError);
+  expect(boundedAttempts).toBe(3);
+
+  // Elapsed wait cap also stops retries cleanly.
+  let clock = 0;
+  await expect(bootstrapWithBackoff(async () => {
+    clock += 60;
+    throw new Error("still down");
+  }, {
+    initialDelayMs: 5,
+    maxWaitMs: 50,
+    now: () => clock,
+  })).rejects.toBeInstanceOf(BootstrapExhaustedError);
+
+  // Aborting stops bootstrap retries cleanly.
+  const abort = new AbortController();
+  const pending = bootstrapWithBackoff(async () => { throw new Error("still down"); }, {
+    signal: abort.signal,
+    initialDelayMs: 5_000,
+    onRetry: () => abort.abort(),
+  });
+  expect(await pending).toBeNull();
+});
+
+test("createFleetReader settles promptly even when provider reads reject asynchronously", async () => {
+  const { createFleetReader } = await import("./observe.ts");
+  const pool = {
+    poolId: "pool-reject", revision: 1, queueId: "q-1", queueKey: "ci-a", region: "DE",
+    namePattern: "a-%d", desiredVersion: "0.2.0",
+    runners: [{
+      runnerId: "r-1", slot: 1, plannedName: "a-1", appId: "app-1",
+      releaseDigest: "sha256:fixture", state: "ready",
+    }],
+  };
+  const readPools = createFleetReader({
+    store: { listPools: () => [pool] },
+    bunny: { getOverview: async () => { throw new Error("unexpected bunny crash"); } },
+    buildkite: {
+      listAgents: async () => { throw new Error("unexpected buildkite crash"); },
+      getAgent: async () => { throw new Error("unexpected"); },
+      getAgentStatus: async () => { throw new Error("unexpected"); },
+    },
+    responseBudgetMs: 2_000,
+  });
+  const t0 = performance.now();
+  const [snapshot] = await readPools({ allPools: true });
+  expect(performance.now() - t0).toBeLessThan(200);
+  expect(snapshot?.id).toBe("pool-reject");
+  expect(snapshot?.current).toBeNull();
+});

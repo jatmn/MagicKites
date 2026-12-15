@@ -108,7 +108,7 @@ export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPaylo
   const { totals, pools } = data;
   const unavailablePools = Math.max(0, totals.totalPools - totals.observedPools);
   const warningPools = pools.filter((pool) =>
-    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped)).length;
+    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length)).length;
   const inventoryFailures = pools.filter((pool) => Boolean(pool.control?.inventoryFailure)).length;
   const attentionPools = Math.max(unavailablePools, warningPools);
   const { open, critical } = countOpenAlerts(alertData);
@@ -403,7 +403,7 @@ function poolCountSummary(pool: Pool): string {
 type PoolStatusFilter = "all" | "active" | "off" | "attention";
 
 function poolNeedsAttention(pool: Pool): boolean {
-  return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped);
+  return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length);
 }
 
 export function PoolDirectory({ pools, settings, power, canCreate = false, title }: {

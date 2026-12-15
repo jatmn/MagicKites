@@ -780,3 +780,76 @@ test("rejects GraphQL status whose global ID does not match the derived Relay ag
     await expect(client.getAgentStatus(registration)).rejects.toMatchObject({ kind: "invalid-response" });
   });
 });
+
+test("listAgents respects AbortSignal and first-page timeout budget", async () => {
+  const controller = new AbortController();
+  const started = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+  const client = new BuildkiteReadClient({
+    organization,
+    token,
+    fetch: (_url, init) => {
+      started.resolve();
+      return new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener("abort", () => {
+          aborted.resolve();
+          reject(init.signal?.reason ?? new Error("aborted"));
+        }, { once: true });
+      });
+    },
+  });
+
+  const pending = client.listAgents(queueId, controller.signal);
+  await started.promise;
+  controller.abort();
+  await aborted.promise;
+  await expect(pending).rejects.toMatchObject({ kind: "unavailable" });
+
+  // First-page timeout budget aborts a stalled page 1 promptly.
+  const t0 = performance.now();
+  await expect(client.listAgents(queueId, { firstPageTimeoutMs: 60, totalBudgetMs: 120 }))
+    .rejects.toMatchObject({ kind: "unavailable" });
+  expect(performance.now() - t0).toBeLessThan(500);
+});
+
+test("listAgents stops at interactive maxPages and continues remaining pages in background", async () => {
+  const bgDone = Promise.withResolvers<Awaited<ReturnType<BuildkiteReadClient["listAgents"]>>>();
+  const pagesSeen: string[] = [];
+  await withFixture((request) => {
+    const page = new URL(request.url).searchParams.get("page") ?? "1";
+    pagesSeen.push(page);
+    if (page === "1") {
+      return Response.json([firstRegistration()], {
+        headers: { Link: `<${restOrigin}${agentsPath}?page=2>; rel="next"` },
+      });
+    }
+    return Response.json([{ ...firstRegistration(), id: secondId, name: "ci-linux-02" }]);
+  }, async (client) => {
+    const interactive = await client.listAgents(queueId, {
+      maxPages: 1,
+      onBackgroundComplete: (all) => bgDone.resolve(all),
+    });
+    expect(interactive.map(({ id }) => id)).toEqual([firstId]);
+    const background = await bgDone.promise;
+    expect(background.map(({ id }) => id)).toEqual([firstId, secondId]);
+  });
+  expect(pagesSeen).toEqual(["1", "2"]);
+});
+
+test("listAgents defaults to complete pagination for control-loop/engine callers without opt-in interactive budgets", async () => {
+  const totalPages = 7;
+  const pagesSeen: number[] = [];
+  await withFixture((request) => {
+    const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
+    pagesSeen.push(page);
+    const id = `00000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
+    const headers: Record<string, string> = page < totalPages
+      ? { Link: `<${restOrigin}${agentsPath}?page=${page + 1}>; rel="next"` }
+      : {};
+    return Response.json([{ ...firstRegistration(), id, name: `ci-linux-${page}` }], { headers });
+  }, async (client) => {
+    const all = await client.listAgents(queueId);
+    expect(all).toHaveLength(totalPages);
+  });
+  expect(pagesSeen).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});

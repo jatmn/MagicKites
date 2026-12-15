@@ -157,8 +157,132 @@ function preferredStaticEncoding(request: Request, hasBr: boolean, hasGzip: bool
   return brQ >= gzipQ ? "br" : "gzip";
 }
 
-function json(status: number, error: string, headers: HeadersInit = {}): Response {
-  return Response.json({ error }, { status, headers });
+function json(status: number, error: string, headers: HeadersInit = {}, extra: Record<string, unknown> = {}): Response {
+  return Response.json({ error, ...extra }, { status, headers });
+}
+
+const startingPageHtml = [
+  "<!doctype html>",
+  '<html lang="en"><head><meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width,initial-scale=1">',
+  '<meta http-equiv="refresh" content="3">',
+  "<title>Starting… · MagicKites</title>",
+  "<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#e2e8f0}main{max-width:26rem;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#94a3b8;margin:0}</style>",
+  "</head><body><main><h1>Starting…</h1><p>The manager is connecting to its database. This page will reload automatically.</p></main></body></html>",
+].join("");
+
+const startingPageCsp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
+
+/**
+ * Fallback HTTP handler served while the manager is opening its database.
+ * Answers 503 `starting` for API calls and a small auto-retrying HTML page for browsers.
+ */
+export function createStartingHandler(publicUrl: string) {
+  const origin = new URL(publicUrl);
+  return async function fetch(request: Request): Promise<Response> {
+    const baseHeaders = {
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+    };
+    const host = request.headers.get("Host")?.toLowerCase();
+    if (host !== origin.host) {
+      return Response.json({ error: "invalid-host" }, { status: 421, headers: baseHeaders });
+    }
+    const { pathname } = new URL(request.url);
+    const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/") || pathname === "/readyz";
+    if (isApi) {
+      const isFleet = pathname === "/v1/fleet" || pathname === "/v1/pools" || /^\/v1\/pools\/[^/]+$/.test(pathname);
+      return Response.json(
+        isFleet ? { error: "fleet-unavailable", reason: "starting" } : { error: "starting", reason: "starting" },
+        { status: 503, headers: { ...baseHeaders, "Retry-After": "5" } },
+      );
+    }
+    const wantsHtml = request.method === "GET" || request.method === "HEAD";
+    if (wantsHtml) {
+      return new Response(request.method === "HEAD" ? null : startingPageHtml, {
+        status: 503,
+        headers: {
+          ...baseHeaders,
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": startingPageCsp,
+          "Retry-After": "5",
+        },
+      });
+    }
+    return Response.json({ error: "starting", reason: "starting" }, {
+      status: 503,
+      headers: { ...baseHeaders, "Retry-After": "5" },
+    });
+  };
+}
+
+export class BootstrapExhaustedError extends Error {
+  constructor(
+    readonly attempts: number,
+    readonly elapsedMs: number,
+  ) {
+    super(`Database bootstrap exhausted after ${attempts} attempts`);
+    this.name = "BootstrapExhaustedError";
+  }
+}
+
+const defaultMaxBootstrapWaitMs = 10 * 60 * 1_000;
+
+/**
+ * Retry database bootstrap with bounded exponential backoff until it succeeds,
+ * aborts (returns null), or exhausts its wait/attempt cap (throws BootstrapExhaustedError).
+ */
+export async function bootstrapWithBackoff<T>(
+  open: () => Promise<T>,
+  options: {
+    signal?: AbortSignal;
+    initialDelayMs?: number;
+    maxDelayMs?: number;
+    maxWaitMs?: number;
+    maxAttempts?: number;
+    now?: () => number;
+    onRetry?: (attempt: number, delayMs: number) => void;
+  } = {},
+): Promise<T | null> {
+  const initialDelayMs = options.initialDelayMs ?? 1_000;
+  const maxDelayMs = options.maxDelayMs ?? 15_000;
+  const maxWaitMs = options.maxWaitMs ?? defaultMaxBootstrapWaitMs;
+  const now = options.now ?? Date.now;
+  const startedAt = now();
+  let attempt = 0;
+  while (!options.signal?.aborted) {
+    attempt++;
+    try {
+      return await open();
+    } catch {
+      if (options.signal?.aborted) return null;
+      const elapsedMs = Math.max(0, now() - startedAt);
+      if (
+        (options.maxAttempts !== undefined && attempt >= options.maxAttempts) ||
+        elapsedMs >= maxWaitMs
+      ) {
+        throw new BootstrapExhaustedError(attempt, elapsedMs);
+      }
+      const remainingMs = Math.max(1, maxWaitMs - elapsedMs);
+      const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(attempt - 1, 5), remainingMs);
+      options.onRetry?.(attempt, delayMs);
+      if (options.signal?.aborted) return null;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          options.signal?.removeEventListener("abort", onAbort);
+          resolve();
+        }, delayMs);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+  }
+  return null;
 }
 
 /**
@@ -201,7 +325,14 @@ export function createManagerApp(options: ManagerAppOptions) {
       (path === "/v1/fleet" || path === "/v1/pools" || path.startsWith("/v1/pools/"));
 
     if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease) {
-      if (!options.ready()) return { response: json(503, "starting", { "Retry-After": "5" }), cacheable: false };
+      if (!options.ready()) {
+        return {
+          response: isFleet
+            ? json(503, "fleet-unavailable", { "Retry-After": "5" }, { reason: "starting" })
+            : json(503, "starting", { "Retry-After": "5" }, { reason: "starting" }),
+          cacheable: false,
+        };
+      }
       if (loginRoutes.has(path)) {
         const wait = options.limits.login.blockedFor(peer);
         if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };

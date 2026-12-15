@@ -4,7 +4,7 @@ import { describePolicyIssues } from "../../packages/control/activity/policy.ts"
 import { describeInventoryFailure } from "./activity-model.ts";
 import { fleetSummaryLabels } from "./analytics-labels.ts";
 import {
-  bytes, containerStatusLabel, cores, count, displayAgent, downloadTextFile, formatDuration,
+  bytes, containerStatusLabel, cores, count, describeProviderAuthIssue, displayAgent, downloadTextFile, formatDuration,
   formatStaleLifecycleLabel, metricFraction, poolLimitEnforcement, poolOverview, resolveRowLifecycle,
   rowHealthBadges, rowNeedsAttention, runnerLimitEnforcement, runnersToCsv, runnersToJson, safeJobUrl,
   sameRunnerRow, selectRows, type ContainerRow, type Filters, type FleetResponse, type Job,
@@ -299,6 +299,10 @@ export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolW
   const status = !observed ? "Containers unavailable" : pool.observed === 0 ? "No managed runners" : "Containers observed";
   return <span className="pool-badges">
     <Badge label={status} tone={observed ? undefined : "attention"} />
+    {pool.observationStale && <Badge tone="attention" label={`Stale · ${formatDuration(pool.observationStale.ageMs)} ago`} />}
+    {pool.providerAuthErrors?.map((issue) => (
+      <Badge key={`${issue.provider}-${issue.status}`} tone="critical" label={describeProviderAuthIssue(issue)} />
+    ))}
     {includeWarnings && pool.control?.policyNotice && <Badge tone="attention" label="Scaling configuration needs attention" />}
     {includeWarnings && pool.control?.inventoryFailure && <Badge tone="critical" label="Bunny inventory read failed" />}
   </span>;

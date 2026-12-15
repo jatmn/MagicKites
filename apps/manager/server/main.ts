@@ -3,7 +3,7 @@ import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
 import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
-import { loadAssets } from "./app.ts";
+import { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler, loadAssets } from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
 import { createManager } from "./manager.ts";
 
@@ -24,61 +24,103 @@ try {
   process.exit(64);
 }
 
-let store: BunnyControlStore;
-try {
-  store = await BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken });
-} catch {
-  // Database errors can carry connection details, so report only the failure.
-  log("database-unavailable");
-  process.exit(1);
-}
-const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
-const { app, lease, pump, loop, releaseWatcher, checkInventoryAtStartup } = createManager({
-  config,
-  store,
-  bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
-  buildkite: new BuildkiteReadClient(buildkiteCredentials),
-  bunnyWrite: new BunnyWriteClient({ accessKey: config.bunnyApiKey }),
-  buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
-  upgradeSmoke: config.upgradeSmokePipeline
-    ? new BuildkiteUpgradeSmoke({ ...buildkiteCredentials, pipeline: config.upgradeSmokePipeline }) : undefined,
-  assets: await loadAssets(config.assetsDirectory),
-  holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
-  log,
-});
-// The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
-void checkInventoryAtStartup();
+// Open the HTTP listener before database bootstrap so probes and browsers get
+// immediate 503 "starting" answers while the database connection retries.
+const starting = createStartingHandler(config.publicUrl);
+let activeManager: ReturnType<typeof createManager> | null = null;
 
 const server = Bun.serve({
   port: config.port,
   maxRequestBodySize: 64 * 1024,
   // Longer than the fleet reader's response budget, so a slow read still answers.
   idleTimeout: 30,
-  fetch: (request, server) => app(request, server.requestIP(request)?.address ?? "unknown"),
+  fetch: (request, server) => activeManager
+    ? activeManager.app(request, server.requestIP(request)?.address ?? "unknown")
+    : starting(request),
 });
-lease.start(() => {
-  log("incompatible-migration-history");
-  process.exit(1);
-});
-pump.start();
-loop.start();
-releaseWatcher.start();
-log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off" });
+log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off", status: "starting" });
+
+const assets = await loadAssets(config.assetsDirectory);
+const bootstrapAbort = new AbortController();
+
+const rawMaxWaitMs = process.env.BUNNY_BOOTSTRAP_MAX_WAIT_MS?.trim();
+const parsedMaxWaitMs = rawMaxWaitMs && /^\d+$/.test(rawMaxWaitMs) ? Number(rawMaxWaitMs) : undefined;
+const maxBootstrapWaitMs = parsedMaxWaitMs && Number.isSafeInteger(parsedMaxWaitMs) && parsedMaxWaitMs >= 1_000
+  ? parsedMaxWaitMs
+  : 10 * 60 * 1_000;
+
+void (async () => {
+  let store: BunnyControlStore | null;
+  try {
+    store = await bootstrapWithBackoff(
+      () => BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken }),
+      {
+        signal: bootstrapAbort.signal,
+        maxWaitMs: maxBootstrapWaitMs,
+        onRetry: (attempt, delayMs) => {
+          // Database errors can carry connection details, so report only the attempt and backoff.
+          log("database-unavailable", { level: "warn", attempt, retryInMs: delayMs });
+        },
+      },
+    );
+  } catch (error) {
+    if (bootstrapAbort.signal.aborted) return;
+    log("database-unavailable", {
+      level: "error",
+      reason: "bootstrap-timeout",
+      attempts: error instanceof BootstrapExhaustedError ? error.attempts : 0,
+      maxWaitMs: maxBootstrapWaitMs,
+    });
+    await server.stop(true).catch(() => {});
+    process.exit(1);
+  }
+  if (!store || bootstrapAbort.signal.aborted) return;
+
+  const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };
+  const manager = createManager({
+    config,
+    store,
+    bunny: new BunnyClient({ accessKey: config.bunnyApiKey }),
+    buildkite: new BuildkiteReadClient(buildkiteCredentials),
+    bunnyWrite: new BunnyWriteClient({ accessKey: config.bunnyApiKey }),
+    buildkiteWrite: new BuildkiteWriteClient(buildkiteCredentials),
+    upgradeSmoke: config.upgradeSmokePipeline
+      ? new BuildkiteUpgradeSmoke({ ...buildkiteCredentials, pipeline: config.upgradeSmokePipeline }) : undefined,
+    assets,
+    holderId: `${process.env.BUNNYNET_MC_PODID || hostname()}:${crypto.randomUUID()}`,
+    log,
+  });
+  activeManager = manager;
+  // The dashboard remains available when Bunny's app inventory is down or the key is mis-scoped.
+  void manager.checkInventoryAtStartup();
+  manager.lease.start(() => {
+    log("incompatible-migration-history");
+    process.exit(1);
+  });
+  manager.pump.start();
+  manager.loop.start();
+  manager.releaseWatcher.start();
+  log("database-ready", { port: config.port });
+})();
 
 let stopping = false;
 async function shutdown(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
   log("stopping", { signal });
-  // Release the lease first so a slow request can't delay the replacement
-  // manager, then give in-flight reads part of Bunny's 30-second grace period.
-  // Give the pass and the operation step in flight a bounded wait, so the
-  // lease is released well inside Bunny's 30-second grace period. A step cut
-  // short leaves its intent recorded for the next holder to read back.
-  releaseWatcher.stop();
-  await loop.stop(5_000).catch(() => log("loop-stop-failed"));
-  await pump.stop(12_000).catch(() => log("pump-stop-failed"));
-  await lease.stop().catch(() => log("lease-release-failed"));
+  bootstrapAbort.abort();
+  const manager = activeManager;
+  if (manager) {
+    // Release the lease first so a slow request can't delay the replacement
+    // manager, then give in-flight reads part of Bunny's 30-second grace period.
+    // Give the pass and the operation step in flight a bounded wait, so the
+    // lease is released well inside Bunny's 30-second grace period. A step cut
+    // short leaves its intent recorded for the next holder to read back.
+    manager.releaseWatcher.stop();
+    await manager.loop.stop(5_000).catch(() => log("loop-stop-failed"));
+    await manager.pump.stop(12_000).catch(() => log("pump-stop-failed"));
+    await manager.lease.stop().catch(() => log("lease-release-failed"));
+  }
   const drained = await Promise.race([
     server.stop().then(() => true),
     new Promise<false>((resolve) => setTimeout(resolve, 8_000, false)),

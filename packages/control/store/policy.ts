@@ -116,17 +116,16 @@ const poolPolicySummariesSql = `SELECT p.pool_id AS poolId, c.admin_ceiling AS a
     AND c.revision = (SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = p.pool_id)
   WHERE p.archived_at IS NULL AND ($all = 1 OR p.pool_id IN (SELECT value FROM json_each($pools)))`;
 
-/** Read each selected pool's effective operating maximum and scaling mode for fleet views. */
-export async function readPoolPolicySummaries(
-  store: BatchRunner,
-  poolIds: "*" | readonly string[],
-): Promise<Map<string, PoolPolicySummary>> {
-  const [rows] = await store.runBatch([{
+export function poolPolicySummariesStatement(poolIds: "*" | readonly string[]) {
+  return {
     sql: poolPolicySummariesSql,
     args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
-  }]);
+  };
+}
+
+export function parsePoolPolicySummaries(rows: readonly Record<string, unknown>[]): Map<string, PoolPolicySummary> {
   const summaries = new Map<string, PoolPolicySummary>();
-  for (const row of rows!) {
+  for (const row of rows) {
     const ceiling = int(row.adminCeiling) ?? 0;
     const operatingMaximum = int(row.operatingMaximum);
     const effectiveOperatingMaximum = Math.min(operatingMaximum ?? ceiling, ceiling);
@@ -141,6 +140,15 @@ export async function readPoolPolicySummaries(
     summaries.set(String(row.poolId), { scalingMode, effectiveOperatingMaximum });
   }
   return summaries;
+}
+
+/** Read each selected pool's effective operating maximum and scaling mode for fleet views. */
+export async function readPoolPolicySummaries(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+): Promise<Map<string, PoolPolicySummary>> {
+  const [rows] = await store.runBatch([poolPolicySummariesStatement(poolIds)]);
+  return parsePoolPolicySummaries(rows!);
 }
 
 export async function readPoolPolicy(store: BatchRunner, poolId: string): Promise<PoolPolicy | null> {

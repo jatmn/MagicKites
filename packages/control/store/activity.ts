@@ -1,5 +1,5 @@
 import { parseStoredScalingPolicy, type PoolPolicyNotice } from "../activity/policy.ts";
-import type { BatchRunner } from "./batch";
+import type { BatchRow, BatchRunner, BatchStatement } from "./batch";
 import type { InventoryFailure } from "./operations.ts";
 import { poolSettingsEvents } from "./policy.ts";
 
@@ -66,12 +66,9 @@ interface ObservedPoolControlFacts extends PoolControlFacts {
 
 const runnerCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
-/** The latest control-loop target and reasons a pool may have trouble reaching it. */
-export async function readPoolControlFacts(
-  store: BatchRunner, poolIds: "*" | readonly string[],
-): Promise<Map<string, ObservedPoolControlFacts>> {
+export function poolControlFactsStatements(poolIds: "*" | readonly string[]): readonly [BatchStatement, BatchStatement] {
   const args = scopeArgs(poolIds);
-  const [observations, failures] = await store.runBatch([
+  return [
     {
       sql: `SELECT a.pool_id AS poolId, ${policyNotice} AS notice, a.observed_at AS observedAt,
           json_extract(a.snapshot_json, '$.capacityTarget.count') AS targetCount,
@@ -89,9 +86,15 @@ export async function readPoolControlFacts(
           AND ${scope("o.pool_id")} AND ${inventoryFailure} IS NOT NULL ORDER BY o.activity_at DESC`,
       args,
     },
-  ]);
+  ];
+}
+
+export function parsePoolControlFacts(
+  observations: readonly BatchRow[],
+  failures: readonly BatchRow[],
+): Map<string, ObservedPoolControlFacts> {
   const facts = new Map<string, ObservedPoolControlFacts>();
-  for (const row of observations!) {
+  for (const row of observations) {
     const current: ObservedPoolControlFacts = {};
     if (typeof row.notice === "string") current.policyNotice = JSON.parse(row.notice) as PoolPolicyNotice;
     const { targetCount, targetRevision, observedAt } = row;
@@ -105,12 +108,20 @@ export async function readPoolControlFacts(
     }
     if (current.policyNotice || current.capacityTarget) facts.set(String(row.poolId), current);
   }
-  for (const row of failures!) {
+  for (const row of failures) {
     const id = String(row.poolId);
     const existing = facts.get(id);
     if (!existing?.inventoryFailure) facts.set(id, { ...existing, inventoryFailure: JSON.parse(String(row.failure)) as InventoryFailure });
   }
   return facts;
+}
+
+/** The latest control-loop target and reasons a pool may have trouble reaching it. */
+export async function readPoolControlFacts(
+  store: BatchRunner, poolIds: "*" | readonly string[],
+): Promise<Map<string, ObservedPoolControlFacts>> {
+  const [observations, failures] = await store.runBatch(poolControlFactsStatements(poolIds));
+  return parsePoolControlFacts(observations!, failures!);
 }
 
 function savedScalingPolicy(json: unknown) {

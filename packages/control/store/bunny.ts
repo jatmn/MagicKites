@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   Database,
   DatabaseError,
@@ -54,10 +55,19 @@ const safeExpiry = `CASE WHEN ${databaseTime} <= ${Number.MAX_SAFE_INTEGER} - $t
                         THEN ${databaseTime} + $ttl END`;
 const leaseColumns = "holder_id AS holderId, fence, lease_until AS leaseUntil";
 
+const requestSignal = new AsyncLocalStorage<AbortSignal>();
+const safeClientErrorCodes = new Set(["TIMEOUT", "ABORTED", "NETWORK", "UNAUTHORIZED"]);
+
+function safeErrorCode(code: string | undefined): string | undefined {
+  return code && safeClientErrorCodes.has(code) ? code : undefined;
+}
+
 export class BunnyControlStoreError extends Error {
   constructor(
     readonly kind: "foreign_keys" | "constraint" | "database",
     readonly statement?: number,
+    /** Allowlisted transport/client code (e.g., TIMEOUT). Never raw database text. */
+    readonly code?: string,
   ) {
     super(`Bunny Database control batch failed (${kind})`);
     this.name = "BunnyControlStoreError";
@@ -106,7 +116,27 @@ async function immediateRead<T extends readonly Statement<unknown>[]>(
       if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
         throw new BunnyControlStoreError("constraint", error.batchIndex);
       }
-      throw new BunnyControlStoreError("database", error.batchIndex);
+      throw new BunnyControlStoreError("database", error.batchIndex, safeErrorCode(error.code));
+    }
+    throw new BunnyControlStoreError("database");
+  }
+}
+
+async function deferredRead<T extends readonly Statement<unknown>[]>(
+  database: Database,
+  ...statements: T
+): Promise<BatchResults<T>> {
+  try {
+    // Snapshot read using BEGIN DEFERRED so pure reads never queue behind write locks.
+    const results = await database.batch([...statements], { mode: "deferred" });
+    return results as BatchResults<T>;
+  } catch (error) {
+    if (error instanceof DatabaseError) {
+      if (error.code?.startsWith("SQLITE_BUSY")) throw new ControlStoreBusyError();
+      if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+        throw new BunnyControlStoreError("constraint", error.batchIndex);
+      }
+      throw new BunnyControlStoreError("database", error.batchIndex, safeErrorCode(error.code));
     }
     throw new BunnyControlStoreError("database");
   }
@@ -134,7 +164,7 @@ async function immediate<T extends readonly Statement<unknown>[]>(
       if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
         throw new BunnyControlStoreError("constraint", error.batchIndex);
       }
-      throw new BunnyControlStoreError("database", error.batchIndex);
+      throw new BunnyControlStoreError("database", error.batchIndex, safeErrorCode(error.code));
     }
     throw new BunnyControlStoreError("database");
   }
@@ -150,12 +180,24 @@ export async function checkBunnyDatabase(config: Config): Promise<void> {
 export class BunnyControlStore implements SessionStore, BatchRunner {
   private constructor(
     private readonly database: Database,
-    private readonly config: Config,
   ) {}
 
   static async open(config: Partial<Config> = {}): Promise<BunnyControlStore> {
+    const baseFetch = config.fetch ?? globalThis.fetch;
+    // Reuse one shared Database client across every operation while honoring
+    // per-call AbortSignals on the underlying HTTP transport.
+    const signalAwareFetch: typeof fetch = Object.assign(
+      (input: RequestInfo | URL, init?: RequestInit) => {
+        const callerSignal = requestSignal.getStore();
+        if (!callerSignal) return baseFetch(input, init);
+        const signal = init?.signal ? AbortSignal.any([init.signal, callerSignal]) : callerSignal;
+        return baseFetch(input, { ...init, signal });
+      },
+      { preconnect: baseFetch.preconnect },
+    );
     const options: Config = {
       ...config,
+      fetch: signalAwareFetch,
       url: config.url || process.env[ENV_DATABASE_URL] || "",
       authToken: config.authToken ?? process.env[ENV_DATABASE_AUTH_TOKEN],
       headers: config.headers && { ...config.headers },
@@ -163,17 +205,13 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
     };
     const database = new Database(options);
     await immediate(database, ...ddlStatements(bootstrap).map((sql) => database.prepare(sql)));
-    return new BunnyControlStore(database, options);
+    return new BunnyControlStore(database);
   }
 
-  #sessionDatabase(signal?: AbortSignal): Database {
-    if (!signal) return this.database;
+  #withSignal<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+    if (!signal) return run();
     signal.throwIfAborted();
-    // The stateless SDK client accepts a signal only at connection creation.
-    return new Database({
-      ...this.config,
-      signal: this.config.signal ? AbortSignal.any([this.config.signal, signal]) : signal,
-    });
+    return requestSignal.run(signal, run);
   }
 
   async claimLease(holderId: string, ttlMs: number): Promise<ManagerLease | null> {
@@ -263,32 +301,34 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
   }
 
   async create(record: SessionRecord, signal?: AbortSignal): Promise<void> {
-    const database = this.#sessionDatabase(signal);
-    await immediate(
-      database,
-      database.prepare(pruneExpiredSessionsSql),
-      database.prepare(insertSessionSql).bind(...insertSessionArgs(record)),
-    );
+    await this.#withSignal(signal, () => immediate(
+      this.database,
+      this.database.prepare(pruneExpiredSessionsSql),
+      this.database.prepare(insertSessionSql).bind(...insertSessionArgs(record)),
+    ));
   }
 
   async find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null> {
-    const database = this.#sessionDatabase(signal);
-    // BEGIN IMMEDIATE reads the primary, where a completed revocation is visible.
-    const [result] = await immediateRead(
-      database,
-      database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
-    );
+    // BEGIN IMMEDIATE reads the primary, where a completed revocation is immediately visible.
+    const [result] = await this.#withSignal(signal, () => immediateRead(
+      this.database,
+      this.database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
+    ));
     return readSession(result.rows[0]);
   }
 
   async touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void> {
-    const database = this.#sessionDatabase(signal);
-    await immediate(database, database.prepare(touchSessionSql).bind(...touchSessionArgs(tokenHash, expiresAt)));
+    await this.#withSignal(signal, () => immediate(
+      this.database,
+      this.database.prepare(touchSessionSql).bind(...touchSessionArgs(tokenHash, expiresAt)),
+    ));
   }
 
   async revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void> {
-    const database = this.#sessionDatabase(signal);
-    await immediate(database, database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)));
+    await this.#withSignal(signal, () => immediate(
+      this.database,
+      this.database.prepare(revokeSessionSql).bind(...revokeSessionArgs(tokenHash, revokedAt)),
+    ));
   }
 
   async runBatch(statements: readonly BatchStatement[]): Promise<BatchRow[][]> {
@@ -299,7 +339,7 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
     const readOnly = isReadOnlyBatch(statements);
     try {
       const results = readOnly
-        ? await immediateRead(this.database, ...prepared)
+        ? await deferredRead(this.database, ...prepared)
         : await immediate(this.database, ...prepared);
       return results.map((result) => result.rows as BatchRow[]);
     } catch (error) {
@@ -314,8 +354,8 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
 
   async listPools(selection: PoolSelection): Promise<PoolRecord[]> {
     const args = listPoolsArgs(selection);
-    // One batch reads pools and runners from the same primary snapshot.
-    const [pools, runners] = await immediateRead(
+    // One batch reads pools and runners from the same snapshot without taking a write lock.
+    const [pools, runners] = await deferredRead(
       this.database,
       this.database.prepare<PoolRecordRow>(listPoolsSql).bind(args),
       this.database.prepare<RunnerRecordRow>(listRunnersSql).bind(args),
