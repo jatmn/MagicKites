@@ -140,6 +140,7 @@ tracked_quota=
 base_cpu=null base_oom=null base_throttled=null base_builds=null
 peak=null
 size=null
+builds_dirty=1
 round=0
 : >> "$state/finished"
 while :; do
@@ -167,9 +168,6 @@ while :; do
         [ "$kind" = some ] && printf '%s' "${avg#avg10=}" && break
     done < "$cgroup/memory.pressure")
     case $pressure in [0-9]*.[0-9]*) case $pressure in *[!0-9.]*|*.*.*) pressure=null ;; esac ;; *) pressure=null ;; esac
-    # Directory sizes are read once a minute, and when a job is first seen or ends.
-    [ $((round % 6)) -eq 1 ] && size=$(builds_bytes)
-
     current=
     if [ -r "$state/current" ]; then
         IFS= read -r current < "$state/current" 2>/dev/null || [ -n "$current" ] || current=
@@ -180,6 +178,13 @@ while :; do
     # that started and finished since the last round and so left only its job file.
     quiet=1
     newer_job && quiet=
+    # Directory sizes are read once a minute while active, on first sample, and after any job activity
+    # (including a short job that started and finished between samples); skip repeated du walks when idle.
+    if [ -n "$tracked" ] || [ -n "$current" ] || [ -z "$quiet" ]; then builds_dirty=1; fi
+    if [ $((round % 6)) -eq 1 ] && [ "$builds_dirty" = 1 ]; then
+        size=$(builds_bytes)
+        if [ -z "$tracked" ] && [ -z "$current" ] && [ -n "$quiet" ]; then builds_dirty=0; fi
+    fi
     if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
         peak=$memory
     fi

@@ -400,13 +400,18 @@ export async function pruneMetrics(store: BatchRunner, lease: LeaseIdentity, now
     // A live runner's app keeps its last successful collection, however old: it is what shows its
     // pods confirmed gone. Only apps no longer running lose it.
     {
-      sql: `DELETE FROM metric_watermarks WHERE name LIKE 'collected:%' AND position < $cutoff
+      sql: `DELETE FROM metric_watermarks WHERE name >= 'collected:' AND name < 'collected;' AND position < $cutoff
         AND substr(name, 11) NOT IN (SELECT app_id FROM runners WHERE deleted_at IS NULL AND app_id IS NOT NULL AND state IN ('creating', 'starting', 'ready', 'draining', 'deleting'))`,
       args: { $cutoff: now - 2 * day },
     },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'five-minute' AND bucket_start < $cutoff", args: { $cutoff: now - 35 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'hourly' AND bucket_start < $cutoff", args: { $cutoff: now - 400 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'daily' AND bucket_start < $cutoff", args: { $cutoff: now - 5 * 366 * day } },
+    {
+      sql: `INSERT INTO metric_watermarks (name, position) VALUES ('metrics:pruned', $now)
+        ON CONFLICT (name) DO UPDATE SET position = max(metric_watermarks.position, excluded.position)`,
+      args: { $now: now },
+    },
   ]);
 }
 

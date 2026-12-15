@@ -66,7 +66,8 @@ export interface EngineDependencies {
   lease(): LeaseIdentity | null;
   bunny: Pick<BunnyClient, "listApps" | "getApp" | "getOverview">;
   bunnyWrite: Pick<BunnyWriteClient, "createRunnerApp" | "deleteApp">;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus"> &
+    Partial<Pick<BuildkiteReadClient, "getAgentStatuses">>;
   buildkiteWrite: Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAgent">;
   upgradeSmoke?: UpgradeSmoke;
   /** Decrypt a pool's agent token for a runner's environment. */
@@ -1153,26 +1154,27 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
   const observedAt = deps.now();
 
   const readApp = async (): Promise<DrainObservation["app"]> => {
-    try {
-      const found = await deps.bunny.getApp(plan.appId);
-      const container = found.containers.length === 1 ? found.containers[0]! : null;
-      if (container) {
-        try {
-          const overview = await deps.bunny.getOverview(plan.appId);
-          return {
-            state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
-            digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
-            activeInstances: overview.activeInstances,
-          };
-        } catch {
-          // The app exists; without its pods it stays unknown.
-        }
+    const [appResult, overviewResult] = await Promise.allSettled([
+      deps.bunny.getApp(plan.appId),
+      deps.bunny.getOverview(plan.appId),
+    ]);
+    if (appResult.status === "rejected") {
+      if (appResult.reason instanceof ProviderError && appResult.reason.kind === "not-found") {
+        return { state: "absent", appId: plan.appId };
       }
       return { state: "unknown", appId: plan.appId };
-    } catch (error) {
-      if (error instanceof ProviderError && error.kind === "not-found") return { state: "absent", appId: plan.appId };
-      return { state: "unknown", appId: plan.appId };
     }
+    const found = appResult.value;
+    const container = found.containers.length === 1 ? found.containers[0]! : null;
+    if (container && overviewResult.status === "fulfilled") {
+      const overview = overviewResult.value;
+      return {
+        state: "present", appId: found.id, name: found.name, repository: repositoryOf(container.image),
+        digest: container.imageDigest ?? "", podIds: overview.regions.flatMap(({ pods }) => pods.map(({ name }) => name)),
+        activeInstances: overview.activeInstances,
+      };
+    }
+    return { state: "unknown", appId: plan.appId };
   };
 
   const readAgent = async (): Promise<{
@@ -1306,14 +1308,30 @@ async function chooseRetirement(
     eligible.push({ runner, registration: matches[0]! });
   }
   const statuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(eligible.length).fill(null);
-  let nextIdx = 0;
-  const workers = Math.min(6, eligible.length);
-  await Promise.all(Array.from({ length: workers }, async () => {
-    while (nextIdx < eligible.length) {
-      const idx = nextIdx++;
-      statuses[idx] = await deps.buildkite.getAgentStatus(eligible[idx]!.registration).catch(() => null);
+  const missingIndices: number[] = [];
+  if (deps.buildkite.getAgentStatuses && eligible.length > 1) {
+    for (let offset = 0; offset < eligible.length; offset += 8) {
+      const slice = eligible.slice(offset, offset + 8);
+      try {
+        const batch = await deps.buildkite.getAgentStatuses(slice.map(({ registration }) => registration));
+        for (let j = 0; j < slice.length; j++) statuses[offset + j] = batch[j] ?? null;
+      } catch {
+        for (let j = 0; j < slice.length; j++) missingIndices.push(offset + j);
+      }
     }
-  }));
+  } else {
+    for (let i = 0; i < eligible.length; i++) missingIndices.push(i);
+  }
+  if (missingIndices.length > 0) {
+    let cursor = 0;
+    const workers = Math.min(6, missingIndices.length);
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < missingIndices.length) {
+        const idx = missingIndices[cursor++]!;
+        statuses[idx] = await deps.buildkite.getAgentStatus(eligible[idx]!.registration).catch(() => null);
+      }
+    }));
+  }
   for (let i = 0; i < eligible.length; i++) {
     const status = statuses[i];
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.

@@ -95,10 +95,14 @@ export async function startAnalyticsCollection(store: BatchRunner, lease: LeaseI
       args: { $now: now, $interval: analyticsSampleMs },
     },
     { sql: "SELECT changes() AS n" },
+  ]);
+  if (Number(changed![0]?.n) !== 1) return false;
+  await store.runBatch([
+    leaseGuard(lease),
     { sql: "DELETE FROM analytics_samples WHERE slot < $cutoff", args: { $cutoff: now - sampleRetention } },
     { sql: "DELETE FROM analytics_jobs WHERE finished_at < $cutoff", args: { $cutoff: now - jobRetention } },
     { sql: "DELETE FROM analytics_job_reads WHERE slot < $cutoff", args: { $cutoff: now - sampleRetention } },
     { sql: "DELETE FROM analytics_registrations WHERE connected_at < $cutoff", args: { $cutoff: now - jobRetention } },
   ]);
-  return Number(changed![0]?.n) === 1;
+  return true;
 }

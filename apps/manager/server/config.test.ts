@@ -34,9 +34,9 @@ test("reads the manager template's environment with the default port and asset d
   expect(readConfig({ ...environment, PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" }))
     .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui", writesEnabled: false });
   expect(readConfig({ ...environment, BK_BUNNY_WRITES: "on" }).writesEnabled).toBe(true);
-  expect(config).toMatchObject({ trimIdleRunners: false, parallelStarts: 1 });
-  expect(readConfig({ ...environment, BK_BUNNY_TRIM_IDLE: "on", BK_BUNNY_PARALLEL_STARTS: "8" }))
-    .toMatchObject({ trimIdleRunners: true, parallelStarts: 8 });
+  expect(config).toMatchObject({ trimIdleRunners: true, parallelStarts: 3 });
+  expect(readConfig({ ...environment, BK_BUNNY_TRIM_IDLE: "off", BK_BUNNY_PARALLEL_STARTS: "8" }))
+    .toMatchObject({ trimIdleRunners: false, parallelStarts: 8 });
   expect(readConfig(environment).poolArchiveEnabled).toBe(false);
   expect(readConfig({ ...environment, BK_BUNNY_POOL_ARCHIVE: "on" }).poolArchiveEnabled).toBe(true);
   expect([...readConfig({ ...environment, BK_BUNNY_VERIFIED: " resume, scoped-delete " }).verified]).toEqual(["resume", "scoped-delete"]);

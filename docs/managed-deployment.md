@@ -640,8 +640,8 @@ The manager continues polling when deliveries are delayed or throttled.
 Both optional manager settings apply installation-wide. Start with writes off when
 reviewing Queue targets. Retirements still require the usual pilot checks.
 
-- `BK_BUNNY_TRIM_IDLE=on` lets a dedicated Queue pool shed one continuously idle
-  runner per decision while other jobs run. The default is off. Each candidate
+- `BK_BUNNY_TRIM_IDLE=on` (the default; set `off` to disable) lets a dedicated Queue pool shed one continuously idle
+  runner per decision while other jobs run. Each candidate
   needs the pool idle interval, advancing queue evidence and the same unpaused
   agent with no intervening job or change to its reported finish time. Losing
   the timestamp restarts the idle interval. Future timestamps cannot qualify.
@@ -651,8 +651,8 @@ reviewing Queue targets. Retirements still require the usual pilot checks.
   less, the manager releases its own pause and keeps the runner.
   Explicit runner counts take precedence. Queue mode has no warm minimum.
   The normal empty-queue timer still handles zero.
-- `BK_BUNNY_PARALLEL_STARTS=2` lets a scale operation overlap two runner startups.
-  Choose 1 (the default) through 8. Each app still needs its own reservation,
+- `BK_BUNNY_PARALLEL_STARTS=3` lets a scale operation overlap parallel runner startups.
+  Choose 1 through 8 (default 3). Each app still needs its own reservation,
   budget admission and confirmed Bunny ID before another request. A lost response
   stops the pipeline for reconciliation. Each runner gets 15 minutes to
   register from the time its app ID is confirmed. An app missing from a list
