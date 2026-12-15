@@ -641,3 +641,142 @@ test("status aliases share one request and reject mismatched agent identities in
     expect(reads).toBe(1);
   });
 });
+
+test("lists and reads real Buildkite REST agent payloads without graphql_id and verifies GraphQL status and jobs", async () => {
+  const derivedFirstGraphqlId = Buffer.from(`Agent---${firstId}`, "utf8").toString("base64");
+  const derivedSecondGraphqlId = Buffer.from(`Agent---${secondId}`, "utf8").toString("base64");
+  // Real Buildkite REST v2 agent responses omit graphql_id.
+  const realisticFirst = {
+    id: firstId,
+    url: `${restOrigin}${agentsPath}/${firstId}`,
+    web_url: `https://buildkite.com/organizations/${organization}/agents/${firstId}`,
+    name: "ci-linux-01",
+    connection_state: "connected",
+    hostname: "pod-01",
+    ip_address: "198.51.100.10",
+    user_agent: "buildkite-agent/3.85.0.5000 (linux; amd64)",
+    version: "3.85.0",
+    creator: null,
+    created_at: "2026-11-28T07:00:00Z",
+    job: { id: jobId },
+    last_job_finished_at: "2026-11-28T08:00:00Z",
+    priority: null,
+    meta_data: [
+      "queue=ci-linux",
+      "bunny-app-id=app-01",
+      "bunny-pod-id=pod-01",
+      "bunny-region=R1",
+      "runner-release=0.1.0-pilot.1",
+    ],
+    queue: "ci-linux",
+  };
+  const realisticSecond = {
+    ...realisticFirst,
+    id: secondId,
+    graphql_id: null,
+    name: "ci-linux-02",
+    connection_state: "disconnected",
+    job: null,
+    meta_data: ["queue=ci-linux", "bunny-app-id=app-02", "bunny-pod-id=pod-02"],
+  };
+
+  await withFixture(async (request) => {
+    const url = new URL(request.url);
+    if (request.method === "GET") {
+      if (url.pathname === agentsPath) return Response.json([realisticFirst]);
+      if (url.pathname === `${agentsPath}/${firstId}`) return Response.json(realisticFirst);
+      if (url.pathname === `${agentsPath}/${secondId}`) return Response.json(realisticSecond);
+      return new Response(null, { status: 404 });
+    }
+    const payload = await request.json() as { query: string; variables: Record<string, string> };
+    if (payload.query.includes("AgentAnalyticsJobs")) {
+      return Response.json({
+        data: {
+          agent: {
+            id: derivedFirstGraphqlId,
+            uuid: firstId,
+            connectedAt: "2026-11-28T07:00:00Z",
+            jobs: { pageInfo: { hasNextPage: false }, edges: [] },
+          },
+        },
+      });
+    }
+    if (payload.query.includes("AgentStatuses")) {
+      return Response.json({
+        data: {
+          a0: { ...graphqlAgent(), id: derivedFirstGraphqlId, uuid: firstId, isRunningJob: true, job: { uuid: jobId }, paused: false, pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null },
+          a1: { ...graphqlAgent(), id: derivedSecondGraphqlId, uuid: secondId, connectionState: "DISCONNECTED", isRunningJob: false, job: null, paused: false, pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null },
+        },
+      });
+    }
+    return Response.json({
+      data: {
+        agent: { ...graphqlAgent(), id: derivedFirstGraphqlId, uuid: firstId, isRunningJob: true, job: { uuid: jobId }, paused: false, pausedAt: null, pausedNote: null, pausedTimeoutInMinutes: null },
+      },
+    });
+  }, async (client) => {
+    const listed = await client.listAgents(queueId);
+    expect(listed).toEqual([{
+      id: firstId,
+      graphqlId: derivedFirstGraphqlId,
+      name: "ci-linux-01",
+      queue: "ci-linux",
+      connectionState: "connected",
+      bunnyAppId: "app-01",
+      bunnyPodId: "pod-01",
+      bunnyRegion: "R1",
+      runnerRelease: "0.1.0-pilot.1",
+      jobId,
+      lastJobFinishedAt: "2026-11-28T08:00:00Z",
+    }]);
+
+    const single = await client.getAgent(firstId);
+    expect(single.graphqlId).toBe(derivedFirstGraphqlId);
+
+    const reconciled = await client.reconcileAgents(queueId, [firstId, secondId]);
+    expect(reconciled.listed).toHaveLength(1);
+    expect(reconciled.directlyChecked.get(secondId)).toMatchObject({
+      id: secondId,
+      graphqlId: derivedSecondGraphqlId,
+      connectionState: "disconnected",
+    });
+
+    const status = await client.getAgentStatus(single);
+    expect(status).toMatchObject({
+      connectionState: "connected",
+      activity: { kind: "busy", jobId },
+      paused: false,
+    });
+
+    const batch = await client.getAgentStatuses([single, reconciled.directlyChecked.get(secondId)!]);
+    expect(batch[0]).toMatchObject({ connectionState: "connected", activity: { kind: "busy", jobId } });
+    expect(batch[1]).toMatchObject({ connectionState: "disconnected", activity: { kind: "offline" } });
+
+    const jobs = await client.getAgentJobs(single);
+    expect(jobs).toEqual({ connectedAt: Date.parse("2026-11-28T07:00:00Z"), complete: true, jobs: [] });
+  });
+});
+
+test.each([
+  ["empty string", ""],
+  ["whitespace", "   "],
+  ["number", 123],
+  ["object", { id: "x" }],
+] as const)("rejects malformed non-null graphql_id (%s) in REST agent payloads", async (_label, badGraphqlId) => {
+  await withFixture(() => Response.json([{ ...firstRegistration(), graphql_id: badGraphqlId }]), async (client) => {
+    await expect(client.listAgents(queueId)).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+});
+
+test("rejects GraphQL status whose global ID does not match the derived Relay agent ID", async () => {
+  const { graphql_id: _omitted, ...withoutGraphqlId } = firstRegistration();
+  await withFixture((request) => {
+    if (request.method === "GET") return Response.json(withoutGraphqlId);
+    return Response.json({
+      data: { agent: { ...graphqlAgent(), id: Buffer.from(`Agent---${secondId}`, "utf8").toString("base64"), uuid: firstId } },
+    });
+  }, async (client) => {
+    const registration = await client.getAgent(firstId);
+    await expect(client.getAgentStatus(registration)).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+});

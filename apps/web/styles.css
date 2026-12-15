@@ -357,6 +357,7 @@ meter.metric-track[data-metric="ram"] { color: var(--metric-ram); }
 .badge.attention { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
 .badge.inactive { background: var(--quiet-soft); color: var(--quiet); border-color: var(--quiet-border); }
 .badge.critical { background: var(--error-soft); color: var(--error); border-color: var(--error-border); }
+.badge.stale { border-style: dashed; }
 
 .filters {
   display: grid;

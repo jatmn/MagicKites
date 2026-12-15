@@ -118,7 +118,7 @@ export function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
         const containers = byRunner.get(runner.id) ?? [];
         return <li key={runner.id}>{runner.name} · {runner.state}
           {containers.length > 0 && <ul>{containers.map((row) => <li key={row.key}>
-            {row.worker} · {row.container.name} · {row.agent?.job?.label ?? (row.state === "Busy" ? "Job details unavailable" : row.state)}
+            {row.worker} · {row.container.name} · {row.agent?.job?.label ?? (row.state === "Running job" ? "Job details unavailable" : row.state)}
           </li>)}</ul>}
         </li>;
       })}</ul>}

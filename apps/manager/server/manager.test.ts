@@ -614,6 +614,102 @@ test("uses detailed agent status and keeps the matched container identity during
   expect(await alertKinds()).not.toContain("unregistered-pod");
 });
 
+test("preserves last-known agent and runner snapshots across brief Buildkite and Bunny outages without hiding alerts", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const alertKinds = async () => {
+    const response = await send("/v1/alerts", { headers: { Cookie: session } });
+    expect(response.status).toBe(200);
+    const { alerts } = await response.json() as { alerts: Array<{ kind: string }> };
+    return alerts.map(({ kind }) => kind);
+  };
+
+  // 1. Healthy baseline: agent is confirmed idle.
+  const healthyStatus = {
+    connectionState: "connected" as const,
+    activity: { kind: "idle" as const },
+    paused: false,
+    pausedAt: null,
+    pausedNote: null,
+    pausedTimeoutInMinutes: null,
+  };
+  providers.status = async () => healthyStatus;
+  const baseline = await fleet();
+  const baselineAt = baseline.pools[0].lastObservedAt;
+  expect(baseline.pools[0].runners[0].pods[0]).toMatchObject({
+    agent: { id: agentId, connection: "connected", activity: "idle", paused: false },
+  });
+  expect(baseline.pools[0].runners[0].pods[0].lastKnownAgent).toBeUndefined();
+
+  // 2. Buildkite list fails 40s later: agentsReadable is false and agents-unknown alert fires,
+  //    while lastKnownAgent preserves the idle observation and its timestamp.
+  advance(40_000);
+  providers.agents = async () => { throw new ProviderError("unavailable"); };
+  const bkDown = await fleet();
+  expect(bkDown.pools[0]).toMatchObject({
+    status: "observed",
+    agentsReadable: false,
+    queueAgents: null,
+    runners: [{
+      pods: [{
+        agent: "unknown",
+        lastKnownAgent: {
+          observedAt: baselineAt,
+          agent: { id: agentId, connection: "connected", activity: "idle", paused: false },
+        },
+      }],
+    }],
+  });
+  expect(await alertKinds()).toContain("agents-unknown");
+
+  // 3. Buildkite list returns, but GraphQL status fails: lastKnownAgent still retains the last confirmed idle state.
+  advance(10_000);
+  providers.agents = async () => [registration()];
+  providers.status = async () => { throw new ProviderError("unavailable"); };
+  const statusDown = await fleet();
+  expect(statusDown.pools[0].runners[0].pods[0]).toMatchObject({
+    agentStatusUnavailable: true,
+    agent: { id: agentId, connection: "connected", activity: "unknown", paused: null },
+    lastKnownAgent: {
+      observedAt: baselineAt,
+      agent: { id: agentId, connection: "connected", activity: "idle", paused: false },
+    },
+  });
+
+  // 4. Bunny fails while Buildkite recovers: pool status is unknown and provider-stale fires,
+  //    while lastKnownRunners keeps the pod visible with fresh Buildkite state and lastObservedAt.
+  const lastBunnyAt = statusDown.pools[0].lastObservedAt;
+  advance(20_000);
+  providers.status = async () => healthyStatus;
+  providers.overview = async () => { throw new ProviderError("unavailable"); };
+  const bunnyDown = await fleet();
+  expect(bunnyDown.pools[0]).toMatchObject({
+    status: "unknown",
+    observed: null,
+    runners: null,
+    lastObservedAt: lastBunnyAt,
+    lastKnownRunners: [{
+      id: "runner-a",
+      pods: [{
+        id: "pod-1",
+        agent: { id: agentId, connection: "connected", activity: "idle", paused: false },
+      }],
+    }],
+  });
+  expect(await alertKinds()).toContain("provider-stale");
+
+  // 5. Recovery clears lastKnownRunners and lastKnownAgent.
+  advance(10_000);
+  providers.overview = async () => overview();
+  const recovered = await fleet();
+  expect(recovered.pools[0].status).toBe("observed");
+  expect(recovered.pools[0].lastKnownRunners).toBeUndefined();
+  expect(recovered.pools[0].runners[0].pods[0].lastKnownAgent).toBeUndefined();
+});
+
 test("counts a missing list registration confirmed connected by a direct lookup", async () => {
   const { send, lease, observe, providers, calls, advance } = await fixture();
   await lease.step();

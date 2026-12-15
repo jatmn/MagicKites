@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { invalidWrite, ProviderError, ProviderWriteError, readProviderJson, readProviderResponse, sendProviderWrite, type ProviderFetch } from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
@@ -157,15 +158,21 @@ function runnerTag(tags: string[], key: string): string | null {
   return matches[0]?.slice(prefix.length) || null;
 }
 
+function deriveAgentGraphqlId(id: string): string {
+  return Buffer.from(`Agent---${id}`, "utf8").toString("base64");
+}
+
 function parseRegistration(value: unknown): BuildkiteRegistration {
   const entry = object(value);
   const tags = entry.meta_data;
   if (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")) {
     throw new ProviderError("invalid-response");
   }
+  const id = uuid(entry.id);
+  const graphqlId = entry.graphql_id == null ? deriveAgentGraphqlId(id) : text(entry.graphql_id);
   return {
-    id: uuid(entry.id),
-    graphqlId: text(entry.graphql_id),
+    id,
+    graphqlId,
     name: text(entry.name),
     queue: entry.queue == null ? null : text(entry.queue),
     connectionState: connectionState(entry.connection_state),

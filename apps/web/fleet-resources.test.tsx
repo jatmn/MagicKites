@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { containerRows, type FleetResponse } from "./fleet-model.ts";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
+import { RunnerDetail } from "./runner-detail.tsx";
 import {
   computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerSizePresets,
 } from "./runner-resource-fields.tsx";
@@ -268,4 +269,112 @@ test("invalid resource limits show invalid sizing and overrides inherit pool lim
   );
   expect(invalidRender).toContain("Invalid limit");
   expect(invalidRender).not.toContain("Right-sized");
+});
+
+test("renders real runner lifecycle states, job links, failure reasons, and stale last-known age consistently in RunnerTable and RunnerDetail", async () => {
+  const now = Date.now();
+  const jobUrl = "https://buildkite.com/acme/pipeline/builds/42#job-1";
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [
+      {
+        id: "pool-live", revision: 1, name: "Live pool", queue: "ci-linux", region: "DE",
+        inFlight: 4, lastObservedAt: now, queueAgents: [],
+        current: {
+          agentsReadable: true,
+          runners: [
+            { id: "r-queued", name: "ci-queued", state: "creating", release: "", digest: null, pods: [] },
+            {
+              id: "r-pulling", name: "ci-pulling", state: "starting", release: "", digest: null,
+              pods: [{
+                id: "pod-pull", region: "DE", firstSeenAt: null, status: "Pending", agent: "unknown",
+                cpuCores: null, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: null,
+                ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+                containers: [{ id: "c-pull", name: "runner", status: "PullingImage", ready: false, restarts: 0, exitCode: null }],
+              }],
+            },
+            {
+              id: "r-busy", name: "ci-busy", state: "ready", release: "0.2.0", digest: null,
+              pods: [{
+                id: "pod-busy", region: "DE", firstSeenAt: now - 60_000, status: "Running",
+                agent: {
+                  id: "agent-busy", name: "bk-busy", connection: "connected", activity: "busy", paused: false,
+                  job: { id: "job-1", label: "Build & test", startedAt: now - 10_000, webUrl: jobUrl },
+                },
+                cpuCores: 1, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: null,
+                ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+                containers: [{ id: "c-busy", name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null }],
+              }],
+            },
+            {
+              id: "r-failed", name: "ci-failed", state: "ready", release: "0.2.0", digest: null,
+              pods: [{
+                id: "pod-failed", region: "DE", firstSeenAt: now - 120_000, status: "Running", agent: "unknown",
+                cpuCores: null, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: null,
+                ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+                containers: [{ id: "c-failed", name: "runner", status: "CrashLoopBackOff", ready: false, restarts: 3, exitCode: 137 }],
+              }],
+            },
+          ],
+        },
+      },
+      {
+        id: "pool-stale", revision: 1, name: "Stale pool", queue: "ci-stale", region: "NY",
+        inFlight: 1, lastObservedAt: now - 40_000, queueAgents: null,
+        current: {
+          agentsReadable: false,
+          runners: [{
+            id: "r-stale", name: "ci-stale", state: "ready", release: "0.2.0", digest: null,
+            pods: [{
+              id: "pod-stale", region: "NY", firstSeenAt: now - 300_000, status: "Running",
+              agent: "unknown",
+              lastKnownAgent: {
+                observedAt: now - 40_000,
+                agent: { id: "agent-stale", name: "bk-stale", connection: "connected", activity: "idle", paused: false, job: null },
+              },
+              cpuCores: 0.1, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: null,
+              ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+              containers: [{ id: "c-stale", name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null }],
+            }],
+          }],
+        },
+      },
+    ],
+  });
+
+  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const rows = containerRows(pools, now);
+  const tableHtml = renderToStaticMarkup(
+    <RunnerTable rows={rows} pools={pools} completeCoverage open={() => {}} state={initialRunnerTableState} onChange={() => {}} />,
+  );
+
+  expect(tableHtml).toContain("Queued");
+  expect(tableHtml).toContain("Pulling image");
+  expect(tableHtml).toContain("Running job");
+  expect(tableHtml).toContain(`href="${jobUrl}"`);
+  expect(tableHtml).toContain("Build &amp; test");
+  expect(tableHtml).toContain("Failed");
+  expect(tableHtml).toContain("CrashLoopBackOff");
+  expect(tableHtml).toMatch(/Idle, last seen 4\ds ago/);
+  expect(tableHtml).toContain("badge attention stale");
+  expect(tableHtml).toContain("Buildkite temporarily unreachable");
+
+  const staleRow = rows.find((row) => row.runner.id === "r-stale")!;
+  const staleDetailHtml = renderToStaticMarkup(<RunnerDetail row={staleRow} viewLogs={false} />);
+  expect(staleDetailHtml).toMatch(/Idle, last seen 4\ds ago/);
+  expect(staleDetailHtml).toContain("badge attention stale");
+  expect(staleDetailHtml).toContain("Buildkite temporarily unreachable");
+  expect(staleDetailHtml).toContain("Last observed state");
+
+  const failedRow = rows.find((row) => row.runner.id === "r-failed")!;
+  const failedDetailHtml = renderToStaticMarkup(<RunnerDetail row={failedRow} viewLogs={false} />);
+  expect(failedDetailHtml).toContain("Failed");
+  expect(failedDetailHtml).toContain("CrashLoopBackOff");
+
+  const queuedRow = rows.find((row) => row.runner.id === "r-queued")!;
+  const queuedDetailHtml = renderToStaticMarkup(<RunnerDetail row={queuedRow} viewLogs={true} />);
+  expect(queuedDetailHtml).toContain("Queued");
+  expect(queuedDetailHtml).toContain("Not created yet");
+  expect(queuedDetailHtml).not.toContain("Show recent logs");
 });

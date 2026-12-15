@@ -3,9 +3,9 @@ import { defaultPodResourceCeiling } from "../../../packages/control/store/runne
 import type { AnalyticsResponse } from "../../../packages/metrics/analytics.ts";
 import { analyticsCsv, csvCell as sharedCsvCell, selectEventPanelIndex } from "../../web/analytics-model.ts";
 import {
-  bytes, containerRows, containerStatusLabel, cores, count, csvCell, formatDuration, metricFraction, poolOverview,
-  rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
-  type Filters, type Pool,
+  bytes, containerRows, containerStatusLabel, cores, count, csvCell, describeRunnerLifecycle,
+  formatDuration, metricFraction, poolOverview, rowHealthBadges, rowNeedsAttention, runnersToCsv,
+  runnersToJson, safeJobUrl, sameRunnerRow, selectRows, type Filters, type Pool,
 } from "../../web/fleet-model.ts";
 
 const filters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
@@ -64,10 +64,10 @@ function samplePools(): Pool[] {
   return pools;
 }
 
-test("lists only observed containers and combines the worker, pool, region, state and release filters", () => {
+test("lists observed containers and combines the worker, pool, region, state and release filters", () => {
   const rows = containerRows(samplePools());
   expect(rows.map(({ worker, state }) => [worker, state])).toEqual([
-    ["ci-1", "Not registered"], ["Build Agent 2", "Idle"], ["ci-3", "Draining"],
+    ["ci-1", "Registering with Buildkite"], ["Build Agent 2", "Idle"], ["ci-3", "Draining"],
   ]);
   expect(selectRows(rows, {
     worker: " build agent ", pool: "linux", region: "LA", state: "Idle", release: "0.2.0",
@@ -111,14 +111,34 @@ test("uses observed zero and bounds over-limit usage, leaving missing or invalid
   expect(metricFraction(1, Infinity)).toBeNull();
 });
 
-test("shows unknown registration while retaining the runner name and pod measurements", () => {
+test("retains the runner name and pod measurements while Buildkite registration is unavailable, and reserves Unknown for unobserved runners", () => {
   const [pool] = samplePools();
   const [runner] = pool!.runners!;
   const [pod] = runner!.pods;
   const rows = containerRows([{
-    ...pool!, runners: [{ ...runner!, pods: [{ ...pod!, agent: "unknown", cpuCores: 0 }] }],
+    ...pool!, agentsReadable: false, runners: [{ ...runner!, pods: [{ ...pod!, agent: "unknown", cpuCores: 0 }] }],
   }]);
-  expect(rows[0]).toMatchObject({ worker: "ci-1", state: "Unknown", pod: { cpuCores: 0 } });
+  expect(rows[0]).toMatchObject({
+    worker: "ci-1",
+    state: "Registering with Buildkite",
+    lifecycle: { detail: "Buildkite unreachable", stale: false },
+    pod: { cpuCores: 0 },
+  });
+
+  const unobserved = containerRows([{
+    ...pool!,
+    runners: [{
+      ...runner!,
+      state: "ready",
+      pods: [{
+        ...pod!,
+        status: "",
+        containers: [{ id: "image", name: "worker", status: "Unknown", ready: false, restarts: 0, exitCode: null }],
+        agent: "unknown",
+      }],
+    }],
+  }]);
+  expect(unobserved[0]).toMatchObject({ worker: "ci-1", state: "Unknown" });
 });
 
 test("includes draining runners with unavailable registration in the Draining filter", () => {
@@ -266,4 +286,207 @@ test("selectEventPanelIndex targets the first panel with renderable measurements
   const csv = analyticsCsv(makeReport(-42.5, " =SUM(A1)"), "cpuCores", "cores");
   expect(csv).toContain(",' =SUM(A1),");
   expect(csv).toContain(",-42.5,1,");
+});
+
+test("derives every real runner lifecycle state from combined Bunny, manager, and Buildkite signals", () => {
+  const [basePool] = samplePools();
+  const baseRunner = basePool!.runners![0]!;
+  const basePod = baseRunner.pods[0]!;
+  const now = 1_800_000_040_000;
+
+  // 1. Queued: runner slot creating with no Bunny pod yet.
+  expect(containerRows([{ ...basePool!, runners: [{ ...baseRunner, state: "creating", pods: [] }] }], now)[0]).toMatchObject({
+    state: "Queued",
+    lifecycle: { label: "Queued", stale: false },
+  });
+
+  // 2. Creating container: starting with no pod yet, or pod/container pending/creating.
+  expect(containerRows([{ ...basePool!, runners: [{ ...baseRunner, state: "starting", pods: [] }] }], now)[0]).toMatchObject({
+    state: "Creating container",
+    lifecycle: { label: "Creating container", stale: false },
+  });
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{
+      ...baseRunner, state: "starting",
+      pods: [{ ...basePod, status: "Pending", containers: [{ ...basePod.containers[0]!, status: "ContainerCreating", ready: false }] }],
+    }],
+  }], now)[0]).toMatchObject({ state: "Creating container" });
+
+  // 3. Pulling image: container or pod pulling image.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{
+      ...baseRunner, state: "starting",
+      pods: [{ ...basePod, status: "Pending", containers: [{ ...basePod.containers[0]!, status: "PullingImage", ready: false }] }],
+    }],
+  }], now)[0]).toMatchObject({ state: "Pulling image", lifecycle: { tone: "active" } });
+
+  // 4. Booting: container starting/initializing or not ready yet.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{
+      ...baseRunner, state: "starting",
+      pods: [{ ...basePod, status: "Starting", containers: [{ ...basePod.containers[0]!, status: "Initializing", ready: false }] }],
+    }],
+  }], now)[0]).toMatchObject({ state: "Booting", lifecycle: { tone: "active" } });
+
+  // 5. Registering with Buildkite: pod running & ready while waiting for Buildkite registration.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "starting", pods: [{ ...basePod, status: "Running", agent: "unknown" }] }],
+  }], now)[0]).toMatchObject({ state: "Registering with Buildkite", lifecycle: { tone: "active" } });
+
+  // 6. Idle: connected Buildkite agent with no job.
+  const idleAgent = { id: "a-1", name: "bk-1", connection: "connected" as const, activity: "idle" as const, paused: false, job: null };
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "ready", pods: [{ ...basePod, agent: idleAgent }] }],
+  }], now)[0]).toMatchObject({ state: "Idle", lifecycle: { label: "Idle", tone: "good", stale: false } });
+
+  // 7. Running job: connected Buildkite agent running a job with a clickable URL.
+  const busyAgent = {
+    id: "a-2", name: "bk-2", connection: "connected" as const, activity: "busy" as const, paused: false,
+    job: { id: "j-1", label: "Run CI", startedAt: now - 5_000, webUrl: "https://buildkite.com/org/pipe/builds/1#j-1" },
+  };
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "ready", pods: [{ ...basePod, agent: busyAgent }] }],
+  }], now)[0]).toMatchObject({ state: "Running job", lifecycle: { label: "Running job", tone: "active", stale: false } });
+
+  // 8. Draining: draining runner OR paused Buildkite agent.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "draining", pods: [{ ...basePod, agent: busyAgent }] }],
+  }], now)[0]).toMatchObject({ state: "Draining", lifecycle: { tone: "attention", detail: "Finishing current job" } });
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "ready", pods: [{ ...basePod, agent: { ...idleAgent, paused: true } }] }],
+  }], now)[0]).toMatchObject({ state: "Draining", lifecycle: { tone: "attention", detail: "Agent paused" } });
+
+  // 9. Stopped: deleted/deleting runner, cleanly stopped pod, or pool powered off.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "deleting", pods: [{ ...basePod, status: "Running" }] }],
+  }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { detail: "Deleting container" } });
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{
+      ...baseRunner, state: "ready",
+      pods: [{ ...basePod, status: "Stopped", containers: [{ ...basePod.containers[0]!, status: "Exited", ready: false, exitCode: 0 }] }],
+    }],
+  }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { tone: "inactive", detail: "Exited" } });
+
+  // 10. Failed: image pull error, CrashLoopBackOff, OOM/exit code, and registration timeout.
+  expect(describeRunnerLifecycle({
+    pool: basePool!, runner: { state: "starting" },
+    pod: { ...basePod, status: "Pending" },
+    container: { ...basePod.containers[0]!, status: "ImagePullBackOff", ready: false },
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Image pull failed (ImagePullBackOff)" });
+  expect(describeRunnerLifecycle({
+    pool: basePool!, runner: { state: "ready" },
+    pod: { ...basePod, status: "Running" },
+    container: { ...basePod.containers[0]!, status: "CrashLoopBackOff", ready: false },
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "CrashLoopBackOff" });
+  expect(describeRunnerLifecycle({
+    pool: basePool!, runner: { state: "ready" },
+    pod: { ...basePod, status: "Running" },
+    container: { ...basePod.containers[0]!, status: undefined, ready: false, exitCode: 137 },
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Exited with code 137 (OOM killed)" });
+  expect(describeRunnerLifecycle({
+    pool: basePool!, runner: { state: "starting", upgradeRegistrationTimedOut: true },
+    pod: basePod,
+    container: basePod.containers[0]!,
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Buildkite registration timed out" });
+
+  // 11. Unknown: strictly reserved for runners never observed by either Bunny or Buildkite.
+  expect(containerRows([{
+    ...basePool!,
+    runners: [{ ...baseRunner, state: "ready", pods: [] }],
+  }], now)[0]).toMatchObject({ state: "Unknown", lifecycle: { label: "Unknown", detail: "Not yet observed by Bunny or Buildkite" } });
+});
+
+test("preserves stale last-known lifecycle state with age during transient Buildkite or Bunny outages", () => {
+  const [basePool] = samplePools();
+  const baseRunner = basePool!.runners![0]!;
+  const basePod = baseRunner.pods[0]!;
+  const now = 1_800_000_040_000;
+  const idleAgent = { id: "a-1", name: "bk-1", connection: "connected" as const, activity: "idle" as const, paused: false, job: null };
+  const busyAgent = {
+    id: "a-2", name: "bk-2", connection: "connected" as const, activity: "busy" as const, paused: false,
+    job: { id: "j-1", label: "Build", startedAt: now - 60_000, webUrl: "https://buildkite.com/org/pipe/builds/1" },
+  };
+
+  // Buildkite list fails (agentsReadable: false), lastKnownAgent observed 40s ago -> "Idle, last seen 40s ago".
+  const bkOutageRows = containerRows([{
+    ...basePool!,
+    agentsReadable: false,
+    runners: [{
+      ...baseRunner,
+      state: "ready",
+      pods: [{ ...basePod, agent: "unknown", lastKnownAgent: { agent: idleAgent, observedAt: now - 40_000 } }],
+    }],
+  }], now);
+  expect(bkOutageRows[0]).toMatchObject({
+    worker: "bk-1",
+    agent: null,
+    state: "Idle",
+    lifecycle: {
+      state: "Idle",
+      label: "Idle, last seen 40s ago",
+      tone: "attention",
+      stale: true,
+      lastSeenAt: now - 40_000,
+      detail: "Buildkite temporarily unreachable",
+    },
+  });
+  expect(rowNeedsAttention(bkOutageRows[0]!)).toBe(true);
+
+  // Buildkite status read fails while REST still lists agent -> uses lastKnownAgent activity with age.
+  const bkStatusOutageRows = containerRows([{
+    ...basePool!,
+    runners: [{
+      ...baseRunner,
+      state: "ready",
+      pods: [{
+        ...basePod,
+        agent: { ...idleAgent, activity: "unknown", paused: null },
+        agentStatusUnavailable: true,
+        lastKnownAgent: { agent: busyAgent, observedAt: now - 25_000 },
+      }],
+    }],
+  }], now);
+  expect(bkStatusOutageRows[0]).toMatchObject({
+    state: "Running job",
+    lifecycle: {
+      label: "Running job, last seen 25s ago",
+      stale: true,
+      detail: "Buildkite status temporarily unreachable",
+    },
+  });
+
+  // Bunny fails (runners: null), server sends lastKnownRunners + lastObservedAt 30s ago -> keeps runner visible and marked stale.
+  const bunnyOutageRows = containerRows([{
+    ...basePool!,
+    status: "unknown",
+    observed: null,
+    runners: null,
+    lastObservedAt: now - 30_000,
+    lastKnownRunners: [{
+      ...baseRunner,
+      state: "ready",
+      pods: [{ ...basePod, agent: busyAgent }],
+    }],
+  }], now);
+  expect(bunnyOutageRows[0]).toMatchObject({
+    worker: "bk-2",
+    state: "Running job",
+    lifecycle: {
+      label: "Running job, last seen 30s ago",
+      tone: "attention",
+      stale: true,
+      lastSeenAt: now - 30_000,
+      detail: "Bunny temporarily unreachable",
+    },
+  });
 });

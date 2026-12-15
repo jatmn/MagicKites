@@ -65,7 +65,7 @@ export function summarizeMaintenanceImpact(
         }
       }
       const isDraining = runner.state === "draining" || runnerRows.some((row) => row.state === "Draining");
-      const isBusy = runnerRows.some((row) => row.state === "Busy" || Boolean(row.agent?.job));
+      const isBusy = runnerRows.some((row) => row.state === "Busy" || row.state === "Running job" || Boolean(row.agent?.job));
       if (isDraining) {
         drainingRunners++;
         if (isBusy && !runnerHasJobId) unattributedBusyRunners++;
