@@ -87,8 +87,8 @@ export function PoolTokenWarnings({ warnings = [], warningDetails }: {
   const summaryBadge = hasCritical
     ? { label: "Action required", className: "badge critical" }
     : hasUnverified
-      ? { label: "Unverified token", className: "badge attention border border-current/25" }
-      : { label: "Review required", className: "badge attention border border-current/25" };
+      ? { label: "Unverified token", className: "badge attention" }
+      : { label: "Review required", className: "badge attention" };
   const steps = Array.from(new Set(items.map((item) => item.nextStep).filter((step): step is string => Boolean(step))));
   if (steps.length === 0) steps.push(defaultNextStep);
 
@@ -99,13 +99,13 @@ export function PoolTokenWarnings({ warnings = [], warningDetails }: {
     </div>
     <ul className="grid gap-2 list-none p-0 m-0">
       {items.map((item, index) => <li key={`${index}-${item.warning}`} className="grid gap-1 justify-items-start">
-        <span className={`badge ${item.tone}${item.tone === "attention" ? " border border-current/25" : ""}`}>
+        <span className={`badge ${item.tone}`}>
           {item.label}
         </span>
         <span>{item.warning}</span>
       </li>)}
     </ul>
-    <div className="grid gap-1 pt-2 border-t border-current/20 text-sm">
+    <div className="grid gap-1 pt-2 border-t border-[var(--warn-border)] text-sm">
       <strong>Next steps</strong>
       <ol className="grid gap-1 list-decimal pl-5 m-0">
         {steps.map((step) => <li key={step}>{step}</li>)}
