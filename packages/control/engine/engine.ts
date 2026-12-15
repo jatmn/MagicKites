@@ -1295,9 +1295,15 @@ async function chooseRetirement(
         spareFinish(matches[0]!, now) !== spare.finished)) return step.finish("deferred", "stale-surplus");
     eligible.push({ runner, registration: matches[0]! });
   }
-  const statuses = await Promise.all(
-    eligible.map(({ registration }) => deps.buildkite.getAgentStatus(registration).catch(() => null)),
-  );
+  const statuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(eligible.length).fill(null);
+  let nextIdx = 0;
+  const workers = Math.min(6, eligible.length);
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (nextIdx < eligible.length) {
+      const idx = nextIdx++;
+      statuses[idx] = await deps.buildkite.getAgentStatus(eligible[idx]!.registration).catch(() => null);
+    }
+  }));
   for (let i = 0; i < eligible.length; i++) {
     const status = statuses[i];
     // A paused runner is never chosen, and a busy one only by a shutdown, once no runner is idle.

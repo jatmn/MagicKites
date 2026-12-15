@@ -561,14 +561,13 @@ async function poll(force = false) {
     // On cold boot or forced refresh, fetch session and fleet in parallel to cut an entire roundtrip.
     const useStreamed = !forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000;
     const fleetPromise = useStreamed ? null : read("/v1/fleet", controller.signal);
+    fleetPromise?.catch(() => {});
     const sessionResponse = await read("/v1/session", controller.signal);
     if (sessionResponse.status === 401 || sessionResponse.status === 403) {
-      fleetPromise?.catch(() => {});
       showSignedOut();
       return;
     }
     if (!sessionResponse.ok) {
-      fleetPromise?.catch(() => {});
       throw new Error("session-unavailable");
     }
     const session = await sessionResponse.json() as Session;

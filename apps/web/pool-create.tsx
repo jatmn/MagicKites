@@ -620,7 +620,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
               if (!event.target.checked && !regions.some(({ value }) => value === region)) setRegion("");
             }} /> Enter region code manually
           </label>}
-          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 4, hint: "Maximum runners the pool can start." })}
+          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 2, hint: "Maximum runners the pool can start." })}
         </div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
@@ -637,9 +637,9 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
               ? field("fixedCount", { type: "number", min: 1, step: 1, defaultValue: 1 })
               : <>
                 {scalingMode === "activity" && field("idleMin", { type: "number", min: 1, step: 1, defaultValue: 1 })}
-                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 2 })}
+                {field("busyTarget", { type: "number", min: 1, step: 1, defaultValue: 1 })}
                 <CreateField key={scalingMode} name="poolIdleMinutes" error={errors.poolIdleMinutes}
-                  type="number" min={1} step={1} defaultValue={scalingMode === "queue" ? 5 : 60} />
+                  type="number" min={1} step={1} defaultValue={scalingMode === "queue" ? 2 : 60} />
               </>}
           </div>
         </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}

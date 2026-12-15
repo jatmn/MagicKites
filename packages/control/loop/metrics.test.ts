@@ -21,7 +21,7 @@ async function fixture() {
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const filename = join(directory, "store.sqlite");
   let now = Date.parse("2026-11-30T10:00:30Z");
-  const store = new SqliteControlStore(filename, () => now);
+  const store = new SqliteControlStore(filename, () => now, { synchronous: "OFF" });
   const observe = new Database(filename);
   observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());

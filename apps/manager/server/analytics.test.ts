@@ -17,7 +17,7 @@ const now = 1_800_000_000_000;
 async function withStore(exercise: (db: Database, read: (query: string, live?: AnalyticsLive, all?: boolean) => Promise<Response>) => Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(), "analytics-test-"));
   const path = join(directory, "analytics.db");
-  const store = new SqliteControlStore(path, () => now);
+  const store = new SqliteControlStore(path, () => now, { synchronous: "OFF" });
   const db = new Database(path);
   db.run("PRAGMA synchronous = OFF");
   const grant = new GitHubGrants("1:read-only:a").summarize(1)!;
