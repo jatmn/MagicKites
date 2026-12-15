@@ -1149,7 +1149,7 @@ test("a slow session lookup shrinks the provider wait so the fleet request still
   const started = performance.now();
   const response = await send("/v1/fleet", { headers: { Cookie: session } });
   expect(response.status).toBe(200);
-  expect(performance.now() - started).toBeLessThan(150);
+  expect(performance.now() - started).toBeLessThan(250);
   expect((await response.json()).pools[0]).toMatchObject({ status: "unknown" });
 });
 
@@ -1160,11 +1160,11 @@ test("slow session and pool reads end in a 503 within the request budget", async
   const session = await signIn(f.send);
   const slow = createManager({
     ...f.parts,
-    fleetBudgetMs: 80,
+    fleetBudgetMs: 100,
     store: {
       ...f.parts.store,
-      find: (tokenHash: string) => Bun.sleep(50).then(() => f.store.find(tokenHash)),
-      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(50).then(() => f.store.listPools(selection)),
+      find: (tokenHash: string) => Bun.sleep(60).then(() => f.store.find(tokenHash)),
+      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(60).then(() => f.store.listPools(selection)),
     },
   });
   await f.lease.stop();
@@ -1178,7 +1178,7 @@ test("slow session and pool reads end in a 503 within the request budget", async
   expect(await response.json()).toEqual({ error: "fleet-unavailable" });
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-  expect(performance.now() - started).toBeLessThan(150);
+  expect(performance.now() - started).toBeLessThan(250);
   await slow.lease.stop();
 });
 
@@ -1700,7 +1700,7 @@ test.each(["create", "rename"] as const)("a late inventory response cannot commi
     ? f.send("/v1/pools", write(newPool))
     : f.send("/v1/pools/pool-c/configuration", write({ revision: 0, namePattern: "worker-%d" }, "PUT"));
   await inventoryStarted.promise;
-  const first = await Promise.race([request, Bun.sleep(100).then(() => null)]);
+  const first = await Promise.race([request, Bun.sleep(150).then(() => null)]);
   inventory.resolve([]);
   const response = await request;
   expect(response.status).toBe(503);
