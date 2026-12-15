@@ -88,6 +88,8 @@ test("renders one inline power switch with On, Off and Draining states on both t
 
   // Pools list shows each powered pool's switch inline and skips pools without power state.
   expect(listHtml.match(/role="switch"/g)).toHaveLength(3);
+  // Keep empty live status regions mounted so screen readers announce the first power update.
+  expect(listHtml.match(/class="muted pool-power-status" role="status"><\/p>/g)).toHaveLength(3);
   expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="true"[^>]*aria-label="Pool Linux On power"[^>]*data-state="on"[^>]*>.*?>On<\/span><\/button>/);
   expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Off power"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/);
   expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Draining power \(Draining 2 managed runners\)"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);

@@ -226,12 +226,12 @@ export function PoolPowerSwitch({ pool, controls }: { pool: PoolWithPower; contr
 }
 
 export function PoolPowerFeedback({ pool, controls }: { pool: PoolWithPower; controls?: PowerControls }) {
+  if (!pool.power) return null;
   const blocked = poolPowerBlocked(pool, controls?.gates);
-  const message = controls?.changes.get(pool.id)?.message;
-  if (!blocked && !message) return null;
+  const message = controls?.changes.get(pool.id)?.message ?? "";
   return <>
     {blocked && <p className="notice pool-power-notice" data-tone="warning">{blocked}</p>}
-    {message && <p className="muted pool-power-status" role="status">{message}</p>}
+    <p className="muted pool-power-status" role="status">{message}</p>
   </>;
 }
 
