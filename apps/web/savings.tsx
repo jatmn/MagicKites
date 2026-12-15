@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { AnalyticsDashboardResponse } from "../../packages/metrics/analytics.ts";
 import type { Pool } from "./fleet-model.ts";
@@ -9,15 +9,19 @@ import {
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
-  buildPoolLeaderboard, buildRegionalTransferComparison, costPerPass, evaluateRightSizing,
-  evaluateScaleToZeroAction, idleSpend, sizing,
+  LOW_TRANSFER_THRESHOLD_GB, buildPoolLeaderboard, buildRegionalTransferComparison, costPerPass,
+  evaluateRightSizing, evaluateScaleToZeroAction, formatTransferGb, idleSpend, sizing,
   type PoolEfficiencyRow, type RegionalTransferComparison,
 } from "./savings-model.ts";
-import { RegionalTransferDonut } from "./analytics-chart.tsx";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Badge } from "./fleet-view.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 import { Button } from "./ui/button.tsx";
+
+const LazyRegionalTransferDonut = lazy(() => import("./analytics-chart.tsx")
+  .then(({ RegionalTransferDonut }) => ({ default: RegionalTransferDonut }))
+  .catch(() => ({ default: () => <p role="alert" className="muted">Chart unavailable. Reload the page to retry.</p> })));
+const lowTransferThresholdLabel = formatTransferGb(LOW_TRANSFER_THRESHOLD_GB);
 
 function useReport<T>(path: string, enabled = true) {
   return useQuery({
@@ -338,6 +342,46 @@ function RegionalTransferFootnote() {
   </p>;
 }
 
+function TransferAmount({
+  text,
+  exact,
+  subCent,
+  exactPrefix,
+  className,
+  prefix = "",
+  suffix = "",
+  asSmall = false,
+}: {
+  text: string;
+  exact: string;
+  subCent: boolean;
+  exactPrefix: string;
+  className: string;
+  prefix?: string;
+  suffix?: string;
+  asSmall?: boolean;
+}) {
+  const hasDetail = exact !== text;
+  const content = `${prefix}${text}${suffix}`;
+  if (!hasDetail) {
+    return asSmall
+      ? <small className={className}>{content}</small>
+      : <span className={className}>{content}</span>;
+  }
+  const detailText = `${exactPrefix}: ${exact}`;
+  const combinedClass = `${className}${subCent ? " transfer-cost-subcent" : ""} transfer-exact-trigger`;
+  const props = {
+    className: combinedClass,
+    tabIndex: 0,
+    title: detailText,
+    "aria-label": `${text}${suffix} (${detailText})`,
+    "data-exact": detailText,
+  };
+  return asSmall
+    ? <small {...props}>{content}</small>
+    : <span {...props}>{content}</span>;
+}
+
 export function RegionalTransferCard({ comparison }: { comparison: RegionalTransferComparison }) {
   if (comparison.state !== "active") {
     const cost = comparison.currentEstimatedCost;
@@ -345,7 +389,7 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
       <div className="panel-section-heading">
         <div>
           <CardTitle>Regional transfer comparison</CardTitle>
-          <p className="muted">Outbound traffic split and Bunny regional egress rates for this month.</p>
+          <p className="muted">Outbound traffic split and Bunny regional egress rates for this month so far.</p>
         </div>
       </div>
       <div className="transfer-empty" data-state={comparison.state}>
@@ -353,21 +397,23 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
           <strong className="transfer-empty-value">{comparison.formattedTotal}</strong>
           <span className="muted">outbound this month</span>
           {comparison.state === "low" && cost && (
-            <span
-              className={cost.subCent ? "transfer-cost transfer-cost-subcent" : "transfer-cost"}
-              title={cost.exact !== cost.text ? `Exact: ${cost.exact}` : undefined}
-            >
-              · {cost.text}
-            </span>
+            <TransferAmount
+              text={cost.text}
+              exact={cost.exact}
+              subCent={cost.subCent}
+              exactPrefix="Exact"
+              className="transfer-cost"
+              prefix="· "
+            />
           )}
         </div>
         <p className="muted">
           {comparison.state === "empty"
             ? "No outbound transfer recorded this month yet."
-            : "Low outbound traffic this month (under 1 MB). Regional charts and per-tier cost comparisons appear once transfer reaches 1 MB."}
+            : `Low outbound traffic this month (under ${lowTransferThresholdLabel}). Regional charts and per-tier cost comparisons appear once transfer reaches ${lowTransferThresholdLabel}.`}
           {comparison.savedRateMicrodollarsPerGb !== null
-            ? ` Active saved rate: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
-            : " Add a rate card in Usage to compare against your saved egress rate."}
+            ? ` Active custom rate: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
+            : " Using built-in Bunny regional egress rates."}
         </p>
       </div>
       <RegionalTransferFootnote />
@@ -379,17 +425,22 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
       <div>
         <CardTitle>Regional transfer comparison</CardTitle>
         <p className="muted">
-          Estimated egress cost for this month’s <strong>{comparison.formattedTotal}</strong> outbound across Bunny regional pricing tiers.
+          Estimated egress cost for this month’s <strong>{comparison.formattedTotal}</strong> outbound so far across Bunny regional pricing tiers.
         </p>
       </div>
     </div>
     <div className="transfer-comparison-grid">
       <section className="transfer-chart-panel" aria-label="Outbound traffic by pricing region">
         <h3 className="transfer-subhead">Outbound traffic by region</h3>
-        <RegionalTransferDonut
-          slices={comparison.trafficSlices}
-          totalLabel={comparison.formattedTotal}
-        />
+        <Suspense fallback={<div className="transfer-donut-frame">
+          <div className="transfer-donut-chart" />
+          <p className="analytics-chart-empty" role="status">Loading chart…</p>
+        </div>}>
+          <LazyRegionalTransferDonut
+            slices={comparison.trafficSlices}
+            totalLabel={comparison.formattedTotal}
+          />
+        </Suspense>
         <ul className="transfer-slice-legend">
           {comparison.trafficSlices.map((slice) => (
             <li key={slice.zone}>
@@ -427,7 +478,7 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
                 <th scope="col">Pricing region</th>
                 <th scope="col">Rate / GB</th>
                 <th scope="col" className="numeric">vs. {comparison.baselineKind === "saved" ? "current" : "lowest"}</th>
-                <th scope="col" className="numeric">Est. month cost</th>
+                <th scope="col" className="numeric">Est. cost to date</th>
               </tr>
             </thead>
             <tbody>
@@ -463,26 +514,26 @@ export function RegionalTransferCard({ comparison }: { comparison: RegionalTrans
                     <span className={row.diffTone === "higher" ? "transfer-diff-higher" : row.diffTone === "lower" ? "transfer-diff-lower" : "muted"}>
                       {row.diffPerGbLabel}
                     </span>
-                    {row.diffMonthlyCost && (
-                      <small
-                        className="transfer-diff-monthly"
-                        title={row.diffMonthlyCost.exact !== row.diffMonthlyCost.text
-                          ? `Exact difference: ${row.diffMonthlyCost.exact}`
-                          : undefined}
-                      >
-                        {row.diffMonthlyCost.text}/mo
-                      </small>
+                    {row.diffCostToDate && (
+                      <TransferAmount
+                        text={row.diffCostToDate.text}
+                        exact={row.diffCostToDate.exact}
+                        subCent={row.diffCostToDate.subCent}
+                        exactPrefix="Exact difference to date"
+                        className="transfer-diff-to-date"
+                        suffix=" to date"
+                        asSmall
+                      />
                     )}
                   </td>
                   <td className="numeric">
-                    <span
-                      className={row.estimatedCost.subCent ? "transfer-cost transfer-cost-subcent" : "transfer-cost"}
-                      title={row.estimatedCost.exact !== row.estimatedCost.text
-                        ? `Exact: ${row.estimatedCost.exact}`
-                        : undefined}
-                    >
-                      {row.estimatedCost.text}
-                    </span>
+                    <TransferAmount
+                      text={row.estimatedCost.text}
+                      exact={row.estimatedCost.exact}
+                      subCent={row.estimatedCost.subCent}
+                      exactPrefix="Exact"
+                      className="transfer-cost"
+                    />
                   </td>
                 </tr>
               ))}

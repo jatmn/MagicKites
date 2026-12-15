@@ -1,13 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { buildTransferDonutOptions, type ChartPalette } from "./analytics-chart.tsx";
+import { buildTransferDonutOptions, RegionalTransferDonut, type ChartPalette } from "./analytics-chart.tsx";
 import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
 import Savings, {
   PoolEfficiencyLeaderboard, RegionalTransferCard, RunnerSizing,
   planSavingsRefresh, projectMonthlyRunnerHours, runScaleToZeroApply,
 } from "./savings.tsx";
-import { buildPoolLeaderboard, buildRegionalTransferComparison } from "./savings-model.ts";
+import {
+  LOW_TRANSFER_THRESHOLD_GB, buildPoolLeaderboard, buildRegionalTransferComparison, formatTransferGb,
+} from "./savings-model.ts";
 import type { UsageResponse } from "./usage.tsx";
 import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
 
@@ -305,20 +307,31 @@ test("buildTransferDonutOptions uses theme palette tokens for donut slices and t
     expect(tooltip.textStyle.color).toBe(palette.ink);
     expect(tooltip.formatter({ data: series.data[0]! })).toBe("Europe and North America (DE)\n10 GB · 81%");
   }
+
+  const donutHtml = renderToStaticMarkup(
+    <RegionalTransferDonut slices={comparison.trafficSlices} totalLabel={comparison.formattedTotal} />,
+  );
+  expect(donutHtml).toContain('class="transfer-donut-chart"');
+  expect(donutHtml).toContain('role="img"');
+  expect(donutHtml).toContain('aria-label="Outbound transfer by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"');
+  expect(donutHtml).toContain("<strong>12.4 GB</strong>");
 });
 
-test("RegionalTransferCard renders compact empty and low-traffic states without tiny fractions or 0.00 GB", () => {
+test("RegionalTransferCard renders compact empty and low-traffic states with dynamic threshold and accessible exact values", () => {
+  const threshold = formatTransferGb(LOW_TRANSFER_THRESHOLD_GB);
   const emptyHtml = renderToStaticMarkup(
     <RegionalTransferCard comparison={buildRegionalTransferComparison({
       totalEgressGb: 0,
-      savedEgressMicrodollarsPerGb: 10_000,
+      savedEgressMicrodollarsPerGb: null,
     })} />,
   );
   expect(emptyHtml).toContain("Regional transfer comparison");
   expect(emptyHtml).toContain('data-state="empty"');
   expect(emptyHtml).toContain("0 MB");
   expect(emptyHtml).toContain("No outbound transfer recorded this month yet.");
+  expect(emptyHtml).toContain("Using built-in Bunny regional egress rates.");
   expect(emptyHtml).not.toContain("transfer-donut-chart");
+  expect(emptyHtml).not.toContain("Loading chart");
   expect(emptyHtml).not.toContain("transfer-rates-table");
   expect(emptyHtml).toContain(regionalEgress.source);
   expect(emptyHtml).toContain(`checked ${regionalEgress.checked}`);
@@ -332,16 +345,22 @@ test("RegionalTransferCard renders compact empty and low-traffic states without 
   );
   expect(lowHtml).toContain('data-state="low"');
   expect(lowHtml).toContain("200 KB");
+  expect(lowHtml).toContain(`under ${threshold}`);
+  expect(lowHtml).toContain(`reaches ${threshold}`);
   expect(lowHtml).toContain("&lt; $0.01");
+  expect(lowHtml).toContain('tabindex="0"');
   expect(lowHtml).toContain('title="Exact: $0.000002"');
+  expect(lowHtml).toContain('data-exact="Exact: $0.000002"');
+  expect(lowHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.000002)"');
   expect(lowHtml).not.toContain("0.00 GB");
   expect(lowHtml).not.toContain("transfer-donut-chart");
+  expect(lowHtml).not.toContain("Loading chart");
   expect(lowHtml).toContain(regionalEgress.source);
   expect(lowHtml).toContain(`checked ${regionalEgress.checked}`);
 });
 
-test("RegionalTransferCard renders donut chart, rate comparison table, sub-cent hover tooltips, and source footnote", () => {
-  // Small active transfer (5 MB): adaptive MB unit + < $0.01 with exact hover tooltip.
+test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboard-accessible sub-cent costs, and source footnote", () => {
+  // Small active transfer (5 MB): adaptive MB unit + keyboard-focusable < $0.01 with exact detail.
   const subCentHtml = renderToStaticMarkup(
     <RegionalTransferCard comparison={buildRegionalTransferComparison({
       totalEgressGb: 0.005,
@@ -352,11 +371,16 @@ test("RegionalTransferCard renders donut chart, rate comparison table, sub-cent 
   expect(subCentHtml).toContain("5 MB");
   expect(subCentHtml).not.toContain("0.00 GB");
   expect(subCentHtml).toContain("&lt; $0.01");
+  expect(subCentHtml).toContain('tabindex="0"');
   expect(subCentHtml).toContain('title="Exact: $0.00005"');
+  expect(subCentHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.00005)"');
   expect(subCentHtml).toContain('class="transfer-donut-chart"');
   expect(subCentHtml).toContain("Current rate");
+  expect(subCentHtml).toContain("Est. cost to date");
+  expect(subCentHtml).not.toContain("Est. month cost");
+  expect(subCentHtml).not.toContain("/mo");
 
-  // Multi-region active transfer renders both pricing zones, highlights current rate, shows per-GB & monthly diffs, and keeps footnote.
+  // Multi-region active transfer renders both pricing zones, highlights current rate, shows to-date diffs, and keeps footnote.
   const multiHtml = renderToStaticMarkup(
     <RegionalTransferCard comparison={buildRegionalTransferComparison({
       totalEgressGb: 12.4,
@@ -369,11 +393,16 @@ test("RegionalTransferCard renders donut chart, rate comparison table, sub-cent 
     })} />,
   );
   expect(multiHtml).toContain("12.4 GB");
+  expect(multiHtml).toContain("outbound so far");
   expect(multiHtml).toContain("Outbound traffic by region");
-  expect(multiHtml).toContain('aria-label="Outbound transfer by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"');
   expect(multiHtml).toContain("(DE, NY)");
   expect(multiHtml).toContain("(SG)");
   expect(multiHtml).toContain("Per-region rate comparison");
+  expect(multiHtml).toContain("Est. cost to date");
+  expect(multiHtml).not.toContain("Est. month cost");
+  expect(multiHtml).not.toContain("/mo");
+  expect(multiHtml).toContain("+$0.25 to date");
+  expect(multiHtml).toContain('title="Exact difference to date: +$0.248"');
   expect(multiHtml).toContain('data-current="true"');
   expect(multiHtml).toContain("Current rate");
   expect(multiHtml).toContain("+$0.02/GB");

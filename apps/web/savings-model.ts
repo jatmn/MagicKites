@@ -637,7 +637,7 @@ export interface RegionalRateComparisonRow {
   diffPerGbLabel: string;
   diffTone: "neutral" | "higher" | "lower";
   estimatedCost: FormattedTransferCost;
-  diffMonthlyCost: FormattedTransferCostDelta | null;
+  diffCostToDate: FormattedTransferCostDelta | null;
   /** Relative bar width 0..100 scaled to the highest compared rate. */
   barPercent: number;
   /** Palette index matching the donut chart zone, or null for a custom saved rate row. */
@@ -795,7 +795,7 @@ export function buildRegionalTransferComparison(input: RegionalTransferInput): R
       diffPerGbLabel,
       diffTone,
       estimatedCost: formatTransferCost(totalEgressGb * row.rateMicrodollarsPerGb),
-      diffMonthlyCost: totalEgressGb > 0 && diffMicrodollarsPerGb !== 0
+      diffCostToDate: totalEgressGb > 0 && diffMicrodollarsPerGb !== 0
         ? formatSignedTransferCostDelta(totalEgressGb * diffMicrodollarsPerGb)
         : null,
       barPercent: maxRate > 0 ? Math.round((row.rateMicrodollarsPerGb / maxRate) * 100) : 0,

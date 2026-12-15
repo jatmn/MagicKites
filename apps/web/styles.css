@@ -1177,8 +1177,10 @@ pre.logs { max-height: 24rem; overflow: auto; font-size: .78rem; white-space: pr
 }
 .transfer-diff-higher { color: var(--warn); font-weight: 600; font-variant-numeric: tabular-nums; }
 .transfer-diff-lower { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums; }
-.transfer-diff-monthly {
+.transfer-diff-to-date {
   display: block;
+  width: fit-content;
+  margin-inline-start: auto;
   color: var(--muted);
   font-size: .74rem;
   font-variant-numeric: tabular-nums;
@@ -1191,6 +1193,32 @@ pre.logs { max-height: 24rem; overflow: auto; font-size: .78rem; white-space: pr
   cursor: help;
   text-decoration: underline dotted var(--border);
   text-underline-offset: .16rem;
+}
+.transfer-exact-trigger {
+  position: relative;
+  border-radius: .2rem;
+}
+.transfer-exact-trigger:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.transfer-exact-trigger[data-exact]:is(:hover, :focus, :focus-visible)::after {
+  content: attr(data-exact);
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + .35rem);
+  z-index: 3;
+  padding: .22rem .5rem;
+  border: 1px solid var(--field-border);
+  border-radius: .35rem;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 .35rem 1rem var(--dialog-shadow);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
 }
 .transfer-footnote { margin: 0; }
 

@@ -356,7 +356,7 @@ test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, 
     formattedRate: "$0.01/GB",
     isCurrentRate: true,
     diffPerGbLabel: "Current rate",
-    diffMonthlyCost: null,
+    diffCostToDate: null,
     estimatedCost: { text: "$0.12", exact: "$0.124", subCent: false },
     barPercent: 17,
   });
@@ -366,7 +366,7 @@ test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, 
     isCurrentRate: false,
     diffPerGbLabel: "+$0.02/GB",
     diffTone: "higher",
-    diffMonthlyCost: { text: "+$0.25", exact: "+$0.248", subCent: false },
+    diffCostToDate: { text: "+$0.25", exact: "+$0.248", subCent: false },
     estimatedCost: { text: "$0.37", exact: "$0.372", subCent: false },
     barPercent: 50,
   });
@@ -392,11 +392,11 @@ test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, 
   });
   expect(custom.rateComparisons[1]).toMatchObject({
     label: "Europe and North America", diffPerGbLabel: "-$0.015/GB", diffTone: "lower",
-    diffMonthlyCost: { text: "-$0.15", exact: "-$0.15", subCent: false },
+    diffCostToDate: { text: "-$0.15", exact: "-$0.15", subCent: false },
   });
   expect(custom.rateComparisons[2]).toMatchObject({
     label: "Asia and Oceania", diffPerGbLabel: "+$0.005/GB", diffTone: "higher",
-    diffMonthlyCost: { text: "+$0.05", exact: "+$0.05", subCent: false },
+    diffCostToDate: { text: "+$0.05", exact: "+$0.05", subCent: false },
   });
 
   // Unsaved rate card compares against the lowest Bunny tier without claiming a saved rate.
