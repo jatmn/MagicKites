@@ -2,7 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage,
-  type PoolWithPower, type PowerControls, type RunnerTableState,
+  type PoolPowerTarget, type PoolWithPower, type PowerControls, type RunnerTableState,
 } from "./fleet-view.tsx";
 import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
 import {
@@ -121,6 +121,8 @@ export function startDashboard(options?: StartDashboardOptions) {
   let route = parseDashboardRoute(window.location.hash);
   const deletingPools = new Set<string>();
   const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
+  const powerListeners = new Set<() => void>();
+  const notifyPowerListeners = () => { for (const listener of powerListeners) listener(); };
   const poolCreation = createRouteDialogs(byId<HTMLDialogElement>("pool-create"));
   const refresh = byId<HTMLButtonElement>("refresh");
   const poolActionStatus = new Map<string, string>();
@@ -591,12 +593,32 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   function openSettingsDialog(pool: Pool, session: Session, scope: string) {
+    let livePoolName = pool.name;
     openEditorDialog(
       scope,
       session,
       async () => {
         const { openPoolSettings } = await loadPoolSettings();
-        return (dialog, onDismiss) => openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss);
+        return (dialog, onDismiss) => openPoolSettings(dialog, pool.id, session, () => { void poll(true); }, onDismiss, {
+          poolName: livePoolName,
+          power: {
+            subscribe: (listener) => {
+              powerListeners.add(listener);
+              return () => { powerListeners.delete(listener); };
+            },
+            snapshot: () => {
+              const livePool = fleetData?.pools.find((entry) => entry.id === pool.id);
+              if (livePool) livePoolName = livePool.name;
+              return {
+                poolName: livePool?.name ?? livePoolName,
+                power: livePool?.power,
+                change: poolPowerChanges.get(pool.id),
+                gates: runnerActionGates,
+              };
+            },
+            toggle: (target, off, revision) => changePower(target, off, revision, session),
+          },
+        });
       },
       "Could not load pool settings. Reload the page to retry.",
     );
@@ -838,6 +860,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (focus && section && !document.querySelector("dialog[open]")) heading.focus();
     poolCreation.show(creationScope);
     poolEditors.show(editorScope);
+    notifyPowerListeners();
   }
 
   function renderRunnerTable() {
@@ -886,14 +909,16 @@ export function startDashboard(options?: StartDashboardOptions) {
       });
   }
 
-  async function changePower(pool: PoolWithPower, off: boolean, revision: number, session: Session) {
-    if (!sameAccess(currentSession, session) || poolPowerChanges.get(pool.id)?.pending) return;
-    if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return;
+  async function changePower(pool: PoolPowerTarget, off: boolean, revision: number, session: Session): Promise<boolean> {
+    if (!sameAccess(currentSession, session) || poolPowerChanges.get(pool.id)?.pending) return false;
+    if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return false;
     const change = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
     poolPowerChanges.set(pool.id, change);
     renderPage();
+    let shouldReload = false;
     try {
       const response = await send(`/v1/pools/${encodeURIComponent(pool.id)}/power`, session, "PUT", { off: !off, revision });
+      shouldReload = response.ok || response.status === 409;
       change.message = await powerChangeMessage(response, off);
     } catch {
       change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";
@@ -905,6 +930,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         activity.refresh();
       }
     }
+    return shouldReload;
   }
 
   async function removePool(pool: Pool, session: Session) {
@@ -994,6 +1020,9 @@ export function startDashboard(options?: StartDashboardOptions) {
     } else if (section !== null) {
       alerts.activate();
       alerts.setVisible(section === "activity");
+      notifyPowerListeners();
+    } else {
+      notifyPowerListeners();
     }
 
     if (detail.open && detailKey) {

@@ -13,8 +13,11 @@ import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
 import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-maintenance.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
-import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
-import { Override, PoolBurstinessCard, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
+import { PoolsPanel, powerChangeMessage, type PoolPowerState, type PoolPowerTarget, type PowerControls } from "./fleet-view.tsx";
+import {
+  Override, PoolBurstinessCard, PoolSettingsHeader, refusal, SaveStatus, Scaling, ScalingLimits, submitScalingPolicy,
+  type PoolPowerBridge, type PoolPowerSnapshot,
+} from "./pool-settings.tsx";
 import { resetQueries } from "./queries.ts";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
@@ -89,7 +92,10 @@ test("a refused scaling save names the field and limit next to Save policy", asy
     <SaveStatus feedback={feedback} section={section} pending={false} target={target} />;
   const scaling = renderToStaticMarkup(<Scaling current={settings} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={status("scaling-policy")} />);
-  expect(scaling).toContain("Runner counts can be at most 2, the operating maximum under Capacity.");
+  expect(scaling).toContain("<dt>Effective limit</dt><dd>2</dd>");
+  expect(scaling).toContain("<dt>Operating maximum</dt><dd>2</dd>");
+  expect(scaling).toContain("<dt>Admin ceiling</dt><dd>2</dd>");
+  expect(scaling).not.toContain("under Capacity");
   const footer = scaling.slice(scaling.indexOf("Save policy"));
   expect(footer).toContain(`data-tone="error">${feedback.text}</p>`);
   expect(renderToStaticMarkup(status("operating-limit"))).not.toContain(feedback.text);
@@ -251,6 +257,224 @@ test("renders 24h activity and burstiness card, gating savings extrapolation unt
   expect(withRate).toContain("10h");
   expect(withRate).toContain("22h");
   expect(withRate).toContain("$1.10/day");
+});
+
+test("places Mode, Runners, and inline limits before the collapsed presets and 24h activity section", async () => {
+  const current = {
+    ...await (await poolRoutes(5)).settings(),
+    operatingMaximum: 4,
+    effectiveOperatingMaximum: 4,
+    scaling: fixedPolicy(2),
+    effectiveScaling: fixedPolicy(2),
+  };
+  const width = 300_000;
+  const report: AnalyticsResponse = {
+    from: 0, to: 12 * width, width,
+    current: [{ id: "fleet", label: "Fleet", points: [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0].map((value, i) => ({ at: i * width, value, samples: 1 })) }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  };
+  const openCapacity = mock(() => {});
+  const element = <Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null}
+    activityReport={report} onOpenCapacity={openCapacity} />;
+  const html = renderToStaticMarkup(element);
+
+  const modeIdx = html.indexOf('name="mode"');
+  const runnersIdx = html.indexOf('name="fixedCount"');
+  const limitsIdx = html.indexOf('class="scaling-limits"');
+  const saveIdx = html.indexOf("Save policy");
+  const presetsIdx = html.indexOf('<details class="profile-preview"');
+  const burstinessIdx = html.indexOf("24h activity &amp; burstiness");
+
+  expect(modeIdx).toBeGreaterThan(-1);
+  expect(runnersIdx).toBeGreaterThan(modeIdx);
+  expect(limitsIdx).toBeGreaterThan(runnersIdx);
+  expect(saveIdx).toBeGreaterThan(limitsIdx);
+  expect(presetsIdx).toBeGreaterThan(saveIdx);
+  expect(burstinessIdx).toBeGreaterThan(presetsIdx);
+  // Presets & 24h activity starts collapsed so core controls stay visible without scrolling.
+  expect(html).not.toMatch(/<details class="profile-preview"[^>]*\bopen\b/);
+  expect(html).toContain("Max 4");
+  expect(html).toContain("<dt>Effective limit</dt><dd>4</dd>");
+  expect(html).toContain("<dt>Operating maximum</dt><dd>4</dd>");
+  expect(html).toContain("<dt>Admin ceiling</dt><dd>5</dd>");
+  expect(html).toContain("Edit limits");
+
+  const editLimits = find(<ScalingLimits current={current} onOpenCapacity={openCapacity} />,
+    ({ type, props }) => type === Button && props.children === "Edit limits");
+  expect(editLimits).toBeDefined();
+  (editLimits!.props.onClick as () => void)();
+  expect(openCapacity).toHaveBeenCalledTimes(1);
+});
+
+test("unconfigured pool opens as No policy saved and requires an explicit mode choice to save", async () => {
+  const pool = await poolRoutes(3);
+  const settings = await pool.settings();
+  expect(settings.scaling).toBeNull();
+
+  const save = mock(async () => {});
+  const message = mock(() => {});
+  const unconfiguredHtml = renderToStaticMarkup(<Scaling current={settings} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={save} message={message} status={null} />);
+  expect(unconfiguredHtml).toContain('<option value="" selected="">No policy saved</option>');
+  expect(unconfiguredHtml).not.toContain('name="fixedCount"');
+  expect(unconfiguredHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+
+  // Even a direct form submit cannot silently create a policy without a chosen mode.
+  submitScalingPolicy(scalingFields(settings.scaling), [], settings, true, save, message);
+  expect(save).not.toHaveBeenCalled();
+  expect(message).toHaveBeenCalledWith("Mode: Choose a scaling mode before saving.", "error", "mode");
+
+  // An invalid saved policy also opens as No policy saved with Save disabled until a mode is chosen.
+  const invalidHtml = renderToStaticMarkup(<Scaling current={{ ...settings, scalingInvalid: true }} draft={{}} setDraft={() => {}}
+    conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(invalidHtml).toContain('<option value="" selected="">No policy saved</option>');
+  expect(invalidHtml).toContain("Saved policy is invalid. Choose a mode to replace it.");
+  expect(invalidHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+
+  // Once the operator explicitly chooses a mode, Runners appears, Save enables, and submitting saves.
+  let savedPromise: Promise<void> | null = null;
+  const chosenSave = mock(async (_name: string, payload: Record<string, unknown>, revision: Record<string, unknown>) => {
+    const response = await pool.save("scaling-policy", { ...payload, ...revision });
+    expect(response.status).toBe(200);
+  });
+  const chosenHtml = renderToStaticMarkup(<Scaling current={settings} draft={{ mode: "fixed" }} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={chosenSave} message={() => {}} status={null} />);
+  expect(chosenHtml).toContain('name="fixedCount"');
+  expect(chosenHtml).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+
+  submitScalingPolicy({ ...scalingFields(settings.scaling), mode: "fixed" }, [], settings, true, (name, payload, revision) => {
+    savedPromise = chosenSave(name, payload, revision);
+    return savedPromise;
+  }, () => {});
+  await savedPromise!;
+  expect(chosenSave).toHaveBeenCalledTimes(1);
+  expect((await pool.settings()).scaling).toEqual(fixedPolicy(1));
+});
+
+test("clamped saved scaling values name the specific field, saved value, and binding limit", async () => {
+  const pool = await poolRoutes(5);
+  const initial = await pool.settings();
+  expect((await pool.save("scaling-policy", { revision: initial.policyRevision, policy: fixedPolicy(5) })).status).toBe(200);
+
+  // Lowering operating maximum below saved fixedCount clamps by the operating maximum.
+  const afterPolicy = await pool.settings();
+  expect((await pool.save("operating-limit", { revision: afterPolicy.policyRevision, operatingMaximum: 3 })).status).toBe(200);
+  const clampedByOpMax = await pool.settings();
+  const opMaxHtml = renderToStaticMarkup(<Scaling current={clampedByOpMax} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by the operating maximum.");
+  expect(opMaxHtml).not.toContain("Some saved values are above today's limits");
+
+  // Lowering admin ceiling also lowers the stored operating maximum, clamping by both limits.
+  expect((await pool.save("ceiling", { revision: clampedByOpMax.policyRevision, adminCeiling: 2 })).status).toBe(200);
+  const clampedByCeiling = await pool.settings();
+  const ceilingHtml = renderToStaticMarkup(<Scaling current={clampedByCeiling} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the operating maximum and admin ceiling.");
+
+  // When operatingMaximum is unset (null) and adminCeiling clamps, names the admin ceiling specifically.
+  const ceilingOnlyHtml = renderToStaticMarkup(<Scaling current={{ ...clampedByCeiling, operatingMaximum: null }}
+    draft={{}} setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the admin ceiling.");
+});
+
+test("Pool settings header updates live from On to Draining to Off via PoolPowerBridge without reopening", async () => {
+  const pool = await poolRoutes(3);
+  const initial = await pool.settings();
+  expect(initial.powerOff).toBe(false);
+
+  // Simulate live fleet power state and runner action gates updated on poll/SSE after a power toggle.
+  let livePower: PoolPowerState = { off: false, remaining: 0 };
+  let liveGates: FleetResponse["runnerActions"] = { writesEnabled: false, missingRetirementChecks: [] };
+  let liveChange: { pending: boolean; message: string } | undefined;
+  const listeners = new Set<() => void>();
+  const notify = () => { for (const listener of listeners) listener(); };
+
+  let lastToggle: Promise<boolean> | null = null;
+  const bridge: PoolPowerBridge = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    snapshot: (): PoolPowerSnapshot => ({
+      poolName: "Linux Pool",
+      power: livePower,
+      change: liveChange,
+      gates: liveGates,
+    }),
+    toggle: async (_target, off) => {
+      liveChange = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
+      notify();
+      const response = await pool.power(!off);
+      expect(response.status).toBe(202);
+      liveChange = { pending: false, message: await powerChangeMessage(response, off) };
+      // Live fleet refresh reports 2 runners still draining when turned off, 0 when turned on.
+      livePower = off ? { off: false, remaining: 0 } : { off: true, remaining: 2 };
+      notify();
+      return response.ok || response.status === 409;
+    },
+  };
+
+  let currentSnapshot = bridge.snapshot();
+  const unsubscribe = bridge.subscribe(() => { currentSnapshot = bridge.snapshot(); });
+  cleanup.push(unsubscribe);
+
+  const controlsFor = (snapshot: PoolPowerSnapshot, allowed: (off: boolean) => boolean = () => true): PowerControls<PoolPowerTarget> => {
+    const changes = new Map<string, { pending: boolean; message: string }>();
+    if (snapshot.change) changes.set(initial.poolId, snapshot.change);
+    return {
+      changes,
+      allowed,
+      change: (target, off, revision) => { lastToggle = bridge.toggle(target, off, revision); },
+      gates: snapshot.gates,
+    };
+  };
+
+  // Read-only viewer sees the switch state disabled.
+  const viewerHtml = renderToStaticMarkup(<PoolSettingsHeader view={initial} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot, () => false)} />);
+  expect(viewerHtml).toMatch(/role="switch"[^>]*aria-checked="true"[^>]*aria-label="Pool Linux Pool power"[^>]*data-state="on"[^>]*data-readonly="true"[^>]*disabled=""/);
+
+  // Operator toggles pool off through the modal header switch -> hits PUT /v1/pools/{id}/power.
+  const onHeader = <PoolSettingsHeader view={initial} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />;
+  const onSwitch = find(onHeader, (el) => el.props.role === "switch");
+  expect(onSwitch).toBeDefined();
+  (onSwitch!.props.onClick as () => void)();
+  expect(await lastToggle!).toBe(true);
+
+  // Without reopening or passing a static drainingCount, live snapshot now shows Draining 2 + writes-disabled warning.
+  const turnedOff = await pool.settings();
+  expect(turnedOff.powerOff).toBe(true);
+  const drainingHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
+  expect(drainingHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Pool power \(Draining 2 managed runners\)"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);
+  expect(drainingHtml).toContain("The manager will drain runners when provider writes are enabled.");
+  expect(drainingHtml).toContain("Pool turned off. Follow its drain progress here.");
+
+  // Once writes are enabled and runners finish draining, live snapshot updates the open dialog to Off.
+  liveGates = { writesEnabled: true, missingRetirementChecks: [] };
+  livePower = { off: true, remaining: 0 };
+  liveChange = undefined;
+  notify();
+  const drainedHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
+  expect(drainedHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/);
+  expect(drainedHtml).not.toContain("The manager will drain runners when provider writes are enabled.");
+  expect(drainedHtml).toContain("This pool is off. Saved settings apply when it is turned on.");
+
+  // Toggle back on through the same switch.
+  lastToggle = null;
+  const offHeader = <PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
+    livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />;
+  const offSwitch = find(offHeader, (el) => el.props.role === "switch");
+  (offSwitch!.props.onClick as () => void)();
+  expect(await lastToggle!).toBe(true);
+  expect((await pool.settings()).powerOff).toBe(false);
+  expect(currentSnapshot.power).toEqual({ off: false, remaining: 0 });
+  expect(currentSnapshot.change?.message)
+    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
 });
 
 test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omits totals on reload", async () => {

@@ -13,7 +13,7 @@ The dashboard uses the manager's authenticated `GET /v1/session` and `GET /v1/fl
 The dashboard uses React components with local shadcn/ui primitives, Tailwind's Bun plugin, TanStack Query for reads, TanStack Table for the runner and activity tables, and Apache ECharts for history. The settings, usage and release editors remain in their own modules. Their writes still go directly to the manager with its CSRF token and use the existing revision and retry rules. The dashboard cancels and clears session-scoped reads on account or access changes.
 
 Use the inline pool power switch (**On**, **Off**, or **Draining**) on the
-Pools list or a pool's detail page to stop new runners and drain its managed
+Pools list, a pool's detail page, or Pool settings to stop new runners and drain its managed
 runners after their jobs finish, or toggle it back on to return to the saved
 schedule and scaling policy. Activity records both actions and any drain
 failures.

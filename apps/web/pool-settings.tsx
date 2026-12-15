@@ -1,13 +1,18 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode, type RefObject } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
+import type { FleetResponse } from "./fleet-model.ts";
+import {
+  PoolPowerFeedback, PoolPowerSwitch,
+  type PoolPowerState, type PoolPowerTarget, type PowerControls,
+} from "./fleet-view.tsx";
 import { fetchJson, queries, read } from "./queries.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
 import {
-  defaultBalancedMinutes, describeAvailability, formatDurationMinutes, minutesToTime, policyFromFields, queueScalingHint,
-  scalingFields, scalingProfileDraft, scheduleFromFields, summarizePoolBurstiness,
+  defaultBalancedMinutes, describeAvailability, describeScalingClamps, formatDurationMinutes, minutesToTime,
+  policyFromFields, queueScalingHint, scalingFields, scalingProfileDraft, scheduleFromFields, summarizePoolBurstiness,
   type PoolBurstinessSummary, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
 } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -135,7 +140,9 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
         <label className="field">Closes<input type="time" name="end" disabled={!enabled} aria-invalid={flag("endMinute")}
           defaultValue={minutesToTime(schedule?.endMinute ?? 1080)} /></label>
       </div>
-      <NumberField label="Runners at opening" name="openingTarget" disabled={!enabled} min={1} aria-invalid={flag("openingTarget")} defaultValue={schedule?.openingTarget ?? 1} />
+      <NumberField label="Runners at opening" name="openingTarget" disabled={!enabled} min={1} aria-invalid={flag("openingTarget")}
+        hint={`Max ${current.effectiveOperatingMaximum} (operating max: ${current.operatingMaximum ?? "not set"}, ceiling: ${current.adminCeiling ?? "not set"}).`}
+        defaultValue={schedule?.openingTarget ?? 1} />
       {enabled && <div className="form-footer">
         <Button variant="default" type="submit">Save schedule</Button>
         {schedule && <Button onClick={() => void save("schedule", { schedule: null }, { settingsVersion })}>Turn schedule off</Button>}
@@ -254,12 +261,59 @@ export function PoolBurstinessCard({ summary, idleRate = "" }: {
   </div>;
 }
 
-export function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {}, activityReport }: {
+export function ScalingLimits({
+  current,
+  onOpenCapacity,
+}: {
+  current: Pick<SettingsView, "effectiveOperatingMaximum" | "operatingMaximum" | "adminCeiling">;
+  onOpenCapacity?: () => void;
+}) {
+  return <dl className="scaling-limits" aria-label="Effective runner limits">
+    <div>
+      <dt>Effective limit</dt>
+      <dd>{current.effectiveOperatingMaximum}</dd>
+    </div>
+    <div>
+      <dt>Operating maximum</dt>
+      <dd>{current.operatingMaximum ?? "Not set"}</dd>
+    </div>
+    <div>
+      <dt>Admin ceiling</dt>
+      <dd>{current.adminCeiling ?? "Not set"}</dd>
+    </div>
+    {onOpenCapacity && <div className="scaling-limits-action">
+      <Button variant="ghost" onClick={onOpenCapacity}>Edit limits</Button>
+    </div>}
+  </dl>;
+}
+
+export function submitScalingPolicy(
+  values: ReturnType<typeof scalingFields>,
+  incompatible: readonly (keyof Draft)[],
+  current: Pick<SettingsView, "policyRevision">,
+  enabled: boolean,
+  save: Save,
+  message: Message,
+) {
+  if (!enabled) return;
+  if (incompatible.length) {
+    message("Resolve your scaling mode edits before saving.", "error");
+    return;
+  }
+  const result = policyFromFields(values);
+  if ("error" in result) message(fieldError(result), "error", result.field);
+  else void save("scaling-policy", { policy: result.value }, { revision: current.policyRevision });
+}
+
+export function Scaling({
+  current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {},
+  activityReport, onOpenCapacity,
+}: {
   current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
-  activityReport?: AnalyticsResponse;
+  activityReport?: AnalyticsResponse; onOpenCapacity?: () => void;
 }) {
-  const [preview, setPreview] = useState(true);
+  const [preview, setPreview] = useState(false);
   const previewPool = enabled && preview && activityReport === undefined ? current.poolId : null;
   const activity = useQuery({
     queryKey: ["balanced", previewPool],
@@ -278,6 +332,7 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
     defaults.poolIdleMinutes = draft.mode === "queue" ? "5" : "60";
   }
   const values = { ...defaults, ...draft };
+  const hasMode = values.mode === "fixed" || values.mode === "activity" || values.mode === "queue";
   const fixedCandidate = values.mode === "fixed" ? Number(values.fixedCount) : Number(current.scaling?.fixedCount ?? 1);
   const baselineRunners = Number.isSafeInteger(fixedCandidate) && fixedCandidate >= 1 ? fixedCandidate : 1;
   const burstiness = report !== undefined ? summarizePoolBurstiness(report, baselineRunners) : null;
@@ -292,23 +347,29 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
     else edits[name] = value;
     if (name === "mode") {
       const nextInactive: (keyof Draft)[] = value === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"]
-        : value === "queue" ? ["fixedCount", "idleMin"] : ["fixedCount"];
+        : value === "queue" ? ["fixedCount", "idleMin"]
+        : value === "activity" ? ["fixedCount"]
+        : ["fixedCount", "idleMin", "busyTarget", "poolIdleMinutes"];
       for (const field of nextInactive) delete edits[field];
     }
     setDraft(edits);
   }
   const inactive: (keyof Draft)[] = values.mode === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"]
-    : values.mode === "queue" ? ["fixedCount", "idleMin"] : ["fixedCount"];
+    : values.mode === "queue" ? ["fixedCount", "idleMin"]
+    : values.mode === "activity" ? ["fixedCount"]
+    : ["fixedCount", "idleMin", "busyTarget", "poolIdleMinutes"];
   const incompatible = inactive.filter((name) => draft[name] !== undefined);
   const number = (name: Exclude<keyof Draft, "mode">, min = 1, required = true, hint?: string) =>
     <NumberField label={fieldLabels[name]!} name={name} min={min} required={required} hint={hint} value={values[name]} disabled={!enabled}
       aria-invalid={invalid === name || undefined}
       onChange={(event) => edit(name, event.target.value)} />;
   const maximum = current.effectiveOperatingMaximum;
+  const countLimitHint = `Max ${maximum}`;
+  const clamps = describeScalingClamps(current, fieldLabels);
   function profile(name: ScalingProfile) {
     setDraft(scalingProfileDraft(name, current, draft, cooldown));
   }
-  const warm = values.mode === "queue" ? 0 : Number(values.mode === "fixed" ? values.fixedCount : values.idleMin);
+  const warm = !hasMode ? null : values.mode === "queue" ? 0 : Number(values.mode === "fixed" ? values.fixedCount : values.idleMin);
   const scheduled = values.mode === "fixed" && current.schedule ? Math.min(maximum, current.schedule.openingTarget) : null;
   const showSchedule = scheduled !== null && scheduled !== warm;
   function estimate(label: string, count: number) {
@@ -321,72 +382,47 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
         ` · ${usd(cost100)} per 100 idle hours (~${usd(costMonth)}/mo at 24/7)`}</p>;
   }
   return <Section title="Scaling">
-    {enabled && maximum > 0 && <details className="profile-preview" open={preview} onToggle={event => setPreview(event.currentTarget.open)}>
-      <summary>Quick scaling presets</summary>
-      <p className="muted">Pick a preset to fill the form below (Economy saves the most on Bunny.net by scaling to zero after 2 min idle):</p>
-      <div className="profile-choices">
-        <Button onClick={() => profile("economy")} title="Scale to 0 after 2 min idle · lowest Bunny cost">Economy · 2 min</Button>
-        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title="Scale to 0 with cooldown tuned from 24h job gaps">
-          Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
-        </Button>
-        <Button onClick={() => profile("performance")} title="Keep 1 warm runner for instant job starts">Performance · 1 warm</Button>
-        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title="Fixed runners during scheduled working hours">Scheduled</Button>
-        <Button onClick={() => setDraft({})}>Reset to saved</Button>
-      </div>
-      {preview && (activity.isError && !activity.isFetching && activityReport === undefined ?
-        <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
-        cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
-        <p className="muted">{cooldown === null ?
-          "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
-          "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
-      {preview && burstiness && <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />}
-      <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
-        "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
-      <label className="field">Estimated idle USD per runner-hour
-        <input type="number" min="0" step="any" placeholder="Optional" value={idleRate} onChange={e => setIdleRate(e.target.value)} /></label>
-      {Number.isSafeInteger(warm) && warm >= (values.mode === "queue" ? 0 : 1) && warm <= maximum &&
-        estimate(showSchedule ? "Fixed draft without schedule" : "Warm floor while open", warm)}
-      {showSchedule && estimate("During scheduled hours", scheduled)}
-      <p className="muted">Excludes cooldowns and startup.</p>
-    </details>}
     <form className="settings-form" onSubmit={(event) => {
       event.preventDefault();
-      if (!enabled) return;
-      if (incompatible.length) {
-        message("Resolve your scaling mode edits before saving.", "error");
-        return;
-      }
-      const result = policyFromFields(values);
-      if ("error" in result) message(fieldError(result), "error", result.field);
-      else void save("scaling-policy", { policy: result.value }, { revision: current.policyRevision });
+      submitScalingPolicy(values, incompatible, current, enabled, save, message);
     }} onInvalid={(event) => {
       const { target } = event;
       if (target instanceof HTMLInputElement && advancedFields.current?.contains(target)) advancedFields.current.open = true;
       reportInvalid(event, message);
     }} onInput={(event) => recheck(event)}>
-      <p className="muted">Runner counts can be at most {current.effectiveOperatingMaximum}, the operating maximum under Capacity.</p>
       <div className="form-grid">
         <label className="field">Mode<select name="mode" value={values.mode} disabled={!enabled}
+          aria-invalid={invalid === "mode" || undefined}
           onChange={(event) => edit("mode", event.target.value)}>
+          {!current.scaling && <option value="">No policy saved</option>}
           <option value="fixed">Fixed</option><option value="activity">Scale on job activity</option>
           <option value="queue">Queue · scale to zero</option>
         </select></label>
-        {values.mode === "fixed" ? number("fixedCount") : <>
-          {values.mode === "activity" && number("idleMin")}
-          {number("busyTarget")}
+        {!hasMode ? (
+          <div className="field scaling-unconfigured">
+            <span>Runners</span>
+            <p className="muted field-hint">{current.scalingInvalid
+              ? "Saved policy is invalid. Choose a mode to replace it."
+              : "Choose a scaling mode to configure runners."}</p>
+          </div>
+        ) : values.mode === "fixed" ? number("fixedCount", 1, true, countLimitHint) : <>
+          {values.mode === "activity" && number("idleMin", 1, true, countLimitHint)}
+          {number("busyTarget", 1, true, countLimitHint)}
           {number("poolIdleMinutes")}
         </>}
       </div>
+      <ScalingLimits current={current} onOpenCapacity={onOpenCapacity} />
       {values.mode === "queue" && <p className="form-help">{queueScalingHint}</p>}
-      <details className="advanced-settings" ref={advancedFields}>
+      {clamps.length > 0 && <div className="notice scaling-clamps" data-tone="warning">
+        {clamps.map((line, index) => <p key={index}>{line}</p>)}
+      </div>}
+      {(hasMode || advancedDraft) && <details className="advanced-settings" ref={advancedFields}>
         <summary>Advanced scaling</summary>
         <div className="form-grid">
           {number("shutdownQuietMinutes", 0)}
           {number("runnerRefreshMinutes", 1, false, "Leave blank to keep warm caches.")}
         </div>
-      </details>
-      {current.effectiveScaling && JSON.stringify(current.effectiveScaling) !== JSON.stringify(current.scaling) &&
-        <p className="muted">Some saved values are above today's limits and apply clamped.</p>}
+      </details>}
       {enabled && <>
         {conflicting && <div>
           <p className="notice" data-tone="warning">The saved scaling policy changed. Review the current values before reapplying your edits.</p>
@@ -401,9 +437,40 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
             message("Review the remaining changes before saving.");
           }}>Discard edits for the other mode</Button>
         </div>}
-        <div className="form-footer"><Button type="submit" variant="default">Save policy</Button>{status}</div>
+        <div className="form-footer">
+          <Button type="submit" variant="default" disabled={!hasMode}>Save policy</Button>
+          {status}
+        </div>
       </>}
     </form>
+    {enabled && maximum > 0 && <details className="profile-preview" open={preview} onToggle={event => setPreview(event.currentTarget.open)}>
+      <summary>Quick scaling presets &amp; 24h activity</summary>
+      <p className="muted">Pick a preset to fill the scaling form above (Economy saves the most on Bunny.net by scaling to zero after 2 min idle):</p>
+      <div className="profile-choices">
+        <Button onClick={() => profile("economy")} title="Scale to 0 after 2 min idle · lowest Bunny cost">Economy · 2 min</Button>
+        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title="Scale to 0 with cooldown tuned from 24h job gaps">
+          Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
+        </Button>
+        <Button onClick={() => profile("performance")} title="Keep 1 warm runner for instant job starts">Performance · 1 warm</Button>
+        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title="Fixed runners during scheduled working hours">Scheduled</Button>
+        <Button onClick={() => setDraft({})}>Reset to saved</Button>
+      </div>
+      {(preview || activityReport !== undefined) && (activity.isError && !activity.isFetching && activityReport === undefined ?
+        <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
+        cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
+        <p className="muted">{cooldown === null ?
+          "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
+          "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
+      {burstiness && <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />}
+      <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
+        "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
+      <label className="field">Estimated idle USD per runner-hour
+        <input type="number" min="0" step="any" placeholder="Optional" value={idleRate} onChange={e => setIdleRate(e.target.value)} /></label>
+      {warm !== null && Number.isSafeInteger(warm) && warm >= (values.mode === "queue" ? 0 : 1) && warm <= maximum &&
+        estimate(showSchedule ? "Fixed draft without schedule" : "Warm floor while open", warm)}
+      {showSchedule && estimate("During scheduled hours", scheduled)}
+      <p className="muted">Excludes cooldowns and startup.</p>
+    </details>}
   </Section>;
 }
 
@@ -413,13 +480,70 @@ export async function refusal(response: Response, section: Setting): Promise<Fee
   return { text: await failure(response, fieldLabels), section, tone: "error", field };
 }
 
-function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
+export interface PoolPowerSnapshot {
+  poolName?: string;
+  power?: PoolPowerState;
+  change?: { pending: boolean; message: string };
+  gates?: FleetResponse["runnerActions"];
+}
+
+export interface PoolPowerBridge {
+  subscribe: (listener: () => void) => () => void;
+  snapshot: () => PoolPowerSnapshot;
+  toggle: (target: PoolPowerTarget, off: boolean, revision: number) => Promise<boolean>;
+}
+
+export interface PoolSettingsOptions {
+  poolName?: string;
+  power?: PoolPowerBridge;
+}
+
+export function PoolSettingsHeader({
+  view,
+  poolName,
+  livePower,
+  powerControls,
+}: {
+  view: SettingsView;
+  poolName?: string;
+  livePower?: PoolPowerState;
+  powerControls?: PowerControls<PoolPowerTarget>;
+}) {
+  const powerOff = livePower ? livePower.off : (typeof view.powerOff === "boolean" ? view.powerOff : undefined);
+  const powerTarget: PoolPowerTarget | null = powerOff !== undefined
+    ? {
+        id: view.poolId,
+        name: poolName ?? view.poolId,
+        revision: view.revision,
+        power: { off: powerOff, remaining: powerOff ? (livePower?.remaining ?? 0) : 0 },
+      }
+    : null;
+  const powerMessage = powerControls?.changes.get(view.poolId)?.message ?? "";
+  return <>
+    <div className="pool-settings-bar">
+      <div className="pool-settings-availability">
+        <span className="pool-settings-label">Availability</span>
+        <span>{describeAvailability(view, (at) => dateTime.format(new Date(at)))}</span>
+      </div>
+      {powerTarget && <div className="pool-settings-power">
+        <span className="pool-settings-label">Pool power</span>
+        <PoolPowerSwitch pool={powerTarget} controls={powerControls} />
+      </div>}
+    </div>
+    {powerTarget && <PoolPowerFeedback pool={powerTarget} controls={powerControls} />}
+    {powerOff && !powerMessage && <p className="muted pool-settings-note">This pool is off. Saved settings apply when it is turned on.</p>}
+  </>;
+}
+
+function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
+  options?: PoolSettingsOptions;
 }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [status, setStatus] = useState<Feedback>({ text: "Loading settings…" });
   const [retry, setRetry] = useState(false);
   const [pending, setPending] = useState(false);
+  const [powerSnapshot, setPowerSnapshot] = useState<PoolPowerSnapshot | null>(() => options?.power?.snapshot() ?? null);
   const [page, setPage] = useState<"Scaling" | "Schedule" | "Capacity">("Scaling");
   const [formKey, setFormKey] = useState(0);
   const [draft, setDraft] = useState<Draft>({});
@@ -456,6 +580,12 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
   }
 
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const bridge = options?.power;
+    if (!bridge) return;
+    setPowerSnapshot(bridge.snapshot());
+    return bridge.subscribe(() => setPowerSnapshot(bridge.snapshot()));
+  }, [options?.power]);
   // A save's result can be far from the top of a long dialog, so move to it once the save ends.
   useEffect(() => {
     if (!pending && !status.native && (status.section || status.reveal)) statusTarget.current?.focus();
@@ -502,6 +632,26 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
     }
   };
 
+  async function togglePower(target: PoolPowerTarget, off: boolean, revision: number) {
+    const bridge = options?.power;
+    if (!bridge || !active() || saving.current || retry) return;
+    saving.current = true;
+    setPending(true);
+    try {
+      const shouldReload = await bridge.toggle(target, off, revision);
+      if (!active()) return;
+      if (shouldReload) {
+        await load(
+          { text: "" },
+          "The pool changed, and fresh settings could not be loaded. Try reloading.",
+        );
+      }
+    } finally {
+      saving.current = false;
+      if (active()) setPending(false);
+    }
+  }
+
   async function reload() {
     if (saving.current) return;
     saving.current = true;
@@ -530,27 +680,32 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
     setStatus((shown) => !shown.native || shown.section !== section || shown.field !== field ? shown
       : valid ? { text: "" } : { ...shown, text });
   };
+  const busy = pending || powerSnapshot?.change?.pending === true;
   // A refused save marks the field it names, beside the status that explains it.
-  const invalid = (section: Setting) => !pending && status.section === section && status.tone === "error"
+  const invalid = (section: Setting) => !busy && status.section === section && status.tone === "error"
     ? status.field ?? "" : undefined;
-  const statusFor = (section: Setting) => <SaveStatus feedback={status} section={section} pending={pending} target={statusTarget} />;
-  const powerOff = (view as (SettingsView & { powerOff?: boolean }) | null)?.powerOff;
+  const statusFor = (section: Setting) => <SaveStatus feedback={status} section={section} pending={busy} target={statusTarget} />;
+  const powerChanges = new Map<string, { pending: boolean; message: string }>();
+  if (powerSnapshot?.change) powerChanges.set(poolId, powerSnapshot.change);
+  const powerControls: PowerControls<PoolPowerTarget> = {
+    changes: powerChanges,
+    allowed: (off) => Boolean(options?.power) && can(off ? "start-pool" : "stop-pool"),
+    change: (target, off, revision) => { void togglePower(target, off, revision); },
+    gates: powerSnapshot?.gates,
+  };
   const hasPendingDraft = Object.keys(draft).length > 0;
   return <>
-    <DialogHeading id={heading} close={dismiss} disabled={pending}>Pool settings · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss} disabled={busy}>Pool settings · {poolId}</DialogHeading>
     <p className="notice" role="status" tabIndex={-1} ref={status.section ? undefined : statusTarget}
-      data-tone={retry ? "error" : pending || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
-    {retry && !pending && <Button onClick={() => void reload()}>Reload settings</Button>}
-    {view && <div inert={pending || retry} key={formKey}
+      data-tone={retry ? "error" : busy || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
+    {retry && !busy && <Button onClick={() => void reload()}>Reload settings</Button>}
+    {view && <div inert={busy || retry} key={formKey}
       data-dirty={hasPendingDraft ? "true" : undefined}
-      data-busy={pending ? "true" : undefined}>
-      {powerOff && <p className="notice">This pool is off. Saved settings apply when it is turned on.</p>}
-      <Section title="Availability"><p>{describeAvailability(view, (at) => dateTime.format(new Date(at)))}</p></Section>
+      data-busy={busy ? "true" : undefined}>
+      <PoolSettingsHeader view={view} poolName={powerSnapshot?.poolName ?? options?.poolName}
+        livePower={powerSnapshot?.power} powerControls={powerControls} />
       {!can("edit-schedule") && !can("edit-scaling-policy") &&
-        <p className="muted">Your role can view these settings but not change them.</p>}
-      {!view.scaling && <p className="notice">{view.scalingInvalid
-        ? "The saved scaling policy is invalid. Save a valid policy to enable automatic scaling."
-        : "No scaling policy is saved. Save one before the control loop can start runners."}</p>}
+        <p className="muted pool-settings-note">Your role can view these settings but not change them.</p>}
       <div className="settings-pages" role="group" aria-label="Pool settings sections">
         {(["Scaling", "Schedule", "Capacity"] as const).map((name) =>
           <Button key={name} aria-pressed={page === name} onClick={() => setPage(name)}>
@@ -564,7 +719,8 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
             setConflicting(null);
             setStatus({ text: "Review your reapplied edits before saving.", section: "scaling-policy" });
           }} enabled={can("edit-scaling-policy")} save={save} message={notify("scaling-policy")} status={statusFor("scaling-policy")}
-          invalid={invalid("scaling-policy")} recheck={recheck("scaling-policy")} />
+          invalid={invalid("scaling-policy")} recheck={recheck("scaling-policy")}
+          onOpenCapacity={can("set-operating-limit") || can("set-capacity-ceiling") ? () => setPage("Capacity") : undefined} />
       </div>
       <div hidden={page !== "Schedule"}>
         {!view.scaling && <p className="notice" data-tone="warning">
@@ -603,7 +759,14 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
   </>;
 }
 
-export function openPoolSettings(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void, onDismiss: () => void) {
+export function openPoolSettings(
+  dialog: HTMLDialogElement,
+  poolId: string,
+  session: EditorSession,
+  onSaved: () => void,
+  onDismiss: () => void,
+  options?: PoolSettingsOptions,
+) {
   return openDialog(dialog, heading, (active, dismiss) => <PoolSettings poolId={poolId}
-    session={session} onSaved={onSaved} active={active} dismiss={dismiss} />, onDismiss);
+    session={session} onSaved={onSaved} active={active} dismiss={dismiss} options={options} />, onDismiss);
 }

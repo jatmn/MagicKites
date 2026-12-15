@@ -69,7 +69,7 @@ export function scheduleFromFields(fields: {
 
 export function scalingFields(scaling: Record<string, unknown> | null) {
   return {
-    mode: String(scaling?.mode ?? "fixed"),
+    mode: typeof scaling?.mode === "string" ? scaling.mode : "",
     fixedCount: String(scaling?.fixedCount ?? 1),
     idleMin: String(scaling?.idleMin ?? 1),
     busyTarget: String(scaling?.busyTarget ?? 2),
@@ -114,6 +114,9 @@ export function policyFromFields(fields: {
   mode: string; fixedCount: string; idleMin: string; busyTarget: string; poolIdleMinutes: string;
   shutdownQuietMinutes: string; runnerRefreshMinutes: string;
 }): FieldResult<Record<string, unknown>> {
+  if (fields.mode !== "fixed" && fields.mode !== "activity" && fields.mode !== "queue") {
+    return { error: "Choose a scaling mode before saving.", field: "mode" };
+  }
   const quiet = whole(fields.shutdownQuietMinutes, "shutdownQuietMinutes", 0);
   if ("error" in quiet) return quiet;
   let runnerRefreshMinutes: number | null = null;
@@ -138,6 +141,40 @@ export function policyFromFields(fields: {
     value: { ...queue ? { mode: "queue" } : { mode: "activity", idleMin: idleMin.value },
       busyTarget: busyTarget.value, poolIdleMinutes: poolIdle.value, ...common },
   };
+}
+
+/** Name which saved scaling values are currently clamped and which limit enforces them. */
+export function describeScalingClamps(
+  view: Pick<SettingsView, "scaling" | "effectiveScaling" | "operatingMaximum" | "adminCeiling" | "effectiveOperatingMaximum">,
+  labels: Readonly<Record<string, string>> = {},
+): string[] {
+  const { scaling, effectiveScaling, operatingMaximum, adminCeiling, effectiveOperatingMaximum } = view;
+  if (!scaling || !effectiveScaling) return [];
+  const opAtEffective = operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
+  const ceilingAtEffective = adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
+  const limitSource = opAtEffective && ceilingAtEffective ? "operating maximum and admin ceiling"
+    : opAtEffective ? "operating maximum"
+    : ceilingAtEffective ? "admin ceiling"
+    : "effective runner limit";
+  const orderedKeys = [
+    "fixedCount",
+    "idleMin",
+    "busyTarget",
+    ...Object.keys(scaling).filter((key) => key !== "fixedCount" && key !== "idleMin" && key !== "busyTarget"),
+  ];
+  const messages: string[] = [];
+  for (const key of orderedKeys) {
+    const saved = scaling[key];
+    const effective = effectiveScaling[key];
+    if (typeof saved === "number" && typeof effective === "number" && effective !== saved) {
+      const label = labels[key] ?? key;
+      const reason = effective === effectiveOperatingMaximum
+        ? `by the ${limitSource}`
+        : `(effective limit: ${effectiveOperatingMaximum})`;
+      messages.push(`${label} is saved as ${saved}, clamped to ${effective} ${reason}.`);
+    }
+  }
+  return messages;
 }
 
 /** One line describing whether the pool is open, why, and until when. */
