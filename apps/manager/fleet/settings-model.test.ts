@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-  describeAvailability, formatDurationMinutes, minutesToTime, policyFromFields, scheduleFromFields,
-  summarizePoolBurstiness, timeToMinutes, type SettingsView,
+  describeAvailability, describeScalingClamps, formatDurationMinutes, minutesToTime, policyFromFields, scalingFields,
+  scheduleFromFields, summarizePoolBurstiness, timeToMinutes, type SettingsView,
 } from "../../web/settings-model.ts";
 import type { AnalyticsResponse } from "../../../packages/metrics/analytics.ts";
 import { summarizeMaintenanceImpact } from "./maintenance-preview.ts";
@@ -37,6 +37,38 @@ test("builds Fixed and Activity policies with refresh off when left blank", () =
   } });
   expect(policyFromFields({ ...fields, busyTarget: "1" })).toMatchObject({ field: "busyTarget" });
   expect(policyFromFields({ ...fields, shutdownQuietMinutes: "-1" })).toMatchObject({ field: "shutdownQuietMinutes" });
+  // An unconfigured pool starts with no mode and cannot silently build a Fixed or Activity policy.
+  expect(scalingFields(null).mode).toBe("");
+  expect(policyFromFields(scalingFields(null))).toEqual({ error: "Choose a scaling mode before saving.", field: "mode" });
+});
+
+test("describes specific clamped scaling fields and which limit enforces them", () => {
+  const labels = {
+    fixedCount: "Runners (Fixed)",
+    idleMin: "Minimum running while idle",
+    busyTarget: "Target while jobs are running",
+  };
+  expect(describeScalingClamps({
+    scaling: null, effectiveScaling: null, operatingMaximum: 3, adminCeiling: 5, effectiveOperatingMaximum: 3,
+  }, labels)).toEqual([]);
+  expect(describeScalingClamps({
+    scaling: { mode: "fixed", fixedCount: 5 },
+    effectiveScaling: { mode: "fixed", fixedCount: 3 },
+    operatingMaximum: 3, adminCeiling: 5, effectiveOperatingMaximum: 3,
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 3 by the operating maximum."]);
+  expect(describeScalingClamps({
+    scaling: { mode: "fixed", fixedCount: 5 },
+    effectiveScaling: { mode: "fixed", fixedCount: 2 },
+    operatingMaximum: 4, adminCeiling: 2, effectiveOperatingMaximum: 2,
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 2 by the admin ceiling."]);
+  expect(describeScalingClamps({
+    scaling: { mode: "activity", idleMin: 3, busyTarget: 6 },
+    effectiveScaling: { mode: "activity", idleMin: 2, busyTarget: 2 },
+    operatingMaximum: 2, adminCeiling: 2, effectiveOperatingMaximum: 2,
+  }, labels)).toEqual([
+    "Minimum running while idle is saved as 3, clamped to 2 by the operating maximum and admin ceiling.",
+    "Target while jobs are running is saved as 6, clamped to 2 by the operating maximum and admin ceiling.",
+  ]);
 });
 
 test("describes availability with its source and end", () => {

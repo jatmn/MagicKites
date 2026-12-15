@@ -148,6 +148,6 @@
 .savings-rates div { padding: .5rem 0; border-bottom: 1px solid var(--border); }
 .savings-rates dd { margin: 0; font-weight: 600; }
 
-.profile-preview { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem; margin-bottom: .85rem; }
+.profile-preview { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: .75rem; margin-top: .85rem; }
 .profile-preview summary { cursor: pointer; font-weight: 600; }
 .profile-choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .7rem; }

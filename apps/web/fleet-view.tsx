@@ -173,16 +173,17 @@ export async function powerChangeMessage(response: Response, turningOn: boolean)
 }
 
 export type PoolWithPower = Pool & { power?: PoolPowerState };
+export type PoolPowerTarget = Pick<PoolWithPower, "id" | "name" | "revision" | "power">;
 export type PowerChanges = ReadonlyMap<string, { pending: boolean; message: string }>;
 
-export interface PowerControls {
+export interface PowerControls<TPool extends PoolPowerTarget = PoolWithPower> {
   changes: PowerChanges;
   allowed: (off: boolean) => boolean;
-  change: (pool: PoolWithPower, off: boolean, revision: number) => void;
+  change: (pool: TPool, off: boolean, revision: number) => void;
   gates: FleetResponse["runnerActions"];
 }
 
-export function poolPowerBlocked(pool: PoolWithPower, gates: FleetResponse["runnerActions"]): string | null {
+export function poolPowerBlocked(pool: Pick<PoolPowerTarget, "power">, gates: FleetResponse["runnerActions"]): string | null {
   const power = pool.power;
   if (!power?.off || power.remaining <= 0) return null;
   if (gates?.writesEnabled === false) return "The manager will drain runners when provider writes are enabled.";
@@ -190,7 +191,7 @@ export function poolPowerBlocked(pool: PoolWithPower, gates: FleetResponse["runn
   return null;
 }
 
-export function PoolPowerSwitch({ pool, controls }: { pool: PoolWithPower; controls?: PowerControls }) {
+export function PoolPowerSwitch<TPool extends PoolPowerTarget = PoolWithPower>({ pool, controls }: { pool: TPool; controls?: PowerControls<TPool> }) {
   const { power, revision } = pool;
   if (!power) return null;
   const { off, remaining } = power;
@@ -225,7 +226,7 @@ export function PoolPowerSwitch({ pool, controls }: { pool: PoolWithPower; contr
   </button>;
 }
 
-export function PoolPowerFeedback({ pool, controls }: { pool: PoolWithPower; controls?: PowerControls }) {
+export function PoolPowerFeedback<TPool extends PoolPowerTarget = PoolWithPower>({ pool, controls }: { pool: TPool; controls?: PowerControls<TPool> }) {
   if (!pool.power) return null;
   const blocked = poolPowerBlocked(pool, controls?.gates);
   const message = controls?.changes.get(pool.id)?.message ?? "";

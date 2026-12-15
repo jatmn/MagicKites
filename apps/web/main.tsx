@@ -596,7 +596,11 @@ export function startDashboard(options?: StartDashboardOptions) {
       session,
       async () => {
         const { openPoolSettings } = await loadPoolSettings();
-        return (dialog, onDismiss) => openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss);
+        return (dialog, onDismiss) => openPoolSettings(dialog, pool.id, session, () => { void poll(true); }, onDismiss, {
+          poolName: pool.name,
+          drainingCount: pool.power?.remaining,
+          runnerActions: runnerActionGates,
+        });
       },
       "Could not load pool settings. Reload the page to retry.",
     );
