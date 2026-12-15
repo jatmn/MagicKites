@@ -37,6 +37,7 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   const driftBadge = info.drift === "latest" ? { tone: "good", label: "On latest" }
     : info.drift === "outdated" ? { tone: "attention", label: "Outdated" }
     : info.drift === "unpinned" ? { tone: "inactive", label: "Unpinned" }
+    : info.drift === "unknown" ? { tone: "inactive", label: "Pinned" }
     : { tone: "active", label: "Custom pin" };
 
   return <li className="release-pool">
@@ -129,9 +130,12 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
   const { latest } = view;
   const summary = summarizeFleetRollout(view);
   const hasCustomOrUnpinned = summary.customOrUnpinnedPools > 0;
+  const showTargetCoverage = !summary.latestKnown || hasCustomOrUnpinned;
   const headerTone = summary.outdatedPools > 0 || summary.upgradingPools > 0
     ? "attention"
+    : !summary.latestKnown ? "inactive"
     : hasCustomOrUnpinned ? "active" : "good";
+  const coveragePercent = showTargetCoverage ? summary.targetConvergedPercent : (summary.rolloutPercent ?? summary.targetConvergedPercent);
   const visiblePools = filterPoolReleases(view.pools, query, filter);
   const filterCounts: Record<PoolReleaseFilter, number> = {
     all: view.pools.length,
@@ -160,36 +164,44 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
       <div className="panel-section-heading">
         <h3 id="fleet-drift-heading">Fleet version drift</h3>
         <span className={`badge ${headerTone}`}>
-          {hasCustomOrUnpinned
-            ? `${summary.targetConvergedPercent}% on pool target · ${summary.onLatestPools} / ${summary.totalPools} pools on latest`
-            : `${summary.rolloutPercent}% rollout complete`}
+          {!summary.latestKnown
+            ? `${summary.targetConvergedPercent}% on pool target · latest release unknown`
+            : hasCustomOrUnpinned
+              ? `${summary.targetConvergedPercent}% on pool target · ${summary.onLatestPools} / ${summary.totalPools} pools on latest`
+              : `${coveragePercent}% rollout complete`}
         </span>
       </div>
       <dl className="stat-tiles">
         <div>
-          <dt>{hasCustomOrUnpinned ? "On pool target" : "Rollout completion"}</dt>
+          <dt>{showTargetCoverage ? "On pool target" : "Rollout completion"}</dt>
           <dd>
-            {hasCustomOrUnpinned ? summary.targetConvergedPercent : summary.rolloutPercent}%
+            {coveragePercent}%
             <meter className="metric-track mt-1.5" min={0} max={100}
-              value={hasCustomOrUnpinned ? summary.targetConvergedPercent : summary.rolloutPercent}
-              aria-label={hasCustomOrUnpinned
-                ? `On pool target: ${summary.targetConvergedPercent}%`
-                : `Fleet rollout completion: ${summary.rolloutPercent}%`} />
-            <small>{hasCustomOrUnpinned
+              value={coveragePercent}
+              aria-label={showTargetCoverage
+                ? `On pool target: ${coveragePercent}%`
+                : `Fleet rollout completion: ${coveragePercent}%`} />
+            <small>{!summary.latestKnown
               ? (summary.totalRunners > 0
-                ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · ${summary.onLatestRunners} on latest`
-                : `${summary.onLatestPools} / ${summary.totalPools} pools on latest`)
-              : (summary.totalRunners > 0
-                ? `${summary.onLatestRunners} of ${summary.totalRunners} runners on latest`
-                : `${summary.onLatestPools} of ${summary.totalPools} pools on latest`)}</small>
+                ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · latest release unknown`
+                : "Latest release unknown")
+              : hasCustomOrUnpinned
+                ? (summary.totalRunners > 0
+                  ? `${summary.onTargetRunners} of ${summary.totalRunners} runners on pool target · ${summary.onLatestRunners} on latest`
+                  : `${summary.onLatestPools} / ${summary.totalPools} pools on latest`)
+                : (summary.totalRunners > 0
+                  ? `${summary.onLatestRunners} of ${summary.totalRunners} runners on latest`
+                  : `${summary.onLatestPools} of ${summary.totalPools} pools on latest`)}</small>
           </dd>
         </div>
         <div>
           <dt>Pools by version</dt>
           <dd>
-            {summary.onLatestPools} / {summary.totalPools}
+            {summary.latestKnown ? `${summary.onLatestPools} / ${summary.totalPools}` : `${summary.unknownPools} / ${summary.totalPools}`}
             <small>
-              {summary.onLatestPools} / {summary.totalPools} pools on latest · {summary.outdatedPools} outdated · {summary.customPools} custom · {summary.unpinnedPools} unpinned
+              {summary.latestKnown
+                ? `${summary.onLatestPools} / ${summary.totalPools} pools on latest · ${summary.outdatedPools} outdated · ${summary.customPools} custom · ${summary.unpinnedPools} unpinned`
+                : `${summary.unknownPools} pinned · ${summary.unpinnedPools} unpinned · latest release unknown`}
             </small>
           </dd>
         </div>
@@ -198,9 +210,11 @@ export function ReleaseDetails({ view, capabilities, change, drafts, initialQuer
           <dd>
             {summary.totalRunners}
             <small>
-              {summary.onLatestRunners} on latest
-              {summary.customOrUnpinnedRunners > 0 ? ` · ${summary.customOrUnpinnedRunners} custom/unpinned` : ""}
-              {` · ${summary.outdatedRunners} outdated · ${summary.upgradingRunners} upgrading`}
+              {summary.latestKnown ? <>
+                {summary.onLatestRunners} on latest
+                {summary.customOrUnpinnedRunners > 0 ? ` · ${summary.customOrUnpinnedRunners} custom/unpinned` : ""}
+                {` · ${summary.outdatedRunners} outdated · ${summary.upgradingRunners} upgrading`}
+              </> : `${summary.onTargetRunners} on pool target · ${summary.upgradingRunners} upgrading · latest unknown`}
             </small>
           </dd>
         </div>

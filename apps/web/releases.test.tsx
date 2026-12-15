@@ -123,3 +123,13 @@ test("labels custom/unpinned fleets as on pool target rather than rollout comple
   expect(html).toContain("0 / 2 pools on latest · 0 outdated · 1 custom · 1 unpinned");
   expect(html).toContain("0 on latest · 3 custom/unpinned · 0 outdated · 0 upgrading");
 });
+
+test("reports unknown latest release instead of custom drift when view.latest is null", () => {
+  const html = renderToStaticMarkup(<ReleaseDetails view={view} change={() => {}} capabilities={[]} />);
+  expect(html).toContain("100% on pool target · latest release unknown");
+  expect(html).toContain("1 of 1 runners on pool target · latest release unknown");
+  expect(html).toContain("1 pinned · 0 unpinned · latest release unknown");
+  expect(html).toContain("1 on pool target · 0 upgrading · latest unknown");
+  expect(html).not.toContain("Custom pin");
+  expect(html).not.toContain("0 / 1 pools on latest");
+});

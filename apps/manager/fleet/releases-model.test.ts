@@ -47,11 +47,13 @@ test("summarizes fleet-wide version drift, separating latest-release coverage fr
 
   const summary = summarizeFleetRollout(view({ pools }));
   expect(summary).toEqual({
+    latestKnown: true,
     totalPools: 5,
     onLatestPools: 2,
     outdatedPools: 1,
     customPools: 1,
     unpinnedPools: 1,
+    unknownPools: 0,
     customOrUnpinnedPools: 2,
     upgradingPools: 1,
     totalRunners: 12,
@@ -63,6 +65,26 @@ test("summarizes fleet-wide version drift, separating latest-release coverage fr
     targetConvergedPercent: 92,
     rolloutPercent: 58,
   });
+
+  // When the latest release is unknown, pinned pools are reported as unknown rather than custom.
+  const unknownLatest = summarizeFleetRollout(view({
+    latest: null,
+    pools: [
+      { ...pool, poolId: "pinned", version: "0.3.0", digest: digest("a"), runners: 2, outdated: 0, upgradeAvailable: false },
+      { ...pool, poolId: "unpinned", version: "dev", digest: null, runners: 1, outdated: 0, upgradeAvailable: false },
+    ],
+  }));
+  expect(unknownLatest).toMatchObject({
+    latestKnown: false,
+    onLatestPools: 0,
+    customPools: 0,
+    unpinnedPools: 1,
+    unknownPools: 1,
+    onTargetRunners: 3,
+    targetConvergedPercent: 100,
+    rolloutPercent: null,
+  });
+  expect(poolRolloutInfo({ ...pool, digest: digest("a"), upgradeAvailable: false }, null).drift).toBe("unknown");
 
   // A 100% custom/unpinned fleet is 100% converged on pool targets, but 0% on the latest published release.
   const customOnly = summarizeFleetRollout(view({

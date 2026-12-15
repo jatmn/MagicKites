@@ -56,7 +56,7 @@ export function checkProblem(view: ReleasesView): string | null {
   return `The last update check failed: ${why[view.error] ?? view.error}.`;
 }
 
-export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned";
+export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned" | "unknown";
 export type PoolReleaseFilter = "all" | "outdated" | "up-to-date" | "upgrading";
 
 export interface PoolRolloutInfo {
@@ -69,11 +69,13 @@ export interface PoolRolloutInfo {
 }
 
 export interface FleetRolloutSummary {
+  latestKnown: boolean;
   totalPools: number;
   onLatestPools: number;
   outdatedPools: number;
   customPools: number;
   unpinnedPools: number;
+  unknownPools: number;
   customOrUnpinnedPools: number;
   upgradingPools: number;
   totalRunners: number;
@@ -87,8 +89,8 @@ export interface FleetRolloutSummary {
   upgradingRunners: number;
   /** Percentage of runners converged on their pool's configured target (0..100). */
   targetConvergedPercent: number;
-  /** Fleet-wide latest-release coverage percentage (0..100). */
-  rolloutPercent: number;
+  /** Fleet-wide latest-release coverage percentage (0..100), or null when the latest release is unknown. */
+  rolloutPercent: number | null;
 }
 
 /** Short display form of a sha256 digest while keeping the full digest for tooltips. */
@@ -103,8 +105,9 @@ export function poolRolloutInfo(pool: PoolReleaseView, latest: ReleasesView["lat
   const staleRunners = Math.min(total, Math.max(0, pool.outdated));
   const onTargetRunners = total - staleRunners;
   const drift: PoolDriftKind = pool.digest === null ? "unpinned"
+    : latest === null ? "unknown"
     : pool.upgradeAvailable ? "outdated"
-    : latest !== null && pool.digest === latest.digest ? "latest"
+    : pool.digest === latest.digest ? "latest"
     : "custom";
   return {
     drift,
@@ -117,10 +120,12 @@ export function poolRolloutInfo(pool: PoolReleaseView, latest: ReleasesView["lat
 
 /** Summarize version drift and rollout completion across all visible pools. */
 export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
+  const latestKnown = view.latest !== null;
   let onLatestPools = 0;
   let outdatedPools = 0;
   let customPools = 0;
   let unpinnedPools = 0;
+  let unknownPools = 0;
   let upgradingPools = 0;
   let totalRunners = 0;
   let onLatestRunners = 0;
@@ -134,7 +139,8 @@ export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
     if (info.drift === "latest") onLatestPools++;
     else if (info.drift === "outdated") outdatedPools++;
     else if (info.drift === "custom") customPools++;
-    else unpinnedPools++;
+    else if (info.drift === "unpinned") unpinnedPools++;
+    else unknownPools++;
     if (info.upgrading) upgradingPools++;
 
     const total = info.onTargetRunners + info.staleRunners;
@@ -143,7 +149,7 @@ export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
     upgradingRunners += info.staleRunners;
     if (info.drift === "latest") onLatestRunners += info.onTargetRunners;
     else if (info.drift === "outdated") outdatedRunners += info.onTargetRunners;
-    else customOrUnpinnedRunners += info.onTargetRunners;
+    else if (info.drift === "custom" || info.drift === "unpinned") customOrUnpinnedRunners += info.onTargetRunners;
   }
 
   const totalPools = view.pools.length;
@@ -151,16 +157,19 @@ export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
   const targetConvergedPercent = totalRunners > 0
     ? Math.round((onTargetRunners / totalRunners) * 100)
     : totalPools > 0 ? Math.round(((totalPools - upgradingPools) / totalPools) * 100) : 100;
-  const rolloutPercent = totalRunners > 0
-    ? Math.round((onLatestRunners / totalRunners) * 100)
-    : totalPools > 0 ? Math.round((onLatestPools / totalPools) * 100) : 100;
+  const rolloutPercent = !latestKnown ? null
+    : totalRunners > 0
+      ? Math.round((onLatestRunners / totalRunners) * 100)
+      : totalPools > 0 ? Math.round((onLatestPools / totalPools) * 100) : 100;
 
   return {
+    latestKnown,
     totalPools,
     onLatestPools,
     outdatedPools,
     customPools,
     unpinnedPools,
+    unknownPools,
     customOrUnpinnedPools,
     upgradingPools,
     totalRunners,
