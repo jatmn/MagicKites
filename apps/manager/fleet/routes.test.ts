@@ -209,14 +209,45 @@ test("returns private empty and sanitized error responses", async () => {
   expect(await empty.json()).toEqual({ pools: [] });
   expect(queries).toEqual([]);
 
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
   const deniedBackEnd = createFleetRoutes({
     readTargetLimit: async () => null,
     authorize: async () => ({ githubUserId, pools: ["pool-a"] }),
     readPools: async () => { throw new Error("private provider body"); },
+    log: (event, detail) => logged.push({ event, detail }),
   });
   const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
   isPrivate(response, 503);
   expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+  expect(logged).toEqual([{
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/pools", reason: "read-pools", error: "Error" },
+  }]);
+  expect(JSON.stringify(logged)).not.toContain("private provider body");
+
+  logged.length = 0;
+  const detailResponse = await deniedBackEnd(new Request("https://ci.example.test/v1/pools/pool-a"));
+  isPrivate(detailResponse, 503);
+  expect(logged).toEqual([{
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/pools/:id", reason: "read-pools", error: "Error" },
+  }]);
+  expect(JSON.stringify(logged)).not.toContain("pool-a");
+
+  logged.length = 0;
+  const brokenAuth = createFleetRoutes({
+    readTargetLimit: async () => null,
+    authorize: async () => { throw new TypeError("secret session token"); },
+    readPools: async () => [],
+    log: (event, detail) => logged.push({ event, detail }),
+  });
+  const authFailed = await brokenAuth(new Request("https://ci.example.test/v1/fleet"));
+  isPrivate(authFailed, 503);
+  expect(logged).toEqual([{
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/fleet", reason: "authorize", error: "TypeError" },
+  }]);
+  expect(JSON.stringify(logged)).not.toContain("secret session token");
 });
 
 test("counts only connected queue agents and excludes offline and unknown entries from agent totals", async () => {

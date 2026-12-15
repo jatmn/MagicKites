@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { runnerSetDigest, summarizeMaintenanceImpact, type MaintenanceImpactSummary } from "../manager/fleet/maintenance-preview.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
@@ -148,8 +148,13 @@ export function MaintenanceSummaryStrip({ pools, rows }: {
   </div>;
 }
 
-export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogElement, onChanged: () => void) {
-  const root = createRoot(section);
+export function createFleetMaintenance(
+  section: HTMLElement,
+  dialog: HTMLDialogElement,
+  onChanged: () => void,
+  options?: { createContainerRoot?: (container: HTMLElement) => { render(node: ReactNode): void } },
+) {
+  const root = (options?.createContainerRoot ?? createRoot)(section);
   let snapshot: Snapshot | null = null;
 
   return {

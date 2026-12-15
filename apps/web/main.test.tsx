@@ -1,0 +1,493 @@
+import { afterEach, expect, test } from "bun:test";
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { FleetResponse } from "./fleet-model.ts";
+import { startDashboard } from "./main.tsx";
+import { resetQueries } from "./queries.ts";
+
+interface FakeElement {
+  id: string;
+  hidden: boolean;
+  disabled: boolean;
+  textContent: string;
+  dataset: Record<string, string>;
+  attributes: Map<string, string>;
+  open: boolean;
+  ownerDocument: unknown;
+  focusCalls: number;
+  showModalCalls: number;
+  closeCalls: number;
+  listeners: Map<string, Set<EventListener>>;
+  replaceChildren(...nodes: unknown[]): void;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  removeAttribute(name: string): void;
+  addEventListener(type: string, listener: EventListener): void;
+  removeEventListener(type: string, listener: EventListener): void;
+  querySelector(selector: string): unknown;
+  querySelectorAll(selector: string): unknown[];
+  contains(node: unknown): boolean;
+  focus(): void;
+  showModal(): void;
+  close(): void;
+  cloneNode(deep?: boolean): FakeElement;
+  replaceWith(next: FakeElement): void;
+}
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+  for (const step of cleanup.splice(0).reverse()) step();
+});
+
+async function waitFor(condition: () => boolean, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for dashboard condition");
+    await Bun.sleep(5);
+  }
+}
+
+function createDashboardHarness(initialHash = "") {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const originalFetch = globalThis.fetch;
+  const originalEventSource = globalThis.EventSource;
+
+  const elements = new Map<string, FakeElement>();
+  const rendered = new Map<string, ReactNode>();
+  const openDialogs = new Set<FakeElement>();
+  const sectionSlots: FakeElement[] = [];
+  const docListeners = new Map<string, Set<EventListener>>();
+  const winListeners = new Map<string, Set<EventListener>>();
+  const sessionStorageMap = new Map<string, string>();
+  const liveDialogsById = new Map<string, FakeElement>();
+
+  const fakeDocument = {
+    hidden: false,
+    title: "Fleet · MagicKites",
+    body: { tagName: "BODY" },
+    documentElement: { tagName: "HTML" },
+    activeElement: null as unknown,
+    getElementById(id: string) {
+      return elements.get(id) ?? null;
+    },
+    querySelectorAll(selector: string) {
+      if (selector === "[data-dashboard-section]") return sectionSlots;
+      return [];
+    },
+    querySelector(selector: string) {
+      if (selector === "dialog[open]") {
+        for (const dialog of openDialogs) return dialog;
+        return null;
+      }
+      return null;
+    },
+    addEventListener(type: string, listener: EventListener) {
+      const set = docListeners.get(type) ?? new Set<EventListener>();
+      set.add(listener);
+      docListeners.set(type, set);
+    },
+    removeEventListener(type: string, listener: EventListener) {
+      docListeners.get(type)?.delete(listener);
+    },
+  };
+
+  function makeElement(id: string, opts: { hidden?: boolean; section?: string } = {}): FakeElement {
+    const el: FakeElement = {
+      id,
+      hidden: opts.hidden ?? false,
+      disabled: false,
+      textContent: "",
+      dataset: opts.section ? { dashboardSection: opts.section } : {},
+      attributes: new Map(),
+      open: false,
+      ownerDocument: fakeDocument,
+      focusCalls: 0,
+      showModalCalls: 0,
+      closeCalls: 0,
+      listeners: new Map(),
+      replaceChildren(...nodes: unknown[]) {
+        el.textContent = nodes.map(String).join("");
+      },
+      setAttribute(name: string, value: string) {
+        el.attributes.set(name, value);
+      },
+      getAttribute(name: string) {
+        return el.attributes.get(name) ?? null;
+      },
+      removeAttribute(name: string) {
+        el.attributes.delete(name);
+      },
+      addEventListener(type: string, listener: EventListener) {
+        const set = el.listeners.get(type) ?? new Set<EventListener>();
+        set.add(listener);
+        el.listeners.set(type, set);
+      },
+      removeEventListener(type: string, listener: EventListener) {
+        el.listeners.get(type)?.delete(listener);
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      contains(node: unknown) {
+        return node === el;
+      },
+      focus() {
+        el.focusCalls += 1;
+      },
+      showModal() {
+        el.open = true;
+        el.showModalCalls += 1;
+        openDialogs.add(el);
+      },
+      close() {
+        el.open = false;
+        el.closeCalls += 1;
+        openDialogs.delete(el);
+      },
+      cloneNode() {
+        return makeElement(el.id, { hidden: el.hidden });
+      },
+      replaceWith(next: FakeElement) {
+        if (el.id) liveDialogsById.set(el.id, next);
+      },
+    };
+    return el;
+  }
+
+  for (const [id, hidden] of [
+    ["identity", true],
+    ["account-name", false],
+    ["account-role", false],
+    ["sign-out", false],
+    ["fleet-update", true],
+    ["command-strip", true],
+    ["shortcuts-trigger", true],
+    ["shortcuts-dialog", false],
+    ["notice", false],
+    ["sign-in", true],
+    ["fleet", true],
+    ["totals", false],
+    ["pools-panel", false],
+    ["runner-table", false],
+    ["dashboard-navigation", true],
+    ["dashboard-page-intro", true],
+    ["dashboard-page-heading", false],
+    ["alerts", true],
+    ["activity", true],
+    ["pool-create", false],
+    ["refresh", true],
+    ["details", false],
+    ["detail-heading", false],
+    ["detail-content", false],
+    ["settings", false],
+    ["fleet-maintenance-dialog", false],
+    ["fleet-capacity", true],
+    ["fleet-maintenance", true],
+    ["history", true],
+    ["usage", true],
+    ["releases", true],
+    ["runner-actions", true],
+  ] as const) {
+    const el = makeElement(id, { hidden });
+    elements.set(id, el);
+    if (id === "pool-create" || id === "settings") liveDialogsById.set(id, el);
+  }
+
+  for (const section of ["fleet", "pools", "history", "usage", "activity", "releases", "settings"]) {
+    sectionSlots.push(makeElement(`slot-${section}`, { hidden: true, section }));
+  }
+
+  const fakeWindow = {
+    location: { hash: initialHash },
+    history: {
+      state: null,
+      replaceState(_state: unknown, _title: string, url?: string | URL | null) {
+        if (typeof url === "string") fakeWindow.location.hash = url;
+      },
+    },
+    sessionStorage: {
+      getItem: (key: string) => sessionStorageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => { sessionStorageMap.set(key, value); },
+      removeItem: (key: string) => { sessionStorageMap.delete(key); },
+    },
+    addEventListener(type: string, listener: EventListener) {
+      const set = winListeners.get(type) ?? new Set<EventListener>();
+      set.add(listener);
+      winListeners.set(type, set);
+    },
+    removeEventListener(type: string, listener: EventListener) {
+      winListeners.get(type)?.delete(listener);
+    },
+  };
+
+  globalThis.window = fakeWindow as unknown as Window & typeof globalThis;
+  globalThis.document = fakeDocument as unknown as Document;
+  globalThis.EventSource = undefined as unknown as typeof EventSource;
+
+  cleanup.push(() => {
+    globalThis.window = originalWindow;
+    globalThis.document = originalDocument;
+    globalThis.fetch = originalFetch;
+    globalThis.EventSource = originalEventSource;
+    resetQueries();
+  });
+
+  const createContainerRoot = (container: HTMLElement) => {
+    const key = container.id || "anonymous";
+    return {
+      render(node: ReactNode) {
+        rendered.set(key, node);
+      },
+      unmount() {
+        rendered.delete(key);
+      },
+    };
+  };
+
+  function navigate(hash: string) {
+    fakeWindow.location.hash = hash;
+    for (const listener of [...(winListeners.get("hashchange") ?? [])]) {
+      listener(new Event("hashchange"));
+    }
+  }
+
+  return {
+    elements,
+    rendered,
+    liveDialogsById,
+    sectionSlot: (name: string) => sectionSlots.find((slot) => slot.dataset.dashboardSection === name)!,
+    html: (id: string) => {
+      const node = rendered.get(id);
+      return node === null || node === undefined ? "" : renderToStaticMarkup(node);
+    },
+    navigate,
+    createContainerRoot,
+    setFetch(handler: (url: string) => Promise<Response> | Response) {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        return await handler(url);
+      }) as unknown as typeof fetch;
+    },
+  };
+}
+
+const adminSession = {
+  githubUserId: 1234,
+  pools: "*" as const,
+  login: "alice",
+  role: "admin" as const,
+  csrfToken: "csrf-token",
+  capabilities: {
+    installation: ["create-pool", "set-application-quota", "pause-fleet", "stop-fleet", "view-usage"],
+    pool: ["view-policy", "edit-scaling-policy", "view-usage"],
+  },
+};
+
+const healthyFleet: FleetResponse = {
+  access: { githubUserId: 1234, pools: "*" },
+  totals: {
+    desiredRunners: 2,
+    inFlightRunners: 1,
+    observedRunners: 1,
+    observedPools: 1,
+    totalPools: 1,
+    readyPods: 1,
+    connectedAgents: 1,
+    busyAgents: 1,
+    idleAgents: 0,
+    pausedAgents: 0,
+    startingRunners: 0,
+    drainingRunners: 0,
+    unregisteredPods: 0,
+    totalRestarts: 0,
+    cpuCores: 1,
+    cpuLimitCores: 2,
+    cpuUtilizationRatio: 0.5,
+    ramBytes: 512 * 1024 * 1024,
+    ramLimitBytes: 1024 * 1024 * 1024,
+    ramUtilizationRatio: 0.5,
+    egressBytesPerSecond: 100,
+  },
+  pools: [{
+    id: "pool-a",
+    revision: 1,
+    name: "Linux AMD64",
+    queue: "ci-linux",
+    region: "DE",
+    podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+    desired: 2,
+    inFlight: 1,
+    observed: 1,
+    status: "observed",
+    lastObservedAt: 1_800_000_000_000,
+    agentsReadable: true,
+    queueAgents: [],
+    runners: [{
+      id: "runner-1",
+      name: "ci-01",
+      state: "ready",
+      release: "0.2.0",
+      digest: `sha256:${"a".repeat(64)}`,
+      pods: [{
+        id: "pod-1",
+        region: "DE",
+        firstSeenAt: 1_799_999_000_000,
+        status: "Running",
+        containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+        agent: {
+          id: "agent-1",
+          name: "ci-01",
+          connection: "connected",
+          activity: "busy",
+          paused: false,
+          job: { id: "job-1", label: "Build", startedAt: 1_799_999_500_000, webUrl: null },
+        },
+        cpuCores: 1,
+        cpuLimitCores: 2,
+        ramBytes: 512 * 1024 * 1024,
+        ramLimitBytes: 1024 * 1024 * 1024,
+        ephemeralBytes: null,
+        ephemeralLimitBytes: null,
+        egressBytesPerSecond: 100,
+        reported: null,
+      }],
+    }],
+  }],
+  runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
+};
+
+test("signed-in admin keeps navigation, identity, Settings, and Setup usable while /v1/fleet returns 503 and recovers automatically", async () => {
+  const harness = createDashboardHarness();
+  let fleetAvailable = false;
+  let fleetRequests = 0;
+
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") {
+      fleetRequests++;
+      if (!fleetAvailable) return Response.json({ error: "fleet-unavailable" }, { status: 503 });
+      return Response.json(healthyFleet);
+    }
+    if (url === "/v1/policies/fleet") {
+      return Response.json({ revision: 3, applicationQuota: 20, fleetCeiling: 10, actorId: null });
+    }
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/pools/setup") {
+      return Response.json({
+        clusters: [], registries: [], regions: [], repositories: [],
+        podCeiling: { cpuMillis: 2_000, memoryBytes: 2 * 1024 ** 3 },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 25 });
+  cleanup.push(() => dashboard.stop());
+
+  // Initial /v1/fleet fails with 503: sidebar and account identity must still be visible.
+  await waitFor(() => harness.elements.get("notice")!.textContent.includes("temporarily unavailable"));
+  expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+  const navHtml = harness.html("dashboard-navigation");
+  expect(navHtml).toContain('href="#/pools"');
+  expect(navHtml).toContain('href="#/settings"');
+  expect(navHtml).toContain('href="#/setup"');
+  expect(harness.elements.get("identity")!.hidden).toBe(false);
+  expect(harness.elements.get("account-name")!.textContent).toBe("alice");
+  expect(harness.elements.get("account-role")!.textContent).toBe("Admin");
+  expect(harness.elements.get("command-strip")!.hidden).toBe(true);
+  expect(harness.elements.get("fleet")!.hidden).toBe(true);
+  expect(harness.html("totals")).toBe("");
+
+  // Admin can open Settings while /v1/fleet is returning 503 and load Fleet capacity.
+  harness.navigate("#/settings");
+  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe("Settings");
+  expect(harness.sectionSlot("settings").hidden).toBe(false);
+  await waitFor(() => harness.html("fleet-capacity").includes("Save fleet capacity"));
+  expect(harness.elements.get("fleet-capacity")!.hidden).toBe(false);
+  expect(harness.html("dashboard-page-intro")).toBe("");
+  expect(harness.elements.get("fleet-maintenance")!.hidden).toBe(true);
+
+  // Admin can open Setup while /v1/fleet is returning 503, and retries must not close the dialog.
+  harness.navigate("#/setup");
+  expect(harness.elements.get("dashboard-page-heading")!.textContent).toBe("New pool");
+  expect(harness.html("dashboard-page-intro")).toContain("Create a pool");
+  await waitFor(() => harness.liveDialogsById.get("pool-create")!.open);
+  const openDialog = harness.liveDialogsById.get("pool-create")!;
+  const requestsBeforeRetry = fleetRequests;
+  await waitFor(() => fleetRequests >= requestsBeforeRetry + 2);
+  expect(openDialog.open).toBe(true);
+  expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+  expect(harness.elements.get("identity")!.hidden).toBe(false);
+
+  // Navigate back to Fleet and allow /v1/fleet to succeed: the page recovers on its own.
+  harness.navigate("#/fleet");
+  fleetAvailable = true;
+  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Ready pods"));
+  expect(harness.elements.get("command-strip")!.hidden).toBe(false);
+  expect(harness.elements.get("fleet")!.hidden).toBe(false);
+  expect(harness.html("runner-table")).toContain("ci-01");
+  expect(harness.elements.get("identity")!.hidden).toBe(false);
+});
+
+test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes back, while unauthenticated or failed sessions hide nav", async () => {
+  // 1. Signed-out session hides nav and identity.
+  const signedOutHarness = createDashboardHarness();
+  signedOutHarness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json({ error: "authentication-required" }, { status: 401 });
+    return Response.json({ error: "authentication-required" }, { status: 401 });
+  });
+  const signedOutDash = startDashboard({ createContainerRoot: signedOutHarness.createContainerRoot, retryDelayMs: 25 });
+  await waitFor(() => !signedOutHarness.elements.get("sign-in")!.hidden);
+  expect(signedOutHarness.elements.get("dashboard-navigation")!.hidden).toBe(true);
+  expect(signedOutHarness.elements.get("identity")!.hidden).toBe(true);
+  signedOutDash.stop();
+  for (const step of cleanup.splice(0).reverse()) step();
+
+  // 2. Cold boot with /v1/session failing hides nav and identity.
+  const noSessionHarness = createDashboardHarness();
+  noSessionHarness.setFetch(() => Response.json({ error: "session-unavailable" }, { status: 503 }));
+  const noSessionDash = startDashboard({ createContainerRoot: noSessionHarness.createContainerRoot, retryDelayMs: 1_000 });
+  await waitFor(() => noSessionHarness.elements.get("notice")!.textContent.includes("session is temporarily unavailable"));
+  expect(noSessionHarness.elements.get("dashboard-navigation")!.hidden).toBe(true);
+  expect(noSessionHarness.elements.get("identity")!.hidden).toBe(true);
+  noSessionDash.stop();
+  for (const step of cleanup.splice(0).reverse()) step();
+
+  // 3. Starting directly on #/settings with /v1/fleet 503 shows Fleet capacity immediately, then loads Pool directory & Maintenance when /v1/fleet succeeds.
+  const settingsHarness = createDashboardHarness("#/settings");
+  let fleetAvailable = false;
+  settingsHarness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") {
+      return fleetAvailable
+        ? Response.json(healthyFleet)
+        : Response.json({ error: "fleet-unavailable" }, { status: 503 });
+    }
+    if (url === "/v1/policies/fleet") {
+      return Response.json({ revision: 3, applicationQuota: 20, fleetCeiling: 10, actorId: null });
+    }
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response("not found", { status: 404 });
+  });
+  const settingsDash = startDashboard({ createContainerRoot: settingsHarness.createContainerRoot, retryDelayMs: 25 });
+  cleanup.push(() => settingsDash.stop());
+
+  await waitFor(() =>
+    settingsHarness.elements.get("notice")!.textContent.includes("temporarily unavailable") &&
+    settingsHarness.html("fleet-capacity").includes("Save fleet capacity"));
+  expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+  expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
+  expect(settingsHarness.html("dashboard-page-intro")).toBe("");
+  expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(true);
+
+  fleetAvailable = true;
+  await waitFor(() =>
+    settingsHarness.elements.get("notice")!.textContent === "" &&
+    settingsHarness.html("dashboard-page-intro").includes("Linux AMD64") &&
+    settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"));
+  expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(false);
+});
