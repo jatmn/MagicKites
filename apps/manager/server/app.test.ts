@@ -147,45 +147,6 @@ test("stopping the control loop waits for a stuck pass only as long as it is tol
   }
 });
 
-test("small known-length JSON responses skip gzip while preserving private no-store", async () => {
-  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const { loadAssets } = await import("./app.ts");
-  const dir = mkdtempSync(join(tmpdir(), "app-gzip-skip-"));
-  try {
-    const html = `<!doctype html><html><body>${"index ".repeat(100)}</body></html>`;
-    writeFileSync(join(dir, "index.html"), html);
-    const assets = await loadAssets(dir);
-    const smallJson = JSON.stringify({ ok: true });
-    const smallHandler = async () => new Response(smallJson, {
-      headers: { "Content-Type": "application/json", "Content-Length": String(smallJson.length) },
-    });
-    const fetch = createManagerApp({
-      publicUrl: "https://ci-admin.example.test",
-      auth: smallHandler, fleet: smallHandler, operations: smallHandler, policies: smallHandler,
-      metrics: smallHandler, usage: smallHandler, budgets: smallHandler, telemetry: smallHandler,
-      activity: smallHandler, stream: smallHandler, releases: smallHandler,
-      assets, ready: () => true,
-      limits: { login: new RateLimiter(30, 60_000), denied: new RateLimiter(120, 60_000) },
-    });
-    const send = (path: string, extraHeaders: Record<string, string> = {}) => fetch(new Request(`http://10.0.0.5:3000${path}`, {
-      headers: { Host: "ci-admin.example.test", ...extraHeaders },
-    }), "peer");
-
-    const index = await send("/");
-    expect(index.status).toBe(200);
-    expect(index.headers.get("Cache-Control")).toBe("private, no-store");
-
-    const smallApi = await send("/v1/fleet", { "Accept-Encoding": "gzip" });
-    expect(smallApi.headers.get("Content-Encoding")).toBeNull();
-    expect(smallApi.headers.get("Cache-Control")).toBe("private, no-store");
-    expect(await smallApi.text()).toBe(smallJson);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("createFleetReader caps concurrent Bunny getOverview calls at 6 across overlapping batches", async () => {
   const { createFleetReader } = await import("./observe.ts");
   let active = 0;

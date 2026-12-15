@@ -1278,7 +1278,7 @@ test("queue idle reclamation anchors queueIdleSince to latestFinish only when la
   expect(staleIdleSince).toBe(transitionNow);
 });
 
-test("evaluateBudgets skips metric_buckets scans when no budget has a limit and when inputs are unchanged, and invalidates on state changes", async () => {
+test("evaluateBudgets records usage for scopes without limits, skips repeat scans when inputs are unchanged, and invalidates on state changes", async () => {
   const f = await fixture(fixed(2));
   f.addRunner();
   seedSpend(f);
@@ -1290,32 +1290,39 @@ test("evaluateBudgets skips metric_buckets scans when no budget has a limit and 
     return realRunBatch(statements);
   };
 
-  // No budget configured -> zero full-month metric_buckets scans.
+  // Without any budget limit, first pass still records budget_state usage and evaluated_at.
   await runPass(f.deps);
-  expect(bucketScans).toBe(0);
+  expect(bucketScans).toBe(1);
+  expect(f.observe.query("SELECT evaluated_at AS evaluatedAt, json_extract(usage_json, '$.spendMicrodollars') AS spend FROM budget_state WHERE scope_kind = 'fleet'").get())
+    .toEqual({ evaluatedAt: f.now, spend: 1_000_000 });
 
-  // Configure a limit -> first pass scans once.
-  await budget(f, fleetScope, "block", 10_000_000);
+  // Repeat pass without limits and with unchanged inputs hits cache and skips full-month scan.
   f.advance(minute);
   await runPass(f.deps);
   expect(bucketScans).toBe(1);
+
+  // Configure a limit -> policy revision/version change invalidates cache and scans once.
+  await budget(f, fleetScope, "block", 10_000_000);
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(2);
 
   // Next pass with unchanged watermarks/rate-cards/policy/pods -> cache hit, zero extra bucket scans.
   f.advance(minute);
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
-  expect(bucketScans).toBe(1);
+  expect(bucketScans).toBe(2);
 
   // Advancing rollup:five-minute watermark invalidates the cache and triggers a fresh scan.
   f.advance(minute);
   f.observe.run("UPDATE metric_watermarks SET position = ? WHERE name = 'rollup:five-minute'", [f.now]);
   await runPass(f.deps);
-  expect(bucketScans).toBe(2);
+  expect(bucketScans).toBe(3);
 
   // Moving a runner to deleted changes active pod/runner state and invalidates the cache.
   f.advance(minute);
   f.observe.run("UPDATE runners SET state = 'deleted', deleted_at = ? WHERE runner_id = 'runner-1'", [f.now]);
   await runPass(f.deps);
-  expect(bucketScans).toBe(3);
+  expect(bucketScans).toBe(4);
 
   // Shifting unmeasured runner ownership from pool-a to pool-b (same global count = 1) invalidates the cache.
   await createPool(f.store, {

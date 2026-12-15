@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
+import { readAllPodMinutes, readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { recordJobResources } from "./telemetry";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -191,6 +191,9 @@ test("pod minute batches preserve ordering and the lease fence across the 32-row
       return result.rows.sort((a, b) => a.minuteStart - b.minuteStart);
     };
     expect(await read()).toEqual([corrected, ...rows.slice(1)]);
+    observe.run("INSERT INTO pod_registrations (pod_id, agent_id, agent_name, first_seen_at, last_seen_at) VALUES ('pod-a', 'agent-1', 'ci-01', 0, 100)");
+    expect((await readPodMinutes(first, { poolIds: "*", metric: "cpuCores", from: 0, to: 33 * 60_000 })).pods[0]?.workerName).toBe("ci-01");
+    expect((await readAllPodMinutes(first, { poolIds: "*", from: 0, to: 33 * 60_000 })).pods[0]?.workerName).toBeNull();
     first.releaseLease(lease);
     await expect(recordPodMinutes(first, lease, [], rows)).rejects.toThrow("lease");
     expect((await read())[0]).toEqual(corrected);

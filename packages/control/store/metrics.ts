@@ -184,7 +184,9 @@ export async function readPodMinutes(
   const [pods, rows] = await store.runBatch([
     {
       sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
+          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed,
+          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
+            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id
         WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
           AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
@@ -202,7 +204,7 @@ export async function readPodMinutes(
       podId: String(pod.podId),
       poolId: String(pod.poolId),
       region: String(pod.region),
-      workerName: null,
+      workerName: typeof pod.workerName === "string" ? pod.workerName : null,
       activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
       activeUntil: Math.max(
         Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
@@ -235,6 +237,7 @@ export async function readAllPodMinutes(
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
   const [pods, rows] = await store.runBatch([
     {
+      // Used strictly by rollupTiers, which discards workerName and only stores aggregate metric_buckets.
       sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
           pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id

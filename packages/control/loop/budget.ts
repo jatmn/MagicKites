@@ -173,21 +173,6 @@ export async function evaluateBudgets(
     return result;
   };
 
-  // When no scope has a limit or an active hold, budgets allow growth without scanning usage.
-  const anyLimitOrHold = fleet.policy.limitMicrodollars !== null || fleet.hold !== null ||
-    [...pools.values()].some((pool) => pool.policy.limitMicrodollars !== null || pool.hold !== null);
-  if (!anyLimitOrHold) {
-    for (const [poolId, pool] of pools) {
-      result.set(poolId, {
-        mayGrow: true,
-        shutdown: false,
-        reason: null,
-        targetBudgets: { fleet: targetBudgetState(fleet), pool: targetBudgetState(pool) },
-      });
-    }
-    return result;
-  }
-
   const period = utcBudgetPeriod(now);
   const verified = deps.verified.has("usage-estimate");
   const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };

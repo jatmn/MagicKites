@@ -121,11 +121,8 @@ export async function loadAssets(directory: string): Promise<Map<string, StaticA
       const compressedGzip = Bun.gzipSync(raw);
       if (compressedGzip.byteLength < raw.byteLength) gzip = new Blob([compressedGzip]);
     }
-    if (entry.name === "index.html") {
-      assets.set("/", { body, br, gzip, type, immutable: false });
-    } else if (hashedAsset.test(`/${entry.name}`)) {
-      assets.set(`/${entry.name}`, { body, br, gzip, type, immutable: true });
-    }
+    if (entry.name === "index.html") assets.set("/", { body, br, gzip, type, immutable: false });
+    else if (hashedAsset.test(`/${entry.name}`)) assets.set(`/${entry.name}`, { body, br, gzip, type, immutable: true });
   }
   if (!assets.has("/")) throw new Error("The manager UI build has no index.html");
   return assets;
@@ -264,12 +261,9 @@ export function createManagerApp(options: ManagerAppOptions) {
     headers.set("Referrer-Policy", "no-referrer");
     headers.set("X-Frame-Options", "DENY");
     const contentType = headers.get("Content-Type") ?? "";
-    const contentLengthHeader = headers.get("Content-Length");
-    const knownLength = contentLengthHeader !== null && /^\d+$/.test(contentLengthHeader) ? Number(contentLengthHeader) : null;
     if (
       request.method !== "HEAD" &&
       !headers.has("Content-Encoding") &&
-      (knownLength === null || knownLength >= 1024) &&
       encodingQuality(request.headers.get("Accept-Encoding"), "gzip") > 0 &&
       contentType.startsWith("application/json") &&
       response.body !== null
