@@ -10,8 +10,19 @@ import {
 } from "../../../packages/control/schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
-  readPoolEvents, readPoolPolicy, setPoolAvailability, setPoolCapacity, type PoolPolicy,
+  readPoolPolicy, readPoolPolicyWithEvents, setPoolAvailability, setPoolCapacity, type PoolPolicy,
 } from "../../../packages/control/store/policy.ts";
+
+const policyPath = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/(settings|schedule|override|operating-limit|scaling-policy|ceiling)$/;
+const settingCapability: Record<string, Capability> = {
+  schedule: "edit-schedule",
+  override: "set-manual-override",
+  "operating-limit": "set-operating-limit",
+  "scaling-policy": "edit-scaling-policy",
+  ceiling: "set-capacity-ceiling",
+};
+
+type PoolEvents = NonNullable<Awaited<ReturnType<typeof readPoolPolicyWithEvents>>>["events"];
 
 export interface PolicyRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
@@ -70,7 +81,7 @@ function settingsVersion(policy: PoolPolicy): string {
 }
 
 /** The settings view: stored values, effective limits and the schedule preview. */
-function present(policy: PoolPolicy, now: number, events: Awaited<ReturnType<typeof readPoolEvents>> = []) {
+function present(policy: PoolPolicy, now: number, events: PoolEvents = []) {
   const schedule = policy.scheduleJson ? parseSchedule(JSON.parse(policy.scheduleJson)) : null;
   const state = schedule ? evaluateSchedule(schedule, now) : null;
   const ceiling = policy.adminCeiling ?? 0;
@@ -124,54 +135,46 @@ function present(policy: PoolPolicy, now: number, events: Awaited<ReturnType<typ
 export function createPolicyRoutes(options: PolicyRoutesOptions) {
   const now = options.now ?? Date.now;
 
-  async function load(request: Request, poolId: string, capability: Capability) {
+  async function authorize(request: Request, poolId: string, capability: Capability) {
     const user = await options.readPrincipal(request);
     if (!user) throw new RequestError(401, "authentication-required");
     // A pool outside the grant is reported as missing, as on the read routes.
     if (!options.grants.allows(user.githubUserId, "view-policy", { kind: "pool", poolId })) throw new RequestError(404, "not-found");
     if (!options.grants.allows(user.githubUserId, capability, { kind: "pool", poolId })) throw new RequestError(403, "forbidden");
-    const policy = await readPoolPolicy(options.store, poolId);
-    if (!policy) throw new RequestError(404, "not-found");
-    return { user, policy };
+    return user;
   }
 
-  function accepted(revision: number | null, current: () => Promise<PoolPolicy | null>) {
-    return async () => {
-      if (revision === null) {
-        const latest = await current();
-        return reply({ error: "revision-conflict", settings: latest && present(latest, now()) }, 409);
-      }
-      options.onChanged?.();
-      const latest = await current();
-      return reply({ settings: latest && present(latest, now(), await readPoolEvents(options.store, latest.poolId)) });
-    };
+  async function finish(revision: number | null, poolId: string): Promise<Response> {
+    if (revision === null) {
+      const latest = await readPoolPolicy(options.store, poolId);
+      return reply({ error: "revision-conflict", settings: latest && present(latest, now()) }, 409);
+    }
+    options.onChanged?.();
+    const latest = await readPoolPolicyWithEvents(options.store, poolId);
+    return reply({ settings: latest && present(latest.policy, now(), latest.events) });
   }
 
   async function handle(request: Request, poolId: string, setting: string): Promise<Response> {
-    const current = () => readPoolPolicy(options.store, poolId);
     if (setting === "settings") {
       if (request.method !== "GET") throw new RequestError(405, "method-not-allowed");
-      const { policy } = await load(request, poolId, "view-policy");
-      return reply({ settings: present(policy, now(), await readPoolEvents(options.store, poolId)) });
+      await authorize(request, poolId, "view-policy");
+      const loaded = await readPoolPolicyWithEvents(options.store, poolId);
+      if (!loaded) throw new RequestError(404, "not-found");
+      return reply({ settings: present(loaded.policy, now(), loaded.events) });
     }
     if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
-    const capability: Record<string, Capability> = {
-      schedule: "edit-schedule",
-      override: "set-manual-override",
-      "operating-limit": "set-operating-limit",
-      "scaling-policy": "edit-scaling-policy",
-      ceiling: "set-capacity-ceiling",
-    };
-    const needed = capability[setting];
+    const needed = settingCapability[setting];
     if (!needed) throw new RequestError(404, "not-found");
-    const { user, policy } = await load(request, poolId, needed);
+    const user = await authorize(request, poolId, needed);
+    const policy = await readPoolPolicy(options.store, poolId);
+    if (!policy) throw new RequestError(404, "not-found");
     const body = await readJson(request);
     const time = now();
     // Schedule and override edits name the settings they changed; capacity edits name the policy revision.
     const availabilityEdit = setting === "schedule" || setting === "override";
     if (availabilityEdit && body.settingsVersion !== settingsVersion(policy)) {
       if (typeof body.settingsVersion !== "string") throw new RequestError(400, "invalid-field", "settingsVersion");
-      return accepted(null, current)();
+      return reply({ error: "revision-conflict", settings: present(policy, time) }, 409);
     }
     const revision = availabilityEdit ? 0 : count(body, "revision", 0, Number.MAX_SAFE_INTEGER - 1);
     const expected = { scheduleJson: policy.scheduleJson, override: policy.override, fleetStop: policy.fleetStop };
@@ -192,7 +195,7 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
           // Turning the schedule off keeps the pool as it is now until someone changes it.
           if (policy.scheduleJson) {
             const state = evaluateSchedule(parseSchedule(JSON.parse(policy.scheduleJson)), time);
-            const availability = resolveAvailability(state, activeOverride(policy, time), time);
+            const availability = resolveAvailability(state, override, time);
             override = { count: null, ...preserveAvailabilityWhenDisabling(availability) };
           }
         } else {
@@ -215,7 +218,7 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
         const saved = await setPoolAvailability(options.store, {
           poolId, expected, scheduleJson, override, kind: "schedule", actorId: String(user.githubUserId), now: time,
         });
-        return accepted(saved ? 1 : null, current)();
+        return finish(saved ? 1 : null, poolId);
       }
       case "override": {
         let override: PoolPolicy["override"] = null;
@@ -234,14 +237,14 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
           poolId, expected, scheduleJson: policy.scheduleJson, override, kind: "override",
           actorId: String(user.githubUserId), now: time,
         });
-        return accepted(saved ? 1 : null, current)();
+        return finish(saved ? 1 : null, poolId);
       }
       case "operating-limit": {
         const value = count(body, "operatingMaximum", 0, ceiling);
         const saved = await setPoolCapacity(options.store, {
           poolId, expectedRevision: revision, operatingMaximum: value, actorId: String(user.githubUserId), now: time,
         });
-        return accepted(saved, current)();
+        return finish(saved, poolId);
       }
       case "scaling-policy": {
         try {
@@ -249,7 +252,7 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
           const saved = await setPoolCapacity(options.store, {
             poolId, expectedRevision: revision, scalingJson: JSON.stringify(parsed), actorId: String(user.githubUserId), now: time,
           });
-          return accepted(saved, current)();
+          return finish(saved, poolId);
         } catch (error) {
           if (error instanceof GuardFailedError && error.guard === "queue-in-use") {
             throw new RequestError(422, error.guard, "mode", "Queue scaling requires a dedicated queue. Another pool uses this queue.");
@@ -264,15 +267,14 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
         const saved = await setPoolCapacity(options.store, {
           poolId, expectedRevision: revision, adminCeiling: value, actorId: String(user.githubUserId), now: time,
         });
-        return accepted(saved, current)();
+        return finish(saved, poolId);
       }
     }
     throw new RequestError(404, "not-found");
   }
 
   return async function route(request: Request): Promise<Response> {
-    const match = /^\/v1\/pools\/([a-z0-9][a-z0-9-]{0,62})\/(settings|schedule|override|operating-limit|scaling-policy|ceiling)$/
-      .exec(new URL(request.url).pathname);
+    const match = policyPath.exec(new URL(request.url).pathname);
     try {
       if (!match) throw new RequestError(404, "not-found");
       return await handle(request, match[1]!, match[2]!);

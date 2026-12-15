@@ -1,4 +1,4 @@
-import { guard, leaseGuard, GuardFailedError, type BatchRunner, type BatchStatement } from "./batch";
+import { guard, leaseGuard, GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import type { BudgetHold, BudgetMode, BudgetUsage } from "../budget/budget";
 
@@ -35,40 +35,65 @@ const noBudget: StoredBudgetPolicy = {
   runnerAllowanceMicrodollars: 0, actorId: null, changedAt: null,
 };
 
-const latestPolicy = `SELECT * FROM budget_policy AS p WHERE p.scope_kind = s.kind AND p.scope_id = s.id
-  ORDER BY p.revision DESC LIMIT 1`;
+const readBudgetsSelect = `SELECT s.kind, s.id,
+    p.revision AS policyRevision, p.mode AS policyMode, p.limit_microdollars AS policyLimit,
+    p.reserve_microdollars AS policyReserve, p.warning_microdollars AS policyWarning,
+    p.runner_allowance_microdollars AS policyAllowance, p.actor_id AS policyActor, p.changed_at AS policyChangedAt,
+    st.hold_json AS hold, coalesce(st.hold_generation, 0) AS holdGeneration, st.usage_json AS usage,
+    st.evaluated_at AS evaluatedAt, coalesce(st.version, 0) AS version,
+    (SELECT coalesce(sum(r.allowance_microdollars), 0) FROM capacity_reservations AS r
+      WHERE r.scope_kind = s.kind AND r.scope_id = s.id AND r.released_at IS NULL
+        AND r.covered_until > coalesce(json_extract(st.usage_json, '$.coveredThroughMs'), 0)) AS reserved
+  FROM s LEFT JOIN budget_state AS st ON st.scope_kind = s.kind AND st.scope_id = s.id
+  LEFT JOIN budget_policy AS p ON p.scope_kind = s.kind AND p.scope_id = s.id
+    AND p.revision = (SELECT max(revision) FROM budget_policy WHERE scope_kind = s.kind AND scope_id = s.id)`;
 
 /** The fleet's and the given pools' budgets, holds, last usage and outstanding reservations. */
 export async function readBudgets(
   store: BatchRunner,
   poolIds: "*" | readonly string[],
 ): Promise<{ fleet: StoredBudget; pools: Map<string, StoredBudget> }> {
-  const [rows] = await store.runBatch([{
-    sql: `WITH s(kind, id) AS (
-        SELECT 'fleet', '*'
-        UNION ALL SELECT 'pool', pool_id FROM pools WHERE archived_at IS NULL AND ($all OR pool_id IN (SELECT value FROM json_each($pools)))
-      )
-      SELECT s.kind, s.id,
-        (SELECT json_object('revision', revision, 'mode', mode, 'limit', limit_microdollars, 'reserve', reserve_microdollars,
-          'warning', warning_microdollars, 'allowance', runner_allowance_microdollars, 'actor', actor_id, 'at', changed_at)
-          FROM (${latestPolicy})) AS policy,
-        st.hold_json AS hold, coalesce(st.hold_generation, 0) AS holdGeneration, st.usage_json AS usage,
-        st.evaluated_at AS evaluatedAt, coalesce(st.version, 0) AS version,
-        (SELECT coalesce(sum(r.allowance_microdollars), 0) FROM capacity_reservations AS r
-          WHERE r.scope_kind = s.kind AND r.scope_id = s.id AND r.released_at IS NULL
-            AND r.covered_until > coalesce(json_extract(st.usage_json, '$.coveredThroughMs'), 0)) AS reserved
-      FROM s LEFT JOIN budget_state AS st ON st.scope_kind = s.kind AND st.scope_id = s.id`,
-    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) },
-  }]);
+  let statement: BatchStatement;
+  if (poolIds === "*") {
+    statement = {
+      sql: `WITH s(kind, id) AS (
+          SELECT 'fleet', '*'
+          UNION ALL SELECT 'pool', pool_id FROM pools WHERE archived_at IS NULL
+        )
+        ${readBudgetsSelect}`,
+    };
+  } else if (poolIds.length === 0) {
+    statement = {
+      sql: `WITH s(kind, id) AS (SELECT 'fleet', '*') ${readBudgetsSelect}`,
+    };
+  } else if (poolIds.length === 1) {
+    statement = {
+      sql: `WITH s(kind, id) AS (
+          SELECT 'fleet', '*'
+          UNION ALL SELECT 'pool', pool_id FROM pools WHERE pool_id = $poolId AND archived_at IS NULL
+        )
+        ${readBudgetsSelect}`,
+      args: { $poolId: poolIds[0]! },
+    };
+  } else {
+    statement = {
+      sql: `WITH s(kind, id) AS (
+          SELECT 'fleet', '*'
+          UNION ALL SELECT 'pool', pool_id FROM pools WHERE archived_at IS NULL AND pool_id IN (SELECT value FROM json_each($pools))
+        )
+        ${readBudgetsSelect}`,
+      args: { $pools: JSON.stringify(poolIds) },
+    };
+  }
+  const [rows] = await store.runBatch([statement]);
   let fleet: StoredBudget | null = null;
   const pools = new Map<string, StoredBudget>();
   for (const row of rows!) {
-    const raw = typeof row.policy === "string" ? JSON.parse(row.policy) as Record<string, unknown> : null;
-    const policy: StoredBudgetPolicy = raw ? {
-      revision: Number(raw.revision), mode: raw.mode as BudgetMode,
-      limitMicrodollars: raw.limit === null ? null : Number(raw.limit), reserveMicrodollars: Number(raw.reserve),
-      warningMicrodollars: raw.warning === null ? null : Number(raw.warning),
-      runnerAllowanceMicrodollars: Number(raw.allowance), actorId: String(raw.actor), changedAt: Number(raw.at),
+    const policy: StoredBudgetPolicy = row.policyRevision !== null && row.policyRevision !== undefined ? {
+      revision: Number(row.policyRevision), mode: row.policyMode as BudgetMode,
+      limitMicrodollars: row.policyLimit === null ? null : Number(row.policyLimit), reserveMicrodollars: Number(row.policyReserve),
+      warningMicrodollars: row.policyWarning === null ? null : Number(row.policyWarning),
+      runnerAllowanceMicrodollars: Number(row.policyAllowance), actorId: String(row.policyActor), changedAt: Number(row.policyChangedAt),
     } : noBudget;
     const budget: StoredBudget = {
       scope: row.kind === "fleet" ? { kind: "fleet", id: "*" } : { kind: "pool", id: String(row.id) },
@@ -155,6 +180,18 @@ export interface BudgetEvaluation {
   latched: boolean;
 }
 
+const maxEvaluationChunk = 100;
+
+function hasDuplicateScopes(evaluations: readonly BudgetEvaluation[]): boolean {
+  const seen = new Set<string>();
+  for (const evaluation of evaluations) {
+    const key = `${evaluation.scope.kind}:${evaluation.scope.id}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+  }
+  return false;
+}
+
 /**
  * Persist evaluated holds and usage under the lease fence. A scope changed
  * since it was read, such as by a hold release, fails the whole write; the
@@ -167,6 +204,71 @@ export async function recordBudgetEvaluations(
   now: number,
 ): Promise<void> {
   const statements: BatchStatement[] = [leaseGuard(lease)];
+  if (evaluations.length > 1 && !hasDuplicateScopes(evaluations)) {
+    for (let offset = 0; offset < evaluations.length; offset += maxEvaluationChunk) {
+      const chunk = evaluations.slice(offset, offset + maxEvaluationChunk);
+      const guardChecks: string[] = [];
+      const guardArgs: Record<string, unknown> = {};
+      const stateValues: string[] = [];
+      const stateArgs: Record<string, unknown> = { $now: now };
+      const eventValues: string[] = [];
+      const eventArgs: Record<string, unknown> = { $now: now };
+
+      for (let i = 0; i < chunk.length; i++) {
+        const evaluation = chunk[i]!;
+        const k = `$k${i}`;
+        const id = `$i${i}`;
+        const v = `$v${i}`;
+        const h = `$h${i}`;
+        const g = `$g${i}`;
+        const u = `$u${i}`;
+        guardChecks.push(`coalesce((SELECT version FROM budget_state WHERE scope_kind = ${k} AND scope_id = ${id}), 0) = ${v}`);
+        guardArgs[k] = evaluation.scope.kind;
+        guardArgs[id] = evaluation.scope.id;
+        guardArgs[v] = evaluation.expectedVersion;
+
+        stateValues.push(`(${k}, ${id}, ${h}, ${g}, ${u}, $now, 1)`);
+        stateArgs[k] = evaluation.scope.kind;
+        stateArgs[id] = evaluation.scope.id;
+        stateArgs[h] = evaluation.hold ? JSON.stringify(evaluation.hold) : null;
+        stateArgs[g] = evaluation.holdGeneration;
+        stateArgs[u] = evaluation.usage ? JSON.stringify(evaluation.usage) : null;
+
+        if (evaluation.latched && evaluation.hold) {
+          const e = eventValues.length;
+          const ek = `$k${e}`;
+          const ei = `$i${e}`;
+          const ed = `$d${e}`;
+          eventValues.push(`(${ek}, ${ei}, $now, 'system', 'control-loop', 'hold-latched', ${ed})`);
+          eventArgs[ek] = evaluation.scope.kind;
+          eventArgs[ei] = evaluation.scope.id;
+          eventArgs[ed] = JSON.stringify({ ...evaluation.hold, holdGeneration: evaluation.holdGeneration });
+        }
+      }
+
+      statements.push(
+        guard("budget-version", guardChecks.join(" AND "), guardArgs),
+        {
+          sql: `INSERT INTO budget_state (scope_kind, scope_id, hold_json, hold_generation, usage_json, evaluated_at, version)
+            VALUES ${stateValues.join(", ")}
+            ON CONFLICT (scope_kind, scope_id) DO UPDATE SET hold_json = excluded.hold_json,
+              hold_generation = excluded.hold_generation, usage_json = excluded.usage_json,
+              evaluated_at = excluded.evaluated_at, version = budget_state.version + 1`,
+          args: stateArgs,
+        },
+      );
+      if (eventValues.length > 0) {
+        statements.push({
+          sql: `INSERT INTO budget_events (scope_kind, scope_id, occurred_at, actor_type, actor_id, kind, detail_json)
+            VALUES ${eventValues.join(", ")}`,
+          args: eventArgs,
+        });
+      }
+    }
+    await store.runBatch(statements);
+    return;
+  }
+
   for (const evaluation of evaluations) {
     const args = { $kind: evaluation.scope.kind, $id: evaluation.scope.id };
     statements.push(
@@ -236,19 +338,27 @@ export async function clearBudgetHold(
   return true;
 }
 
-export async function readBudgetEvents(store: BatchRunner, scope: BudgetScopeKey, limit = 20) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail
-      FROM budget_events WHERE scope_kind = $kind AND scope_id = $id ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
-    args: { $kind: scope.kind, $id: scope.id, $limit: limit },
-  }]);
-  return rows!.map((row) => ({
+const scopeEventsSql = `SELECT occurred_at AS at, actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail
+  FROM budget_events WHERE scope_kind = $kind AND scope_id = $id ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`;
+
+const maxIndexedEventScopes = 32;
+
+function parseBudgetEvent(row: BatchRow) {
+  return {
     at: Number(row.at), actor: `${String(row.actorType)}:${String(row.actorId)}`, kind: String(row.kind),
     detail: JSON.parse(String(row.detail)) as unknown,
-  }));
+  };
 }
 
-/** Read the latest events for multiple budget scopes in a single query. */
+export async function readBudgetEvents(store: BatchRunner, scope: BudgetScopeKey, limit = 20) {
+  const [rows] = await store.runBatch([{
+    sql: scopeEventsSql,
+    args: { $kind: scope.kind, $id: scope.id, $limit: limit },
+  }]);
+  return rows!.map(parseBudgetEvent);
+}
+
+/** Read the latest events for multiple budget scopes in a single batch. */
 export async function readBudgetEventsForScopes(
   store: BatchRunner,
   scopes: readonly BudgetScopeKey[],
@@ -256,28 +366,48 @@ export async function readBudgetEventsForScopes(
 ): Promise<Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>> {
   const result = new Map<string, Array<{ at: number; actor: string; kind: string; detail: unknown }>>();
   if (!scopes.length) return result;
-  for (const scope of scopes) result.set(`${scope.kind}:${scope.id}`, []);
-  const includeFleet = scopes.some((s) => s.kind === "fleet") ? 1 : 0;
-  const poolIds = scopes.filter((s) => s.kind === "pool").map((s) => s.id);
+  const unique: Array<{ key: string; scope: BudgetScopeKey }> = [];
+  for (const scope of scopes) {
+    const key = `${scope.kind}:${scope.id}`;
+    if (!result.has(key)) {
+      result.set(key, []);
+      unique.push({ key, scope });
+    }
+  }
+  if (unique.length <= maxIndexedEventScopes) {
+    const batches = await store.runBatch(unique.map(({ scope }) => ({
+      sql: scopeEventsSql,
+      args: { $kind: scope.kind, $id: scope.id, $limit: limit },
+    })));
+    for (let i = 0; i < unique.length; i++) {
+      result.set(unique[i]!.key, batches[i]!.map(parseBudgetEvent));
+    }
+    return result;
+  }
+  const includeFleet = unique.some(({ scope }) => scope.kind === "fleet");
+  const poolIds = unique.filter(({ scope }) => scope.kind === "pool").map(({ scope }) => scope.id);
+  const predicates: string[] = [];
+  const args: Record<string, unknown> = { $limit: limit };
+  if (includeFleet) predicates.push("(scope_kind = 'fleet' AND scope_id = '*')");
+  if (poolIds.length > 0) {
+    predicates.push("(scope_kind = 'pool' AND scope_id IN (SELECT value FROM json_each($pools)))");
+    args.$pools = JSON.stringify(poolIds);
+  }
   const [rows] = await store.runBatch([{
     sql: `WITH ranked AS (
       SELECT scope_kind AS scopeKind, scope_id AS scopeId, occurred_at AS at,
         actor_type AS actorType, actor_id AS actorId, kind, detail_json AS detail,
         row_number() OVER (PARTITION BY scope_kind, scope_id ORDER BY occurred_at DESC, rowid DESC) AS rn
       FROM budget_events
-      WHERE ($fleet = 1 AND scope_kind = 'fleet' AND scope_id = '*')
-        OR (scope_kind = 'pool' AND scope_id IN (SELECT value FROM json_each($pools)))
+      WHERE ${predicates.join(" OR ")}
     )
     SELECT scopeKind, scopeId, at, actorType, actorId, kind, detail
     FROM ranked WHERE rn <= $limit ORDER BY scopeKind, scopeId, rn`,
-    args: { $fleet: includeFleet, $pools: JSON.stringify(poolIds), $limit: limit },
+    args,
   }]);
   for (const row of rows!) {
     const key = `${String(row.scopeKind)}:${String(row.scopeId)}`;
-    result.get(key)?.push({
-      at: Number(row.at), actor: `${String(row.actorType)}:${String(row.actorId)}`, kind: String(row.kind),
-      detail: JSON.parse(String(row.detail)) as unknown,
-    });
+    result.get(key)?.push(parseBudgetEvent(row));
   }
   return result;
 }
