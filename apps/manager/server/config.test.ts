@@ -86,6 +86,8 @@ test.each([
   ["BK_BUNNY_WRITES", "yes"],
   ["BK_BUNNY_POOL_ARCHIVE", "yes"],
   ["BK_BUNNY_TRIM_IDLE", "yes"],
+  ["BK_BUNNY_TRIM_IDLE", "false"],
+  ["BK_BUNNY_TRIM_IDLE", "0"],
   ["BK_BUNNY_PARALLEL_STARTS", "0"],
   ["BK_BUNNY_PARALLEL_STARTS", "9"],
   ["BK_BUNNY_VERIFIED", "resume,everything"],

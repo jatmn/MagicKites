@@ -202,23 +202,11 @@ export function runnerResourceReadings({ pool, runner, pod }: ContainerRow) {
   };
 }
 
-function runnerMetricReading({ pool, runner, pod }: ContainerRow, metric: "cpu" | "ram") {
-  if (metric === "cpu") {
-    return {
-      used: pod.cpuCores,
-      ceiling: pod.cpuLimitCores ?? pool.podCeiling.cpuMillis / 1_000,
-      configured: configuredCpu(runner.resourceLimits?.cpuMillis),
-    };
-  }
-  return {
-    used: pod.ramBytes,
-    ceiling: pod.ramLimitBytes ?? pool.podCeiling.memoryBytes,
-    configured: configuredMemory(runner.resourceLimits?.memoryMiB),
-  };
-}
-
-function RunnerResourceReading({ row, metric }: { row: ContainerRow; metric: "cpu" | "ram" }) {
-  const { used, ceiling, configured } = runnerMetricReading(row, metric);
+function RunnerResourceReading({ reading, metric }: {
+  reading: { used: number | null; ceiling: number; configured: string };
+  metric: "cpu" | "ram";
+}) {
+  const { used, ceiling, configured } = reading;
   const format = metric === "cpu" ? cores : bytes;
   return <div className="runner-metric" title={`Configured ${configured} · Bunny per pod ${format(ceiling)}`}>
     {format(used)}
@@ -357,18 +345,21 @@ class RunnerRows extends Component<RunnerRowsProps> {
 
   render() {
     const { rows, open } = this.props;
-    return <tbody id="containers" ref={this.body}>{rows.map((row) => <tr key={row.key} data-row-key={row.key}>
-      <td>
-        <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
-        <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
-          {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
-      </td>
-      <td><AgentState row={row} /></td>
-      <td><JobContent agent={row.agent} /></td>
-      <td><RunnerResourceReading row={row} metric="cpu" /></td>
-      <td><RunnerResourceReading row={row} metric="ram" /></td>
-      <td>{row.runner.release || "Unknown"}</td>
-    </tr>)}</tbody>;
+    return <tbody id="containers" ref={this.body}>{rows.map((row) => {
+      const resources = runnerResourceReadings(row);
+      return <tr key={row.key} data-row-key={row.key}>
+        <td>
+          <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+          <small><a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
+            {row.pod.containers.length > 1 && ` · ${row.container.name}`}</small>
+        </td>
+        <td><AgentState row={row} /></td>
+        <td><JobContent agent={row.agent} /></td>
+        <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
+        <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
+        <td>{row.runner.release || "Unknown"}</td>
+      </tr>;
+    })}</tbody>;
   }
 }
 

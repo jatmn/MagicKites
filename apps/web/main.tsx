@@ -37,7 +37,6 @@ type RunnerDetailBundle = {
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
-const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
 const Savings = lazy(() => import("./savings.tsx").catch(() => ({
   default: () => <p role="alert">Couldn’t load Savings. <a href="./#/savings" onClick={() => location.reload()}>Reload</a></p>,
 })));
@@ -78,6 +77,7 @@ function lazyModule<T>(load: () => Promise<T>): () => Promise<T> {
 }
 
 export function startDashboard() {
+  const timeShort = new Intl.DateTimeFormat(undefined, { timeStyle: "medium" });
   const identity = byId("identity");
   const accountName = byId("account-name");
   const accountRole = byId("account-role");

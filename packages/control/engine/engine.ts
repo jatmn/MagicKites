@@ -1153,18 +1153,36 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
   const spare = (state.operation.target as { spare?: Spare }).spare;
   const observedAt = deps.now();
 
+  const expectAbsent = retirement.phase.kind === "delete-readback" ||
+    (retirement.phase.kind === "needs-attention" && retirement.phase.unresolved === "delete");
   const readApp = async (): Promise<DrainObservation["app"]> => {
-    const [appResult, overviewResult] = await Promise.allSettled([
-      deps.bunny.getApp(plan.appId),
-      deps.bunny.getOverview(plan.appId),
-    ]);
-    if (appResult.status === "rejected") {
-      if (appResult.reason instanceof ProviderError && appResult.reason.kind === "not-found") {
-        return { state: "absent", appId: plan.appId };
+    let found: Awaited<ReturnType<EngineDependencies["bunny"]["getApp"]>>;
+    let overviewResult: PromiseSettledResult<Awaited<ReturnType<EngineDependencies["bunny"]["getOverview"]>>>;
+    if (expectAbsent) {
+      try {
+        found = await deps.bunny.getApp(plan.appId);
+      } catch (error) {
+        if (error instanceof ProviderError && error.kind === "not-found") {
+          return { state: "absent", appId: plan.appId };
+        }
+        return { state: "unknown", appId: plan.appId };
       }
-      return { state: "unknown", appId: plan.appId };
+      if (found.containers.length !== 1) return { state: "unknown", appId: plan.appId };
+      [overviewResult] = await Promise.allSettled([deps.bunny.getOverview(plan.appId)]);
+    } else {
+      const [appResult, settledOverview] = await Promise.allSettled([
+        deps.bunny.getApp(plan.appId),
+        deps.bunny.getOverview(plan.appId),
+      ]);
+      if (appResult.status === "rejected") {
+        if (appResult.reason instanceof ProviderError && appResult.reason.kind === "not-found") {
+          return { state: "absent", appId: plan.appId };
+        }
+        return { state: "unknown", appId: plan.appId };
+      }
+      found = appResult.value;
+      overviewResult = settledOverview;
     }
-    const found = appResult.value;
     const container = found.containers.length === 1 ? found.containers[0]! : null;
     if (container && overviewResult.status === "fulfilled") {
       const overview = overviewResult.value;

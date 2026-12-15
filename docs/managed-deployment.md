@@ -209,8 +209,8 @@ BUILDKITE_ORG=<buildkite-org-slug>
 BUNNY_DATABASE_URL=<database-url>
 BUNNY_DATABASE_AUTH_TOKEN=<full-access-database-token>
 BK_BUNNY_WRITES=off
-BK_BUNNY_TRIM_IDLE=off
-BK_BUNNY_PARALLEL_STARTS=1
+BK_BUNNY_TRIM_IDLE=on
+BK_BUNNY_PARALLEL_STARTS=3
 ```
 
 Grants are a comma-separated list of `numeric-id:role:pool-id` entries. Use
