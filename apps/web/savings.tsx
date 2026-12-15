@@ -9,9 +9,11 @@ import {
   type PoolJobInsightsView,
 } from "./usage-model.ts";
 import {
-  buildPoolLeaderboard, costPerPass, evaluateRightSizing, evaluateScaleToZeroAction, idleSpend, sizing,
-  type PoolEfficiencyRow,
+  buildPoolLeaderboard, buildRegionalTransferComparison, costPerPass, evaluateRightSizing,
+  evaluateScaleToZeroAction, idleSpend, sizing,
+  type PoolEfficiencyRow, type RegionalTransferComparison,
 } from "./savings-model.ts";
+import { RegionalTransferDonut } from "./analytics-chart.tsx";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Badge } from "./fleet-view.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
@@ -190,8 +192,11 @@ export default function Savings({
   const totals = data?.estimate.totals;
   const savedRate = data && activeRateCard(data.rateCards, to);
   const effectiveRate = savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
-  const transferRates: [string, number][] = Object.entries(regionalEgress.microdollarsPerGb);
-  if (savedRate) transferRates.unshift(["Current custom rate", savedRate.egressGb]);
+  const regionalTransfer = totals ? buildRegionalTransferComparison({
+    totalEgressGb: totals.egressGb,
+    regions: data?.estimate.regions,
+    savedEgressMicrodollarsPerGb: savedRate?.egressGb ?? null,
+  }) : null;
   const coverage = totals && coveragePercent(totals);
   const reports = week.data?.seriesLimited.length ? undefined : week.data?.reports;
   const idle = idleSpend(reports?.idleCost);
@@ -321,18 +326,173 @@ export default function Savings({
         </div>
       </>}
     </Card>
-    {totals && totals.egressGb > 0 && <Card><CardTitle>Regional transfer comparison</CardTitle>
-      <p>Estimated cost for this month’s {totals.egressGb.toFixed(2)} GB outbound at each rate.</p>
-      <dl className="savings-rates">
-        {transferRates.map(([name, rate]) =>
-          <div key={name}><dt>{name} · {formatMicrodollars(rate)}/GB</dt>
-            <dd>{formatMicrodollars(Math.round(rate * totals.egressGb))}</dd></div>)}
-      </dl>
-      <p className="muted"><a href={regionalEgress.source}>Bunny regional prices</a> checked {regionalEgress.checked}.
-        Assumes all observed traffic is billable. Bunny bills CDN traffic separately.
-        Check latency and residency before moving a workload.</p>
-    </Card>}
+    {regionalTransfer && <RegionalTransferCard comparison={regionalTransfer} />}
   </div>;
+}
+
+function RegionalTransferFootnote() {
+  return <p className="usage-footnote transfer-footnote">
+    <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional prices</a> checked {regionalEgress.checked}.
+    {" "}Assumes all observed traffic is billable. Bunny bills CDN traffic separately.
+    Check latency and residency before moving a workload.
+  </p>;
+}
+
+export function RegionalTransferCard({ comparison }: { comparison: RegionalTransferComparison }) {
+  if (comparison.state !== "active") {
+    const cost = comparison.currentEstimatedCost;
+    return <Card className="transfer-card">
+      <div className="panel-section-heading">
+        <div>
+          <CardTitle>Regional transfer comparison</CardTitle>
+          <p className="muted">Outbound traffic split and Bunny regional egress rates for this month.</p>
+        </div>
+      </div>
+      <div className="transfer-empty" data-state={comparison.state}>
+        <div className="transfer-empty-metric">
+          <strong className="transfer-empty-value">{comparison.formattedTotal}</strong>
+          <span className="muted">outbound this month</span>
+          {comparison.state === "low" && cost && (
+            <span
+              className={cost.subCent ? "transfer-cost transfer-cost-subcent" : "transfer-cost"}
+              title={cost.exact !== cost.text ? `Exact: ${cost.exact}` : undefined}
+            >
+              · {cost.text}
+            </span>
+          )}
+        </div>
+        <p className="muted">
+          {comparison.state === "empty"
+            ? "No outbound transfer recorded this month yet."
+            : "Low outbound traffic this month (under 1 MB). Regional charts and per-tier cost comparisons appear once transfer reaches 1 MB."}
+          {comparison.savedRateMicrodollarsPerGb !== null
+            ? ` Active saved rate: ${formatMicrodollars(comparison.savedRateMicrodollarsPerGb)}/GB.`
+            : " Add a rate card in Usage to compare against your saved egress rate."}
+        </p>
+      </div>
+      <RegionalTransferFootnote />
+    </Card>;
+  }
+
+  return <Card className="transfer-card">
+    <div className="panel-section-heading">
+      <div>
+        <CardTitle>Regional transfer comparison</CardTitle>
+        <p className="muted">
+          Estimated egress cost for this month’s <strong>{comparison.formattedTotal}</strong> outbound across Bunny regional pricing tiers.
+        </p>
+      </div>
+    </div>
+    <div className="transfer-comparison-grid">
+      <section className="transfer-chart-panel" aria-label="Outbound traffic by pricing region">
+        <h3 className="transfer-subhead">Outbound traffic by region</h3>
+        <RegionalTransferDonut
+          slices={comparison.trafficSlices}
+          totalLabel={comparison.formattedTotal}
+        />
+        <ul className="transfer-slice-legend">
+          {comparison.trafficSlices.map((slice) => (
+            <li key={slice.zone}>
+              <span
+                className="transfer-swatch"
+                data-series={slice.seriesIndex + 1}
+                aria-hidden="true"
+              />
+              <span className="transfer-slice-name">
+                {slice.zone}
+                {slice.regions.length > 0 && <small className="muted"> ({slice.regions.join(", ")})</small>}
+              </span>
+              <span className="transfer-slice-metrics">
+                <strong>{slice.formattedVolume}</strong>
+                <small className="muted">{slice.shareLabel}</small>
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="transfer-rates-panel" aria-label="Per-region rate comparison">
+        <div className="transfer-rates-head">
+          <h3 className="transfer-subhead">Per-region rate comparison</h3>
+          <span className="muted transfer-baseline-note">
+            {comparison.baselineKind === "saved"
+              ? `Compared to saved rate (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`
+              : `Compared to lowest tier (${formatMicrodollars(comparison.baselineRateMicrodollarsPerGb)}/GB)`}
+          </span>
+        </div>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional egress rate comparison">
+          <table className="data-table transfer-rates-table">
+            <thead>
+              <tr>
+                <th scope="col">Pricing region</th>
+                <th scope="col">Rate / GB</th>
+                <th scope="col" className="numeric">vs. {comparison.baselineKind === "saved" ? "current" : "lowest"}</th>
+                <th scope="col" className="numeric">Est. month cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {comparison.rateComparisons.map((row) => (
+                <tr
+                  key={row.id}
+                  className={row.isCurrentRate ? "transfer-rate-current" : undefined}
+                  data-current={row.isCurrentRate ? "true" : undefined}
+                >
+                  <th scope="row">
+                    <span className="transfer-tier-label">
+                      {row.seriesIndex !== null && (
+                        <span className="transfer-swatch" data-series={row.seriesIndex + 1} aria-hidden="true" />
+                      )}
+                      <span>{row.label}</span>
+                      {row.isCurrentRate && <Badge label="Current rate" tone="good" />}
+                    </span>
+                  </th>
+                  <td>
+                    <div className="transfer-rate-cell">
+                      <span className="transfer-rate-value">{row.formattedRate}</span>
+                      <span className="transfer-rate-track" aria-hidden="true">
+                        <span
+                          className="transfer-rate-bar"
+                          data-series={row.seriesIndex !== null ? row.seriesIndex + 1 : undefined}
+                          data-current={row.isCurrentRate ? "true" : undefined}
+                          style={{ width: `${row.barPercent}%` }}
+                        />
+                      </span>
+                    </div>
+                  </td>
+                  <td className="numeric">
+                    <span className={row.diffTone === "higher" ? "transfer-diff-higher" : row.diffTone === "lower" ? "transfer-diff-lower" : "muted"}>
+                      {row.diffPerGbLabel}
+                    </span>
+                    {row.diffMonthlyCost && (
+                      <small
+                        className="transfer-diff-monthly"
+                        title={row.diffMonthlyCost.exact !== row.diffMonthlyCost.text
+                          ? `Exact difference: ${row.diffMonthlyCost.exact}`
+                          : undefined}
+                      >
+                        {row.diffMonthlyCost.text}/mo
+                      </small>
+                    )}
+                  </td>
+                  <td className="numeric">
+                    <span
+                      className={row.estimatedCost.subCent ? "transfer-cost transfer-cost-subcent" : "transfer-cost"}
+                      title={row.estimatedCost.exact !== row.estimatedCost.text
+                        ? `Exact: ${row.estimatedCost.exact}`
+                        : undefined}
+                    >
+                      {row.estimatedCost.text}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <RegionalTransferFootnote />
+  </Card>;
 }
 
 export interface RunnerSizingProps {
