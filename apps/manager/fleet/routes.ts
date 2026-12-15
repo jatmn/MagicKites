@@ -2,6 +2,66 @@ import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResource
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
 import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
 
+export type FleetUnavailableReason =
+  | "store-unavailable"
+  | "store-timeout"
+  | "provider-auth"
+  | "rate-limited"
+  | "starting"
+  | "budget";
+
+export class FleetUnavailableError extends Error {
+  constructor(
+    readonly reason: FleetUnavailableReason,
+    readonly retryAfterSeconds?: number,
+  ) {
+    super(`Fleet unavailable (${reason})`);
+    this.name = "FleetUnavailableError";
+  }
+}
+
+export interface ProviderAuthIssue {
+  readonly provider: "bunny" | "buildkite";
+  readonly status: 401 | 403;
+}
+
+export interface ObservationStaleInfo {
+  readonly observedAt: number;
+  readonly ageMs: number;
+  readonly refreshing?: boolean;
+}
+
+export function classifyFleetError(error: unknown): { reason: FleetUnavailableReason; retryAfterSeconds: number } {
+  if (error instanceof FleetUnavailableError) {
+    return { reason: error.reason, retryAfterSeconds: error.retryAfterSeconds ?? 5 };
+  }
+  if (error instanceof Error) {
+    if (error.name === "ProviderError") {
+      const provider = error as Error & { kind?: unknown; retryAfterMs?: unknown };
+      if (provider.kind === "unauthorized" || provider.kind === "forbidden") {
+        return { reason: "provider-auth", retryAfterSeconds: 5 };
+      }
+      if (provider.kind === "rate-limited") {
+        const retryAfterMs = typeof provider.retryAfterMs === "number" && Number.isFinite(provider.retryAfterMs)
+          ? provider.retryAfterMs : undefined;
+        const retryAfterSeconds = retryAfterMs !== undefined ? Math.max(1, Math.min(60, Math.ceil(retryAfterMs / 1_000))) : 5;
+        return { reason: "rate-limited", retryAfterSeconds };
+      }
+    }
+    if (error.name === "BunnyControlStoreError") {
+      const storeErr = error as Error & { code?: unknown };
+      if (storeErr.code === "TIMEOUT" || storeErr.code === "ABORTED") {
+        return { reason: "store-timeout", retryAfterSeconds: 5 };
+      }
+      return { reason: "store-unavailable", retryAfterSeconds: 5 };
+    }
+    if (error.name === "TimeoutError" || error.name === "AbortError" || error.message === "Session store operation timed out") {
+      return { reason: "store-timeout", retryAfterSeconds: 5 };
+    }
+  }
+  return { reason: "store-unavailable", retryAfterSeconds: 5 };
+}
+
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
 
 interface FleetAccess {
@@ -113,6 +173,10 @@ export interface PoolSnapshot {
   readonly power?: { readonly off: boolean; readonly remaining: number };
   readonly control?: PoolControlFacts;
   readonly lastObservedAt: number | null;
+  /** Set when the pool is serving a last-good snapshot while live reads are late or failing. */
+  readonly observationStale?: ObservationStaleInfo;
+  /** Visible provider authentication/permission failures (401/403) without leaking secrets or bodies. */
+  readonly providerAuthErrors?: readonly ProviderAuthIssue[];
   /** Null means the queue list was unavailable, including when no managed runners exist. */
   readonly queueAgents: readonly QueueAgentSnapshot[] | null;
   /** Last observed runners kept for stale display when Bunny is briefly unavailable. */
@@ -131,6 +195,19 @@ interface FleetRoutesOptions {
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
   /** The fleet-wide ceiling, read only for installation-wide grants. */
   readTargetLimit(): Promise<number | null>;
+  /**
+   * Optional single-batch snapshot reader combining pools, control facts,
+   * fleet capacity, and archived pools into one store round trip.
+   */
+  readFleetSnapshot?(
+    scope: PoolScope,
+    options: { includeTargetLimit: boolean; includeArchived: boolean },
+  ): Promise<{
+    pools: readonly PoolSnapshot[];
+    targetLimit: number | null;
+    archivedPools?: readonly string[];
+    timings?: { storeMs?: number; observeMs?: number };
+  }>;
   readPodCeiling?(): Promise<PodResourceCeiling>;
   /** A pod's latest runner telemetry while fresh. */
   reported?(podId: string): ReportedSnapshot | null;
@@ -145,8 +222,15 @@ export interface RunnerActionGates {
   readonly missingRetirementChecks: readonly string[];
 }
 
-function reply(data: unknown, status = 200): Response {
-  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+function formatTiming(ms: number): string {
+  return Math.max(0, Math.round(ms * 10) / 10).toFixed(1);
+}
+
+function reply(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "private, no-store", ...extraHeaders },
+  });
 }
 
 function allowed(scope: PoolScope, id: string): boolean {
@@ -228,6 +312,16 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     ...(pool.control ? { control: pool.control } : {}),
     status: pool.current === null ? "unknown" : "observed",
     lastObservedAt: pool.lastObservedAt,
+    ...(pool.observationStale ? {
+      observationStale: {
+        observedAt: pool.observationStale.observedAt,
+        ageMs: pool.observationStale.ageMs,
+        ...(pool.observationStale.refreshing ? { refreshing: true as const } : {}),
+      },
+    } : {}),
+    ...(pool.providerAuthErrors?.length ? {
+      providerAuthErrors: pool.providerAuthErrors.map(({ provider, status }) => ({ provider, status })),
+    } : {}),
     queueAgents: pool.queueAgents?.map((agent) => ({
       ...projectAgent(agent), podId: agent.podId, region: agent.region, managed: agent.managed,
     })) ?? null,
@@ -375,8 +469,11 @@ export type FleetResponse = ReturnType<typeof makeFleet> & {
   runnerActions?: RunnerActionGates;
 };
 
-export function createFleetRoutes({ authorize, readPools, readTargetLimit, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions, log }: FleetRoutesOptions) {
+export function createFleetRoutes({
+  authorize, readPools, readTargetLimit, readFleetSnapshot, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions, log,
+}: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
+    const startedAt = performance.now();
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
     if (pathname !== "/v1/fleet" && pathname !== "/v1/pools" && !detail) {
@@ -385,46 +482,90 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
     if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
 
     let stage = "authorize";
+    let authMs = 0;
+    let storeMs: number | undefined;
+    let observeMs: number | undefined;
+    const timingHeader = (readMs?: number) => {
+      const parts = [`auth;dur=${formatTiming(authMs)}`];
+      if (storeMs !== undefined) parts.push(`store;dur=${formatTiming(storeMs)}`);
+      if (observeMs !== undefined) parts.push(`observe;dur=${formatTiming(observeMs)}`);
+      else if (readMs !== undefined) parts.push(`read;dur=${formatTiming(readMs)}`);
+      parts.push(`total;dur=${formatTiming(performance.now() - startedAt)}`);
+      return parts.join(", ");
+    };
     try {
+      const authStart = performance.now();
       const authorized = await authorize(request);
-      if (!authorized) return reply({ error: "authentication-required" }, 401);
+      authMs = performance.now() - authStart;
+      if (!authorized) return reply({ error: "authentication-required" }, 401, { "Server-Timing": timingHeader() });
       const access = { githubUserId: authorized.githubUserId, pools: authorized.pools };
       const scope: PoolScope = access.pools === "*" ? { allPools: true } : { poolIds: access.pools };
       const id = detail ? parsePoolId(detail[1]!) : null;
-      if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
+      if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404, { "Server-Timing": timingHeader() });
       const query = id ? { poolIds: [id] } : scope;
       const track = <T>(name: string, task: Promise<T>): Promise<T> => task.catch((error) => {
         stage = name;
         throw error;
       });
       stage = "read";
-      const [snapshots, targetLimit, podCeiling, archivedPools] = await Promise.all([
-        "poolIds" in query && query.poolIds.length === 0 ? [] : track("read-pools", readPools(query)),
-        pathname === "/v1/fleet" && access.pools === "*" ? track("read-target-limit", readTargetLimit()) : null,
-        readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
-        pathname === "/v1/fleet" && archived ? track("read-archived", archived(access.pools)) : undefined,
-      ]);
+      const readStart = performance.now();
+      const includeTargetLimit = pathname === "/v1/fleet" && access.pools === "*";
+      const includeArchived = pathname === "/v1/fleet" && (archived !== undefined || readFleetSnapshot !== undefined);
+      const emptyQuery = "poolIds" in query && query.poolIds.length === 0;
+
+      let snapshots: readonly PoolSnapshot[];
+      let targetLimit: number | null;
+      let archivedPools: readonly string[] | undefined;
+      let podCeiling: PodResourceCeiling;
+
+      if (readFleetSnapshot && !emptyQuery) {
+        const [snapshot, ceiling] = await Promise.all([
+          track("read-pools", readFleetSnapshot(query, { includeTargetLimit, includeArchived })),
+          readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
+        ]);
+        snapshots = snapshot.pools;
+        targetLimit = includeTargetLimit ? snapshot.targetLimit : null;
+        archivedPools = includeArchived ? snapshot.archivedPools : undefined;
+        podCeiling = ceiling;
+        storeMs = snapshot.timings?.storeMs;
+        observeMs = snapshot.timings?.observeMs;
+      } else {
+        [snapshots, targetLimit, podCeiling, archivedPools] = await Promise.all([
+          emptyQuery ? [] : track("read-pools", readPools(query)),
+          includeTargetLimit ? track("read-target-limit", readTargetLimit()) : null,
+          readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
+          pathname === "/v1/fleet" && archived ? track("read-archived", archived(access.pools)) : undefined,
+        ]);
+      }
+      const readMs = performance.now() - readStart;
       stage = "project";
       const pools = snapshots.filter((pool) => allowed(query, pool.id));
+      const headers = { "Server-Timing": timingHeader(readMs) };
 
       if (id) {
         const pool = pools.find((pool) => pool.id === id);
-        return pool ? reply({ pool: projectPool(pool, podCeiling, reported) }) : reply({ error: "not-found" }, 404);
+        return pool ? reply({ pool: projectPool(pool, podCeiling, reported) }, 200, headers)
+          : reply({ error: "not-found" }, 404, headers);
       }
       if (pathname === "/v1/fleet") {
         return reply({
           ...makeFleet(access, pools, targetLimit, podCeiling, reported), archivedPools, poolArchiveEnabled, runnerActions,
-        });
+        }, 200, headers);
       }
-      return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) });
+      return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) }, 200, headers);
     } catch (error) {
+      const { reason, retryAfterSeconds } = classifyFleetError(error);
       log?.("fleet-unavailable", {
         level: "warn",
         path: detail ? "/v1/pools/:id" : pathname,
-        reason: stage,
+        stage,
+        reason,
         error: error instanceof Error ? error.name : "unknown",
       });
-      return reply({ error: "fleet-unavailable" }, 503);
+      return reply({ error: "fleet-unavailable", reason }, 503, {
+        "Retry-After": String(retryAfterSeconds),
+        "Server-Timing": timingHeader(),
+      });
     }
   };
 }

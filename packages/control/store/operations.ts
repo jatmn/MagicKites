@@ -924,13 +924,21 @@ export async function archivePool(
   }
 }
 
-export async function readArchivedPools(store: BatchRunner, poolIds: "*" | readonly string[]) {
-  const [rows] = await store.runBatch([{
+export function archivedPoolsStatement(poolIds: "*" | readonly string[]) {
+  return {
     sql: `SELECT pool_id FROM pools WHERE archived_at IS NOT NULL
       AND ($all OR pool_id IN (SELECT value FROM json_each($ids))) ORDER BY pool_id`,
     args: { $all: poolIds === "*" ? 1 : 0, $ids: JSON.stringify(poolIds === "*" ? [] : poolIds) },
-  }]);
-  return rows!.map(({ pool_id }) => String(pool_id));
+  };
+}
+
+export function parseArchivedPools(rows: readonly Record<string, unknown>[]): string[] {
+  return rows.map(({ pool_id }) => String(pool_id));
+}
+
+export async function readArchivedPools(store: BatchRunner, poolIds: "*" | readonly string[]) {
+  const [rows] = await store.runBatch([archivedPoolsStatement(poolIds)]);
+  return parseArchivedPools(rows!);
 }
 
 export interface FleetCapacity {
@@ -959,13 +967,16 @@ export async function readPoolCapacity(store: BatchRunner, poolId: string) {
   };
 }
 
-export async function readFleetCapacity(store: BatchRunner) {
-  const [rows] = await store.runBatch([{
+export function fleetCapacityStatement() {
+  return {
     sql: `SELECT revision, application_quota AS applicationQuota, admin_ceiling AS fleetCeiling,
         actor_id AS actorId, changed_at AS changedAt
       FROM capacity_policy WHERE scope_kind = 'fleet' AND scope_id = '*' ORDER BY revision DESC LIMIT 1`,
-  }]);
-  const row = rows![0];
+  };
+}
+
+export function parseFleetCapacity(rows: readonly Record<string, unknown>[]) {
+  const row = rows[0];
   return row
     ? {
       revision: integer(row.revision),
@@ -975,6 +986,11 @@ export async function readFleetCapacity(store: BatchRunner) {
       changedAt: integer(row.changedAt),
     }
     : { revision: 0, applicationQuota: null, fleetCeiling: null, actorId: null, changedAt: null };
+}
+
+export async function readFleetCapacity(store: BatchRunner) {
+  const [rows] = await store.runBatch([fleetCapacityStatement()]);
+  return parseFleetCapacity(rows!);
 }
 
 /** Record a new fleet capacity revision if the editor saw the current one. */

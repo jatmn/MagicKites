@@ -2,14 +2,25 @@ import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
 import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { createFleetRoutes, type PoolSnapshot } from "../fleet/routes.ts";
+import { createFleetRoutes, classifyFleetError, type PoolSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { bunnyDefaultRateCard } from "../../../packages/control/budget/usage.ts";
 import { syncBuiltinRateCard } from "../../../packages/control/store/usage.ts";
-import { readArchivedPools, readFleetCapacity } from "../../../packages/control/store/operations.ts";
-import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
-import { readPoolPolicySummaries } from "../../../packages/control/store/policy.ts";
+import {
+  archivedPoolsStatement, fleetCapacityStatement, parseArchivedPools, parseFleetCapacity,
+} from "../../../packages/control/store/operations.ts";
+import {
+  parsePoolControlFacts, poolControlFactsStatements,
+} from "../../../packages/control/store/activity.ts";
+import {
+  parsePoolPolicySummaries, poolPolicySummariesStatement,
+} from "../../../packages/control/store/policy.ts";
+import {
+  assemblePools, listPoolsArgs, listPoolsSql, listRunnersSql,
+  type PoolRecordRow, type RunnerRecordRow,
+} from "../../../packages/control/store/contracts.ts";
+import type { BatchStatement } from "../../../packages/control/store/batch.ts";
 import { listActiveRunnerApps } from "../../../packages/control/store/loop.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import {
@@ -67,11 +78,15 @@ export interface ManagerParts {
   streamIntervalMs?: number;
   /** Test seam for the release check; the project's GitHub releases otherwise. */
   releases?: ReleaseSource;
+  /** Warm the observation cache at startup and on sign-in callback (true by default). */
+  warmObservations?: boolean;
 }
 
 /** Compose sign-in, the read-only fleet routes, the UI and the lease on one origin. */
 export function createManager(parts: ManagerParts) {
   const { config } = parts;
+  const warmEnabled = parts.warmObservations ?? true;
+  let warmOnSignIn = (_scope: { allPools: true } | { poolIds: readonly string[] }) => {};
   const auth = new GitHubAuth({
     publicUrl: config.publicUrl,
     clientId: config.githubClientId,
@@ -83,6 +98,13 @@ export function createManager(parts: ManagerParts) {
     maxSeconds: config.sessionMaxLifetimeSeconds,
     fetch: parts.githubFetch,
     now: parts.now,
+    log: parts.log,
+    onSignIn: ({ githubUserId }) => {
+      if (!warmEnabled) return;
+      const grant = config.grants.summarize(githubUserId);
+      if (!grant) return;
+      warmOnSignIn(grant.pools === "*" ? { allPools: true } : { poolIds: grant.pools });
+    },
   });
   const now = parts.now ?? Date.now;
   type BunnyPodLimits = Awaited<ReturnType<NonNullable<ManagerParts["bunny"]["getPodLimits"]>>>;
@@ -128,13 +150,49 @@ export function createManager(parts: ManagerParts) {
     } },
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
-  const readPools: typeof observePools = async (scope) => {
+  warmOnSignIn = (scope) => {
+    void observePools.warm(scope);
+  };
+
+  async function readFleetBatch(
+    scope: { readonly allPools: true } | { readonly poolIds: readonly string[] },
+    options: { includeTargetLimit: boolean; includeArchived: boolean },
+  ) {
     const poolScope = "allPools" in scope ? "*" : scope.poolIds;
-    const [pools, facts, policySummaries] = await Promise.all([
-      observePools(scope),
-      readPoolControlFacts(parts.store, poolScope),
-      readPoolPolicySummaries(parts.store, poolScope),
-    ]);
+    let facts = new Map<string, ReturnType<typeof parsePoolControlFacts> extends Map<string, infer V> ? V : never>();
+    let policySummaries = new Map<string, ReturnType<typeof parsePoolPolicySummaries> extends Map<string, infer V> ? V : never>();
+    let targetLimit: number | null = null;
+    let archivedPools: string[] | undefined;
+    let storeMs = 0;
+
+    const observeStart = performance.now();
+    const pools = await observePools(scope, async (selection) => {
+      const storeStart = performance.now();
+      const poolArgs = listPoolsArgs(selection);
+      const [obsStmt, failStmt] = poolControlFactsStatements(poolScope);
+      const statements: BatchStatement[] = [
+        { sql: listPoolsSql, args: poolArgs },
+        { sql: listRunnersSql, args: poolArgs },
+        obsStmt,
+        failStmt,
+        poolPolicySummariesStatement(poolScope),
+      ];
+      const capacityIndex = options.includeTargetLimit ? statements.push(fleetCapacityStatement()) - 1 : -1;
+      const archivedIndex = options.includeArchived ? statements.push(archivedPoolsStatement(poolScope)) - 1 : -1;
+      const rows = await parts.store.runBatch(statements);
+      storeMs = performance.now() - storeStart;
+
+      facts = parsePoolControlFacts(rows[2]!, rows[3]!);
+      policySummaries = parsePoolPolicySummaries(rows[4]!);
+      if (capacityIndex !== -1) targetLimit = parseFleetCapacity(rows[capacityIndex]!).fleetCeiling;
+      if (archivedIndex !== -1) archivedPools = parseArchivedPools(rows[archivedIndex]!);
+      return assemblePools(
+        rows[0]! as unknown as PoolRecordRow[],
+        rows[1]! as unknown as RunnerRecordRow[],
+      );
+    });
+    const observeMs = Math.max(0, performance.now() - observeStart - storeMs);
+
     const time = now();
     const allPools = "allPools" in scope;
     const bucket = Math.floor(time / liveAnalyticsBucket) * liveAnalyticsBucket;
@@ -156,7 +214,7 @@ export function createManager(parts: ManagerParts) {
       }
       if (allPools) lastAllPoolsSignature = allPoolsSignature;
     }
-    return pools.map((pool) => {
+    const enriched = pools.map((pool) => {
       const { capacityTarget, ...control } = facts.get(pool.id) ?? {};
       const policySummary = policySummaries.get(pool.id);
       // A changed setting or a late control pass must not show a target for older inputs.
@@ -174,11 +232,21 @@ export function createManager(parts: ManagerParts) {
         ...(Object.keys(control).length ? { control } : {}),
       };
     });
+    return {
+      pools: enriched,
+      targetLimit,
+      archivedPools,
+      timings: { storeMs, observeMs },
+    };
+  }
+
+  const readPools = async (scope: { readonly allPools: true } | { readonly poolIds: readonly string[] }): Promise<PoolSnapshot[]> => {
+    const result = await readFleetBatch(scope, { includeTargetLimit: false, includeArchived: false });
+    return result.pools;
   };
   const fleetRoutes = createFleetRoutes({
     readPodCeiling,
     reported: (podId) => telemetry.latest(podId),
-    archived: (scope) => readArchivedPools(parts.store, scope),
     poolArchiveEnabled: config.poolArchiveEnabled,
     runnerActions: { writesEnabled: config.writesEnabled, missingRetirementChecks: missingPilotGates(config.verified) },
     async authorize(request) {
@@ -189,7 +257,8 @@ export function createManager(parts: ManagerParts) {
       return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
     },
     readPools,
-    readTargetLimit: async () => (await readFleetCapacity(parts.store)).fleetCeiling,
+    readTargetLimit: async () => null,
+    readFleetSnapshot: readFleetBatch,
     log: parts.log,
   });
   // The dashboard gives each request nine seconds. Answer within seven:
@@ -198,22 +267,52 @@ export function createManager(parts: ManagerParts) {
   // observations keep running for the next request.
   const fleetBudgetMs = parts.fleetBudgetMs ?? 7_000;
   const fleet = async (request: Request): Promise<Response> => {
+    const startedAt = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lagTimer: ReturnType<typeof setTimeout> | undefined;
+    let eventLoopLagMs = 0;
+    const lagScheduledAt = performance.now();
+    lagTimer = setTimeout(() => {
+      eventLoopLagMs = Math.max(0, Math.round(performance.now() - lagScheduledAt));
+    }, 0);
     const { pathname } = new URL(request.url);
     const path = pathname === "/v1/fleet" || pathname === "/v1/pools" ? pathname
       : /^\/v1\/pools\/[^/]+$/.test(pathname) ? "/v1/pools/:id" : "other";
+    let budgetExceeded = false;
     const expired = new Promise<Response>((resolve) => {
       timer = setTimeout(() => {
-        parts.log?.("fleet-unavailable", { level: "warn", path, reason: "budget-exceeded", budgetMs: fleetBudgetMs });
-        resolve(Response.json({ error: "fleet-unavailable" }, {
-          status: 503, headers: { "Retry-After": "5" },
+        budgetExceeded = true;
+        const totalMs = Math.max(0, Math.round((performance.now() - startedAt) * 10) / 10).toFixed(1);
+        parts.log?.("fleet-unavailable", { level: "warn", path, reason: "budget", budgetMs: fleetBudgetMs });
+        resolve(Response.json({ error: "fleet-unavailable", reason: "budget" }, {
+          status: 503,
+          headers: {
+            "Cache-Control": "private, no-store",
+            "Retry-After": "5",
+            "Server-Timing": `total;dur=${totalMs}`,
+          },
         }));
       }, fleetBudgetMs);
     });
     try {
-      return await Promise.race([withFleetDeadline(now() + fleetBudgetMs, () => fleetRoutes(request)), expired]);
+      const response = await Promise.race([withFleetDeadline(now() + fleetBudgetMs, () => fleetRoutes(request)), expired]);
+      const outcome = budgetExceeded ? "budget"
+        : response.status === 200 ? "ok"
+        : response.status === 401 ? "unauthorized"
+        : response.status === 404 ? "not-found"
+        : response.status === 405 ? "method-not-allowed"
+        : "unavailable";
+      parts.log?.("fleet-request", {
+        path,
+        status: response.status,
+        outcome,
+        durationMs: Math.round(performance.now() - startedAt),
+        eventLoopLagMs,
+      });
+      return response;
     } finally {
       clearTimeout(timer);
+      clearTimeout(lagTimer);
     }
   };
   const lease = new LeaseKeeper({
@@ -230,6 +329,7 @@ export function createManager(parts: ManagerParts) {
       } catch (error) {
         parts.log?.("default-rate-card-sync-error", { level: "warn", error: error instanceof Error ? error.name : "unknown" });
       }
+      if (warmEnabled) void observePools.warm({ allPools: true });
     },
   });
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
@@ -551,13 +651,15 @@ export function createManager(parts: ManagerParts) {
           }
           return null;
         } catch (error) {
+          const { reason } = classifyFleetError(error);
           parts.log?.("fleet-unavailable", {
             level: "warn",
             path: "/v1/stream",
-            reason: "authorize",
+            stage: "authorize",
+            reason,
             error: error instanceof Error ? error.name : "unknown",
           });
-          return Response.json({ error: "fleet-unavailable" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
+          return Response.json({ error: "fleet-unavailable", reason }, { status: 503, headers: { "Cache-Control": "private, no-store", "Retry-After": "5" } });
         }
       },
       intervalMs: parts.streamIntervalMs,

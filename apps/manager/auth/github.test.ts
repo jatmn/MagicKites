@@ -463,7 +463,8 @@ test("stalled session operations time out without reporting success", async () =
       unavailableLogout.handle(logout),
     ]);
     const responses = await Promise.race([requests, deadline.promise]);
-    expect(signals).toHaveLength(4);
+    // Parallel /v1/session + readPrincipal share one in-flight store lookup (create + find + revoke = 3).
+    expect(signals).toHaveLength(3);
     expect(responses).not.toBeNull();
     const [login, sessionRead, principal, signOut] = responses!;
     for (const response of [login, sessionRead, signOut]) {
@@ -578,11 +579,11 @@ test("parses session cookies cleanly across surrounding cookies and rejects dupl
   }))).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
   expect(lookups).toHaveLength(1);
 
-  // Explicit default HTTPS port matches canonical origin.
+  // Explicit default HTTPS port matches canonical origin and reuses the short-lived session cache.
   expect(await auth.readPrincipal(new Request("https://ci-admin.example.org:443/v1/pools", {
     headers: { Cookie: session },
   }))).toEqual({ githubUserId: 101, login: "renamed-account", role: "manager" });
-  expect(lookups).toHaveLength(2);
+  expect(lookups).toHaveLength(1);
 
   // Duplicate session cookie and spoofed-prefix origin are rejected before any store lookup.
   expect(await auth.readPrincipal(request("/v1/pools", {
@@ -591,7 +592,114 @@ test("parses session cookies cleanly across surrounding cookies and rejects dupl
   expect(await auth.readPrincipal(new Request("https://ci-admin.example.org.evil.invalid/v1/pools", {
     headers: { Cookie: session },
   }))).toBeNull();
-  expect(lookups).toHaveLength(2);
+  expect(lookups).toHaveLength(1);
+});
+
+test("parallel /v1/session and readPrincipal share one store lookup and logout invalidates cache immediately", async () => {
+  let clock = now;
+  const { options } = fixture();
+  let findCalls = 0;
+  const gate = Promise.withResolvers<void>();
+  let gated = true;
+  const auth = new GitHubAuth({
+    ...options,
+    now: () => clock,
+    sessionCacheTtlMs: 5_000,
+    sessions: {
+      ...options.sessions,
+      async find(key, signal) {
+        findCalls++;
+        if (gated) await gate.promise;
+        return options.sessions.find(key, signal);
+      },
+    },
+  });
+  const { session } = await signIn(auth);
+  findCalls = 0;
+
+  // Fire /v1/session and readPrincipal (/v1/fleet) concurrently: must perform ONE store lookup.
+  const sessionReq = request("/v1/session", { headers: { Cookie: session } });
+  const fleetReq = request("/v1/fleet", { headers: { Cookie: session } });
+  const pendingSession = auth.handle(sessionReq);
+  const pendingPrincipal = auth.readPrincipal(fleetReq);
+  gate.resolve();
+  gated = false;
+  const [sessionRes, principal] = await Promise.all([pendingSession, pendingPrincipal]);
+  expect(sessionRes.status).toBe(200);
+  expect(sessionRes.headers.get("Server-Timing")).toContain("session;dur=");
+  expect(principal).toMatchObject({ githubUserId: 101, role: "manager" });
+  expect(findCalls).toBe(1);
+
+  const { csrfToken } = await sessionRes.json() as { csrfToken: string };
+
+  // Follow-up read within 5s hits cache without another store lookup.
+  const cachedRes = await auth.handle(sessionReq);
+  expect(cachedRes.status).toBe(200);
+  expect(cachedRes.headers.get("Server-Timing")).toContain('desc="cache"');
+  expect(findCalls).toBe(1);
+
+  // Advancing past 5s expires the cache and triggers a fresh store lookup.
+  clock += 5_000;
+  expect((await auth.handle(sessionReq)).status).toBe(200);
+  expect(findCalls).toBe(2);
+
+  // Logout immediately invalidates the cached token (even within the 5s window).
+  const logoutRes = await auth.handle(request("/auth/logout", {
+    method: "POST",
+    headers: { Cookie: session, Origin: publicUrl, "X-CSRF-Token": csrfToken },
+  }));
+  expect(logoutRes.status).toBe(204);
+  expect((await auth.handle(sessionReq)).status).toBe(401);
+  expect(await auth.readPrincipal(fleetReq)).toBeNull();
+});
+
+test("OAuth callback logs step timings, invokes onSignIn, and enforces overall deadline with HTML error page", async () => {
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const signedIn: Array<{ githubUserId: number; login: string }> = [];
+  const { options } = fixture();
+  const auth = new GitHubAuth({
+    ...options,
+    log: (event, detail) => logged.push({ event, detail }),
+    onSignIn: (identity) => signedIn.push(identity),
+  });
+  await signIn(auth);
+  expect(signedIn).toEqual([{ githubUserId: 101, login: "renamed-account" }]);
+  expect(logged).toContainEqual(expect.objectContaining({
+    event: "oauth-sign-in",
+    detail: expect.objectContaining({
+      outcome: "ok",
+      tokenExchangeMs: expect.any(Number),
+      userLookupMs: expect.any(Number),
+      sessionWriteMs: expect.any(Number),
+      totalMs: expect.any(Number),
+    }),
+  }));
+
+  // Stalled GitHub token exchange hits the overall callback deadline and returns a clear HTML error page.
+  const slowLogged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const slowAuth = new GitHubAuth({
+    ...options,
+    oauthCallbackTimeoutMs: 60,
+    log: (event, detail) => slowLogged.push({ event, detail }),
+    fetch: (_url, init) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new Error("aborted")), { once: true });
+    }),
+  });
+  const flow = await start(slowAuth);
+  const started = performance.now();
+  const htmlTimeout = await slowAuth.handle(request(`/auth/github/callback?code=fixture-oauth-code&state=${flow.state}`, {
+    headers: { Cookie: flow.transaction, Accept: "text/html" },
+  }));
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(htmlTimeout.status).toBe(504);
+  expect(htmlTimeout.headers.get("Content-Type")).toContain("text/html");
+  const body = await htmlTimeout.text();
+  expect(body).toContain("Sign-in timed out");
+  expect(body).not.toContain("fixture-client-secret");
+  expect(slowLogged).toContainEqual(expect.objectContaining({
+    event: "oauth-sign-in",
+    detail: expect.objectContaining({ outcome: "timeout" }),
+  }));
 });
 
 test("slides active sessions past the 7-day idle window with a 1-hour write throttle and caps at 30 days", async () => {
@@ -615,12 +723,16 @@ test("slides active sessions past the 7-day idle window with a 1-hour write thro
   expect(touches).toHaveLength(0);
   expect(cookie(atThrottleBoundary, "__Host-bk-bunny-session")).toContain(`Max-Age=${defaultIdleSeconds - 3_600}`);
 
-  // Past 1 hour: readPrincipal extends stored expiry once; an immediate follow-up is throttled.
+  // Past 1 hour: readPrincipal extends stored expiry once; an immediate follow-up hits cache without double-touching.
   currentTime = now + 60 * 60 * 1_000 + 1;
   expect(await auth.readPrincipal(request("/v1/pools", { headers }))).not.toBeNull();
   expect(touches).toHaveLength(1);
   expect(records.get(key!)?.expiresAt).toBe(currentTime + defaultIdleSeconds * 1000);
   expect(await auth.readPrincipal(request("/v1/pools", { headers }))).not.toBeNull();
+  const cachedAfterTouch = await auth.handle(request("/v1/session", { headers }));
+  expect(cachedAfterTouch.status).toBe(200);
+  expect(cachedAfterTouch.headers.get("Server-Timing")).toContain('desc="cache"');
+  expect(await cachedAfterTouch.json()).toMatchObject({ expiresAt: currentTime + defaultIdleSeconds * 1000 });
   expect(touches).toHaveLength(1);
 
   // Periodic activity carries the session past the original 7-day idle expiry and refreshes cookie Max-Age.

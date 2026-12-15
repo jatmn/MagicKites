@@ -63,6 +63,7 @@ async function fixture(options: {
   setupFetch?: ProviderFetch;
   preflightFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
+  warmObservations?: boolean;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
@@ -111,6 +112,7 @@ async function fixture(options: {
     streamIntervalMs: options.streamIntervalMs,
     poolSaveBudgetMs: options.poolSaveBudgetMs,
     log: options.log,
+    warmObservations: options.warmObservations ?? false,
     config: {
       publicUrl,
       githubClientId: "fixture-client",
@@ -1120,7 +1122,11 @@ test("publishes repeated slow refreshes while their replacements are pending", a
 
   advance(55_000);
   providers.overview = () => new Promise(() => {});
-  expect((await pool()).status).toBe("unknown");
+  expect(await pool()).toMatchObject({
+    status: "observed",
+    lastObservedAt: 1_800_000_065_000,
+    observationStale: { observedAt: 1_800_000_065_000, ageMs: 55_000, refreshing: true },
+  });
   expect(calls.overview).toBe(3);
   advance(5_000);
   second.resolve(overview());
@@ -1183,10 +1189,10 @@ test("a delayed store snapshot cannot replace a newer pool observation", async (
 function delayNextPoolRead(parts: ManagerParts) {
   const readStarted = Promise.withResolvers<void>();
   const releaseRead = Promise.withResolvers<void>();
-  const listPools = parts.store.listPools;
-  parts.store.listPools = (selection) => {
-    const snapshot = listPools(selection);
-    parts.store.listPools = listPools;
+  const runBatch = parts.store.runBatch;
+  parts.store.runBatch = (statements) => {
+    const snapshot = runBatch(statements);
+    parts.store.runBatch = runBatch;
     readStarted.resolve();
     return releaseRead.promise.then(() => snapshot);
   };
@@ -1263,7 +1269,7 @@ test("slow session and pool reads end in a 503 within the request budget", async
     store: {
       ...f.parts.store,
       find: (tokenHash: string) => Bun.sleep(60).then(() => f.store.find(tokenHash)),
-      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(60).then(() => f.store.listPools(selection)),
+      runBatch: (statements: Parameters<typeof f.store.runBatch>[0]) => Bun.sleep(60).then(() => f.store.runBatch(statements)),
     },
   });
   await f.lease.stop();
@@ -1274,13 +1280,13 @@ test("slow session and pool reads end in a 503 within the request budget", async
     headers: { Host: "ci-admin.example.test", Cookie: session },
   }), "203.0.113.1");
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+  expect(await response.json()).toEqual({ error: "fleet-unavailable", reason: "budget" });
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   expect(performance.now() - started).toBeLessThan(250);
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/fleet", reason: "budget-exceeded", budgetMs: 100 },
+    detail: { level: "warn", path: "/v1/fleet", reason: "budget", budgetMs: 100 },
   });
   await slow.lease.stop();
 });
@@ -1304,7 +1310,7 @@ test("database reads that finish in time still leave room for a partial response
     store: {
       ...f.parts.store,
       find: (tokenHash: string) => Bun.sleep(40).then(() => f.store.find(tokenHash)),
-      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(40).then(() => f.store.listPools(selection)),
+      runBatch: (statements: Parameters<typeof f.store.runBatch>[0]) => Bun.sleep(40).then(() => f.store.runBatch(statements)),
     },
   });
   await f.lease.stop();
@@ -1332,11 +1338,11 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
   expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(503);
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/fleet", reason: "authorize", error: "Error" },
+    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "store-unavailable", error: "Error" },
   });
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/stream", reason: "authorize", error: "Error" },
+    detail: { level: "warn", path: "/v1/stream", stage: "authorize", reason: "store-unavailable", error: "Error" },
   });
   providers.sessionFailure = false;
   expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);
@@ -4545,4 +4551,126 @@ test("manager wires sliding session timeouts and rejects invalid session env var
     expect(result.stderr.toString()).toContain(name);
     expect(result.stderr.toString()).not.toContain(badValue);
   }
+});
+
+test("GET /v1/fleet combines pools, control facts, capacity, and archived pools into one runBatch round trip and emits Server-Timing + fleet-request log", async () => {
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({ grants: "1234:admin:*", log: (event, detail) => logged.push({ event, detail }) });
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+
+  let batchCalls = 0;
+  let listPoolsCalls = 0;
+  const origRunBatch = f.parts.store.runBatch;
+  const origListPools = f.parts.store.listPools;
+  f.parts.store.runBatch = (statements) => { batchCalls++; return origRunBatch(statements); };
+  f.parts.store.listPools = (selection) => { listPoolsCalls++; return origListPools(selection); };
+
+  const response = await f.send("/v1/fleet", { headers: { Cookie: session } });
+  expect(response.status).toBe(200);
+  expect(batchCalls).toBe(1);
+  expect(listPoolsCalls).toBe(0);
+  const serverTiming = response.headers.get("Server-Timing") ?? "";
+  expect(serverTiming).toContain("auth;dur=");
+  expect(serverTiming).toContain("store;dur=");
+  expect(serverTiming).toContain("total;dur=");
+  expect(logged).toContainEqual(expect.objectContaining({
+    event: "fleet-request",
+    detail: expect.objectContaining({
+      path: "/v1/fleet",
+      status: 200,
+      outcome: "ok",
+      durationMs: expect.any(Number),
+      eventLoopLagMs: expect.any(Number),
+    }),
+  }));
+});
+
+test("stalled Buildkite or Bunny reads serve last-good stale snapshot with age and deduplicate background refresh per queue", async () => {
+  const f = await fixture({ grants: "1234:read-only:*" });
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+  const getFleet = () => f.send("/v1/fleet", { headers: { Cookie: session } });
+
+  // 1. First read populates the last-good observation per pool and queue.
+  const first = await getFleet();
+  expect(first.status).toBe(200);
+  const firstBody = await first.json();
+  expect(firstBody.pools[0].status).toBe("observed");
+  expect(firstBody.pools[0].observationStale).toBeUndefined();
+  const initialObservedAt = firstBody.pools[0].lastObservedAt;
+  expect(f.calls.agents).toBe(1);
+
+  // 2. Advance past maxAgeMs and stall both Bunny and Buildkite:
+  //    must answer promptly with last-good stale snapshot (marked stale + age) and deduplicate ONE refresh per queue.
+  f.advance(25_000);
+  const stalledAgents = Promise.withResolvers<ReturnType<typeof registration>[]>();
+  const stalledOverview = Promise.withResolvers<ReturnType<typeof overview>>();
+  f.providers.agents = () => stalledAgents.promise;
+  f.providers.overview = () => stalledOverview.promise;
+
+  const t0 = performance.now();
+  const [staleA, staleB] = await Promise.all([getFleet(), getFleet()]);
+  expect(performance.now() - t0).toBeLessThan(1_000);
+  expect(staleA.status).toBe(200);
+  expect(staleB.status).toBe(200);
+  const staleBody = await staleA.json();
+  expect(staleBody.pools[0].status).toBe("observed");
+  expect(staleBody.pools[0].observationStale).toEqual({
+    observedAt: initialObservedAt,
+    ageMs: 25_000,
+    refreshing: true,
+  });
+  expect(staleBody.pools[0].queueAgents).toHaveLength(1);
+  // Two concurrent requests share ONE in-flight background queue refresh (1 initial + 1 refresh = 2).
+  expect(f.calls.agents).toBe(2);
+
+  // Release stalled promises cleanly.
+  stalledAgents.resolve([registration()]);
+  stalledOverview.resolve(overview());
+});
+
+test("sign-in callback warms the observation cache so the first Fleet load after login hits warm cache", async () => {
+  const f = await fixture({ warmObservations: true, grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+
+  // Sign-in triggers background observation warmup for granted pools.
+  const session = await signIn(f.send);
+  await Bun.sleep(15);
+  expect(f.calls.agents).toBe(1);
+  expect(f.calls.overview).toBe(1);
+
+  // First /v1/fleet after sign-in hits the warm cache without extra provider calls.
+  const res = await f.send("/v1/fleet", { headers: { Cookie: session } });
+  expect(res.status).toBe(200);
+  expect((await res.json()).pools[0].status).toBe("observed");
+  expect(f.calls.agents).toBe(1);
+  expect(f.calls.overview).toBe(1);
+});
+
+test("surfaces pool-level providerAuthErrors on Bunny and Buildkite 401/403 without leaking secrets", async () => {
+  const f = await fixture({ grants: "1234:read-only:pool-a" });
+  await f.lease.step();
+  seed(f.observe);
+  const session = await signIn(f.send);
+
+  f.providers.overview = async () => { throw new ProviderError("unauthorized", 401); };
+  f.providers.agents = async () => { throw new ProviderError("forbidden", 403); };
+  const res = await f.send("/v1/fleet", { headers: { Cookie: session } });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.pools[0].providerAuthErrors).toEqual([
+    { provider: "bunny", status: 401 },
+    { provider: "buildkite", status: 403 },
+  ]);
+
+  // Recovery clears providerAuthErrors.
+  f.advance(10_000);
+  f.providers.overview = async () => overview();
+  f.providers.agents = async () => [registration()];
+  const recovered = await (await f.send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect(recovered.pools[0].providerAuthErrors).toBeUndefined();
 });

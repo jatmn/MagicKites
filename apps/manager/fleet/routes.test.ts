@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createFleetRoutes, type PoolSnapshot } from "./routes.ts";
+import { createFleetRoutes, FleetUnavailableError, type PoolSnapshot } from "./routes.ts";
 
 const now = 1_800_000_000_000;
 const githubUserId = 1234;
@@ -218,10 +218,12 @@ test("returns private empty and sanitized error responses", async () => {
   });
   const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
   isPrivate(response, 503);
-  expect(await response.json()).toEqual({ error: "fleet-unavailable" });
+  expect(await response.json()).toEqual({ error: "fleet-unavailable", reason: "store-unavailable" });
+  expect(response.headers.get("Retry-After")).toBe("5");
+  expect(response.headers.get("Server-Timing")).toContain("total;dur=");
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/pools", reason: "read-pools", error: "Error" },
+    detail: { level: "warn", path: "/v1/pools", stage: "read-pools", reason: "store-unavailable", error: "Error" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("private provider body");
 
@@ -230,7 +232,7 @@ test("returns private empty and sanitized error responses", async () => {
   isPrivate(detailResponse, 503);
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/pools/:id", reason: "read-pools", error: "Error" },
+    detail: { level: "warn", path: "/v1/pools/:id", stage: "read-pools", reason: "store-unavailable", error: "Error" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("pool-a");
 
@@ -243,9 +245,10 @@ test("returns private empty and sanitized error responses", async () => {
   });
   const authFailed = await brokenAuth(new Request("https://ci.example.test/v1/fleet"));
   isPrivate(authFailed, 503);
+  expect(await authFailed.json()).toEqual({ error: "fleet-unavailable", reason: "store-unavailable" });
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/fleet", reason: "authorize", error: "TypeError" },
+    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "store-unavailable", error: "TypeError" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("secret session token");
 });
@@ -428,4 +431,106 @@ test("projects pool scalingMode and effectiveOperatingMaximum when supplied", as
   expect(data.pools).toContainEqual(expect.objectContaining({
     id: "pool-zero", scalingMode: null, effectiveOperatingMaximum: 0,
   }));
+});
+
+test("classifies every structured 503 reason without leaking secrets, URLs, or raw DB errors", async () => {
+  const cases: Array<{ label: string; error: Error; expectedReason: string; expectedRetryAfter: string }> = [
+    {
+      label: "store-unavailable",
+      error: Object.assign(new Error("SQLITE_CORRUPT at https://secret-db.internal:8080"), { name: "BunnyControlStoreError", code: "NETWORK" }),
+      expectedReason: "store-unavailable",
+      expectedRetryAfter: "5",
+    },
+    {
+      label: "store-timeout",
+      error: Object.assign(new Error("timed out connecting to db.internal"), { name: "BunnyControlStoreError", code: "TIMEOUT" }),
+      expectedReason: "store-timeout",
+      expectedRetryAfter: "5",
+    },
+    {
+      label: "provider-auth",
+      error: Object.assign(new Error("Bearer super-secret-token rejected"), { name: "ProviderError", kind: "unauthorized", status: 401 }),
+      expectedReason: "provider-auth",
+      expectedRetryAfter: "5",
+    },
+    {
+      label: "rate-limited",
+      error: Object.assign(new Error("Buildkite 429"), { name: "ProviderError", kind: "rate-limited", status: 429, retryAfterMs: 12_000 }),
+      expectedReason: "rate-limited",
+      expectedRetryAfter: "12",
+    },
+    {
+      label: "starting",
+      error: new FleetUnavailableError("starting"),
+      expectedReason: "starting",
+      expectedRetryAfter: "5",
+    },
+    {
+      label: "budget",
+      error: new FleetUnavailableError("budget"),
+      expectedReason: "budget",
+      expectedRetryAfter: "5",
+    },
+  ];
+
+  for (const { error, expectedReason, expectedRetryAfter } of cases) {
+    const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+    const route = createFleetRoutes({
+      authorize: async () => ({ githubUserId, pools: "*" }),
+      readTargetLimit: async () => null,
+      readPools: async () => { throw error; },
+      log: (event, detail) => logged.push({ event, detail }),
+    });
+    const response = await route(new Request("https://ci.example.test/v1/fleet"));
+    isPrivate(response, 503);
+    expect(response.headers.get("Retry-After")).toBe(expectedRetryAfter);
+    const bodyText = await response.text();
+    expect(JSON.parse(bodyText)).toEqual({ error: "fleet-unavailable", reason: expectedReason });
+    for (const secret of ["secret-db.internal", "db.internal", "super-secret-token", "SQLITE_CORRUPT"]) {
+      expect(bodyText).not.toContain(secret);
+      expect(JSON.stringify(logged)).not.toContain(secret);
+    }
+    expect(logged).toEqual([{
+      event: "fleet-unavailable",
+      detail: { level: "warn", path: "/v1/fleet", stage: "read-pools", reason: expectedReason, error: error.name },
+    }]);
+  }
+});
+
+test("uses readFleetSnapshot for single-batch reads, emits Server-Timing, and projects stale & provider auth info", async () => {
+  let snapshotCalls = 0;
+  let legacyCalls = 0;
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId, pools: "*" }),
+    readPools: async () => { legacyCalls++; return []; },
+    readTargetLimit: async () => { legacyCalls++; return null; },
+    archived: async () => { legacyCalls++; return []; },
+    readFleetSnapshot: async (_scope, opts) => {
+      snapshotCalls++;
+      expect(opts).toEqual({ includeTargetLimit: true, includeArchived: true });
+      return {
+        pools: [{
+          ...allowedPool,
+          observationStale: { observedAt: now - 15_000, ageMs: 15_000, refreshing: true },
+          providerAuthErrors: [{ provider: "buildkite", status: 401 }],
+        }],
+        targetLimit: 4,
+        archivedPools: ["pool-old"],
+        timings: { storeMs: 3.4, observeMs: 11.2 },
+      };
+    },
+  });
+  const response = await route(new Request("https://ci.example.test/v1/fleet"));
+  isPrivate(response, 200);
+  expect(snapshotCalls).toBe(1);
+  expect(legacyCalls).toBe(0);
+  const timing = response.headers.get("Server-Timing") ?? "";
+  expect(timing).toContain("auth;dur=");
+  expect(timing).toContain("store;dur=3.4");
+  expect(timing).toContain("observe;dur=11.2");
+  expect(timing).toContain("total;dur=");
+  const data = await response.json();
+  expect(data.archivedPools).toEqual(["pool-old"]);
+  expect(data.pools[0].observationStale).toEqual({ observedAt: now - 15_000, ageMs: 15_000, refreshing: true });
+  expect(data.pools[0].providerAuthErrors).toEqual([{ provider: "buildkite", status: 401 }]);
 });

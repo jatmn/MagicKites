@@ -11,10 +11,12 @@ import {
 import {
   CommandStrip, DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage, StreamStatusPill, type StreamMode,
 } from "./dashboard-pages.tsx";
-import { queries, read, resetQueries } from "./queries.ts";
+import {
+  classifyTransportError, ManagerRequestError, parseErrorBody, parseRetryAfterSeconds, queries, read, resetQueries,
+} from "./queries.ts";
 
 import {
-  containerRows, type ContainerRow, type FleetResponse, type Pool,
+  containerRows, describeFleetAuthNotice, describeFleetLoadError, type ContainerRow, type FleetLoadErrorInfo, type FleetResponse, type Pool,
 } from "./fleet-model.ts";
 import { send } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
@@ -139,6 +141,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   let detailKey: string | null = null;
   let inFlight: AbortController | null = null;
   let forceNextPoll = false;
+  let consecutive503s = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let signedOut = false;
   let displayedAccess: FleetAccess | null = null;
@@ -1062,30 +1065,61 @@ export function startDashboard(options?: StartDashboardOptions) {
   }
 
   async function poll(force = false) {
-    if (force) forceNextPoll = true;
-    if (document.hidden || inFlight || signedOut) return;
+    if (document.hidden || signedOut) return;
+    if (inFlight) {
+      if (!force) return;
+      // Clicking Refresh while a Fleet request is already in flight aborts and restarts it.
+      forceNextPoll = true;
+      const previous = inFlight;
+      inFlight = null;
+      previous.abort();
+    } else if (force) {
+      forceNextPoll = true;
+    }
     const forceFleet = forceNextPoll;
     forceNextPoll = false;
     clearTimeout(timer);
     const controller = new AbortController();
     inFlight = controller;
-    refresh.setAttribute("aria-disabled", "true");
+    refresh.setAttribute("aria-busy", "true");
     let accountLoaded = false;
+    let shouldScheduleRetry = true;
+    let overrideNextDelay: number | null = null;
 
     try {
       // On cold boot or forced refresh, fetch session and fleet in parallel to cut an entire roundtrip.
+      const readOpts = forceFleet ? { fresh: true } : undefined;
       const useStreamed = !forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000;
-      const fleetPromise = useStreamed ? null : read("/v1/fleet", controller.signal);
+      const fleetPromise = useStreamed ? null : read("/v1/fleet", controller.signal, readOpts);
       fleetPromise?.catch(() => {});
-      const sessionResponse = await read("/v1/session", controller.signal);
+      const sessionResponse = await read("/v1/session", controller.signal, readOpts);
+      if (controller.signal.aborted) return;
       if (sessionResponse.status === 401 || sessionResponse.status === 403) {
+        controller.abort();
         showSignedOut();
         return;
       }
       if (!sessionResponse.ok) {
-        throw new Error("session-unavailable");
+        const body = await parseErrorBody(sessionResponse);
+        throw new ManagerRequestError(
+          "http",
+          "/v1/session",
+          sessionResponse.status,
+          body.reason,
+          parseRetryAfterSeconds(sessionResponse.headers.get("Retry-After")),
+        );
       }
-      const session = await sessionResponse.json() as Session;
+      let session: Session;
+      try {
+        const parsed = await sessionResponse.json() as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof (parsed as Session).login !== "string") {
+          throw new SyntaxError("Malformed session payload");
+        }
+        session = parsed as Session;
+      } catch (parseError) {
+        console.error("[MagicKites] Failed to parse /v1/session response:", parseError);
+        throw new ManagerRequestError("parse", "/v1/session", sessionResponse.status);
+      }
       if (controller.signal.aborted) return;
       signIn.hidden = true;
       accountLoaded = true;
@@ -1122,14 +1156,38 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (useStreamed && streamedFleet) {
         data = streamedFleet.data;
       } else {
-        const response = await (fleetPromise ?? read("/v1/fleet", controller.signal));
+        const response = await (fleetPromise ?? read("/v1/fleet", controller.signal, readOpts));
+        if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           showSignedOut();
           return;
         }
-        if (!response.ok) throw new Error("fleet-unavailable");
+        if (!response.ok) {
+          const body = await parseErrorBody(response);
+          throw new ManagerRequestError(
+            "http",
+            "/v1/fleet",
+            response.status,
+            body.reason,
+            parseRetryAfterSeconds(response.headers.get("Retry-After")),
+          );
+        }
         const text = await response.text();
-        data = JSON.parse(text) as FleetResponse;
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (
+            !parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+            !Array.isArray((parsed as FleetResponse).pools) ||
+            !(parsed as FleetResponse).totals ||
+            !(parsed as FleetResponse).access
+          ) {
+            throw new SyntaxError("Malformed fleet payload");
+          }
+          data = parsed as FleetResponse;
+        } catch (parseError) {
+          console.error("[MagicKites] Failed to parse /v1/fleet response:", parseError);
+          throw new ManagerRequestError("parse", "/v1/fleet", response.status);
+        }
         lastFleetJson = text;
         // The direct response supersedes any stream snapshot received while this request ran.
         streamedFleet = null;
@@ -1154,7 +1212,10 @@ export function startDashboard(options?: StartDashboardOptions) {
         historyPools = "";
         historyChoicesState = null;
         clearFleet();
-        throw new Error("fleet-access-changed");
+        renderNotice("Updating fleet access…", "loading");
+        forceNextPoll = true;
+        overrideNextDelay = 0;
+        return;
       }
       // Refresh the history choices before rendering so a cold boot on #/history or #/usage has them immediately.
       const historyChoices = [...data.pools.map(({ id, name }) => ({ id, name })),
@@ -1168,12 +1229,18 @@ export function startDashboard(options?: StartDashboardOptions) {
         historyChoicesState = historyChoices;
       }
       displayedAccess = data.access;
-      if (data !== fleetData || destination) {
-        renderFleet(data);
-      } else {
-        lastFleetUpdateAt = Date.now();
-        renderStreamStatus();
+      try {
+        if (data !== fleetData || destination) {
+          renderFleet(data);
+        } else {
+          lastFleetUpdateAt = Date.now();
+          renderStreamStatus();
+        }
+      } catch (renderError) {
+        console.error("[MagicKites] Failed to render fleet snapshot:", renderError);
+        throw new ManagerRequestError("render", "/v1/fleet");
       }
+      consecutive503s = 0;
       if (poolsChanged) {
         syncHistoryPools(session);
         syncUsagePools(session);
@@ -1181,26 +1248,53 @@ export function startDashboard(options?: StartDashboardOptions) {
       // After a fresh HTTP fleet read, tell SSE to skip the redundant initial fleet frame.
       openFleetStream(session, !useStreamed);
       renderIdentity();
-      if (data.totals.observedPools < data.totals.totalPools) {
+      const authNotice = describeFleetAuthNotice(data.pools);
+      if (authNotice) {
+        renderNotice(authNotice, "error");
+      } else if (data.pools.some((pool) => Boolean(pool.observationStale))) {
+        renderNotice("Showing last known observations while live updates refresh.", "warning");
+      } else if (data.totals.observedPools < data.totals.totalPools) {
         renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
       } else renderNotice();
-    } catch {
+    } catch (error) {
       if (controller.signal.aborted) return;
       if (fleetStream) closeFleetStream(60_000);
+      const classified = error instanceof ManagerRequestError
+        ? error
+        : classifyTransportError(error, accountLoaded ? "/v1/fleet" : "/v1/session", controller.signal);
+      const info: FleetLoadErrorInfo = {
+        kind: classified.kind,
+        target: classified.endpoint === "/v1/session" || !accountLoaded ? "session" : "fleet",
+        status: classified.status,
+        reason: classified.reason,
+        hasExistingFleet: fleetData !== null,
+        retryAfterSeconds: classified.retryAfterSeconds,
+      };
+      const noticeInfo = describeFleetLoadError(info);
       // Keep the last known fleet rendered during transient blips instead of wiping the screen blank.
       if (!fleetData) clearFleet();
-      renderNotice(accountLoaded
-        ? (fleetData ? "Live refresh failed — showing last known fleet state. Use Refresh to retry."
-          : "Fleet observations are temporarily unavailable. Use Refresh to retry.")
-        : "The session is temporarily unavailable. Use Refresh to retry.", "warning");
+      renderNotice(noticeInfo.message, noticeInfo.tone);
+      if (!noticeInfo.retry) {
+        shouldScheduleRetry = false;
+      } else if (info.status === 503) {
+        consecutive503s++;
+        const baseBackoff = options?.retryDelayMs ?? 5_000;
+        const backoff = Math.min(baseBackoff * 2 ** Math.min(consecutive503s - 1, 3), Math.max(baseBackoff, 30_000));
+        const retryAfterMs = info.retryAfterSeconds !== undefined ? info.retryAfterSeconds * 1_000 : 0;
+        overrideNextDelay = Math.max(backoff, retryAfterMs);
+      }
     } finally {
+      if (inFlight !== controller) return;
       inFlight = null;
       refresh.hidden = signedOut;
       shortcutsTrigger.hidden = signedOut;
-      refresh.removeAttribute("aria-disabled");
+      refresh.removeAttribute("aria-busy");
+      if (!shouldScheduleRetry) return;
       const refreshNow = forceNextPoll || controller.signal.aborted;
       // When SSE is healthy, check session/access on a slower cadence instead of polling every 10s.
-      const nextDelay = refreshNow ? 0 : (fleetStream && (streamedFleet || streamMode === "sse") ? 60_000 : retryDelayMs);
+      const nextDelay = refreshNow ? 0
+        : overrideNextDelay !== null ? overrideNextDelay
+        : (fleetStream && (streamedFleet || streamMode === "sse") ? 60_000 : retryDelayMs);
       if (!document.hidden && !signedOut) schedule(nextDelay);
     }
   }

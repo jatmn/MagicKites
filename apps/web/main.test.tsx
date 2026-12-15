@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
-import type { FleetResponse } from "./fleet-model.ts";
+import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
 import { startDashboard } from "./main.tsx";
 import { resetQueries } from "./queries.ts";
 
@@ -390,7 +390,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   cleanup.push(() => dashboard.stop());
 
   // Initial /v1/fleet fails with 503: sidebar and account identity must still be visible.
-  await waitFor(() => harness.elements.get("notice")!.textContent.includes("temporarily unavailable"));
+  await waitFor(() => harness.elements.get("notice")!.textContent.includes("Fleet observations are still loading. Retrying…"));
   expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   const navHtml = harness.html("dashboard-navigation");
   expect(navHtml).toContain('href="#/pools"');
@@ -478,7 +478,7 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
   cleanup.push(() => settingsDash.stop());
 
   await waitFor(() =>
-    settingsHarness.elements.get("notice")!.textContent.includes("temporarily unavailable") &&
+    settingsHarness.elements.get("notice")!.textContent.includes("Fleet observations are still loading. Retrying…") &&
     settingsHarness.html("fleet-capacity").includes("Save fleet capacity"));
   expect(settingsHarness.elements.get("dashboard-navigation")!.hidden).toBe(false);
   expect(settingsHarness.elements.get("identity")!.hidden).toBe(false);
@@ -894,4 +894,158 @@ test("Analytics tabs persist in the URL across reloads, keep focus on tab switch
 
   await waitFor(() => reloaded.html("history").includes('id="analytics-panel-jobs"'));
   expect(reloaded.html("history")).toContain('id="analytics-tab-jobs" role="tab" class="analytics-tab" href="#/analytics/jobs" aria-selected="true"');
+});
+
+test("describeFleetLoadError maps every structured 503 reason, timeout, network, and parse/render error to plain-language banners", () => {
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-timeout", hasExistingFleet: false }))
+    .toEqual({ message: "The manager's database did not answer in time. Retrying…", tone: "warning", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "store-unavailable", hasExistingFleet: false }))
+    .toEqual({ message: "The manager's database is temporarily unavailable. Retrying…", tone: "warning", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "provider-auth", hasExistingFleet: false }))
+    .toEqual({ message: "A provider API token was rejected. Check the manager's Bunny and Buildkite credentials.", tone: "error", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "rate-limited", hasExistingFleet: false }))
+    .toEqual({ message: "A provider API rate limit was reached. Retrying shortly…", tone: "warning", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "starting", hasExistingFleet: false }))
+    .toEqual({ message: "The manager is starting up. Retrying…", tone: "loading", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "budget", hasExistingFleet: false }))
+    .toEqual({ message: "Fleet observations are still loading. Retrying…", tone: "loading", retry: true });
+  expect(describeFleetLoadError({ kind: "timeout", target: "fleet", hasExistingFleet: false }))
+    .toEqual({ message: "The manager did not answer in time. Retrying…", tone: "warning", retry: true });
+  expect(describeFleetLoadError({ kind: "network", target: "fleet", hasExistingFleet: false }))
+    .toEqual({ message: "Could not reach the manager. Retrying…", tone: "warning", retry: true });
+  expect(describeFleetLoadError({ kind: "parse", target: "fleet", hasExistingFleet: false }))
+    .toMatchObject({ tone: "error", retry: false });
+  expect(describeFleetLoadError({ kind: "render", target: "fleet", hasExistingFleet: true }))
+    .toMatchObject({ tone: "error", retry: false });
+});
+
+test("clicking Refresh aborts an in-flight stalled Fleet request and restarts immediately", async () => {
+  const harness = createDashboardHarness();
+  let fleetAttempts = 0;
+  let firstAborted = false;
+  const firstStarted = Promise.withResolvers<void>();
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/fleet") {
+      fleetAttempts++;
+      if (fleetAttempts === 1) {
+        firstStarted.resolve();
+        return await new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            firstAborted = true;
+            reject(init.signal?.reason ?? new Error("aborted"));
+          }, { once: true });
+        });
+      }
+      return Response.json(healthyFleet);
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 5_000 });
+  cleanup.push(() => dashboard.stop());
+
+  // Wait until session loaded and the first /v1/fleet request is hanging in flight.
+  await firstStarted.promise;
+  await waitFor(() => !harness.elements.get("refresh")!.hidden);
+
+  // Clicking Refresh must abort the stalled request and immediately start a second one that succeeds.
+  for (const listener of harness.elements.get("refresh")!.listeners.get("click") ?? []) listener(new Event("click"));
+  await waitFor(() => harness.html("runner-table").includes("ci-01"));
+  expect(firstAborted).toBe(true);
+  expect(fleetAttempts).toBe(2);
+  expect(harness.elements.get("notice")!.textContent).toBe("");
+});
+
+test("malformed /v1/fleet response shows an error banner, logs to console, and does not silently retry", async () => {
+  const harness = createDashboardHarness();
+  let fleetCalls = 0;
+  const errorsLogged: unknown[][] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => { errorsLogged.push(args); };
+  cleanup.push(() => { console.error = origConsoleError; });
+
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") {
+      fleetCalls++;
+      return new Response("{not valid json", { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 20 });
+  cleanup.push(() => dashboard.stop());
+
+  await waitFor(() => harness.elements.get("notice")!.dataset.tone === "error");
+  expect(harness.elements.get("notice")!.textContent).toContain("could not read or display");
+  expect(errorsLogged.length).toBeGreaterThan(0);
+  // Sidebar remains usable and no silent auto-retry occurs.
+  expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+  await Bun.sleep(80);
+  expect(fleetCalls).toBe(1);
+});
+
+test("fleet-access-changed triggers an immediate re-read, and pool provider auth warnings display visibly", async () => {
+  const harness = createDashboardHarness("#/pools");
+  let fleetCalls = 0;
+
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url === "/v1/fleet") {
+      fleetCalls++;
+      if (fleetCalls === 1) {
+        // Mismatched access triggers immediate re-read without waiting for retryDelayMs.
+        return Response.json({ ...healthyFleet, access: { githubUserId: 1234, pools: ["pool-a"] } });
+      }
+      return Response.json({
+        ...healthyFleet,
+        pools: [{
+          ...healthyFleet.pools[0]!,
+          providerAuthErrors: [{ provider: "buildkite", status: 401 }],
+        }],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  // Huge retryDelayMs ensures only an immediate (0ms) re-read can complete quickly.
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 60_000 });
+  cleanup.push(() => dashboard.stop());
+
+  await waitFor(() =>
+    fleetCalls === 2 &&
+    harness.elements.get("notice")!.textContent.includes("Buildkite API token rejected (HTTP 401)"));
+  expect(harness.elements.get("notice")!.dataset.tone).toBe("error");
+  expect(harness.html("dashboard-page-intro")).toContain("Buildkite API token rejected (HTTP 401)");
+});
+
+test("structured 503 store-timeout renders plain-language database timeout banner and 401 from /v1/fleet shows sign-in prompt", async () => {
+  const harness = createDashboardHarness();
+  let mode: "timeout" | "unauth" = "timeout";
+
+  harness.setFetch((url) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") {
+      if (mode === "timeout") {
+        return Response.json({ error: "fleet-unavailable", reason: "store-timeout" }, { status: 503 });
+      }
+      return Response.json({ error: "authentication-required" }, { status: 401 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 25 });
+  cleanup.push(() => dashboard.stop());
+
+  await waitFor(() => harness.elements.get("notice")!.textContent.includes("database did not answer in time"));
+  expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(false);
+
+  mode = "unauth";
+  await waitFor(() => !harness.elements.get("sign-in")!.hidden);
+  expect(harness.elements.get("dashboard-navigation")!.hidden).toBe(true);
 });
