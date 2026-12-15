@@ -36,7 +36,7 @@ type Save = (name: Setting, payload: Record<string, unknown>, revision: Record<s
 const fieldLabels: Record<string, string> = {
   timeZone: "Time zone", weekdays: "Working days", startMinute: "Opens", endMinute: "Closes",
   openingTarget: "Runners at opening", count: "Runners while started",
-  operatingMaximum: "Operating maximum", adminCeiling: "Admin ceiling", mode: "Mode",
+  operatingMaximum: "Maximum runners right now", adminCeiling: "Maximum runners", mode: "Mode",
   fixedCount: "Runners (Fixed)", idleMin: "Minimum running while idle", busyTarget: "Target while jobs are running",
   poolIdleMinutes: "Scale down after the pool is idle (minutes)",
   shutdownQuietMinutes: "Quiet time before shutdown (minutes)", runnerRefreshMinutes: "Refresh a runner after idle (minutes)",
@@ -141,7 +141,7 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
           defaultValue={minutesToTime(schedule?.endMinute ?? 1080)} /></label>
       </div>
       <NumberField label="Runners at opening" name="openingTarget" disabled={!enabled} min={1} aria-invalid={flag("openingTarget")}
-        hint={`Max ${current.effectiveOperatingMaximum} (operating max: ${current.operatingMaximum ?? "not set"}, ceiling: ${current.adminCeiling ?? "not set"}).`}
+        hint={`Up to ${current.effectiveOperatingMaximum} (maximum right now: ${current.operatingMaximum ?? "not set"}, maximum runners: ${current.adminCeiling ?? "not set"}).`}
         defaultValue={schedule?.openingTarget ?? 1} />
       {enabled && <div className="form-footer">
         <Button variant="default" type="submit">Save schedule</Button>
@@ -274,11 +274,11 @@ export function ScalingLimits({
       <dd>{current.effectiveOperatingMaximum}</dd>
     </div>
     <div>
-      <dt>Operating maximum</dt>
+      <dt>Maximum runners right now</dt>
       <dd>{current.operatingMaximum ?? "Not set"}</dd>
     </div>
     <div>
-      <dt>Admin ceiling</dt>
+      <dt>Maximum runners</dt>
       <dd>{current.adminCeiling ?? "Not set"}</dd>
     </div>
     {onOpenCapacity && <div className="scaling-limits-action">
@@ -734,16 +734,16 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       </div>
       <div hidden={page !== "Capacity"}>
         <Section title="Capacity">
-          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (minimum of operating maximum and admin ceiling).</p>
-          <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
+          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (lower of maximum runners right now and maximum runners).</p>
+          <CapacityField label="Maximum runners right now" button="Save limit" hint={`Temporary day-to-day cap. Cannot exceed maximum runners (${view.adminCeiling ?? "not set"}).`}
             value={view.operatingMaximum} enabled={can("set-operating-limit")}
-            onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "operating maximum")}
+            onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "maximum runners right now")}
             status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")}
             recheck={recheck("operating-limit")} />
         </Section>
         {can("set-capacity-ceiling") && <Section title="Admin">
-          <CapacityField label="Admin ceiling" button="Save ceiling" hint="A lower ceiling limits active targets without changing the saved policy."
-            value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "ceiling")}
+          <CapacityField label="Maximum runners" button="Save maximum" hint="Hard cap on how many runners this pool can start. Lowering it limits active targets without changing the saved scaling policy."
+            value={view.adminCeiling} enabled onSave={numberSave("ceiling", "adminCeiling", view.policyRevision, "maximum runners")}
             status={statusFor("ceiling")} invalid={invalid("ceiling") !== undefined} message={notify("ceiling")}
             recheck={recheck("ceiling")} />
         </Section>}

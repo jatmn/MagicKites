@@ -152,13 +152,13 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         : problem?.field?.startsWith("queue.") ? problem.field.slice("queue.".length) : problem?.field;
       const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(problem?.field ?? "")?.[1];
       if (named && Object.hasOwn(fieldLabels, named)) setErrors({ [named]: "Check this value." });
-      else if (limit) setErrors({ [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]: "Check this limit against the Bunny per-pod ceiling." });
+      else if (limit) setErrors({ [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]: "Check this limit against Bunny's per-pod maximum." });
       setStatus(problem?.message ?? (problem?.error === "revision-conflict" ? "The pool changed. Reopen this form before trying again."
         : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for the pool to drain and for existing operations to finish."
         : problem?.error === "prefix-overlap" ? "The runner name pattern overlaps another pool."
         : problem?.error === "name-pattern-app-conflict" ? "This runner name pattern matches a Bunny app. Choose a different pattern."
         : problem?.error === "app-inventory-unavailable" ? "Bunny app names could not be checked. Try again."
-        : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against the current Bunny per-pod ceiling."
+        : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against Bunny's per-pod maximum."
         : problem?.field ? `Check the ${fieldLabels[named ?? ""] ?? problem.field} field.` : "The configuration could not be saved."));
     } catch {
       if (active()) setStatus("The manager did not answer. Reopen the configuration to check whether it saved.");
@@ -211,7 +211,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       </fieldset>
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
-        <p className="muted">Leave either pool limit blank to use the Bunny ceiling for that resource.</p>
+        <p className="muted">Leave either pool limit blank to use Bunny's per-pod maximum for that resource.</p>
         <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
           prefix="poolLimit" errors={errors} maxRunners={maxRunners} onLimitsChange={setPoolLimits} /></div>
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
