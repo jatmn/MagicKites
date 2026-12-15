@@ -18,7 +18,7 @@ import {
 } from "./fleet-model.ts";
 import { send } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
-import type { ActivityView, AlertView } from "./activity-model.ts";
+import type { ActivityView, AlertsPayload } from "./activity-model.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -437,9 +437,15 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (fleetStream !== source) return;
       markLive();
       try {
-        const update = JSON.parse(event.data) as { access?: FleetAccess; alerts: AlertView[] };
+        const update = JSON.parse(event.data) as AlertsPayload & { access?: FleetAccess };
         if (update.access && sameAccess(session, update.access) && sameAccess(currentSession, update.access)) {
-          alerts.receive({ alerts: update.alerts });
+          alerts.receive({
+            alerts: update.alerts,
+            ...(update.resolved !== undefined ? { resolved: update.resolved } : {}),
+            ...(update.openCount !== undefined ? { openCount: update.openCount } : {}),
+            ...(update.criticalOpenCount !== undefined ? { criticalOpenCount: update.criticalOpenCount } : {}),
+            ...(update.counts !== undefined ? { counts: update.counts } : {}),
+          });
         }
       } catch {
         alerts.refresh();
@@ -477,6 +483,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   /** Close the settings and admin views when the account changes or signs out, not on a failed poll. */
   function resetAccountViews() {
     currentSession = null;
+    alerts.setSession(null);
     maintenanceView?.clear();
     deletingPools.clear();
     poolPowerChanges.clear();
@@ -1091,6 +1098,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
       // Set after any reset, so the first render's pool cards offer Settings.
       currentSession = session;
+      alerts.setSession(session);
       const destination = takeDashboardDestination(window);
       if (destination) {
         window.history.replaceState(window.history.state, "", destination);

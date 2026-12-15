@@ -191,7 +191,9 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isQueueEvent = path === "/v1/buildkite/events" && options.queueEvent;
     const isTelemetry = path === "/v1/telemetry";
-    const isActivity = path === "/v1/activity" || path === "/v1/alerts" || /^\/v1\/runners\/[^/]+\/logs$/.test(path);
+    const isActivity = path === "/v1/activity" || path === "/v1/alerts" ||
+      path === "/v1/alerts/acknowledge" || path === "/v1/alerts/dismiss" ||
+      /^\/v1\/runners\/[^/]+\/logs$/.test(path);
     const isStream = path === "/v1/stream";
     const isRelease = path === "/v1/releases" || /^\/v1\/pools\/[^/]+\/release$/.test(path);
     const isPolicy = /^\/v1\/pools\/[^/]+\/(?:settings|schedule|override|operating-limit|scaling-policy|ceiling)$/.test(path);

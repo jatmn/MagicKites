@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
-import type { AlertView } from "./activity-model.ts";
+import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
 import {
   bytes, cores, count, formatDuration, metricFraction, poolOverview, type FleetResponse, type Pool,
@@ -28,16 +28,15 @@ const subscribeToAlerts = (changed: () => void) => queries.getQueryCache().subsc
   const key = event.query.queryKey;
   if (key[0] === alertsKey[0] && key[1] === alertsKey[1]) changed();
 });
-const getAlertState = () => queries.getQueryState<{ alerts: AlertView[] }>(alertsKey);
+const getAlertState = () => queries.getQueryState<AlertsPayload>(alertsKey);
 
 function NavAlertsBadge() {
   const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
-  const alerts = state?.data?.alerts;
-  if (!alerts?.length) return null;
-  const critical = alerts.some(({ severity }) => severity === "critical");
-  return <span className={`nav-badge${critical ? " critical" : " attention"}`}
-    aria-label={`${alerts.length} open ${alerts.length === 1 ? "alert" : "alerts"}`}>
-    {alerts.length}
+  const { open, critical } = countOpenAlerts(state?.data);
+  if (open === 0) return null;
+  return <span className={`nav-badge${critical > 0 ? " critical" : " attention"}`}
+    aria-label={`${open} open ${open === 1 ? "alert" : "alerts"}`}>
+    {open}
   </span>;
 }
 
@@ -84,13 +83,13 @@ export function StreamStatusPill({ mode, updatedAt }: { mode: StreamMode; update
 
 function CommandStripAlerts() {
   const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
-  const alerts = state?.data?.alerts;
-  const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
-  const label = alerts
-    ? alerts.length === 0 ? "0 alerts"
-      : `${alerts.length} ${alerts.length === 1 ? "alert" : "alerts"}${critical ? ` (${critical} crit)` : ""}`
+  const data = state?.data;
+  const { open, critical } = countOpenAlerts(data);
+  const label = data
+    ? open === 0 ? "0 alerts"
+      : `${open} ${open === 1 ? "alert" : "alerts"}${critical ? ` (${critical} crit)` : ""}`
     : state?.status === "error" ? "Alerts unavailable" : "Alerts…";
-  const tone = critical ? "critical" : state?.status === "error" || alerts?.length ? "attention" : alerts ? "good" : undefined;
+  const tone = critical ? "critical" : state?.status === "error" || open > 0 ? "attention" : data ? "good" : undefined;
   return <a href={dashboardHref({ section: "activity" })} className="command-strip-alerts" title="Jump to Activity & Alerts (g a)">
     <Badge tone={tone} label={label} />
   </a>;
@@ -142,14 +141,14 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
 
 export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data: FleetResponse; canCreate: boolean; canSeeUsage?: boolean }) {
   const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
-  const alerts = state?.data?.alerts;
-  const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
-  const alertSummary = alerts
-    ? `${alerts.length} open ${alerts.length === 1 ? "alert" : "alerts"}${critical ? ` · ${critical} critical` : ""}${state?.status === "error" ? " when last checked" : ""}`
+  const alertData = state?.data;
+  const { open, critical } = countOpenAlerts(alertData);
+  const alertSummary = alertData
+    ? `${open} open ${open === 1 ? "alert" : "alerts"}${critical ? ` · ${critical} critical` : ""}${state?.status === "error" ? " when last checked" : ""}`
     : state?.status === "error" ? "Open alerts are unavailable" : "Checking open alerts…";
   const unavailable = data.totals.totalPools - data.totals.observedPools;
 
-  const alertTone = critical ? "critical" : state?.status === "error" || alerts?.length ? "attention" : alerts ? "good" : undefined;
+  const alertTone = critical ? "critical" : state?.status === "error" || open > 0 ? "attention" : alertData ? "good" : undefined;
   return <Card className="fleet-attention" aria-label="Fleet health">
     <div className="attention-summary">
       <a href={dashboardHref({ section: "activity" })}><Badge tone={alertTone} label={alertSummary} /></a>

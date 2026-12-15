@@ -171,3 +171,52 @@ test("skipInitial=1 without an authorize callback still awaits fleet snapshot an
   expect(denied.status).toBe(401);
   expect(fleetCalls).toBe(1);
 });
+
+test("stream emits updated alerts frame with decremented openCount after alert acknowledge or dismiss", async () => {
+  let state: "open" | "acknowledged" | "dismissed" = "open";
+  const route = createStreamRoute({
+    fleet: async () => Response.json({ pools: [] }),
+    alerts: async () => Response.json({
+      alerts: state === "dismissed"
+        ? []
+        : [{ key: "pod-failing:pool-a:pod-1", kind: "pod-failing", severity: "critical", status: state, message: "Pod failed." }],
+      resolved: [],
+      openCount: state === "open" ? 1 : 0,
+      criticalOpenCount: state === "open" ? 1 : 0,
+      counts: { open: state === "open" ? 1 : 0, acknowledged: state === "acknowledged" ? 1 : 0, resolved: 0, info: 0 },
+    }),
+    intervalMs: 15,
+    lifetimeMs: 500,
+  });
+  const response = await route(new Request("https://ci-admin.example.test/v1/stream?dedupe=1"));
+  const reader = response.body!.getReader();
+  const decode = new TextDecoder();
+  const readEvent = async () => decode.decode((await reader.read()).value);
+  try {
+    const initial = [await readEvent(), await readEvent()];
+    const firstAlerts = initial.find((frame) => frame.startsWith("event: alerts\n"));
+    expect(firstAlerts).toContain('"openCount":1');
+
+    // Acknowledging emits a new deduped alerts frame with openCount 0.
+    state = "acknowledged";
+    let ackFrame: string | undefined;
+    for (let i = 0; i < 4 && !ackFrame; i++) {
+      const frame = await readEvent();
+      if (frame.startsWith("event: alerts\n")) ackFrame = frame;
+    }
+    expect(ackFrame).toContain('"status":"acknowledged"');
+    expect(ackFrame).toContain('"openCount":0');
+
+    // Dismissing emits a new alerts frame removing the alert.
+    state = "dismissed";
+    let dismissFrame: string | undefined;
+    for (let i = 0; i < 4 && !dismissFrame; i++) {
+      const frame = await readEvent();
+      if (frame.startsWith("event: alerts\n")) dismissFrame = frame;
+    }
+    expect(dismissFrame).toContain('"alerts":[]');
+    expect(dismissFrame).toContain('"openCount":0');
+  } finally {
+    await reader.cancel();
+  }
+});

@@ -1,0 +1,199 @@
+import { afterEach, expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { AlertsPanel, sendAlertMutation } from "./activity.tsx";
+import type { AlertSession, AlertsPayload } from "./activity-model.ts";
+
+const originalFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+});
+
+const basePayload: AlertsPayload = {
+  alerts: [
+    {
+      key: "container-restarts:pool-a:pod-1",
+      kind: "container-restarts",
+      severity: "warning",
+      status: "open",
+      message: "ci-01's container has restarted 4 times.",
+      count: 3,
+      firstSeenAt: 1_800_000_000_000,
+      lastSeenAt: 1_800_000_120_000,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedAt: null,
+      poolId: "pool-a",
+      poolName: "Linux AMD64",
+      runnerId: "runner-1",
+      runnerName: "ci-01",
+      podId: "pod-1",
+      link: "#/pools/pool-a",
+    },
+    {
+      key: "heartbeat-late",
+      kind: "heartbeat-late",
+      severity: "critical",
+      status: "open",
+      message: "The control loop last ran 5 minutes ago.",
+      count: 1,
+      firstSeenAt: 1_800_000_060_000,
+      lastSeenAt: 1_800_000_060_000,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedAt: null,
+      link: "#/activity",
+    },
+    {
+      key: "scaling-paused:pool-off",
+      kind: "scaling-paused",
+      severity: "info",
+      status: "open",
+      message: "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
+      count: 1,
+      firstSeenAt: 1_800_000_000_000,
+      lastSeenAt: 1_800_000_000_000,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedAt: null,
+      poolId: "pool-off",
+      poolName: "Stopped Pool",
+      link: "#/pools/pool-off",
+    },
+    {
+      key: "budget-warning:fleet",
+      kind: "budget-warning",
+      severity: "warning",
+      status: "acknowledged",
+      message: "The fleet budget has passed its warning level.",
+      count: 1,
+      firstSeenAt: 1_800_000_000_000,
+      lastSeenAt: 1_800_000_000_000,
+      acknowledgedBy: "alice",
+      acknowledgedAt: 1_800_000_090_000,
+      resolvedAt: null,
+      link: "#/usage/budgets",
+    },
+  ],
+  resolved: [
+    {
+      key: "provider-stale:pool-b",
+      kind: "provider-stale",
+      severity: "warning",
+      status: "resolved",
+      message: "Pool ARM64's observations are out of date.",
+      count: 2,
+      firstSeenAt: 1_799_999_000_000,
+      lastSeenAt: 1_799_999_500_000,
+      acknowledgedBy: null,
+      acknowledgedAt: null,
+      resolvedAt: 1_800_000_030_000,
+      poolId: "pool-b",
+      poolName: "ARM64",
+      link: "#/pools/pool-b",
+    },
+  ],
+  openCount: 2,
+  criticalOpenCount: 1,
+  counts: { open: 2, acknowledged: 1, resolved: 1, info: 1 },
+};
+
+const fleetAdmin: AlertSession = {
+  role: "admin",
+  pools: "*",
+  csrfToken: "csrf-123",
+  capabilities: { pool: ["manage-alerts"], installation: ["manage-alerts"] },
+};
+
+const poolAdmin: AlertSession = {
+  role: "admin",
+  pools: ["pool-a"],
+  csrfToken: "csrf-456",
+  capabilities: { pool: ["manage-alerts"], installation: [] },
+};
+
+const viewer: AlertSession = {
+  role: "read-only",
+  pools: "*",
+  csrfToken: "csrf-789",
+  capabilities: { pool: ["view-status"], installation: [] },
+};
+
+test("AlertsPanel renders status filter counts, occurrence badges, pool/runner pills, links, and admin actions", () => {
+  const html = renderToStaticMarkup(<AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} />);
+  expect(html).toContain("Open <span class=\"pill-count\">2</span>");
+  expect(html).toContain("Acknowledged <span class=\"pill-count\">1</span>");
+  expect(html).toContain("Resolved <span class=\"pill-count\">1</span>");
+  expect(html).toContain("×3");
+  expect(html).toContain("First seen");
+  expect(html).toContain("Last seen");
+  expect(html).toContain("Linux AMD64");
+  expect(html).toContain("ci-01");
+  expect(html).toContain('href="#/pools/pool-a"');
+  expect(html).toContain("View ci-01 in pool →");
+  expect(html).toContain("Info");
+  expect(html).toContain("Stopped Pool");
+  expect(html).toContain("Acknowledge all");
+  expect(html).toContain("Dismiss all");
+  expect(html).toContain("Acknowledge alert: ci-01&#x27;s container has restarted 4 times.");
+  expect(html).toContain("Dismiss alert: The control loop last ran 5 minutes ago.");
+  // Info alert offers Dismiss, not Acknowledge.
+  expect(html).not.toContain("Acknowledge alert: Automatic scaling for Stopped Pool");
+  expect(html).toContain("Dismiss alert: Automatic scaling for Stopped Pool");
+});
+
+test("AlertsPanel hides mutation buttons for read-only viewers and scopes them for pool admins", () => {
+  const viewerHtml = renderToStaticMarkup(<AlertsPanel data={basePayload} session={viewer} onUpdated={() => {}} />);
+  expect(viewerHtml).not.toContain("Acknowledge all");
+  expect(viewerHtml).not.toContain("Dismiss all");
+  expect(viewerHtml).not.toContain("alert-actions");
+  expect(viewerHtml).toContain("View ci-01 in pool →");
+
+  const poolAdminHtml = renderToStaticMarkup(<AlertsPanel data={basePayload} session={poolAdmin} onUpdated={() => {}} />);
+  expect(poolAdminHtml).toContain("Acknowledge alert: ci-01&#x27;s container has restarted 4 times.");
+  expect(poolAdminHtml).not.toContain("Acknowledge alert: The control loop last ran 5 minutes ago.");
+  expect(poolAdminHtml).not.toContain("Dismiss alert: Automatic scaling for Stopped Pool");
+});
+
+test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps, and contextual links", () => {
+  const ackHtml = renderToStaticMarkup(
+    <AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} initialFilter="acknowledged" />,
+  );
+  expect(ackHtml).toContain("The fleet budget has passed its warning level.");
+  expect(ackHtml).toContain("Acknowledged by alice");
+  expect(ackHtml).toContain('href="#/usage/budgets"');
+  expect(ackHtml).toContain("View budgets →");
+  expect(ackHtml).toContain("Dismiss all");
+  expect(ackHtml).not.toContain("Acknowledge all");
+
+  const resolvedHtml = renderToStaticMarkup(
+    <AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} initialFilter="resolved" />,
+  );
+  expect(resolvedHtml).toContain("Pool ARM64&#x27;s observations are out of date.");
+  expect(resolvedHtml).toContain("Resolved");
+  expect(resolvedHtml).toContain("×2");
+  expect(resolvedHtml).toContain('href="#/pools/pool-b"');
+  expect(resolvedHtml).not.toContain("alert-actions");
+});
+
+test("sendAlertMutation sends CSRF-protected POST requests for single and bulk actions and surfaces failures", async () => {
+  const requests: Array<{ url: string; method: string; csrf: string | null; body: unknown }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const headers = new Headers(init?.headers);
+    requests.push({ url, method: init?.method ?? "GET", csrf: headers.get("X-CSRF-Token"), body: JSON.parse(String(init?.body)) });
+    if (url === "/v1/alerts/dismiss") return Response.json({ error: "forbidden" }, { status: 403 });
+    return Response.json({ ...basePayload, openCount: 0 });
+  }) as unknown as typeof fetch;
+
+  const ok = await sendAlertMutation("acknowledge", fleetAdmin, ["container-restarts:pool-a:pod-1", "heartbeat-late"]);
+  expect(ok).toEqual({ ok: true, data: { ...basePayload, openCount: 0 } });
+  expect(requests[0]).toEqual({
+    url: "/v1/alerts/acknowledge",
+    method: "POST",
+    csrf: "csrf-123",
+    body: { keys: ["container-restarts:pool-a:pod-1", "heartbeat-late"] },
+  });
+
+  const denied = await sendAlertMutation("dismiss", viewer, ["heartbeat-late"]);
+  expect(denied).toEqual({ ok: false, message: "Your role doesn't allow this change." });
+});

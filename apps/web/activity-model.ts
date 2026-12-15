@@ -4,11 +4,152 @@ import { describePolicyIssues } from "../../packages/control/activity/policy.ts"
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
 import { csvCell, formatDuration } from "./fleet-model.ts";
 
+export type AlertSeverity = "critical" | "warning" | "info";
+export type AlertStatus = "open" | "acknowledged" | "resolved";
+export type AlertStatusFilter = "open" | "acknowledged" | "resolved";
+
 export interface AlertView {
+  key?: string;
   kind: string;
-  severity: "critical" | "warning";
+  severity: AlertSeverity;
+  status?: AlertStatus;
   message: string;
+  count?: number;
+  firstSeenAt?: number;
+  lastSeenAt?: number;
+  acknowledgedBy?: string | null;
+  acknowledgedAt?: number | null;
+  resolvedAt?: number | null;
   poolId?: string;
+  poolName?: string;
+  runnerId?: string;
+  runnerName?: string;
+  podId?: string;
+  link?: string;
+}
+
+export interface AlertsPayload {
+  alerts: AlertView[];
+  resolved?: AlertView[];
+  openCount?: number;
+  criticalOpenCount?: number;
+  counts?: {
+    open: number;
+    acknowledged: number;
+    resolved: number;
+    info?: number;
+  };
+}
+
+export interface AlertSession {
+  role?: "read-only" | "manager" | "admin";
+  pools?: "*" | readonly string[];
+  csrfToken: string;
+  capabilities: { pool: readonly string[]; installation: readonly string[] };
+}
+
+export function alertKey(alert: AlertView, index: number): string {
+  return alert.key ?? `${alert.kind}:${alert.poolId ?? ""}:${alert.podId ?? index}`;
+}
+
+export function openActionableAlerts(payload: AlertsPayload | undefined): AlertView[] {
+  if (!payload?.alerts) return [];
+  return payload.alerts.filter((alert) => (alert.status ?? "open") === "open" && alert.severity !== "info");
+}
+
+export function countOpenAlerts(payload: AlertsPayload | undefined): { open: number; critical: number } {
+  if (!payload) return { open: 0, critical: 0 };
+  if (typeof payload.openCount === "number") {
+    const critical = typeof payload.criticalOpenCount === "number"
+      ? payload.criticalOpenCount
+      : openActionableAlerts(payload).filter((alert) => alert.severity === "critical").length;
+    return { open: payload.openCount, critical };
+  }
+  const openAlerts = openActionableAlerts(payload);
+  return {
+    open: openAlerts.length,
+    critical: openAlerts.filter((alert) => alert.severity === "critical").length,
+  };
+}
+
+export function alertFilterCounts(payload: AlertsPayload | undefined): {
+  open: number;
+  acknowledged: number;
+  resolved: number;
+  info: number;
+} {
+  if (!payload) return { open: 0, acknowledged: 0, resolved: 0, info: 0 };
+  if (payload.counts) {
+    return {
+      open: payload.counts.open,
+      acknowledged: payload.counts.acknowledged,
+      resolved: payload.counts.resolved,
+      info: payload.counts.info ?? 0,
+    };
+  }
+  let open = 0;
+  let acknowledged = 0;
+  let info = 0;
+  let resolvedFromActive = 0;
+  for (const alert of payload.alerts) {
+    const status = alert.status ?? "open";
+    if (status === "acknowledged") acknowledged++;
+    else if (status === "resolved") resolvedFromActive++;
+    else if (alert.severity === "info") info++;
+    else open++;
+  }
+  return {
+    open,
+    acknowledged,
+    resolved: payload.resolved ? payload.resolved.length : resolvedFromActive,
+    info,
+  };
+}
+
+export function filterAlertsByStatus(payload: AlertsPayload | undefined, filter: AlertStatusFilter): AlertView[] {
+  if (!payload) return [];
+  if (filter === "open") {
+    return payload.alerts.filter((alert) => (alert.status ?? "open") === "open");
+  }
+  if (filter === "acknowledged") {
+    return payload.alerts.filter((alert) => alert.status === "acknowledged");
+  }
+  return payload.resolved ?? payload.alerts.filter((alert) => alert.status === "resolved");
+}
+
+export function canManageAlert(session: AlertSession | null, alert: AlertView): boolean {
+  if (!session || !alert.key) return false;
+  if (alert.poolId) {
+    const hasPoolAdmin = session.capabilities.pool.includes("manage-alerts") || session.role === "admin";
+    const inPoolScope = session.pools === undefined || session.pools === "*" || session.pools.includes(alert.poolId);
+    return hasPoolAdmin && inPoolScope;
+  }
+  return session.capabilities.installation.includes("manage-alerts") ||
+    (session.role === "admin" && session.pools === "*");
+}
+
+export function safeAlertLink(alert: AlertView): { href: string; label: string } | null {
+  let href: string | null = null;
+  if (typeof alert.link === "string" && /^#\/[A-Za-z0-9/_%?=&.-]*$/.test(alert.link)) {
+    href = alert.link;
+  } else if (alert.poolId) {
+    href = `#/pools/${encodeURIComponent(alert.poolId)}`;
+  } else if (alert.kind.startsWith("budget")) {
+    href = "#/usage/budgets";
+  } else if (alert.kind === "quota-hold" || alert.kind === "database-size" || alert.kind === "inventory-startup-failed") {
+    href = "#/settings";
+  } else if (alert.kind === "heartbeat-late") {
+    href = "#/activity";
+  }
+  if (!href) return null;
+  const label = href.startsWith("#/pools/")
+    ? (alert.runnerName ? `View ${alert.runnerName} in pool →` : "View pool →")
+    : href === "#/usage/budgets" ? "View budgets →"
+    : href.startsWith("#/usage") ? "View usage →"
+    : href === "#/settings" ? "Open settings →"
+    : href === "#/activity" ? "View activity →"
+    : "Open details →";
+  return { href, label };
 }
 
 export interface ActivityView {

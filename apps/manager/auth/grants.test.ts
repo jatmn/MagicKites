@@ -13,7 +13,7 @@ const managerActions: Capability[] = [
 const adminPoolActions: Capability[] = [
   "delete-pool", "change-pool-queue", "change-agent-token", "set-pool-region", "change-pool-release",
   "upgrade", "rollback", "set-capacity-ceiling", "edit-budget-policy",
-  "raise-budget", "release-hold",
+  "raise-budget", "release-hold", "manage-alerts",
 ];
 
 test("enforces the full role matrix for an assigned pool", () => {
@@ -42,7 +42,7 @@ test("requires the explicit wildcard for fleet-wide policy and spend", () => {
   expect(grants.capabilitiesFor(101, installation)).toEqual([]);
   expect(grants.capabilitiesFor(102, installation)).toEqual([
     "view-usage", "view-policy", "create-pool", "pause-fleet", "stop-fleet", "set-capacity-ceiling",
-    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold",
+    "set-application-quota", "edit-budget-policy", "raise-budget", "release-hold", "manage-alerts",
   ]);
   expect(grants.capabilitiesFor(103, installation)).toEqual(["view-usage", "view-policy", "pause-fleet"]);
   expect(grants.capabilitiesFor(104, installation)).toEqual(["view-usage", "view-policy"]);
