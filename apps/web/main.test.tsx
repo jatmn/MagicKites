@@ -602,8 +602,9 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(budgetsHtml).toContain("Pool pool-a");
   expect(budgetsHtml).toContain("Pool pool-b");
   expect(budgetsHtml).toContain("Usage isn’t priced yet.");
-  expect(budgetsHtml).not.toContain("Usage by pool");
-  expect(budgetsHtml).not.toContain("Regional cost &amp; egress breakdown");
+  expect(budgetsHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">');
+  expect(budgetsHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""');
+  expect(budgetsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""');
 
   // 2. Switching tabs within Usage does not yank focus to #dashboard-page-heading or re-fetch /v1/usage.
   const headingFocusBefore = harness.elements.get("dashboard-page-heading")!.focusCalls;
@@ -614,6 +615,8 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(usageRequests.length).toBe(fetchesBeforeTabSwitch);
   const byPoolHtml = harness.html("usage");
   expect(byPoolHtml).toContain('id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"');
+  expect(byPoolHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel">');
+  expect(byPoolHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel" hidden=""');
   expect(byPoolHtml).toContain("pool-a");
   expect(byPoolHtml).toContain("pool-b");
 
@@ -632,6 +635,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   harness.navigate("#/usage/by-region");
   const filteredRegionsHtml = harness.html("usage");
   expect(filteredRegionsHtml).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
+  expect(filteredRegionsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">');
   expect(filteredRegionsHtml).toContain(">DE</th>");
   expect(filteredRegionsHtml).not.toContain(">SG</th>");
 
@@ -640,6 +644,13 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
   expect(filteredBudgetsHtml).toContain("Pool pool-a");
   expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+
+  // Navigating away from Usage (and between non-Usage hashes) still focuses the page heading.
+  const headingFocusBeforeActivity = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  harness.navigate("#/activity");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 1);
+  harness.navigate("#/activity/evt-1");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 2);
 
   // 4. Reloading on #/usage/by-region restores the selected tab from the URL.
   harness.navigate("#/usage/by-region");
@@ -653,7 +664,7 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   const reloadedDash = startDashboard({ createContainerRoot: reloaded.createContainerRoot, retryDelayMs: 1_000 });
   cleanup.push(() => reloadedDash.stop());
 
-  await waitFor(() => reloaded.html("usage").includes("Regional cost &amp; egress breakdown"));
+  await waitFor(() => reloaded.html("usage").includes('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">'));
   expect(reloaded.html("usage")).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
   expect(reloaded.html("usage")).toContain("Export CSV");
   expect(reloaded.html("usage")).toContain("Export JSON");

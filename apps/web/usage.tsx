@@ -786,7 +786,7 @@ function CostOverTimeDisclosure({ pools, billing }: {
   </details>;
 }
 
-export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab, editor, dirty, notice, costOverTime }: {
+export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab, editor, dirty, inlineDirty, notice, costOverTime }: {
   data: UsageResponse;
   budgets: BudgetView[] | null;
   currentPeriodStart?: number;
@@ -795,6 +795,7 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
   onSelectTab: (tab: UsageTab) => void;
   editor: Editor;
   dirty: () => void;
+  inlineDirty?: () => void;
   notice: Notice | null;
   costOverTime?: { pools: readonly { id: string; name: string }[]; billing: { from: number; to: number; pool: string; live: boolean } };
 }) {
@@ -813,21 +814,23 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
 
   return <div className="usage-details">
     {!latest && tab !== "rates" && <RateCardPrompt next={next} canEdit={canEditRates} onOpenRates={() => onSelectTab("rates")} />}
-    <div role="tabpanel" id={`usage-panel-${tab}`} aria-labelledby={`usage-tab-${tab}`} className="usage-tab-panel">
-      {tab === "overview" && <>
-        <SpendAnomalyBanner anomaly={anomaly} />
-        <UsageSummary data={data} hasRateCard={Boolean(latest)} />
-        {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
-        {priced && days.length > 0 && <DailySpendChart days={days} anomaly={anomaly} />}
-        {priced && costOverTime && <CostOverTimeDisclosure pools={costOverTime.pools} billing={costOverTime.billing} />}
-        <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
-          <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
-        </details>
-      </>}
-      {tab === "by-pool" && (data.estimate.totals.expectedPodMinutes > 0
+    <div role="tabpanel" id="usage-panel-overview" aria-labelledby="usage-tab-overview" className="usage-tab-panel" hidden={tab !== "overview"}>
+      <SpendAnomalyBanner anomaly={anomaly} />
+      <UsageSummary data={data} hasRateCard={Boolean(latest)} />
+      {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
+      {priced && days.length > 0 && <DailySpendChart days={days} anomaly={anomaly} />}
+      {priced && costOverTime && <CostOverTimeDisclosure pools={costOverTime.pools} billing={costOverTime.billing} />}
+      <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
+        <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
+      </details>
+    </div>
+    <div role="tabpanel" id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" className="usage-tab-panel" hidden={tab !== "by-pool"}>
+      {data.estimate.totals.expectedPodMinutes > 0
         ? <UsageTable estimate={data.estimate} hideUnpricedNote={!latest} />
-        : <p className="muted">{pool ? `No runner usage recorded for pool ${pool} in this month.` : "No runner usage recorded for this month."}</p>)}
-      {tab === "by-region" && (regions.length > 0
+        : <p className="muted">{pool ? `No runner usage recorded for pool ${pool} in this month.` : "No runner usage recorded for this month."}</p>}
+    </div>
+    <div role="tabpanel" id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" className="usage-tab-panel" hidden={tab !== "by-region"}>
+      {regions.length > 0
         ? <RegionalUsageTable regions={regions} priced={priced} />
         : <section className="panel-section" aria-label="Usage by region">
           <div className="panel-section-heading">
@@ -835,12 +838,16 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
             <p className="muted"><a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
           </div>
           <p className="muted">{pool ? `No regional usage recorded for pool ${pool} in this month.` : "No regional usage recorded for this month."}</p>
-        </section>)}
-      {tab === "budgets" && <Budgets budgets={budgets} currentPeriodStart={currentPeriodStart} pool={pool} editor={editor} dirty={dirty}
-        notice={notice?.section === "budgets" ? notice.text : undefined} />}
-      {tab === "rates" && <RateCardSection latest={latest} next={next} periodStart={data.period.start}
-        hasExistingCards={data.rateCards.length > 0} canEdit={canEditRates} add={add} editor={editor} dirty={dirty}
-        notice={notice?.section === "rate-card" ? notice.text : undefined} />}
+        </section>}
+    </div>
+    <div role="tabpanel" id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" className="usage-tab-panel" hidden={tab !== "budgets"}>
+      <Budgets budgets={budgets} currentPeriodStart={currentPeriodStart} pool={pool} editor={editor} dirty={dirty}
+        notice={notice?.section === "budgets" ? notice.text : undefined} />
+    </div>
+    <div role="tabpanel" id="usage-panel-rates" aria-labelledby="usage-tab-rates" className="usage-tab-panel" hidden={tab !== "rates"}>
+      <RateCardSection latest={latest} next={next} periodStart={data.period.start}
+        hasExistingCards={data.rateCards.length > 0} canEdit={canEditRates} add={add} editor={editor} dirty={inlineDirty ?? dirty}
+        notice={notice?.section === "rate-card" ? notice.text : undefined} />
     </div>
     {addingRates && <UsageDialog title="Add rate card" close={() => {
       setAddingRates(false);
@@ -872,17 +879,17 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
   let accessGeneration = 0;
   let renderKey = 0;
   let foreground = 0;
-  let dirty = false;
+  let inlineDirty = false;
+  let dialogDirty = false;
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
-  const editing = () => dirty || container.querySelector(".settings-form:focus-within, dialog[open]") !== null;
+  const editing = () => inlineDirty || dialogDirty || container.querySelector(".settings-form:focus-within, dialog[open]") !== null;
 
   function setTab(next: UsageTab) {
     if (tab === next) return;
     tab = next;
     for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
-    dirty = false;
     render();
   }
 
@@ -912,7 +919,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
     const editor: Editor = {
       session, active: currentEditor,
       reload: (message, section, unread) => { if (currentEditor()) void load(message, false, section, unread); },
-      discard: () => { if (accessGeneration === lifetime) dirty = false; },
+      discard: () => { if (accessGeneration === lifetime) dialogDirty = false; },
     };
     const costOverTime = active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month
       ? {
@@ -947,7 +954,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       </div>
       <UsageTabs activeTab={tab} onSelectTab={selectTab} />
       {report && <UsageDetails key={renderKey} {...report} tab={tab} onSelectTab={selectTab} editor={editor}
-        dirty={() => { dirty = true; }} notice={notice} costOverTime={costOverTime} />}
+        dirty={() => { dialogDirty = true; }} inlineDirty={() => { inlineDirty = true; }} notice={notice} costOverTime={costOverTime} />}
     </>);
   }
 
@@ -991,7 +998,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       if (current !== request || (background && editing())) return;
       report = result;
       if (!background) renderKey++;
-      dirty = false;
+      inlineDirty = false;
+      dialogDirty = false;
       // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
       const readBack = section !== "budgets" || result.budgets !== null;
       notice = section && message ? { section, text: readBack ? message : unconfirmed(message, unread) } : null;
@@ -1004,7 +1012,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
         // The write was answered: close its editor and keep its outcome beside the stale figures.
         notice = { section, text: unconfirmed(message, unread) };
         renderKey++;
-        dirty = false;
+        inlineDirty = false;
+        dialogDirty = false;
       }
       status = "Usage is unavailable right now.";
       render();
@@ -1035,7 +1044,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
         cancelReads(false);
         // A modal left open on a hidden page would keep the next page inert.
         for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
-        dirty = false;
+        inlineDirty = false;
+        dialogDirty = false;
       } else {
         timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
       }
@@ -1064,7 +1074,8 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       clearInterval(timer);
       cancelReads(true);
       accessGeneration++;
-      dirty = false;
+      inlineDirty = false;
+      dialogDirty = false;
       session = null;
       report = null;
       status = "";

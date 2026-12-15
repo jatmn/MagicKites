@@ -684,9 +684,9 @@ th.numeric, td.numeric { text-align: right; }
 }
 .usage-details { display: grid; gap: .75rem; }
 .usage-tab-panel { display: grid; gap: .75rem; }
+.usage-tab-panel[hidden] { display: none; }
+.usage-tab-panel > .panel-section { margin-top: .35rem; }
 .usage-tab-panel > .panel-section:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
-#usage > [role="status"]:not(:empty) { margin-bottom: .6rem; font-size: .85rem; }
-.usage-details > .panel-section { margin-top: .35rem; }
 #usage details { font-size: .85rem; }
 #usage details ul { margin: .4rem 0 0; padding-left: 1.2rem; }
 

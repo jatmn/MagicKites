@@ -1219,7 +1219,6 @@ export function startDashboard(options?: StartDashboardOptions) {
   });
   const onHashChange = () => {
     const previousSection = route.section;
-    const previousPoolId = route.section === "pools" ? route.poolId : undefined;
     editorOpenSeq++;
     creationOpenSeq++;
     route = parseDashboardRoute(window.location.hash);
@@ -1227,9 +1226,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       detailKey = null;
       detail.close();
     }
-    const nextPoolId = route.section === "pools" ? route.poolId : undefined;
-    const sectionChanged = route.section !== previousSection || nextPoolId !== previousPoolId;
-    renderPage(sectionChanged);
+    const intraUsageTab = previousSection === "usage" && route.section === "usage";
+    renderPage(!intraUsageTab);
   };
   window.addEventListener("hashchange", onHashChange);
   function triggerRefresh() {

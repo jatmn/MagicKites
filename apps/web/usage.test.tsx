@@ -3,9 +3,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import type { BudgetView } from "./usage-model.ts";
 import {
-  BudgetRunwayStrip, DailySpendChart, RegionalUsageTable, SpendAnomalyBanner, UsageDetails, UsageTable, UsageTabs,
+  BudgetRunwayStrip, createUsage, DailySpendChart, RegionalUsageTable, SpendAnomalyBanner, UsageDetails, UsageTable, UsageTabs,
   type UsageResponse,
 } from "./usage.tsx";
+import type { ReactElement } from "react";
 
 const unpriced: UsageTotals = {
   coreHours: 1.5, ramBlockHours: 48, ramGbHours: 3, egressGb: 0.2, runnerHours: 2,
@@ -223,64 +224,83 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
   expect(tabsHtml).toContain('href="#/usage/rates"');
   expect(tabsHtml).toContain('id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"');
 
-  // Unpriced Overview: compact prompt once with link to Rates; no repeated "No cost yet" / "No forecast" / "No samples" / "No burn rate yet".
+  const panelHtml = (html: string, id: string) => {
+    const startTag = `<div role="tabpanel" id="usage-panel-${id}"`;
+    const idx = html.indexOf(startTag);
+    expect(idx).toBeGreaterThan(-1);
+    const nextIdx = html.indexOf('<div role="tabpanel"', idx + startTag.length);
+    return nextIdx === -1 ? html.slice(idx) : html.slice(idx, nextIdx);
+  };
+  const expectOnlyVisible = (html: string, active: string) => {
+    for (const id of ["overview", "by-pool", "by-region", "budgets", "rates"]) {
+      const fragment = panelHtml(html, id);
+      const openTag = fragment.slice(0, fragment.indexOf(">") + 1);
+      if (id === active) expect(openTag).not.toContain("hidden");
+      else expect(openTag).toContain("hidden");
+    }
+  };
+
+  // Unpriced Overview: compact prompt once with link to Rates; all 5 tabpanels stay mounted with only Overview visible.
   const overviewUnpriced = renderToStaticMarkup(
     <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(overviewUnpriced, "overview");
   expect(overviewUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
   expect(overviewUnpriced).toContain('href="#/usage/rates"');
-  expect(overviewUnpriced).toContain("Measured");
-  expect(overviewUnpriced).toContain("Runner-hours");
-  expect(overviewUnpriced).not.toContain("No cost yet");
-  expect(overviewUnpriced).not.toContain("No forecast");
-  expect(overviewUnpriced).not.toContain("No samples");
-  expect(overviewUnpriced).not.toContain("No burn rate yet");
-  expect(overviewUnpriced).not.toContain("Usage by pool");
-  expect(overviewUnpriced).not.toContain("Regional cost &amp; egress breakdown");
-  expect(overviewUnpriced).not.toContain("Monthly spend limits");
+  const overviewUnpricedPanel = panelHtml(overviewUnpriced, "overview");
+  expect(overviewUnpricedPanel).toContain("Measured");
+  expect(overviewUnpricedPanel).toContain("Runner-hours");
+  expect(overviewUnpricedPanel).not.toContain("No cost yet");
+  expect(overviewUnpricedPanel).not.toContain("No forecast");
+  expect(overviewUnpricedPanel).not.toContain("No samples");
+  expect(overviewUnpricedPanel).not.toContain("No burn rate yet");
 
-  // Unpriced By pool: shows pool resource usage without repeating the unpriced footnote or showing other tabs.
+  // Unpriced By pool: shows pool resource usage without repeating the unpriced footnote.
   const byPoolUnpriced = renderToStaticMarkup(
     <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-pool"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(byPoolUnpriced, "by-pool");
   expect(byPoolUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  expect(byPoolUnpriced).toContain("pool-a");
-  expect(byPoolUnpriced).toContain("Runner-hours");
-  expect(byPoolUnpriced).not.toContain("no rate card covers this usage");
-  expect(byPoolUnpriced).not.toContain("Regional cost &amp; egress breakdown");
-  expect(byPoolUnpriced).not.toContain("Monthly spend limits");
+  const byPoolPanel = panelHtml(byPoolUnpriced, "by-pool");
+  expect(byPoolPanel).toContain("pool-a");
+  expect(byPoolPanel).toContain("Runner-hours");
+  expect(byPoolPanel).not.toContain("no rate card covers this usage");
 
   // Unpriced By region: shows regional egress/usage without empty Estimated cost column.
   const byRegionUnpriced = renderToStaticMarkup(
     <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-region"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(byRegionUnpriced, "by-region");
   expect(byRegionUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  expect(byRegionUnpriced).toContain("Regional cost &amp; egress breakdown");
-  expect(byRegionUnpriced).toContain("DE");
-  expect(byRegionUnpriced).not.toContain("Estimated cost");
-  expect(byRegionUnpriced).not.toContain("Usage by pool");
+  const byRegionPanel = panelHtml(byRegionUnpriced, "by-region");
+  expect(byRegionPanel).toContain("Regional cost &amp; egress breakdown");
+  expect(byRegionPanel).toContain("DE");
+  expect(byRegionPanel).not.toContain("Estimated cost");
 
-  // Unpriced Budgets: shows fleet and per-pool budgets only.
+  // Unpriced Budgets: shows fleet and per-pool budgets, while keeping Rates inline form mounted & hidden.
   const budgetsUnpriced = renderToStaticMarkup(
     <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="budgets"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(budgetsUnpriced, "budgets");
   expect(budgetsUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
-  expect(budgetsUnpriced).toContain("Fleet (every pool)");
-  expect(budgetsUnpriced).toContain("Pool pool-a");
-  expect(budgetsUnpriced).not.toContain("Usage by pool");
+  const budgetsPanel = panelHtml(budgetsUnpriced, "budgets");
+  expect(budgetsPanel).toContain("Fleet (every pool)");
+  expect(budgetsPanel).toContain("Pool pool-a");
+  expect(panelHtml(budgetsUnpriced, "rates")).toContain("Add rate card");
 
-  // Unpriced Rates: omits the link-to-Rates banner and renders the inline rate card setup form directly.
+  // Unpriced Rates: omits the link-to-Rates banner and reveals the inline rate card setup form directly.
   const ratesUnpriced = renderToStaticMarkup(
     <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(ratesUnpriced, "rates");
   expect(ratesUnpriced).not.toContain("Usage isn’t priced yet.");
-  expect(ratesUnpriced).toContain("Add rate card");
-  expect(ratesUnpriced).toContain("Prefill Bunny USD defaults");
+  expect(panelHtml(ratesUnpriced, "rates")).toContain("Add rate card");
+  expect(panelHtml(ratesUnpriced, "rates")).toContain("Prefill Bunny USD defaults");
 
   // Priced Overview: shows month-to-date, forecast, burn rate, runway, and daily spend without unpriced banner or "No samples".
   const pricedData: UsageResponse = {
@@ -302,23 +322,114 @@ test("UsageDetails splits sections into five tabs and shows the unpriced prompt 
     <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
+  expectOnlyVisible(overviewPriced, "overview");
   expect(overviewPriced).not.toContain("Usage isn’t priced yet.");
-  expect(overviewPriced).toContain("Estimated month to date");
-  expect(overviewPriced).toContain("$50.00");
-  expect(overviewPriced).toContain("Forecast");
-  expect(overviewPriced).toContain("$120.00");
-  expect(overviewPriced).toContain("Burn rate &amp; budget runway");
-  expect(overviewPriced).toContain("Daily spend trend (UTC)");
-  expect(overviewPriced).not.toContain("No samples");
-  expect(overviewPriced).not.toContain("Usage by pool");
-  expect(overviewPriced).not.toContain("Monthly spend limits");
+  const overviewPricedPanel = panelHtml(overviewPriced, "overview");
+  expect(overviewPricedPanel).toContain("Estimated month to date");
+  expect(overviewPricedPanel).toContain("$50.00");
+  expect(overviewPricedPanel).toContain("Forecast");
+  expect(overviewPricedPanel).toContain("$120.00");
+  expect(overviewPricedPanel).toContain("Burn rate &amp; budget runway");
+  expect(overviewPricedPanel).toContain("Daily spend trend (UTC)");
+  expect(overviewPricedPanel).not.toContain("No samples");
 
   // Priced Rates: shows saved rate card prices and "Add new prices" button.
   const ratesPriced = renderToStaticMarkup(
     <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
-  expect(ratesPriced).toContain("Add new prices");
-  expect(ratesPriced).toContain("$0.02");
-  expect(ratesPriced).toContain("$0.000313");
+  expectOnlyVisible(ratesPriced, "rates");
+  const ratesPricedPanel = panelHtml(ratesPriced, "rates");
+  expect(ratesPricedPanel).toContain("Add new prices");
+  expect(ratesPricedPanel).toContain("$0.02");
+  expect(ratesPricedPanel).toContain("$0.000313");
+});
+
+test("switching Usage tabs preserves inline rate-card dirty state so background refresh does not clobber edits", async () => {
+  const start = Date.UTC(2026, 10, 1);
+  const end = Date.UTC(2026, 11, 1);
+  const unpricedData: UsageResponse = {
+    period: { start, end, current: true },
+    estimate: {
+      through: start + 86_400_000,
+      totals: unpriced,
+      pools: [{ poolId: "pool-a", ...unpriced }],
+      regions: [],
+      days: [],
+      complete: true,
+      forecast: null,
+      forecastUnavailable: "unpriced",
+      source: "unverified",
+      measured: true,
+      lastCollectedAt: start + 86_400_000,
+    },
+    rateCards: [],
+    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
+    assumptions: [],
+  };
+
+  let lastRendered: ReactElement | null = null;
+  let fetchCount = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    fetchCount++;
+    const url = String(input);
+    const body = url.startsWith("/v1/budgets") ? { period: { start, end }, budgets: [] } : unpricedData;
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+
+  try {
+    const container = {
+      hidden: false,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+    const view = createUsage(container, {
+      createContainerRoot: () => ({
+        render(node) { lastRendered = node as ReactElement | null; },
+        unmount() {},
+      }),
+    });
+    view.setActive(true);
+    view.show({
+      csrfToken: "csrf-token",
+      capabilities: { installation: ["view-usage", "edit-budget-policy"], pool: ["view-usage"] },
+    }, [{ id: "pool-a", name: "Pool A" }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const initialFetches = fetchCount;
+    expect(initialFetches).toBeGreaterThanOrEqual(2);
+
+    const findDetails = (node: unknown): { props: { inlineDirty?: () => void; editor: { discard: () => void } } } | null => {
+      if (!node || typeof node !== "object") return null;
+      const el = node as { type?: unknown; props?: { children?: unknown; inlineDirty?: () => void; editor?: { discard: () => void } } };
+      if (el.type === UsageDetails) return el as { props: { inlineDirty?: () => void; editor: { discard: () => void } } };
+      const children = el.props?.children;
+      if (Array.isArray(children)) {
+        for (const child of children) {
+          const found = findDetails(child);
+          if (found) return found;
+        }
+      } else if (children) {
+        return findDetails(children);
+      }
+      return null;
+    };
+
+    const details = findDetails(lastRendered);
+    expect(details).not.toBeNull();
+    // Mark inline rate-card form dirty, then switch tabs and discard an unrelated dialog.
+    view.setTab("rates");
+    details!.props.inlineDirty?.();
+    view.setTab("overview");
+    details!.props.editor.discard();
+
+    // Background refresh must skip while inline rate-card edits remain unsaved.
+    view.refresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetchCount).toBe(initialFetches);
+
+    view.hide();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
