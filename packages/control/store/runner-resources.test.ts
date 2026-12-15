@@ -9,6 +9,7 @@ import {
   maxPersistentVolumeSizeGb,
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
+  redactExtraContainers,
   validatePodLayout,
   validatePoolResources,
   type PoolExtraContainer,
@@ -24,7 +25,6 @@ function postgresSidecar(overrides: Partial<PoolExtraContainer> = {}): PoolExtra
     environment: { POSTGRES_PASSWORD: "ci" },
     cpuMillis: 2_000,
     memoryMiB: 8_192,
-    ephemeralGiB: 10,
     readinessProbe: { type: "tcp", port: 5432 },
     ...overrides,
   };
@@ -55,18 +55,12 @@ test("enforces exact-limit vs 1-unit-over boundaries for CPU, memory, ephemeral 
     expect.objectContaining({ code: "runner-memory-exceeds-maximum", field: "runnerResources.limits.memoryMiB" }),
   ]);
 
-  // 1 GiB over fixed 10 GiB ephemeral disk rejected on runner and extra container.
+  // 1 GiB over fixed 10 GiB ephemeral disk rejected on runner.
   expect(validatePodLayout({
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
     runnerEphemeralGiB: 11,
   }, defaultPodResourceCeiling)).toEqual([
     expect.objectContaining({ code: "ephemeral-disk-exceeds-maximum" }),
-  ]);
-  expect(validatePodLayout({
-    runnerLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
-    extraContainers: [postgresSidecar({ ephemeralGiB: 11 })],
-  }, defaultPodResourceCeiling)).toEqual([
-    expect.objectContaining({ code: "ephemeral-disk-exceeds-maximum", field: "extraContainers[0].ephemeralGiB" }),
   ]);
 
   // 1 volume over max 2 volumes rejected; 1 GB over 100 GB volume rejected.
@@ -161,4 +155,21 @@ test("computes pod headroom and persistent volume monthly cost ($0.10/GB-month)"
     overLimit: false,
     issues: [],
   });
+});
+
+test("redactExtraContainers strips plaintext env and sealed ciphertexts while keeping sorted keys", () => {
+  const redacted = redactExtraContainers([
+    postgresSidecar({
+      environment: { POSTGRES_USER: "ci", POSTGRES_PASSWORD: "super-secret-value" },
+      sealedEnvironment: "v1:ciphertext",
+      keepEnvironmentKeys: ["POSTGRES_DB"],
+    }),
+  ]);
+  expect(redacted).toHaveLength(1);
+  expect(redacted![0]).not.toHaveProperty("environment");
+  expect(redacted![0]).not.toHaveProperty("sealedEnvironment");
+  expect(redacted![0]).not.toHaveProperty("keepEnvironmentKeys");
+  expect(redacted![0]!.environmentKeys).toEqual(["POSTGRES_DB", "POSTGRES_PASSWORD", "POSTGRES_USER"]);
+  expect(JSON.stringify(redacted)).not.toContain("super-secret-value");
+  expect(JSON.stringify(redacted)).not.toContain("v1:ciphertext");
 });

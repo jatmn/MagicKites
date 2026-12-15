@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { containerRows, sameRunnerRow, type FleetResponse } from "./fleet-model.ts";
-import { PoolDirectory } from "./dashboard-pages.tsx";
+import { collectFleetAttentionItems, FleetAttention, PoolDirectory, summarizeFleetHealth } from "./dashboard-pages.tsx";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
@@ -571,8 +571,21 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
     }],
   });
 
-  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const fleetData = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const { pools } = fleetData;
   expect(pools[0]!.podLimitsExceeded?.length).toBeGreaterThan(0);
+
+  // Fleet surfaces an immediate visible alert banner + Pool Settings link BEFORE any scale-up is attempted.
+  const attentionHtml = renderToStaticMarkup(<FleetAttention data={fleetData} canCreate={false} />);
+  expect(attentionHtml).toContain("exceeds the active per-app resource maximum");
+  expect(attentionHtml).toContain("Open Over-limit pool settings");
+  expect(attentionHtml).toContain("#/pools/pool-over");
+  expect(summarizeFleetHealth(fleetData, undefined)).toMatchObject({ label: "Critical", tone: "critical" });
+  expect(collectFleetAttentionItems(fleetData, undefined)).toContainEqual(expect.objectContaining({
+    id: "pool-limits:pool-over",
+    severity: "critical",
+    href: "#/pools/pool-over",
+  }));
 
   const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
   const panelHtml = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status="" actions={actions} />);
@@ -605,6 +618,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
         name: "postgres",
         registryId: "dockerhub",
         image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+        keepEnvironmentKeys: ["POSTGRES_PASSWORD"],
         cpuMillis: 2_000,
         memoryMiB: 8_192,
       }]}
@@ -615,6 +629,10 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   );
   expect(layoutHtml).toContain("Exceeds pod maximum");
   expect(layoutHtml).toContain("10 GiB per container");
+  expect(layoutHtml).toContain("10 GiB (fixed per container)");
+  expect(layoutHtml).toContain("Look up digest");
+  expect(layoutHtml).toContain("Saved variables (values hidden");
+  expect(layoutHtml).toContain("POSTGRES_PASSWORD");
   expect(layoutHtml).toContain("10 MB/s read/write");
   expect(layoutHtml).toContain("$0.10/GB-month");
   expect(layoutHtml).toContain("$2.50/mo per runner");

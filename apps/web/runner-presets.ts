@@ -95,7 +95,7 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
           namespace: "library",
           name: "postgres",
           tag: "16-alpine",
-          digest: "sha256:4a2f76c7e2c79d6c01f74f9e2f2f1e1a0b0c0d0e0f1a2b3c4d5e6f708192a3b4",
+          digest: "",
         },
         environment: {
           POSTGRES_USER: "ci",
@@ -104,7 +104,6 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
         },
         cpuMillis: 1_000,
         memoryMiB: 2_048,
-        ephemeralGiB: ephemeralStorageLimitGiB,
         readinessProbe: {
           type: "tcp",
           port: 5432,
@@ -131,11 +130,10 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
           namespace: "library",
           name: "redis",
           tag: "7-alpine",
-          digest: "sha256:9b1e5a4d3c2b1a0f8e7d6c5b4a39281716253443526170899a8b7c6d5e4f3a2b",
+          digest: "",
         },
         cpuMillis: 500,
         memoryMiB: 1_024,
-        ephemeralGiB: ephemeralStorageLimitGiB,
         readinessProbe: {
           type: "tcp",
           port: 6379,

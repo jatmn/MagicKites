@@ -4272,7 +4272,8 @@ test("pool configuration API validates and persists extra containers and persist
   expect(overVols.status).toBe(400);
   expect(await overVols.json()).toMatchObject({ error: "invalid-field", field: "volumes" });
 
-  // Valid multi-container + volume layout persists and reloads cleanly.
+  // Valid multi-container + volume layout persists encrypted at rest, never returns plaintext secrets, and preserves secrets across edits.
+  const secretPassword = "pg-super-secret-value-98765";
   const savedRes = await f.send(config, write({
     revision: 0,
     runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
@@ -4280,7 +4281,7 @@ test("pool configuration API validates and persists extra containers and persist
       name: "postgres",
       registryId: "dockerhub",
       image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
-      environment: { POSTGRES_PASSWORD: "ci" },
+      environment: { POSTGRES_USER: "ci", POSTGRES_PASSWORD: secretPassword },
       cpuMillis: 1_000,
       memoryMiB: 2_048,
       readinessProbe: { type: "tcp", port: 5432 },
@@ -4289,13 +4290,91 @@ test("pool configuration API validates and persists extra containers and persist
     volumes: [{ name: "pgdata", sizeGb: 20 }],
   }, "PUT"));
   expect(savedRes.status).toBe(200);
-  expect(await savedRes.json()).toMatchObject({
+  const savedBodyText = await savedRes.text();
+  expect(savedBodyText).not.toContain(secretPassword);
+  expect(JSON.parse(savedBodyText)).toMatchObject({
     configuration: {
       revision: 1,
-      extraContainers: [expect.objectContaining({ name: "postgres", cpuMillis: 1_000, memoryMiB: 2_048 })],
+      extraContainers: [expect.objectContaining({
+        name: "postgres",
+        cpuMillis: 1_000,
+        memoryMiB: 2_048,
+        environmentKeys: ["POSTGRES_PASSWORD", "POSTGRES_USER"],
+      })],
       volumes: [{ name: "pgdata", sizeGb: 20 }],
     },
   });
+
+  // Raw SQLite row and audit operation row MUST NOT contain plaintext secret values.
+  const rawRow = f.observe.query("SELECT extra_containers_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string };
+  expect(rawRow.json).not.toContain(secretPassword);
+  const storedContainers = JSON.parse(rawRow.json) as Array<{ sealedEnvironment?: string; environment?: unknown }>;
+  expect(storedContainers[0]!.environment).toBeUndefined();
+  expect(storedContainers[0]!.sealedEnvironment).toMatch(/^v1:/);
+  const auditRows = f.observe.query("SELECT target_json AS json FROM operations WHERE pool_id = 'pool-b' AND kind = 'pool-configuration'").all() as Array<{ json: string }>;
+  for (const row of auditRows) {
+    expect(row.json).not.toContain(secretPassword);
+    expect(row.json).not.toContain("v1:");
+  }
+
+  // GET configuration and GET /v1/fleet never return plaintext sidecar secrets or ciphertexts.
+  const headers = { Cookie: write(null).headers.Cookie };
+  const getConfigText = await (await f.send(config, { headers })).text();
+  expect(getConfigText).not.toContain(secretPassword);
+  expect(getConfigText).not.toContain("v1:");
+  const fleetText = await (await f.send("/v1/fleet", { headers })).text();
+  expect(fleetText).not.toContain(secretPassword);
+  expect(fleetText).not.toContain("v1:");
+
+  // Editing container CPU/memory with keepEnvironmentKeys preserves the encrypted secret value without re-entering it.
+  const editRes = await f.send(config, write({
+    revision: 1,
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+      keepEnvironmentKeys: ["POSTGRES_PASSWORD"],
+      environment: { POSTGRES_USER: "ci_rotated" },
+      cpuMillis: 1_500,
+      memoryMiB: 2_048,
+      readinessProbe: { type: "tcp", port: 5432 },
+      volumeMounts: [{ volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" }],
+    }],
+  }, "PUT"));
+  expect(editRes.status).toBe(200);
+  expect(await editRes.text()).not.toContain(secretPassword);
+  const updatedRow = f.observe.query("SELECT extra_containers_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string };
+  expect(updatedRow.json).not.toContain(secretPassword);
+  const updatedStored = JSON.parse(updatedRow.json) as Array<{ sealedEnvironment: string }>;
+  const decrypted = await new SecretBox(f.parts.config.secretsKey).openContainerEnv("pool-b", "postgres", updatedStored[0]!.sealedEnvironment);
+  expect(decrypted).toEqual({ POSTGRES_PASSWORD: secretPassword, POSTGRES_USER: "ci_rotated" });
+});
+
+test("unknown Bunny account limits use the same trial ceiling fallback across Fleet, Alerts, Save, and Engine", async () => {
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    setupFetch: async () => Response.json({}, { status: 403 }),
+  });
+  await f.lease.step();
+  seed(f.observe);
+  // Seed pool-b with 2 vCPU / 8 GiB (no active runners, so no app overview has been observed yet).
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-b'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+
+  // Configuration, Fleet, and Alerts all agree on minimumPodResourceCeiling (1 vCPU / 4 GiB) and immediately flag pool-b BEFORE any scale-up.
+  const cfg = await (await f.send("/v1/pools/pool-b/configuration", { headers })).json();
+  expect(cfg.podCeiling).toEqual(minimumPodResourceCeiling);
+
+  const fleetRes = await (await f.send("/v1/pools/pool-b", { headers })).json();
+  expect(fleetRes.pool.podCeiling).toEqual(minimumPodResourceCeiling);
+  expect(fleetRes.pool.podLimitsExceeded?.length).toBeGreaterThan(0);
+
+  const alertsRes = await (await f.send("/v1/alerts?pool=pool-b", { headers })).json();
+  expect(alertsRes.alerts).toContainEqual(expect.objectContaining({ kind: "pod-limits-exceeded", poolId: "pool-b", severity: "critical" }));
 });
 
 test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role end-to-end", async () => {

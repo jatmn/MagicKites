@@ -77,6 +77,12 @@ function optionalCount(value: unknown): number | null {
   return value == null ? null : count(value);
 }
 
+function optionalBoolean(value: unknown): boolean | null {
+  if (value == null) return null;
+  if (typeof value !== "boolean") throw new ProviderError("invalid-response");
+  return value;
+}
+
 function timestamp(value: unknown): string {
   const raw = text(value);
   if (!Number.isFinite(Date.parse(raw))) throw new ProviderError("invalid-response");
@@ -128,13 +134,37 @@ function parseOverviewContainer(value: unknown) {
   if (exitCode != null && (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))) {
     throw new ProviderError("invalid-response");
   }
+  const ready = optionalBoolean(container.ready ?? container.isReady);
+  const healthStatus = optionalText(container.healthStatus ?? container.readinessStatus);
   return {
     id: text(container.id),
     name: text(container.name),
     status: text(container.status),
     restarts: optionalCount(container.numberOfRestarts),
     exitCode: exitCode ?? null,
+    ...(ready === null ? {} : { ready }),
+    ...(healthStatus === null ? {} : { healthStatus }),
   };
+}
+
+const bunnyReadyContainerStatuses = new Set(["running", "ready", "active", "healthy"]);
+const bunnyHealthyReadinessStatuses = new Set(["ready", "healthy", "passing", "ok"]);
+
+/**
+ * Determine whether a Bunny overview container is ready.
+ * Strictly honors explicit `ready`/`isReady` booleans and `healthStatus`/`readinessStatus`
+ * strings when Bunny includes them, and otherwise falls back to container `status`.
+ */
+export function isBunnyContainerReady(container: {
+  status: string;
+  ready?: boolean | null;
+  healthStatus?: string | null;
+}): boolean {
+  if (container.ready === false) return false;
+  if (container.healthStatus != null && !bunnyHealthyReadinessStatuses.has(container.healthStatus.toLowerCase())) {
+    return false;
+  }
+  return bunnyReadyContainerStatuses.has(container.status.toLowerCase());
 }
 
 function parsePod(value: unknown) {

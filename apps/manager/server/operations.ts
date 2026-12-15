@@ -24,6 +24,7 @@ import {
   readFleetCapacity,
   readPoolCapacity,
   readPoolConfiguration,
+  readStoredExtraContainers,
   readOperationView,
   setEmptyPoolConfiguration,
   setFleetCapacity,
@@ -207,10 +208,12 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
         environment[key] = value;
       }
     }
-    let ephemeralGiB: number | undefined;
-    if (item.ephemeralGiB !== undefined) {
-      if (typeof item.ephemeralGiB !== "number") throw new RequestError(400, "invalid-field", `${prefix}.ephemeralGiB`);
-      ephemeralGiB = item.ephemeralGiB;
+    let keepEnvironmentKeys: string[] | undefined;
+    if (item.keepEnvironmentKeys !== undefined) {
+      if (!Array.isArray(item.keepEnvironmentKeys) || item.keepEnvironmentKeys.some((entry) => typeof entry !== "string")) {
+        throw new RequestError(400, "invalid-field", `${prefix}.keepEnvironmentKeys`);
+      }
+      keepEnvironmentKeys = [...new Set(item.keepEnvironmentKeys.map((entry) => entry.trim()).filter(Boolean))];
     }
     let readinessProbe: ContainerReadinessProbe | undefined;
     if (item.readinessProbe !== undefined) {
@@ -249,9 +252,9 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
         digest: image.digest.trim(),
       },
       ...(environment && Object.keys(environment).length ? { environment } : {}),
+      ...(keepEnvironmentKeys?.length ? { keepEnvironmentKeys } : {}),
       cpuMillis,
       memoryMiB,
-      ...(ephemeralGiB !== undefined ? { ephemeralGiB } : {}),
       ...(readinessProbe ? { readinessProbe } : {}),
       ...(volumeMounts?.length ? { volumeMounts } : {}),
     };
@@ -363,6 +366,55 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
   function require(user: AuthenticatedPrincipal, capability: Capability, poolId?: string): void {
     const scope = poolId === undefined ? { kind: "installation" as const } : { kind: "pool" as const, poolId };
     if (!options.grants.allows(user.githubUserId, capability, scope)) throw new RequestError(403, "forbidden");
+  }
+
+  async function sealExtraContainersForPool(
+    poolId: string,
+    containers: readonly PoolExtraContainer[],
+    existingStored?: readonly PoolExtraContainer[],
+  ): Promise<PoolExtraContainer[]> {
+    const existingByName = new Map((existingStored ?? []).map((entry) => [entry.name, entry]));
+    return Promise.all(containers.map(async (container, index) => {
+      const { environment, keepEnvironmentKeys, environmentKeys: _ignoredKeys, sealedEnvironment: _ignoredSealed, ...base } = container;
+      const merged: Record<string, string> = {};
+      if (keepEnvironmentKeys?.length) {
+        const prior = existingByName.get(container.name);
+        if (!prior) {
+          throw new RequestError(400, "invalid-field", `extraContainers[${index}].keepEnvironmentKeys`,
+            `Container "${container.name}" has no saved environment variables to keep.`);
+        }
+        let priorEnv: Record<string, string> = {};
+        if (prior.sealedEnvironment) {
+          try {
+            priorEnv = await options.secrets.openContainerEnv(poolId, container.name, prior.sealedEnvironment);
+          } catch {
+            throw new RequestError(500, "container-env-unreadable");
+          }
+        } else if (prior.environment) {
+          priorEnv = prior.environment;
+        }
+        for (const key of keepEnvironmentKeys) {
+          if (!Object.hasOwn(priorEnv, key)) {
+            throw new RequestError(400, "invalid-field", `extraContainers[${index}].keepEnvironmentKeys`,
+              `Saved environment variable "${key}" was not found on container "${container.name}".`);
+          }
+          merged[key] = priorEnv[key]!;
+        }
+      }
+      if (environment) {
+        for (const [key, value] of Object.entries(environment)) {
+          merged[key] = value;
+        }
+      }
+      const keys = Object.keys(merged).sort();
+      if (keys.length === 0) return base;
+      const sealedEnvironment = await options.secrets.sealContainerEnv(poolId, container.name, merged);
+      return {
+        ...base,
+        sealedEnvironment,
+        environmentKeys: keys,
+      };
+    }));
   }
 
   async function verifyNamePattern(pattern: string, deadline: number, signal: AbortSignal): Promise<void> {
@@ -505,6 +557,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (podCeiling) {
       assertValidPoolLayout({ runnerResources, extraContainers, volumes }, podCeiling);
     }
+    const sealedExtraContainers = extraContainers?.length
+      ? await sealExtraContainersForPool(poolId, extraContainers)
+      : extraContainers;
     const adminCeiling = count(body, "adminCeiling", 1, 1_000);
     let scalingJson: string | undefined;
     if (Object.hasOwn(body, "scalingPolicy")) {
@@ -555,7 +610,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         },
         adminCeiling,
         runnerResources,
-        extraContainers,
+        extraContainers: sealedExtraContainers,
         volumes,
         scalingJson,
         actorId: String(user.githubUserId),
@@ -672,6 +727,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         extraContainers: change.extraContainers ?? saved.extraContainers,
         volumes: change.volumes ?? saved.volumes,
       }, podCeiling);
+      if (change.extraContainers !== undefined) {
+        const existingStored = await readStoredExtraContainers(options.store, poolId);
+        change.extraContainers = await sealExtraContainersForPool(poolId, change.extraContainers, existingStored);
+      }
     }
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     if (change.queue || Object.hasOwn(body, "agentToken")) {

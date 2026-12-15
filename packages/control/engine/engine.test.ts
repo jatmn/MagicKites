@@ -3432,14 +3432,20 @@ test("closed grandfather gap blocks creating new runners on an over-limit saved 
   expect(f.runners()).toEqual([]);
 });
 
-test("multi-container pool passes extraContainers and volumes to createRunnerApp and requires all containers ready before promoting runner", async () => {
+test("multi-container pool unseals sidecar env for createRunnerApp, gates on explicit container readiness + digests, and promotes once all match", async () => {
   const f = await fixture();
+  const secrets = new SecretBox(Buffer.alloc(32, 7).toString("base64url"));
+  f.deps.openContainerEnv = (poolId, containerName, sealed) => secrets.openContainerEnv(poolId, containerName, sealed);
+
   const pgDigest = `sha256:${"e".repeat(64)}`;
-  const extraContainers = [{
+  const wrongPgDigest = `sha256:${"9".repeat(64)}`;
+  const sealedEnv = await secrets.sealContainerEnv("pool-a", "postgres", { POSTGRES_PASSWORD: "top-secret-db-password" });
+  const storedExtraContainers = [{
     name: "postgres",
     registryId: "dockerhub",
     image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
-    environment: { POSTGRES_PASSWORD: "ci" },
+    sealedEnvironment: sealedEnv,
+    environmentKeys: ["POSTGRES_PASSWORD"],
     cpuMillis: 1_000,
     memoryMiB: 2_048,
     readinessProbe: { type: "tcp" as const, port: 5432 },
@@ -3452,12 +3458,13 @@ test("multi-container pool passes extraContainers and volumes to createRunnerApp
     actor: "fixture-actor",
     now: f.now,
     runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
-    extraContainers,
+    extraContainers: storedExtraContainers,
     volumes,
   })).toBe("saved");
 
-  // While postgres is still Starting, Buildkite registration alone cannot mark the runner ready.
-  let postgresStatus = "Starting";
+  // While postgres has ready: false (even with status: Running), Buildkite registration alone cannot mark the runner ready.
+  let postgresReady: boolean | undefined = false;
+  let deployedPgDigest = pgDigest;
   f.deps.bunny.getOverview = async () => ({
     status: "Running",
     activeInstances: 1,
@@ -3475,19 +3482,36 @@ test("multi-container pool passes extraContainers and volumes to createRunnerApp
         ephemeralStorageLimitBytes: 10 * 2 ** 30,
         outboundBytesPerSecond: 0,
         containers: [
-          { id: "c-runner", name: "runner", status: "Running", restarts: 0, exitCode: null },
-          { id: "c-pg", name: "postgres", status: postgresStatus, restarts: 0, exitCode: null },
+          { id: "c-runner", name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null },
+          { id: "c-pg", name: "postgres", status: "Running", ...(postgresReady === undefined ? {} : { ready: postgresReady }), restarts: 0, exitCode: null },
         ],
       }],
     }],
+  });
+  f.deps.bunny.getApp = async (appId) => ({
+    id: appId,
+    name: "pool-a-01",
+    status: "Running",
+    containers: [
+      { id: "t-runner", name: "runner", image: "jatmn/runner:0.2.0", imageDigest: digest },
+      { id: "t-pg", name: "postgres", image: "library/postgres:16-alpine", imageDigest: deployedPgDigest },
+    ],
   });
 
   const op = await f.submit("pool-a", "scale", { runners: 1 });
   expect((await advance(f.deps, op)).outcome).toBe("created");
   expect(f.calls.create).toHaveLength(1);
-  expect(f.calls.create[0]).toMatchObject({ extraContainers, volumes });
+  // Decrypted secret env is passed to Bunny createRunnerApp, with no sealedEnvironment field leaked.
+  expect(f.calls.create[0]).toMatchObject({
+    volumes,
+    extraContainers: [expect.objectContaining({
+      name: "postgres",
+      environment: { POSTGRES_PASSWORD: "top-secret-db-password" },
+    })],
+  });
+  expect(f.calls.create[0]!.extraContainers![0]).not.toHaveProperty("sealedEnvironment");
 
-  // Register the Buildkite agent for the newly created app, but postgres is still Starting.
+  // Register the Buildkite agent, but postgres reports ready: false even though status is Running.
   const createdAppId = f.runners()[0]!.appId!;
   f.registrations.push({
     id: "agent-multi-1", graphqlId: "gql-multi-1", name: "pool-a-01", queue: "queue-pool-a",
@@ -3498,10 +3522,23 @@ test("multi-container pool passes extraContainers and volumes to createRunnerApp
   expect((await advance(f.deps, op)).outcome).toBe("containers-not-ready");
   expect(f.runners()[0]!.state).toBe("starting");
 
-  // Once postgres is Running, the runner promotes to ready and the operation completes.
-  postgresStatus = "Running";
+  // Once postgres is ready: true AND all container digests match, the runner promotes to ready and completes.
+  postgresReady = true;
   f.advanceTime(15_000);
   expect((await advance(f.deps, op)).outcome).toBe("registered");
   expect((await advance(f.deps, op)).outcome).toBe("done");
   expect(f.runners()[0]!.state).toBe("ready");
+
+  // If a second runner's deployed sidecar digest does not match the pin, verification flags container-digest-mismatch.
+  deployedPgDigest = wrongPgDigest;
+  const op2 = await f.submit("pool-a", "scale", { runners: 2 });
+  expect((await advance(f.deps, op2)).outcome).toBe("created");
+  const secondAppId = f.runners()[1]!.appId!;
+  f.registrations.push({
+    id: "agent-multi-2", graphqlId: "gql-multi-2", name: "pool-a-02", queue: "queue-pool-a",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: secondAppId, bunnyPodId: "pod-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, op2)).outcome).toBe("container-digest-mismatch");
 });

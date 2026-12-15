@@ -90,7 +90,7 @@ measure_ephemeral_bytes() {
         _b=$(dir_bytes "$home_dir/git-mirrors")
         _total=$((_total + _b))
     fi
-    if [ -n "${BK_BUNNY_SYSTEM_TMP_DIR-}" ] && [ -d "$sys_tmp_dir" ]; then
+    if [ -n "$sys_tmp_dir" ] && [ -d "$sys_tmp_dir" ] && [ "$sys_tmp_dir" != "$tmp_dir" ] && [ "$sys_tmp_dir" != "$builds_dir" ]; then
         _b=$(dir_bytes "$sys_tmp_dir")
         _total=$((_total + _b))
     fi

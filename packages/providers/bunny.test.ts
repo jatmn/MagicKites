@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BunnyClient, probeBunnyPermissions } from "./bunny.ts";
+import { BunnyClient, isBunnyContainerReady, probeBunnyPermissions } from "./bunny.ts";
 
 const fixtureKey = "fixture-access-key";
 const bucket = "2026-11-28T12:00:00Z";
@@ -195,6 +195,35 @@ test("reads overview indicators and keeps missing pod measurements distinct from
         }],
       }],
     });
+  });
+});
+
+test("overview container readiness strictly honors explicit ready and healthStatus fields over Running status", async () => {
+  await withBunny(() => Response.json({
+    status: "Running",
+    activeInstances: { indicator: 1 },
+    desiredInstances: 1,
+    limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30 },
+    regions: [{
+      region: "DE",
+      pods: [{
+        name: "pod-probe",
+        status: "Running",
+        containers: [
+          { id: "c1", name: "runner", status: "Running", ready: true, numberOfRestarts: 0 },
+          { id: "c2", name: "postgres", status: "Running", ready: false, numberOfRestarts: 0 },
+          { id: "c3", name: "redis", status: "Running", healthStatus: "unhealthy", numberOfRestarts: 0 },
+          { id: "c4", name: "legacy", status: "Running", numberOfRestarts: 0 },
+        ],
+      }],
+    }],
+  }), async (client) => {
+    const overview = await client.getOverview("runner-probe");
+    const containers = overview.regions[0]!.pods[0]!.containers;
+    expect(isBunnyContainerReady(containers[0]!)).toBe(true);
+    expect(isBunnyContainerReady(containers[1]!)).toBe(false);
+    expect(isBunnyContainerReady(containers[2]!)).toBe(false);
+    expect(isBunnyContainerReady(containers[3]!)).toBe(true);
   });
 });
 

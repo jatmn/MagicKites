@@ -1,6 +1,9 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
-import type { PoolExtraContainer, PoolRunnerResources, PoolVolume, RunnerResourceLimits } from "./runner-resources.ts";
+import {
+  redactExtraContainers,
+  type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+} from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
@@ -841,9 +844,19 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
     ...configuration, revision: integer(revision),
     clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
     ...(typeof runnerResourcesJson === "string" ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
-    ...(typeof extraContainersJson === "string" ? { extraContainers: JSON.parse(extraContainersJson) as PoolExtraContainer[] } : {}),
+    ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
     ...(typeof volumesJson === "string" ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
   };
+}
+
+/** Read the raw stored extra containers (including sealedEnvironment ciphertext) for server-side merge on PUT. */
+export async function readStoredExtraContainers(store: BatchRunner, poolId: string): Promise<PoolExtraContainer[] | undefined> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT extra_containers_json AS extraContainersJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+    args: { $poolId: poolId },
+  }]);
+  const raw = rows![0]?.extraContainersJson;
+  return typeof raw === "string" ? JSON.parse(raw) as PoolExtraContainer[] : undefined;
 }
 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
@@ -907,7 +920,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
           $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region,
-            runnerResources: change.runnerResources, extraContainers: change.extraContainers, volumes: change.volumes,
+            runnerResources: change.runnerResources, extraContainers: redactExtraContainers(change.extraContainers), volumes: change.volumes,
             tokenRotated: !!change.token }) },
       },
     ]);

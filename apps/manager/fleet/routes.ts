@@ -1,5 +1,5 @@
 import {
-  defaultPodResourceCeiling, validatePoolResources,
+  defaultPodResourceCeiling, redactExtraContainers, validatePoolResources,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
@@ -323,7 +323,7 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     region: pool.region,
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
-    ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
+    ...(pool.extraContainers?.length ? { extraContainers: redactExtraContainers(pool.extraContainers) } : {}),
     ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
     ...(layoutIssues.length ? { podLimitsExceeded: layoutIssues.map((issue) => issue.message) } : {}),
     ...(pool.scalingMode !== undefined ? { scalingMode: pool.scalingMode } : {}),

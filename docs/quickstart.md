@@ -352,12 +352,12 @@ accounts).
 
 1. Keep the primary `runner` container at **Standard** (`2 vCPU / 8 GiB`) or
    another size that leaves headroom for the sidecar.
-2. Under **Optional extra containers (sidecars)**, add `postgres`:
-   - **Image:** `library/postgres:16-alpine` pinned to a Linux AMD64 `sha256:` digest
-   - **CPU / memory share:** `1 vCPU / 2048 MiB` (total pod allocation: `3 vCPU / 10 GiB`, well within `8 vCPU / 32 GiB`)
-   - **Environment variables:** `POSTGRES_USER=ci`, `POSTGRES_PASSWORD=ci`, `POSTGRES_DB=ci_test`
+2. Under **Optional extra containers (sidecars)**, click **+ Postgres (localhost:5432)** (or add `postgres` manually):
+   - **Image:** `library/postgres:16-alpine` — use **Look up digest** (or paste a verified Linux AMD64 `sha256:` digest); templates never ship hardcoded placeholder digests
+   - **CPU / memory share:** `1 vCPU / 2048 MiB` (total pod allocation: `3 vCPU / 10 GiB`, well within `8 vCPU / 32 GiB`; temporary disk is fixed at `10 GiB` per container)
+   - **Environment variables:** `POSTGRES_USER=ci`, `POSTGRES_PASSWORD=ci`, `POSTGRES_DB=ci_test` (encrypted at rest with `SECRETS_KEY` and never returned in plaintext after saving)
    - **Readiness probe:** TCP port `5432`
-3. In your Buildkite pipeline step, connect directly to `localhost:5432`:
+3. In your Buildkite pipeline step, connect directly to `localhost:5432` (a short `pg_isready` wait is still recommended because Bunny's overview API does not always report probe readiness independently of container `Running` status):
 
 ```yaml
 steps:
@@ -366,12 +366,17 @@ steps:
       queue: ci-linux
     command: |
       export DATABASE_URL="postgres://ci:ci@127.0.0.1:5432/ci_test"
+      for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
       bun test
 ```
 
 A multi-container runner counts as ready only when **all** containers in the
-pod are ready. If `postgres` fails its readiness probe or restarts repeatedly,
-Fleet marks the runner unhealthy and raises an alert.
+pod match their pinned digests and report ready in Bunny's app overview
+(honoring explicit `ready`/`healthStatus` fields when returned by Bunny as well
+as pod and container `status`). If `postgres` crashes, restarts repeatedly, or
+stays unready, Fleet marks the runner unhealthy, raises an alert, and the
+control loop submits a rate-limited replacement (pausing the runner if repeated
+failures hit the replacement cap).
 
 ### Temporary disk (10 GiB cap), automatic cleanup, and persistent volumes
 

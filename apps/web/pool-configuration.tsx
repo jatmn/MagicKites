@@ -64,7 +64,10 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!active()) return;
       setLoaded(data);
       setPoolLimits(data.configuration.runnerResources?.limits ?? {});
-      setExtraContainers(data.configuration.extraContainers ?? []);
+      setExtraContainers((data.configuration.extraContainers ?? []).map((entry) => ({
+        ...entry,
+        ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
+      })));
       setVolumes(data.configuration.volumes ?? []);
       setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
       nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
@@ -128,8 +131,12 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         if (JSON.stringify(next) !== JSON.stringify(current.runnerResources ?? { limits: {}, overrides: [] })) {
           change.runnerResources = next;
         }
-        if (JSON.stringify(extraContainers) !== JSON.stringify(current.extraContainers ?? [])) {
-          change.extraContainers = extraContainers;
+        const initialContainers = (current.extraContainers ?? []).map((entry) => ({
+          ...entry,
+          ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
+        }));
+        if (JSON.stringify(extraContainers) !== JSON.stringify(initialContainers)) {
+          change.extraContainers = extraContainers.map(({ environmentKeys: _ignoredKeys, ...container }) => container);
         }
         if (JSON.stringify(volumes) !== JSON.stringify(current.volumes ?? [])) {
           change.volumes = volumes;

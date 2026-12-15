@@ -29,7 +29,7 @@ test("defines the 4 GitHub-matched runner size presets within Bunny's standard p
   ]);
 });
 
-test("CI guard: every built-in runner-size preset and layout template fits within defaultPodResourceCeiling (CPU, memory, ephemeral disk, volumes)", () => {
+test("CI guard: every built-in runner-size preset and layout template fits within defaultPodResourceCeiling and ships zero placeholder digests", () => {
   expect(RUNNER_SIZE_PRESETS.length).toBeGreaterThan(0);
   for (const preset of RUNNER_SIZE_PRESETS) {
     const issues = validatePodLayout({
@@ -40,14 +40,35 @@ test("CI guard: every built-in runner-size preset and layout template fits withi
   }
 
   expect(RUNNER_LAYOUT_TEMPLATES.length).toBeGreaterThan(0);
+  const resolvedTestDigest = `sha256:${"a".repeat(64)}`;
+  const syntheticHexPattern = /(?:01234567|0b0c0d0e|9a8b7c6d|deadbeef|cafebabe|12345678)/i;
   for (const template of RUNNER_LAYOUT_TEMPLATES) {
+    for (const extra of template.extraContainers) {
+      // Built-in sidecar templates must never ship synthetic/hardcoded placeholder digests.
+      expect(extra.image.digest, `Template "${template.id}" container "${extra.name}" must require live digest resolution`).toBe("");
+      expect(extra.image.digest).not.toMatch(syntheticHexPattern);
+    }
+    if (template.extraContainers.length > 0) {
+      // Saving an unresolved template directly must fail validation until a digest is looked up or pasted.
+      const unresolvedIssues = validatePodLayout({
+        runnerLimits: template.runnerLimits,
+        runnerEphemeralGiB: template.runnerEphemeralGiB,
+        extraContainers: template.extraContainers,
+        volumes: template.volumes,
+      }, defaultPodResourceCeiling);
+      expect(unresolvedIssues).toContainEqual(expect.objectContaining({ code: "invalid-container-digest" }));
+    }
+    // Once a digest is resolved, every template's CPU, memory, ephemeral disk, and volumes fit defaultPodResourceCeiling.
     const issues = validatePodLayout({
       runnerLimits: template.runnerLimits,
       runnerEphemeralGiB: template.runnerEphemeralGiB,
-      extraContainers: template.extraContainers,
+      extraContainers: template.extraContainers.map((extra) => ({
+        ...extra,
+        image: { ...extra.image, digest: resolvedTestDigest },
+      })),
       volumes: template.volumes,
     }, defaultPodResourceCeiling);
-    expect(issues, `Layout template "${template.id}" must fit defaultPodResourceCeiling`).toEqual([]);
+    expect(issues, `Layout template "${template.id}" must fit defaultPodResourceCeiling once digest is resolved`).toEqual([]);
   }
 });
 

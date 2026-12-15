@@ -52,6 +52,8 @@ export interface LoopPool {
   activityJson: string | null;
   /** The pool's current release digest; runners on another one are upgraded by replacement. */
   imageDigest: string | null;
+  /** Configured extra container names and pinned digests (never secrets), for drift & sidecar health checks. */
+  extraContainers?: Array<{ name: string; image: { digest: string } }>;
   /** Upgrades may retire a runner before its successor exists when there is no room for one more. */
   reducedCapacityUpgrade: boolean;
   /** An unfinished capacity operation, or one with an unresolved effect, holds the pool. */
@@ -93,6 +95,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
           ${latestPolicy("operating_maximum", "pool", "pools.pool_id")} AS operatingMaximum,
           coalesce(${latestPolicy("revision", "pool", "pools.pool_id")}, 0) AS policyRevision,
           pool_activity.snapshot_json AS activityJson, pools.image_digest AS imageDigest,
+          pools.extra_containers_json AS extraContainersJson,
           coalesce((SELECT reduced_capacity FROM pool_releases WHERE pool_releases.pool_id = pools.pool_id
             ORDER BY revision DESC LIMIT 1), 0) AS reducedCapacity,
           active.id AS activeId, active.kind AS activeKind, active.target_json AS activeTarget,
@@ -182,6 +185,10 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       policyRevision: int(row.policyRevision),
       activityJson: optionalText(row.activityJson),
       imageDigest: optionalText(row.imageDigest),
+      ...(typeof row.extraContainersJson === "string" ? {
+        extraContainers: (JSON.parse(row.extraContainersJson) as Array<{ name: string; image: { digest: string } }>)
+          .map(({ name, image }) => ({ name, image: { digest: image.digest } })),
+      } : {}),
       reducedCapacityUpgrade: int(row.reducedCapacity) === 1,
       activeCapacityOperation: typeof row.activeId === "string"
         ? {

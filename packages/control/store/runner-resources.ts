@@ -36,11 +36,16 @@ export interface PoolExtraContainer {
     tag: string;
     digest: string;
   };
+  /** Write-only input (and legacy read fallback); encrypted at rest and never returned by APIs. */
   environment?: Record<string, string>;
+  /** Sorted environment variable names configured on this container (keys only, never values). */
+  environmentKeys?: string[];
+  /** Existing configured environment variable names to preserve untouched on pool edits. */
+  keepEnvironmentKeys?: string[];
+  /** Server-side AES-256-GCM ciphertext stored in `pools.extra_containers_json`; never returned by APIs. */
+  sealedEnvironment?: string;
   cpuMillis: number;
   memoryMiB: number;
-  /** Optional declared ephemeral disk budget in GiB; fixed Bunny cap is 10 GiB per container. */
-  ephemeralGiB?: number;
   readinessProbe?: ContainerReadinessProbe;
   volumeMounts?: PoolVolumeMount[];
 }
@@ -67,7 +72,10 @@ export const ephemeralStorageLimitGiB = 10;
 export const ephemeralStorageLimitBytes = ephemeralStorageLimitGiB * bytesPerGiB;
 export const ephemeralStorageWarningRatio = 0.8;
 export const ephemeralStorageCriticalRatio = 0.9;
-/** Bunny Magic Containers hard persistent volume limits and published pricing/throughput. */
+/**
+ * Bunny Magic Containers hard persistent volume limits and published pricing/throughput.
+ * Source: https://bunny.net/docs/magic-containers/pricing (checked 2026-12-14).
+ */
 export const maxPersistentVolumesPerApp = 2;
 export const minPersistentVolumeSizeGb = 1;
 export const maxPersistentVolumeSizeGb = 100;
@@ -76,6 +84,28 @@ export const persistentVolumeMicrodollarsPerGbMonth = 100_000;
 export const persistentVolumeThroughputMBps = 10;
 export const maxExtraContainersPerApp = 4;
 export const maxRunnerSlot = 1_000;
+
+/**
+ * Strip plaintext environment values and sealed ciphertexts from extra containers
+ * before returning them in API responses, Fleet snapshots, or audit logs.
+ */
+export function redactExtraContainers(
+  containers: readonly PoolExtraContainer[] | undefined,
+): PoolExtraContainer[] | undefined {
+  if (!containers) return undefined;
+  return containers.map(({ environment, sealedEnvironment: _sealed, keepEnvironmentKeys, environmentKeys, ...rest }) => {
+    const keys = new Set<string>([
+      ...(environmentKeys ?? []),
+      ...(keepEnvironmentKeys ?? []),
+      ...Object.keys(environment ?? {}),
+    ]);
+    const sortedKeys = [...keys].sort();
+    return {
+      ...rest,
+      ...(sortedKeys.length ? { environmentKeys: sortedKeys } : {}),
+    };
+  });
+}
 
 const containerNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const volumeNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -333,6 +363,18 @@ export function validatePodLayout(
       }
     }
 
+    for (const keyListField of ["environmentKeys", "keepEnvironmentKeys"] as const) {
+      const list = container[keyListField];
+      if (list === undefined) continue;
+      if (!Array.isArray(list) || list.some((key) => typeof key !== "string" || !envNamePattern.test(key))) {
+        issues.push({
+          field: `${prefix}.${keyListField}`,
+          code: "invalid-container-env",
+          message: `Extra container "${container.name || index + 1}" has an invalid environment variable name.`,
+        });
+      }
+    }
+
     if (!Number.isSafeInteger(container.cpuMillis) || container.cpuMillis < 1 || container.cpuMillis > maxCpuMillis) {
       issues.push({
         field: `${prefix}.cpuMillis`,
@@ -351,15 +393,6 @@ export function validatePodLayout(
       });
     } else {
       extraMemoryMiB += container.memoryMiB;
-    }
-
-    if (container.ephemeralGiB !== undefined &&
-        (!Number.isFinite(container.ephemeralGiB) || container.ephemeralGiB <= 0 || container.ephemeralGiB > ephemeralStorageLimitGiB)) {
-      issues.push({
-        field: `${prefix}.ephemeralGiB`,
-        code: "ephemeral-disk-exceeds-maximum",
-        message: `Extra container "${container.name || index + 1}" temporary disk (${container.ephemeralGiB} GiB) exceeds Bunny's fixed ${ephemeralStorageLimitGiB} GiB per-container limit.`,
-      });
     }
 
     if (container.readinessProbe !== undefined) {

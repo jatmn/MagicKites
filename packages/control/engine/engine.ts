@@ -19,7 +19,7 @@ import {
   type OperationStep,
 } from "../store/operations.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
-import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
+import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient, type BunnyWriteClient } from "../../providers/bunny.ts";
 import { providerFailure, ProviderError, providerErrorKind as errorKind, ProviderWriteError } from "../../providers/http.ts";
 import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
 import {
@@ -80,6 +80,8 @@ export interface EngineDependencies {
   upgradeSmoke?: UpgradeSmoke;
   /** Decrypt a pool's agent token for a runner's environment. */
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
+  /** Decrypt an extra container's sealed environment map for a runner's sidecar template. */
+  openContainerEnv?(poolId: string, containerName: string, sealed: string): Promise<Record<string, string>>;
   /** BK_BUNNY_WRITES. While off, operations finish before any new mutation; readbacks continue. */
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
@@ -364,11 +366,9 @@ class Stepper {
   }
 }
 
-const readyContainerStatuses = new Set(["running", "ready", "active"]);
-
 /**
- * Multi-container pods count as ready only when the primary `runner` container
- * and every configured extra container are present and ready.
+ * Multi-container pods count as ready only when the pod itself, the primary
+ * `runner` container, and every configured extra container are present and ready.
  */
 export function allPodContainersReady(
   overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
@@ -380,11 +380,12 @@ export function allPodContainersReady(
   if (matching.length === 0) return false;
   const expectedNames = ["runner", ...extraContainers.map((container) => container.name)];
   return matching.every((pod) => {
+    if (!isBunnyContainerReady({ status: pod.status })) return false;
     if (pod.containers.length < expectedNames.length) return false;
     const byName = new Map(pod.containers.map((container) => [container.name, container]));
     return expectedNames.every((name) => {
       const observed = byName.get(name);
-      return observed !== undefined && readyContainerStatuses.has(observed.status.toLowerCase());
+      return observed !== undefined && isBunnyContainerReady(observed);
     });
   });
 }
@@ -550,6 +551,15 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         if (!allPodContainersReady(overview, pool.extraContainers, registered.bunnyPodId)) {
           return retry("containers-not-ready");
         }
+        let app: Awaited<ReturnType<typeof deps.bunny.getApp>>;
+        try {
+          app = await deps.bunny.getApp(runner.appId);
+        } catch (error) {
+          return retry(`containers-unknown-${errorKind(error)}`);
+        }
+        if (!allContainersMatchDigests(app.containers, runner.releaseDigest, pool.extraContainers)) {
+          return step.finish("needs_attention", "container-digest-mismatch");
+        }
       }
       if (isReleaseUpgrade(state.operation)) {
         if (matches.length !== 1 || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
@@ -672,13 +682,39 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     return step.finish("needs_attention", "runner-name-taken");
   }
 
-  // Decrypt before recording any intent: a token that can't be opened is a
+  // Decrypt before recording any intent: a token or sidecar secret that can't be opened is a
   // configuration problem, not an uncertain create.
   let agentToken: string;
   try {
     agentToken = await deps.openAgentToken(pool.poolId, pool.encryptedAgentToken);
   } catch {
     return step.finish("needs_attention", "agent-token-unreadable");
+  }
+  let resolvedExtraContainers: Parameters<EngineDependencies["bunnyWrite"]["createRunnerApp"]>[0]["extraContainers"];
+  if (pool.extraContainers?.length) {
+    try {
+      resolvedExtraContainers = await Promise.all(pool.extraContainers.map(async (extra) => {
+        let environment: Record<string, string> | undefined;
+        if (extra.sealedEnvironment) {
+          if (!deps.openContainerEnv) throw new Error("openContainerEnv-unavailable");
+          environment = await deps.openContainerEnv(pool.poolId, extra.name, extra.sealedEnvironment);
+        } else if (extra.environment && Object.keys(extra.environment).length > 0) {
+          environment = extra.environment;
+        }
+        return {
+          name: extra.name,
+          registryId: extra.registryId,
+          image: extra.image,
+          ...(environment && Object.keys(environment).length > 0 ? { environment } : {}),
+          cpuMillis: extra.cpuMillis,
+          memoryMiB: extra.memoryMiB,
+          ...(extra.readinessProbe ? { readinessProbe: extra.readinessProbe } : {}),
+          ...(extra.volumeMounts?.length ? { volumeMounts: extra.volumeMounts } : {}),
+        };
+      }));
+    } catch {
+      return step.finish("needs_attention", "container-env-unreadable");
+    }
   }
 
   // Budgets: a hold, stale or missing usage under an enforcing budget, or too
@@ -798,7 +834,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,
-      ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
+      ...(resolvedExtraContainers?.length ? { extraContainers: resolvedExtraContainers } : {}),
       ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
     });
     appId = created.id;

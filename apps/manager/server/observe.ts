@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ObservationStaleInfo, PoolSnapshot, ProviderAuthIssue, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
-import type { BunnyClient } from "../../../packages/providers/bunny.ts";
+import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import type {
   BuildkiteAgentStatus,
@@ -172,8 +172,13 @@ function podSnapshot(pod: Pod, region: string, overview: Overview) {
     region,
     firstSeenAt: null,
     status: pod.status,
-    containers: pod.containers.map(({ id, name, status, restarts, exitCode }) => ({
-      id, name, status, ready: isBunnyReadyStatus(status), restarts, exitCode,
+    containers: pod.containers.map((container) => ({
+      id: container.id,
+      name: container.name,
+      status: container.status,
+      ready: isBunnyContainerReady(container),
+      restarts: container.restarts,
+      exitCode: container.exitCode,
     })),
     agent: "unknown" as const,
     cpuCores: pod.cpuCores,

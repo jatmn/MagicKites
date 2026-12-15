@@ -309,6 +309,10 @@ export function describeOperationCode(code: string | null | undefined): string |
   if (code === "fleet-ceiling") return "fleet maximum runners reached";
   if (code === "pod-resource-limit-exceeded") return "pod resource limits exceed Bunny's per-pod maximum";
   if (code === "ephemeral-storage-high") return "ephemeral storage near 10 GiB limit";
+  if (code === "container-unhealthy") return "extra container unhealthy; replacing runner";
+  if (code === "container-unhealthy-rate-limited") return "extra container replacement rate-limited; runner paused";
+  if (code === "container-digest-mismatch") return "deployed container digests do not match pool pin";
+  if (code === "container-env-unreadable") return "sealed sidecar environment could not be decrypted";
   return null;
 }
 

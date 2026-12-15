@@ -121,14 +121,3 @@ export const bunnyDefaultRateCard: BuiltinRateCard = {
   source: bunnyRegionalEgress.source,
   updatedAt: bunnyRegionalEgress.checked,
 };
-
-/** Published Bunny Magic Containers persistent volume rate and throughput reference. */
-export const bunnyPersistentVolumeRate = {
-  usdPerGbMonth: 0.1,
-  microdollarsPerGbMonth: 100_000,
-  throughputMBps: 10,
-  maxVolumesPerApp: 2,
-  maxVolumeSizeGb: 100,
-  source: bunnyRegionalEgress.source,
-  checked: bunnyRegionalEgress.checked,
-} as const;

@@ -107,15 +107,17 @@ export interface AttentionItem {
 export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPayload | undefined): FleetHealthSummary {
   const { totals, pools } = data;
   const unavailablePools = Math.max(0, totals.totalPools - totals.observedPools);
+  const overLimitPools = pools.filter((pool) => Boolean(pool.podLimitsExceeded?.length)).length;
   const warningPools = pools.filter((pool) =>
-    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length)).length;
+    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length)).length;
   const inventoryFailures = pools.filter((pool) => Boolean(pool.control?.inventoryFailure)).length;
   const attentionPools = Math.max(unavailablePools, warningPools);
   const { open, critical } = countOpenAlerts(alertData);
 
-  if (critical > 0 || inventoryFailures > 0) {
+  if (critical > 0 || inventoryFailures > 0 || overLimitPools > 0) {
     const reasons: string[] = [];
     if (critical > 0) reasons.push(`${critical} critical ${critical === 1 ? "alert" : "alerts"}`);
+    if (overLimitPools > 0) reasons.push(`${overLimitPools} ${overLimitPools === 1 ? "pool exceeds" : "pools exceed"} active maximum`);
     if (inventoryFailures > 0) reasons.push(`${inventoryFailures} ${inventoryFailures === 1 ? "pool" : "pools"} failed refresh`);
     return { label: "Critical", tone: "critical", detail: reasons.join(" · "), attentionPools, unavailablePools };
   }
@@ -159,6 +161,15 @@ export function collectFleetAttentionItems(
   if (data) {
     for (const pool of data.pools) {
       const href = dashboardHref({ section: "pools", poolId: pool.id });
+      if (pool.podLimitsExceeded?.length) {
+        items.push({
+          id: `pool-limits:${pool.id}`,
+          severity: "critical",
+          label: `${pool.name}: saved limits exceed active maximum — new runners blocked`,
+          detail: pool.region,
+          href,
+        });
+      }
       if (pool.control?.inventoryFailure) {
         items.push({
           id: `pool-inv:${pool.id}`,
@@ -342,8 +353,9 @@ export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data:
     ? `${open} open ${open === 1 ? "alert" : "alerts"}${critical ? ` · ${critical} critical` : ""}${state?.status === "error" ? " when last checked" : ""}`
     : state?.status === "error" ? "Open alerts are unavailable" : "Checking open alerts…";
   const unavailable = data.totals.totalPools - data.totals.observedPools;
+  const overLimitPools = data.pools.filter((pool) => Boolean(pool.podLimitsExceeded?.length));
 
-  const alertTone = critical ? "critical" : state?.status === "error" || open > 0 ? "attention" : alertData ? "good" : undefined;
+  const alertTone = critical || overLimitPools.length > 0 ? "critical" : state?.status === "error" || open > 0 ? "attention" : alertData ? "good" : undefined;
   return <Card className="fleet-attention" aria-label="Fleet health">
     <div className="attention-summary">
       <a href={dashboardHref({ section: "activity" })}><Badge tone={alertTone} label={alertSummary} /></a>
@@ -353,6 +365,23 @@ export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data:
       </span>
       {unavailable > 0 && <Badge tone="attention" label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} with unavailable observations`} />}
       {data.runnerActions?.writesEnabled === false && <Badge tone="attention" label="Provider writes are off" />}
+      {overLimitPools.length > 0 && <div className="notice policy-notice" data-tone="error" role="alert">
+        <p>
+          <strong>
+            {overLimitPools.length === 1
+              ? `Pool ${overLimitPools[0]!.name} exceeds the active per-app resource maximum.`
+              : `${overLimitPools.length} pools exceed the active per-app resource maximum.`}
+          </strong>{" "}
+          New runners are blocked until Runner configuration is updated.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {overLimitPools.map((pool) => (
+            <Button key={pool.id} variant="outline" asChild>
+              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open {pool.name} settings →</a>
+            </Button>
+          ))}
+        </div>
+      </div>}
       {!data.pools.length && <div className="first-pool">
         <CardTitle>{canCreate ? "Create your first pool" : "No pools available"}</CardTitle>
         {canCreate ? <><p>Connect a Buildkite queue to your Bunny runner image.</p>
@@ -403,7 +432,7 @@ function poolCountSummary(pool: Pool): string {
 type PoolStatusFilter = "all" | "active" | "off" | "attention";
 
 function poolNeedsAttention(pool: Pool): boolean {
-  return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length);
+  return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
 }
 
 export function PoolDirectory({ pools, settings, power, canCreate = false, title }: {

@@ -186,3 +186,30 @@ test("global pre-exit and environment hooks wire bunny-cleanup-job cleanly", () 
   expect(readFileSync(preExitHook, "utf8")).toContain("/usr/local/bin/bunny-cleanup-job --post-job");
   expect(readFileSync(environmentHook, "utf8")).toContain("/usr/local/bin/bunny-cleanup-job --pre-job");
 });
+
+test("measure_ephemeral_bytes counts /tmp by default even when BK_BUNNY_SYSTEM_TMP_DIR is unset", () => {
+  const box = createSandbox();
+  const fakeBin = join(box.root, "fake-bin");
+  const duLog = join(box.root, "du-paths.log");
+  mkdirSync(fakeBin, { recursive: true });
+  // Intercept `du` calls inside the scratch PATH so we verify `/tmp` is measured without writing to host `/tmp`.
+  const duStub = join(fakeBin, "du");
+  writeFileSync(
+    duStub,
+    `#!/bin/sh\nfor arg in "$@"; do case "$arg" in -*) ;; *) printf '%s\\n' "$arg" >> "${duLog}" ;; esac; done\nprintf '0\\t/stub\\n'\n`,
+  );
+  chmodSync(duStub, 0o755);
+
+  const res = runCleanup(["--pre-job"], {
+    PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+    HOME: box.home,
+    BK_BUNNY_TELEMETRY_STATE: box.state,
+    BK_BUNNY_BUILDS_DIR: box.builds,
+    BK_BUNNY_TMP_DIR: box.tmp,
+    BK_BUNNY_JOB_TMP_DIR: box.jobTmp,
+    // Intentionally omit BK_BUNNY_SYSTEM_TMP_DIR so cleanup-job.sh uses its default `/tmp`.
+  });
+  expect(res.exitCode).toBe(0);
+  const measuredPaths = readFileSync(duLog, "utf8").trim().split("\n");
+  expect(measuredPaths).toContain("/tmp");
+});

@@ -34,4 +34,37 @@ export class SecretBox {
     );
     return new TextDecoder().decode(opened);
   }
+
+  /** Seal a sidecar container's environment map with AES-256-GCM bound to pool ID + container name. */
+  async sealContainerEnv(poolId: string, containerName: string, env: Readonly<Record<string, string>>): Promise<string> {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: text.encode(`pool-container-env:${poolId}:${containerName}`) },
+      await this.#key,
+      text.encode(JSON.stringify(env)),
+    );
+    return `v1:${Buffer.concat([iv, new Uint8Array(sealed)]).toString("base64url")}`;
+  }
+
+  /** Unseal a sidecar container's environment map sealed by `sealContainerEnv`. */
+  async openContainerEnv(poolId: string, containerName: string, sealed: string): Promise<Record<string, string>> {
+    if (!sealed.startsWith("v1:")) throw new Error("Unsupported sealed container environment format");
+    const raw = Buffer.from(sealed.slice(3), "base64url");
+    if (raw.byteLength < 13) throw new Error("Truncated sealed container environment");
+    const opened = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: raw.subarray(0, 12), additionalData: text.encode(`pool-container-env:${poolId}:${containerName}`) },
+      await this.#key,
+      raw.subarray(12),
+    );
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(opened));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error("Invalid decrypted container environment");
+    }
+    const result: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value !== "string") throw new Error("Invalid decrypted container environment value");
+      result[key] = value;
+    }
+    return result;
+  }
 }

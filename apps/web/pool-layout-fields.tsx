@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import {
   computePodHeadroom,
   ephemeralStorageLimitGiB,
@@ -12,6 +13,8 @@ import {
   type PoolVolume,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import { imageDigestPath, digestPattern } from "./pool-create-model.ts";
+import { read } from "./queries.ts";
 import { formatCores, formatMemoryMiB, RUNNER_LAYOUT_TEMPLATES } from "./runner-presets.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -39,7 +42,6 @@ function defaultExtraContainer(index: number): PoolExtraContainer {
     image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: "" },
     cpuMillis: 1_000,
     memoryMiB: 2_048,
-    ephemeralGiB: ephemeralStorageLimitGiB,
   };
 }
 
@@ -50,6 +52,8 @@ function defaultVolume(index: number): PoolVolume {
     runnerMountPath: index === 0 ? "/var/lib/ci-cache" : `/var/lib/ci-data-${index + 1}`,
   };
 }
+
+type LookupStatus = { state: "loading" | "ok" | "error"; message?: string };
 
 export function PoolLayoutFields({
   ceiling,
@@ -71,13 +75,65 @@ export function PoolLayoutFields({
   const headroom = computePodHeadroom({ runnerLimits, extraContainers, volumes }, ceiling);
   const postgresTemplate = RUNNER_LAYOUT_TEMPLATES.find((template) => template.id === "runner-postgres")?.extraContainers[0];
   const redisTemplate = RUNNER_LAYOUT_TEMPLATES.find((template) => template.id === "runner-redis")?.extraContainers[0];
+  const [digestStatus, setDigestStatus] = useState<Record<number, LookupStatus>>({});
+  const latestContainers = useRef(extraContainers);
+  latestContainers.current = extraContainers;
 
   function updateContainer(index: number, patch: Partial<PoolExtraContainer>) {
-    onExtraContainersChange(extraContainers.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+    onExtraContainersChange(latestContainers.current.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
   }
 
   function updateVolume(index: number, patch: Partial<PoolVolume>) {
     onVolumesChange(volumes.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  }
+
+  async function resolveDigestFor(index: number, target?: PoolExtraContainer) {
+    const container = target ?? latestContainers.current[index];
+    if (!container) return;
+    const registryId = container.registryId.trim();
+    const namespace = container.image.namespace.trim();
+    const name = container.image.name.trim();
+    const tag = container.image.tag.trim();
+    if (!registryId || !namespace || !name || !tag) {
+      setDigestStatus((prev) => ({ ...prev, [index]: { state: "error", message: "Enter registry, namespace, image name, and tag first." } }));
+      return;
+    }
+    setDigestStatus((prev) => ({ ...prev, [index]: { state: "loading", message: "Resolving Linux AMD64 digest…" } }));
+    try {
+      const response = await read(imageDigestPath(registryId, { namespace, name }, tag));
+      if (!response.ok) throw new Error("lookup-failed");
+      const preview = await response.json() as { digest?: string; platform?: string };
+      if (!preview.digest || !digestPattern.test(preview.digest) || preview.platform !== "linux/amd64") {
+        throw new Error("invalid-digest");
+      }
+      const current = latestContainers.current[index];
+      if (current && current.registryId.trim() === registryId &&
+          current.image.namespace.trim() === namespace &&
+          current.image.name.trim() === name &&
+          current.image.tag.trim() === tag) {
+        updateContainer(index, { image: { ...current.image, digest: preview.digest } });
+      }
+      setDigestStatus((prev) => ({ ...prev, [index]: { state: "ok", message: "Resolved linux/amd64 digest." } }));
+    } catch {
+      setDigestStatus((prev) => ({
+        ...prev,
+        [index]: { state: "error", message: "Could not look up digest automatically. Paste a verified linux/amd64 sha256 digest." },
+      }));
+    }
+  }
+
+  function addTemplate(template: PoolExtraContainer) {
+    const clone: PoolExtraContainer = {
+      ...template,
+      image: { ...template.image, digest: "" },
+      ...(template.environment ? { environment: { ...template.environment } } : {}),
+      ...(template.readinessProbe ? { readinessProbe: { ...template.readinessProbe } } : {}),
+    };
+    const nextIndex = extraContainers.length;
+    const next = [...extraContainers, clone];
+    latestContainers.current = next;
+    onExtraContainersChange(next);
+    void resolveDigestFor(nextIndex, clone);
   }
 
   const remainingCpuLabel = headroom.remainingCpuMillis >= 0
@@ -138,13 +194,13 @@ export function PoolLayoutFields({
             variant="outline"
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
-            onClick={() => onExtraContainersChange([...extraContainers, { ...postgresTemplate, image: { ...postgresTemplate.image }, environment: postgresTemplate.environment ? { ...postgresTemplate.environment } : undefined, readinessProbe: postgresTemplate.readinessProbe ? { ...postgresTemplate.readinessProbe } : undefined }])}
+            onClick={() => addTemplate(postgresTemplate)}
           >+ Postgres (localhost:5432)</Button>}
           {redisTemplate && !extraContainers.some((entry) => entry.name === "redis") && <Button
             variant="outline"
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
-            onClick={() => onExtraContainersChange([...extraContainers, { ...redisTemplate, image: { ...redisTemplate.image }, readinessProbe: redisTemplate.readinessProbe ? { ...redisTemplate.readinessProbe } : undefined }])}
+            onClick={() => addTemplate(redisTemplate)}
           >+ Redis (localhost:6379)</Button>}
           <Button
             variant="outline"
@@ -155,77 +211,111 @@ export function PoolLayoutFields({
         </div>
       </div>
       <p className="muted field-hint">
-        Leave empty for a single-container runner (default). Sidecars share the pod network on <code>localhost</code> and share the pod&apos;s CPU and memory maximum. Every container must be ready for the runner to be healthy.
+        Leave empty for a single-container runner (default). Sidecars share the pod network on <code>localhost</code> and share the pod&apos;s CPU and memory maximum. Sidecar environment values are encrypted at rest and never shown again after saving. Every container must be ready for the runner to be healthy.
       </p>
-      {extraContainers.map((container, index) => <fieldset className="form-group" key={`${container.name}-${index}`} disabled={disabled}>
-        <legend>Extra container {index + 1}: {container.name || "unnamed"}</legend>
-        <div className="form-grid">
-          <label className="field">Container name
-            <input name={`extraName${index}`} value={container.name} required
-              onChange={(event) => updateContainer(index, { name: event.target.value })} />
-          </label>
-          <label className="field">Registry ID
-            <input name={`extraRegistry${index}`} value={container.registryId} required
-              onChange={(event) => updateContainer(index, { registryId: event.target.value })} />
-          </label>
-          <label className="field">Image namespace
-            <input name={`extraNamespace${index}`} value={container.image.namespace} required
-              onChange={(event) => updateContainer(index, { image: { ...container.image, namespace: event.target.value } })} />
-          </label>
-          <label className="field">Image name
-            <input name={`extraImageName${index}`} value={container.image.name} required
-              onChange={(event) => updateContainer(index, { image: { ...container.image, name: event.target.value } })} />
-          </label>
-          <label className="field">Image tag
-            <input name={`extraTag${index}`} value={container.image.tag} required
-              onChange={(event) => updateContainer(index, { image: { ...container.image, tag: event.target.value } })} />
-          </label>
-          <label className="field">Linux AMD64 digest
-            <input name={`extraDigest${index}`} value={container.image.digest} placeholder="sha256:..." required
-              onChange={(event) => updateContainer(index, { image: { ...container.image, digest: event.target.value } })} />
-          </label>
-          <label className="field">CPU share (cores)
-            <input name={`extraCpu${index}`} type="number" min={0.001} max={ceiling.cpuMillis / 1_000} step={0.001}
-              value={container.cpuMillis / 1_000}
-              onChange={(event) => {
-                const parsed = Number(event.target.value);
-                updateContainer(index, { cpuMillis: Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 1_000) : 0 });
-              }} />
-          </label>
-          <label className="field">Memory share (MiB)
-            <input name={`extraMemory${index}`} type="number" min={1} max={Math.floor(ceiling.memoryBytes / (2 ** 20))} step={1}
-              value={container.memoryMiB}
-              onChange={(event) => updateContainer(index, { memoryMiB: Number(event.target.value) })} />
-          </label>
-          <label className="field">Readiness probe port (optional)
-            <input name={`extraProbePort${index}`} type="number" min={1} max={65_535} step={1}
-              value={container.readinessProbe?.port ?? ""}
-              placeholder="e.g. 5432"
-              onChange={(event) => {
-                const text = event.target.value.trim();
-                if (!text) {
-                  updateContainer(index, { readinessProbe: undefined });
-                } else {
-                  updateContainer(index, {
-                    readinessProbe: {
-                      type: container.readinessProbe?.type ?? "tcp",
-                      port: Number(text),
-                      ...(container.readinessProbe?.path ? { path: container.readinessProbe.path } : {}),
-                    },
-                  });
-                }
-              }} />
-          </label>
-          <label className="field">Environment variables (KEY=VALUE per line)
-            <textarea name={`extraEnv${index}`} rows={2}
-              value={formatEnvLines(container.environment)}
-              onChange={(event) => updateContainer(index, { environment: parseEnvLines(event.target.value) })} />
-          </label>
-        </div>
-        <Button variant="destructive" onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))}>
-          Remove container
-        </Button>
-      </fieldset>)}
+      {extraContainers.map((container, index) => {
+        const keptKeys = container.keepEnvironmentKeys ?? [];
+        const lookup = digestStatus[index];
+        return <fieldset className="form-group" key={`${container.name}-${index}`} disabled={disabled}>
+          <legend>Extra container {index + 1}: {container.name || "unnamed"}</legend>
+          <div className="form-grid">
+            <label className="field">Container name
+              <input name={`extraName${index}`} value={container.name} required
+                onChange={(event) => updateContainer(index, { name: event.target.value })} />
+            </label>
+            <label className="field">Registry ID
+              <input name={`extraRegistry${index}`} value={container.registryId} required
+                onChange={(event) => updateContainer(index, { registryId: event.target.value })} />
+            </label>
+            <label className="field">Image namespace
+              <input name={`extraNamespace${index}`} value={container.image.namespace} required
+                onChange={(event) => updateContainer(index, { image: { ...container.image, namespace: event.target.value } })} />
+            </label>
+            <label className="field">Image name
+              <input name={`extraImageName${index}`} value={container.image.name} required
+                onChange={(event) => updateContainer(index, { image: { ...container.image, name: event.target.value } })} />
+            </label>
+            <label className="field">Image tag
+              <input name={`extraTag${index}`} value={container.image.tag} required
+                onChange={(event) => updateContainer(index, { image: { ...container.image, tag: event.target.value } })} />
+            </label>
+            <label className="field">Linux AMD64 digest
+              <div className="flex flex-wrap gap-1.5">
+                <input name={`extraDigest${index}`} value={container.image.digest} placeholder="sha256:..." required
+                  onChange={(event) => updateContainer(index, { image: { ...container.image, digest: event.target.value } })} />
+                <Button variant="outline" className="!min-h-7 !px-2.5 !py-1 !text-xs"
+                  disabled={disabled || lookup?.state === "loading"}
+                  onClick={() => void resolveDigestFor(index)}>
+                  {lookup?.state === "loading" ? "Looking up…" : "Look up digest"}
+                </Button>
+              </div>
+              {lookup?.message && <span className={lookup.state === "error" ? "field-error" : "muted field-hint"}>{lookup.message}</span>}
+            </label>
+            <label className="field">CPU share (cores)
+              <input name={`extraCpu${index}`} type="number" min={0.001} max={ceiling.cpuMillis / 1_000} step={0.001}
+                value={container.cpuMillis / 1_000}
+                onChange={(event) => {
+                  const parsed = Number(event.target.value);
+                  updateContainer(index, { cpuMillis: Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 1_000) : 0 });
+                }} />
+            </label>
+            <label className="field">Memory share (MiB)
+              <input name={`extraMemory${index}`} type="number" min={1} max={Math.floor(ceiling.memoryBytes / (2 ** 20))} step={1}
+                value={container.memoryMiB}
+                onChange={(event) => updateContainer(index, { memoryMiB: Number(event.target.value) })} />
+            </label>
+            <div className="field">
+              <span>Temporary disk</span>
+              <span className="muted field-hint">{ephemeralStorageLimitGiB} GiB (fixed per container)</span>
+            </div>
+            <label className="field">Readiness probe port (optional)
+              <input name={`extraProbePort${index}`} type="number" min={1} max={65_535} step={1}
+                value={container.readinessProbe?.port ?? ""}
+                placeholder="e.g. 5432"
+                onChange={(event) => {
+                  const text = event.target.value.trim();
+                  if (!text) {
+                    updateContainer(index, { readinessProbe: undefined });
+                  } else {
+                    updateContainer(index, {
+                      readinessProbe: {
+                        type: container.readinessProbe?.type ?? "tcp",
+                        port: Number(text),
+                        ...(container.readinessProbe?.path ? { path: container.readinessProbe.path } : {}),
+                      },
+                    });
+                  }
+                }} />
+            </label>
+            <div className="field">
+              <label htmlFor={`extraEnv${index}`}>
+                {keptKeys.length > 0
+                  ? "Add or overwrite environment variables (KEY=VALUE per line)"
+                  : "Environment variables (KEY=VALUE per line, encrypted at rest)"}
+              </label>
+              {keptKeys.length > 0 && <div className="grid gap-1">
+                <span className="muted field-hint">Saved variables (values hidden; kept unless removed or overwritten):</span>
+                <div className="flex flex-wrap gap-1">
+                  {keptKeys.map((key) => <span key={key} className="badge">
+                    <code>{key}</code>{" "}
+                    <button type="button" className="inline-link-button" aria-label={`Remove ${key}`}
+                      onClick={() => updateContainer(index, {
+                        keepEnvironmentKeys: keptKeys.filter((entry) => entry !== key),
+                      })}>×</button>
+                  </span>)}
+                </div>
+              </div>}
+              <textarea id={`extraEnv${index}`} name={`extraEnv${index}`} rows={2}
+                value={formatEnvLines(container.environment)}
+                placeholder={keptKeys.length > 0 ? "KEY=new-value" : "POSTGRES_PASSWORD=..."}
+                onChange={(event) => updateContainer(index, { environment: parseEnvLines(event.target.value) })} />
+            </div>
+          </div>
+          <Button variant="destructive" onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))}>
+            Remove container
+          </Button>
+        </fieldset>;
+      })}
     </div>
 
     <div className="grid gap-2">
