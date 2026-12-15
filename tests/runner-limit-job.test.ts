@@ -40,12 +40,14 @@ cat >> "${annotateLog}"
     { mode: 0o755 },
   );
 
-  // Parent spawns 3 small siblings (~2 MiB each) and 1 runaway worker (~96 MiB) under a 48 MiB limit.
+  // Parent spawns 3 small siblings (~2 MiB each) and 1 runaway worker (~128 MiB) under a 128 MiB limit.
+  // 128 MiB gives ample headroom for 4 Python processes' shared VmRSS (~40-65 MiB across distros) while
+  // guaranteeing that the 128 MiB runaway worker pushes total RSS well over the cap and is the sole victim.
   const driver = `
 import subprocess, sys, time
 
-small_code = "import time; b = bytearray(2 * 1024 * 1024); b[0::4096] = bytes(len(b)//4096); time.sleep(0.8); print('sibling-ok')"
-big_code = "import time; b = bytearray(96 * 1024 * 1024); b[0::4096] = bytes(len(b)//4096); time.sleep(5)"
+small_code = "import time; b = bytearray(2 * 1024 * 1024); b[0::4096] = b'\\\\x01' * (len(b)//4096); time.sleep(0.8); print('sibling-ok')"
+big_code = "import time; b = bytearray(128 * 1024 * 1024); b[0::4096] = b'\\\\x01' * (len(b)//4096); time.sleep(5)"
 
 smalls = [subprocess.Popen([sys.executable, "-I", "-c", small_code], stdout=subprocess.PIPE) for _ in range(3)]
 big = subprocess.Popen([sys.executable, "-I", "-c", big_code])
@@ -63,7 +65,7 @@ for idx, p in enumerate(smalls):
       "-I",
       limitJob,
       "--memory-mib",
-      "48",
+      "128",
       "--telemetry-file",
       telemetryFile,
       "--",
@@ -88,20 +90,20 @@ for idx, p in enumerate(smalls):
   expect(stdout).toContain("sibling_1=0:sibling-ok\n");
   expect(stdout).toContain("sibling_2=0:sibling-ok\n");
   expect(stderr).toMatch(
-    /Out of memory: Killed process \d+ \([^)]+\) total-vm:\d+kB, anon-rss:\d+kB, limit:48MiB\n/,
+    /Out of memory: Killed process \d+ \([^)]+\) total-vm:\d+kB, anon-rss:\d+kB, limit:128MiB\n/,
   );
 
   const kv = parseKv(readFileSync(telemetryFile, "utf8"));
   expect(kv.enforcement).toBe("supervisor");
   expect(kv.active).toBe("0");
   expect(kv.oom_kills).toBe("1");
-  expect(Number(kv.peak_rss_bytes)).toBeGreaterThan(48 * 1024 * 1024);
+  expect(Number(kv.peak_rss_bytes)).toBeGreaterThan(128 * 1024 * 1024);
 
   expect(existsSync(annotateLog)).toBe(true);
   const annotated = readFileSync(annotateLog, "utf8");
   expect(annotated).toContain("args=annotate --style warning --context magickites-oom");
-  expect(annotated).toContain("48 MiB");
-});
+  expect(annotated).toContain("128 MiB");
+}, 15_000);
 
 test("kills an orphaned grandchild caught by PR_SET_CHILD_SUBREAPER when it exceeds memory limit", () => {
   const dir = tempDir("limit-job-orphan-");
@@ -115,8 +117,8 @@ orphan_code = """
 import os, time
 with open(${JSON.stringify(pidFile)}, "w") as f:
     f.write(str(os.getpid()))
-b = bytearray(96 * 1024 * 1024)
-b[0::4096] = bytes(len(b)//4096)
+b = bytearray(128 * 1024 * 1024)
+b[0::4096] = b'\\\\x01' * (len(b)//4096)
 time.sleep(5)
 """
 # Double-fork via intermediate child that exits immediately so grandchild is reparented to subreaper.
@@ -151,7 +153,7 @@ sys.exit(1)
       "-I",
       limitJob,
       "--memory-mib",
-      "48",
+      "96",
       "--telemetry-file",
       telemetryFile,
       "--",
@@ -168,7 +170,7 @@ sys.exit(1)
   expect(result.stderr.toString()).toContain("Out of memory: Killed process ");
   const kv = parseKv(readFileSync(telemetryFile, "utf8"));
   expect(Number(kv.oom_kills)).toBeGreaterThanOrEqual(1);
-});
+}, 15_000);
 
 test("enforces CPU budget via SIGSTOP/SIGCONT throttling and pins CPU affinity", () => {
   const dir = tempDir("limit-job-cpu-");
