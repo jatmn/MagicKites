@@ -4,10 +4,13 @@ import {
   type PodResourceCeiling, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { describeBunnyRegionCode } from "./bunny-regions.ts";
-import { clampedResourcePresets, formatMemoryMiB, type ResourcePreset } from "./runner-resource-fields.tsx";
+import {
+  defaultMemoryMiBForCpu, firstAvailablePreset, formatMemoryMiB, runnerSizePresets,
+  type ResourcePreset, type RunnerPresetId,
+} from "./runner-presets.ts";
 
-export type RunnerSizeChoice = ResourcePreset["id"] | "custom";
-export const defaultRunnerSize: RunnerSizeChoice = "small";
+export type RunnerSizeChoice = RunnerPresetId | "custom";
+export const defaultRunnerSize: RunnerPresetId = "slim";
 
 export const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 export const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
@@ -57,8 +60,12 @@ export function filterPickerChoices(choices: readonly string[], query: string): 
   return choices.filter((choice) => choice.toLowerCase().includes(needle));
 }
 
-export function presetForSize(size: ResourcePreset["id"], ceiling: PodResourceCeiling): ResourcePreset {
-  const presets = clampedResourcePresets(ceiling);
+export function defaultRunnerSizeForCeiling(ceiling: PodResourceCeiling): RunnerSizeChoice {
+  return firstAvailablePreset(ceiling)?.id ?? "custom";
+}
+
+export function presetForSize(size: RunnerPresetId, ceiling: PodResourceCeiling): ResourcePreset {
+  const presets = runnerSizePresets(ceiling);
   return presets.find((entry) => entry.id === size) ?? presets[0]!;
 }
 
@@ -66,12 +73,20 @@ export function presetForSize(size: ResourcePreset["id"], ceiling: PodResourceCe
 export function resolveCreateResourceLimits(
   input: { size: RunnerSizeChoice; customCpu: string; customMemory: string },
   ceiling: PodResourceCeiling,
-): { value: Required<RunnerResourceLimits>; label: string } | { error: string; field: "poolLimitCpu" | "poolLimitMemory" } {
+):
+  | { value: Required<RunnerResourceLimits>; label: string }
+  | { error: string; field: "runnerSize" | "poolLimitCpu" | "poolLimitMemory" } {
   const maxCpuCores = ceiling.cpuMillis / 1_000;
   const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
 
   if (input.size !== "custom") {
     const preset = presetForSize(input.size, ceiling);
+    if (!preset.available) {
+      return {
+        field: "runnerSize",
+        error: `${preset.name} (${preset.specLabel}) is unavailable: ${preset.unavailableReason}.`,
+      };
+    }
     return {
       value: { cpuMillis: preset.cpuMillis, memoryMiB: preset.memoryMiB },
       label: preset.label,
@@ -96,10 +111,20 @@ export function resolveCreateResourceLimits(
   }
 
   const memText = input.customMemory.trim();
+  const roundedCpu = Math.round((parsedCpuMillis / 1_000) * 1_000) / 1_000;
   if (!memText) {
+    const defaulted = defaultMemoryMiBForCpu(parsedCpuMillis / 1_000, ceiling);
+    if (!defaulted) {
+      return {
+        field: "poolLimitMemory",
+        error: `Enter maximum memory in MiB (up to ${maxMemoryMiB} MiB) or choose a preset size.`,
+      };
+    }
     return {
-      field: "poolLimitMemory",
-      error: `Enter maximum memory in MiB (up to ${maxMemoryMiB} MiB) or choose a preset size.`,
+      value: { cpuMillis: parsedCpuMillis, memoryMiB: defaulted.memoryMiB },
+      label: defaulted.capped
+        ? `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, capped to pod maximum)`
+        : `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, 4 GiB/vCPU default)`,
     };
   }
   const memoryMiB = Number(memText);
@@ -110,7 +135,6 @@ export function resolveCreateResourceLimits(
     };
   }
 
-  const roundedCpu = Math.round((parsedCpuMillis / 1_000) * 1_000) / 1_000;
   return {
     value: { cpuMillis: parsedCpuMillis, memoryMiB },
     label: `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(memoryMiB)})`,
@@ -165,12 +189,16 @@ export function validatePoolCreateField(
       if (!value) return undefined;
       return digestPattern.test(value) ? undefined : "Enter a Linux AMD64 digest starting with sha256: and 64 hex characters.";
     case "poolLimitCpu": {
-      const res = resolveCreateResourceLimits({ size: "custom", customCpu: value, customMemory: "1024" }, context.ceiling);
+      const res = resolveCreateResourceLimits({ size: "custom", customCpu: value, customMemory: "" }, context.ceiling);
       return "error" in res && res.field === "poolLimitCpu" ? res.error : undefined;
     }
     case "poolLimitMemory": {
-      const res = resolveCreateResourceLimits({ size: "custom", customCpu: "1", customMemory: value }, context.ceiling);
-      return "error" in res && res.field === "poolLimitMemory" ? res.error : undefined;
+      if (!value) return undefined;
+      const memoryMiB = Number(value);
+      const maxMemoryMiB = Math.floor(context.ceiling.memoryBytes / bytesPerMiB);
+      return invalidRunnerLimit({ memoryMiB }, context.ceiling) === "memoryMiB"
+        ? `Enter maximum memory as whole MiB, up to ${maxMemoryMiB} MiB.`
+        : undefined;
     }
     case "fixedCount":
     case "idleMin":

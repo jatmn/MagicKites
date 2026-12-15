@@ -4,7 +4,7 @@ import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { containerRows, type FleetResponse } from "./fleet-model.ts";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import {
-  clampedResourcePresets, computeResourceEnvelope, readResourceLimits, ResourceLimitFields,
+  computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerSizePresets,
 } from "./runner-resource-fields.tsx";
 import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 
@@ -96,20 +96,20 @@ test("a refused limit is marked next to its own input", () => {
   expect(editor.match(/aria-invalid/g)).toHaveLength(1);
 });
 
-test("presets clamp to the live Bunny pod ceiling and envelope computes 64 MiB blocks and pool max footprint", () => {
-  const fullPresets = clampedResourcePresets(defaultPodResourceCeiling);
-  expect(fullPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.clamped])).toEqual([
-    ["small", 1_000, 1_024, false],
-    ["standard", 2_000, 4_096, false],
-    ["heavy", 4_000, 8_192, false],
+test("presets match GitHub runner shapes, disable sizes above pod maximum with reasons, and envelope computes 64 MiB blocks", () => {
+  const fullPresets = runnerSizePresets(defaultPodResourceCeiling);
+  expect(fullPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.available])).toEqual([
+    ["slim", 1_000, 5_120, true],
+    ["standard", 2_000, 8_192, true],
+    ["large", 4_000, 16_384, true],
+    ["xl", 8_000, 32_768, true],
+    ["2xl", 16_000, 65_536, false],
   ]);
+  expect(fullPresets.find((p) => p.id === "2xl")?.unavailableReason).toBe("Exceeds pod maximum (8 vCPU / 32 GiB)");
 
-  const trialPresets = clampedResourcePresets(minimumPodResourceCeiling);
-  expect(trialPresets.map((p) => [p.id, p.cpuMillis, p.memoryMiB, p.clamped])).toEqual([
-    ["small", 1_000, 1_024, false],
-    ["standard", 1_000, 4_096, true],
-    ["heavy", 1_000, 4_096, true],
-  ]);
+  const trialPresets = runnerSizePresets(minimumPodResourceCeiling);
+  expect(trialPresets.every((p) => !p.available && p.unavailableReason !== null)).toBe(true);
+  expect(trialPresets.find((p) => p.id === "slim")?.unavailableReason).toBe("Exceeds pod maximum memory (4 GiB)");
 
   // 700 MiB -> Math.ceil(700 / 64) = 11 Bunny 64 MiB blocks.
   const rightSized = computeResourceEnvelope({ cpuText: "2", memoryText: "700" }, defaultPodResourceCeiling, 4);
@@ -126,7 +126,7 @@ test("presets clamp to the live Bunny pod ceiling and envelope computes 64 MiB b
     poolMaxMemoryBlocks64MiB: 44,
   });
 
-  // Blank inputs inherit the pod ceiling (100% -> near-ceiling).
+  // Blank inputs inherit the pod maximum (100% -> near-ceiling).
   const inherited = computeResourceEnvelope({ cpuText: "", memoryText: "" }, defaultPodResourceCeiling, 2);
   expect(inherited).toMatchObject({
     effectiveCpuCores: 8,
@@ -142,20 +142,89 @@ test("presets clamp to the live Bunny pod ceiling and envelope computes 64 MiB b
   });
 
   const html = renderToStaticMarkup(
-    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 2_000, memoryMiB: 4_096 }}
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
       prefix="poolLimit" maxRunners={3} />,
   );
   expect(html).toContain("Provisioned envelope");
   expect(html).toContain("Right-sized");
-  expect(html).toContain("Small 1 vCPU / 1 GiB");
-  expect(html).toContain("Standard 2 vCPU / 4 GiB");
-  expect(html).toContain("Heavy 4 vCPU / 8 GiB");
-  expect(html).toContain("64 × 64 MiB blocks");
+  expect(html).toContain("Slim · 1 vCPU / 5 GiB");
+  expect(html).toContain("(like ubuntu-slim)");
+  expect(html).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(html).toContain("(like ubuntu-latest (private))");
+  expect(html).toContain("Large · 4 vCPU / 16 GiB");
+  expect(html).toContain("(like ubuntu-latest (public) / 4-core)");
+  expect(html).toContain("XL · 8 vCPU / 32 GiB");
+  expect(html).toContain("(like 8-core larger)");
+  expect(html).toContain("2XL · 16 vCPU / 64 GiB");
+  expect(html).toContain("(like 16-core larger)");
+  expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="2XL · 16 vCPU \/ 64 GiB \(like 16-core larger\) — Exceeds pod maximum \(8 vCPU \/ 32 GiB\)"/);
+  expect(html).toContain("Exceeds pod maximum (8 vCPU / 32 GiB)");
+  expect(html).toContain("128 × 64 MiB blocks");
   expect(html).toContain("25% of pod maximum CPU");
-  expect(html).toContain("13% of pod maximum memory");
+  expect(html).toContain("25% of pod maximum memory");
   expect(html).toContain("Pool max envelope (3 runners)");
-  expect(html).toContain("6 cores · 12 GiB");
+  expect(html).toContain("6 cores · 24 GiB");
   expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
+  expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
+
+  // On a 16 vCPU / 64 GiB account, 2XL is enabled too.
+  const largeAccountHtml = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={{ cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 }} prefix="poolLimit" />,
+  );
+  expect(largeAccountHtml).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="2XL/);
+});
+
+test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while overrides still inherit pool memory", () => {
+  const poolFields = new FormData();
+  poolFields.set("poolLimitCpu", "4");
+  poolFields.set("poolLimitMemory", "");
+  expect(readResourceLimits(poolFields, "poolLimit", defaultPodResourceCeiling)).toEqual({
+    cpuMillis: 4_000,
+    memoryMiB: 16_384,
+  });
+
+  // Caps to pod maximum memory if 4 GiB/vCPU exceeds account pod maximum memory.
+  expect(readResourceLimits(poolFields, "poolLimit", { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 })).toEqual({
+    cpuMillis: 4_000,
+    memoryMiB: 8_192,
+  });
+
+  // Legacy CPU-only saved pool limit stays untouched during unrelated edits.
+  const untouched = new FormData();
+  untouched.set("poolLimitCpu", "2");
+  untouched.set("poolLimitMemory", "");
+  expect(readResourceLimits(untouched, "poolLimit", defaultPodResourceCeiling, { cpuMillis: 2_000 })).toEqual({
+    cpuMillis: 2_000,
+  });
+
+  // Runner overrides leave blank memory omitted so it inherits the pool limit.
+  const overrideFields = new FormData();
+  overrideFields.set("override0Cpu", "3");
+  overrideFields.set("override0Memory", "");
+  expect(readResourceLimits(overrideFields, "override0", defaultPodResourceCeiling, undefined, { defaultMemoryForCpu: false })).toEqual({
+    cpuMillis: 3_000,
+  });
+
+  // Untouched legacy CPU-only saved pool limit displays pod maximum memory (matching what runs and saves unchanged).
+  const legacyCpuOnlyHtml = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 4_000 }} prefix="poolLimit" />,
+  );
+  expect(legacyCpuOnlyHtml).toContain("32768 MiB (pod maximum)");
+  expect(legacyCpuOnlyHtml).toContain('placeholder="Pod maximum (unset)"');
+  expect(legacyCpuOnlyHtml).not.toContain("default 4 GiB/vCPU");
+
+  // New/edited CPU-only pool envelope previews the 4 GiB/vCPU default.
+  expect(computeResourceEnvelope({ cpuText: "4", memoryText: "" }, defaultPodResourceCeiling)).toMatchObject({
+    effectiveCpuCores: 4,
+    effectiveMemoryMiB: 16_384,
+    memorySource: "cpu-default",
+    memoryDefaultCapped: false,
+  });
+  expect(computeResourceEnvelope({ cpuText: "4", memoryText: "" }, defaultPodResourceCeiling, null, null, { defaultMemoryForCpu: false })).toMatchObject({
+    effectiveCpuCores: 4,
+    effectiveMemoryMiB: 32_768,
+    memorySource: "ceiling",
+  });
 });
 
 test("invalid resource limits show invalid sizing and overrides inherit pool limits without a pod-ceiling clear button", () => {
