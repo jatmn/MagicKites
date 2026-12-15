@@ -2168,6 +2168,30 @@ test("stale usage under an enforcing budget defers a scale-up", async () => {
   expect(await run(f, await f.submit("pool-a", "scale", { runners: 1 }))).toEqual(["budget-usage-unavailable"]);
 });
 
+test("a budget evaluation that lands between the read and the intent re-admits at once instead of waiting a poll", async () => {
+  const f = await fixture();
+  await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });
+  const runBatch = f.store.runBatch.bind(f.store);
+  let bumps = 1;
+  f.deps.store = {
+    runBatch: async (statements) => {
+      // The control loop records an evaluation right after the engine read the budgets.
+      const rows = await runBatch(statements);
+      if (bumps > 0 && statements.some(({ sql }) => sql.includes("FROM budget_policy"))) {
+        bumps--;
+        f.observe.run("UPDATE budget_state SET version = version + 1");
+      }
+      return rows;
+    },
+  };
+  const operation = await f.submit("pool-a", "scale", { runners: 1 });
+  const first = await advance(f.deps, operation);
+  expect(first.outcome).not.toBe("budget-changed");
+  expect(f.runners()).toHaveLength(1);
+  expect(f.observe.query("SELECT scope_kind AS kind, instances FROM capacity_reservations ORDER BY scope_kind").all())
+    .toEqual([{ kind: "fleet", instances: 1 }, { kind: "pool", instances: 1 }]);
+});
+
 test("a create retried after a refusal reserves one allowance, not one per attempt", async () => {
   const f = await fixture();
   await fleetBudget(f, { limit: 100_000_000, spend: 0, allowance: 300_000 });

@@ -42,6 +42,8 @@ const createReadbackMs = 2 * minute;
 const readbackDelayMs = 15 * second;
 export const registrationTimeoutMs = 15 * minute;
 const pollMs = 10 * second;
+/** Budget versions a concurrent evaluation may bump before the create intent's atomic commit gives up for a poll. */
+const budgetCommitAttempts = 3;
 const pauseReadbackMs = minute;
 // Reserve 90 seconds for the drain's pause readback, final usage and delete dispatch.
 export const minSpareWindowMs = 90 * second;
@@ -626,38 +628,46 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // Budgets: a hold, stale or missing usage under an enforcing budget, or too
   // little headroom for the runner's allowance stops the create. The commit
   // checks the same budget states and reserves the allowance.
-  const budgets = await readBudgets(deps.store, [pool.poolId]);
-  const { decision, admission } = admitRunner(budgets.fleet, budgets.pools.get(pool.poolId)!, deps.now());
-  if (!admission) return step.finish("deferred", `budget-${decision.fleet.denial ?? decision.pool.denial}`);
-
   const runnerId = deps.newId();
   // A fresh token per runner, so replacing a runner rotates it and a deleted runner's stops working.
   const telemetry = deps.telemetryUrl ? await telemetryToken() : null;
-  // The dispatch window starts when the intent is recorded, not when the step began reading.
-  const intentAt = deps.now();
-  // The reads above may have taken the operation past its deadline.
-  if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
-  try {
-    await step.commit({
-      budget: admission,
-      phase: "apply",
-      progress: { step: "create", runnerId, sentAt: intentAt, dispatchPending: true, ...carry },
-      nextAt: intentAt + readbackDelayMs,
-      uncertain: true,
-      outcome: "create-intent",
-      insertRunner: {
-        runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
-        createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
-        target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
-        resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
-      },
-    });
-  } catch (error) {
-    // The transaction re-read the ceilings and quota, and one no longer allows this runner.
-    if (error instanceof GuardFailedError && error.guard === "capacity") return step.finish("deferred", "capacity-limit");
-    // A budget changed since it was read, or reservations used its headroom: evaluate again.
-    if (error instanceof GuardFailedError && error.guard === "budget") return step.later(deps.now() + pollMs, "budget-changed");
-    throw error;
+  // A concurrent control-loop evaluation can bump a budget's version between our read and the commit.
+  // The commit is atomic, so re-read and re-admit at once instead of delaying the scale-up a full poll.
+  let intentAt = 0;
+  for (let attempt = 1; ; attempt++) {
+    const budgets = await readBudgets(deps.store, [pool.poolId]);
+    const { decision, admission } = admitRunner(budgets.fleet, budgets.pools.get(pool.poolId)!, deps.now());
+    if (!admission) return step.finish("deferred", `budget-${decision.fleet.denial ?? decision.pool.denial}`);
+    // The dispatch window starts when the intent is recorded, not when the step began reading.
+    intentAt = deps.now();
+    // The reads above may have taken the operation past its deadline.
+    if (intentAt >= state.operation.deadline) return step.finish("deferred", "deadline");
+    try {
+      await step.commit({
+        budget: admission,
+        phase: "apply",
+        progress: { step: "create", runnerId, sentAt: intentAt, dispatchPending: true, ...carry },
+        nextAt: intentAt + readbackDelayMs,
+        uncertain: true,
+        outcome: "create-intent",
+        insertRunner: {
+          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: pool.image.digest, releaseVersion: pool.desiredVersion,
+          createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
+          target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
+          resourceLimits: Object.keys(resourceLimits).length ? resourceLimits : undefined,
+        },
+      });
+      break;
+    } catch (error) {
+      // The transaction re-read the ceilings and quota, and one no longer allows this runner.
+      if (error instanceof GuardFailedError && error.guard === "capacity") return step.finish("deferred", "capacity-limit");
+      // A budget changed since it was read, or reservations used its headroom: evaluate again.
+      if (error instanceof GuardFailedError && error.guard === "budget") {
+        if (attempt < budgetCommitAttempts) continue;
+        return step.later(deps.now() + pollMs, "budget-changed");
+      }
+      throw error;
+    }
   }
 
   // Nothing was sent if this manager lost the lease or stalled past the dispatch window.
