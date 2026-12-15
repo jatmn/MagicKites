@@ -88,12 +88,16 @@ export function openDialog(
   let mounted = true;
   let suspended = false;
   let pointerDownInside = false;
+  let formDirty = false;
 
   function removeListeners() {
     dialog.removeEventListener("cancel", onCancel);
     dialog.removeEventListener("close", onClose);
     dialog.removeEventListener("pointerdown", onPointerDown);
     dialog.removeEventListener("click", onClick);
+    dialog.removeEventListener("input", onFormEdit);
+    dialog.removeEventListener("change", onFormEdit);
+    dialog.removeEventListener("reset", onFormReset);
   }
 
   function dismiss() {
@@ -127,12 +131,21 @@ export function openDialog(
     pointerDownInside = event.target !== dialog || !isPointOutsideRect(dialog.getBoundingClientRect(), event.clientX, event.clientY);
   }
 
+  function onFormEdit(event: Event) {
+    const tag = (event.target as { tagName?: string } | null)?.tagName?.toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") formDirty = true;
+  }
+
+  function onFormReset() {
+    formDirty = false;
+  }
+
   function onClick(event: MouseEvent) {
     const startedInside = pointerDownInside;
     pointerDownInside = false;
     if (startedInside || suspended || !dialog.open || event.target !== dialog) return;
     if (!isBackdropClick(dialog.getBoundingClientRect(), event)) return;
-    if (isDialogDismissBlocked(dialog)) return;
+    if (formDirty || isDialogDismissBlocked(dialog)) return;
     dismiss();
   }
 
@@ -141,6 +154,9 @@ export function openDialog(
   dialog.addEventListener("close", onClose);
   dialog.addEventListener("pointerdown", onPointerDown);
   dialog.addEventListener("click", onClick);
+  dialog.addEventListener("input", onFormEdit);
+  dialog.addEventListener("change", onFormEdit);
+  dialog.addEventListener("reset", onFormReset);
   try {
     sync(() => root.render(render(() => mounted && (dialog.open || suspended), dismiss)));
     dialog.showModal();

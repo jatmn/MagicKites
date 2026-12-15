@@ -221,6 +221,9 @@ test("openDialog captures focus, restores it after close on connected triggers, 
   expect(harness.listenerCount("close")).toBe(1);
   expect(harness.listenerCount("pointerdown")).toBe(1);
   expect(harness.listenerCount("click")).toBe(1);
+  expect(harness.listenerCount("input")).toBe(1);
+  expect(harness.listenerCount("change")).toBe(1);
+  expect(harness.listenerCount("reset")).toBe(1);
   expect(isActive?.()).toBe(true);
 
   controls.dismiss();
@@ -235,6 +238,9 @@ test("openDialog captures focus, restores it after close on connected triggers, 
   expect(harness.listenerCount("close")).toBe(0);
   expect(harness.listenerCount("pointerdown")).toBe(0);
   expect(harness.listenerCount("click")).toBe(0);
+  expect(harness.listenerCount("input")).toBe(0);
+  expect(harness.listenerCount("change")).toBe(0);
+  expect(harness.listenerCount("reset")).toBe(0);
   // Focus restoration must run after dialog.close() and onDismiss() so the page is no longer inert.
   expect(harness.events).toEqual(["showModal", "close", "unmount", "onDismiss", "focus"]);
 });
@@ -310,6 +316,15 @@ test("openDialog dismisses on real backdrop clicks unless dragging from inside, 
   harness.dispatch("click", { target: harness.dialog, clientX: 20, clientY: 20, detail: 1, button: 0 });
   expect(harness.unmountCalls).toBe(0);
   harness.setBusySelectorMatch(false);
+
+  // Dirty form input blocks backdrop-click dismissal so unsaved edits are never silently discarded.
+  harness.dispatch("input", { target: { tagName: "INPUT" } });
+  harness.dispatch("pointerdown", { target: harness.dialog, clientX: 20, clientY: 20, detail: 0, button: 0 });
+  harness.dispatch("click", { target: harness.dialog, clientX: 20, clientY: 20, detail: 1, button: 0 });
+  expect(harness.unmountCalls).toBe(0);
+
+  // Resetting the form clears the dirty guard so clean dialogs can dismiss on backdrop click again.
+  harness.dispatch("reset", {});
 
   // Genuine backdrop pointerdown (detail === 0 per Pointer Events spec) + click (detail === 1) dismisses cleanly.
   harness.dispatch("pointerdown", { target: harness.dialog, clientX: 20, clientY: 20, detail: 0, button: 0 });
