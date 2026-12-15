@@ -41,8 +41,30 @@ export class OperationPump {
     this.#schedule(0);
   }
 
-  /** One pass. Exposed for tests. */
+  /** One pass. Exposed for tests; never overlaps an in-flight scheduled pass. */
   async pass(): Promise<void> {
+    for (;;) {
+      if (this.#timer) {
+        clearTimeout(this.#timer);
+        this.#timer = null;
+      }
+      if (!this.#running) break;
+      await this.#running;
+    }
+    const run = this.#runPass();
+    this.#running = run;
+    try {
+      await run;
+    } finally {
+      if (this.#running === run) this.#running = null;
+      if (this.#again && !this.#stopped) {
+        this.#again = false;
+        this.#schedule(0);
+      }
+    }
+  }
+
+  async #runPass(): Promise<void> {
     const { engine, intervalMs, batchSize } = this.#options;
     this.#nextDelay = intervalMs;
     if (!this.#options.holdsLease()) return;
@@ -76,15 +98,16 @@ export class OperationPump {
   #schedule(delay: number): void {
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#running = this.pass().catch((error: unknown) => {
+      const run = this.#runPass().catch((error: unknown) => {
         this.#options.log?.("pump-error", { error: error instanceof Error ? error.name : "unknown" });
       }).finally(() => {
-        this.#running = null;
+        if (this.#running === run) this.#running = null;
         if (this.#stopped) return;
         const again = this.#again;
         this.#again = false;
         this.#schedule(again ? 0 : this.#nextDelay);
       });
+      this.#running = run;
     }, delay);
   }
 

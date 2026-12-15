@@ -171,3 +171,46 @@ test("the pump yields at the batch boundary, follows a near deadline and caps id
     jest.useRealTimers();
   }
 });
+
+test("OperationPump.pass() never overlaps an in-flight kicked pass", async () => {
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let active = 0;
+  let maxActive = 0;
+  let calls = 0;
+  const unused = () => { throw new Error("unused"); };
+  const engine: EngineDependencies = {
+    bunny: { listApps: unused, getApp: unused, getOverview: unused },
+    bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
+    buildkite: { listAgents: unused, getAgent: unused, getAgentStatus: unused },
+    buildkiteWrite: { pauseAgent: unused, resumeAgent: unused },
+    writesEnabled: false, verified: new Set(), terminationGracePeriodSeconds: 60,
+    openAgentToken: unused, authorized: unused, newId: unused,
+    now: () => Date.now(), lease: () => ({ holderId: "leader", fence: 1 }),
+    store: { runBatch: async () => {
+      active++;
+      maxActive = Math.max(maxActive, active);
+      calls++;
+      if (calls === 1) {
+        started.resolve();
+        await gate.promise;
+      }
+      active--;
+      return [[]];
+    } },
+  };
+  const pump = new OperationPump({ engine, holdsLease: () => true });
+  try {
+    pump.kick();
+    await started.promise;
+    const direct = pump.pass();
+    await Bun.sleep(5);
+    expect(maxActive).toBe(1);
+    gate.resolve();
+    await direct;
+    expect(maxActive).toBe(1);
+    expect(calls).toBe(2);
+  } finally {
+    await pump.stop();
+  }
+});
