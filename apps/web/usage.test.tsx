@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import type { BudgetView } from "./usage-model.ts";
-import { BudgetRunwayStrip, DailySpendChart, RegionalUsageTable, SpendAnomalyBanner, UsageTable, type UsageResponse } from "./usage.tsx";
+import {
+  BudgetRunwayStrip, DailySpendChart, RegionalUsageTable, SpendAnomalyBanner, UsageDetails, UsageTable, UsageTabs,
+  type UsageResponse,
+} from "./usage.tsx";
 
 const unpriced: UsageTotals = {
   coreHours: 1.5, ramBlockHours: 48, ramGbHours: 3, egressGb: 0.2, runnerHours: 2,
@@ -136,4 +139,186 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   expect(regionsHtml).toContain("Europe and North America");
   expect(regionsHtml).toContain("Asia and Oceania");
   expect(regionsHtml).toContain("$0.03/GB");
+
+  // Unpriced regional breakdown omits the Estimated cost column rather than filling it with dashes.
+  const unpricedRegionsHtml = renderToStaticMarkup(<RegionalUsageTable regions={usageData.estimate.regions!} priced={false} />);
+  expect(unpricedRegionsHtml).not.toContain("Estimated cost");
+  expect(unpricedRegionsHtml).toContain("core-h");
+  expect(unpricedRegionsHtml).toContain("GB-h");
+});
+
+test("UsageDetails splits sections into five tabs and shows the unpriced prompt once without repeating empty cost cards", () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const end = Date.UTC(2026, 11, 1);
+  const through = start + 5 * day;
+
+  const adminEditor = {
+    session: {
+      csrfToken: "csrf-token",
+      capabilities: {
+        installation: ["view-usage", "edit-budget-policy", "release-hold"],
+        pool: ["view-usage", "edit-budget-policy", "release-hold"],
+      },
+    },
+    reload: () => {},
+    active: () => true,
+    discard: () => {},
+  };
+
+  const budgets: BudgetView[] = [
+    {
+      scope: { kind: "fleet" },
+      policy: { revision: 1, mode: "warn", limitMicrodollars: 100_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
+      hold: null,
+      effectiveAllowanceMicrodollars: 0,
+      holdGeneration: 0,
+      usage: null,
+      usageStatus: "missing",
+      warning: false,
+      headroomMicrodollars: null,
+      exhausted: false,
+    },
+    {
+      scope: { kind: "pool", poolId: "pool-a" },
+      policy: { revision: 1, mode: "block", limitMicrodollars: 40_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
+      hold: null,
+      effectiveAllowanceMicrodollars: 0,
+      holdGeneration: 0,
+      usage: null,
+      usageStatus: "missing",
+      warning: false,
+      headroomMicrodollars: null,
+      exhausted: false,
+    },
+  ];
+
+  const unpricedData: UsageResponse = {
+    period: { start, end, current: true },
+    estimate: {
+      through,
+      totals: unpriced,
+      pools: [{ poolId: "pool-a", ...unpriced }],
+      regions: [{ region: "DE", ...unpriced, egressGb: 1.5 }],
+      days: [{ dayStart: start, ...unpriced }],
+      complete: true,
+      forecast: null,
+      forecastUnavailable: "unpriced",
+      source: "unverified",
+      measured: true,
+      lastCollectedAt: through,
+    },
+    rateCards: [],
+    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "Provider note" },
+    assumptions: ["Assumption A"],
+  };
+
+  // Tab bar renders all 5 URL-linked tabs.
+  const tabsHtml = renderToStaticMarkup(<UsageTabs activeTab="by-pool" onSelectTab={() => {}} />);
+  expect(tabsHtml).toContain('role="tablist"');
+  expect(tabsHtml).toContain('href="#/usage/overview"');
+  expect(tabsHtml).toContain('href="#/usage/by-pool"');
+  expect(tabsHtml).toContain('href="#/usage/by-region"');
+  expect(tabsHtml).toContain('href="#/usage/budgets"');
+  expect(tabsHtml).toContain('href="#/usage/rates"');
+  expect(tabsHtml).toContain('id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"');
+
+  // Unpriced Overview: compact prompt once with link to Rates; no repeated "No cost yet" / "No forecast" / "No samples" / "No burn rate yet".
+  const overviewUnpriced = renderToStaticMarkup(
+    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(overviewUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
+  expect(overviewUnpriced).toContain('href="#/usage/rates"');
+  expect(overviewUnpriced).toContain("Measured");
+  expect(overviewUnpriced).toContain("Runner-hours");
+  expect(overviewUnpriced).not.toContain("No cost yet");
+  expect(overviewUnpriced).not.toContain("No forecast");
+  expect(overviewUnpriced).not.toContain("No samples");
+  expect(overviewUnpriced).not.toContain("No burn rate yet");
+  expect(overviewUnpriced).not.toContain("Usage by pool");
+  expect(overviewUnpriced).not.toContain("Regional cost &amp; egress breakdown");
+  expect(overviewUnpriced).not.toContain("Monthly spend limits");
+
+  // Unpriced By pool: shows pool resource usage without repeating the unpriced footnote or showing other tabs.
+  const byPoolUnpriced = renderToStaticMarkup(
+    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-pool"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(byPoolUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
+  expect(byPoolUnpriced).toContain("pool-a");
+  expect(byPoolUnpriced).toContain("Runner-hours");
+  expect(byPoolUnpriced).not.toContain("no rate card covers this usage");
+  expect(byPoolUnpriced).not.toContain("Regional cost &amp; egress breakdown");
+  expect(byPoolUnpriced).not.toContain("Monthly spend limits");
+
+  // Unpriced By region: shows regional egress/usage without empty Estimated cost column.
+  const byRegionUnpriced = renderToStaticMarkup(
+    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="by-region"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(byRegionUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
+  expect(byRegionUnpriced).toContain("Regional cost &amp; egress breakdown");
+  expect(byRegionUnpriced).toContain("DE");
+  expect(byRegionUnpriced).not.toContain("Estimated cost");
+  expect(byRegionUnpriced).not.toContain("Usage by pool");
+
+  // Unpriced Budgets: shows fleet and per-pool budgets only.
+  const budgetsUnpriced = renderToStaticMarkup(
+    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="budgets"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(budgetsUnpriced.match(/Usage isn’t priced yet\./g)).toHaveLength(1);
+  expect(budgetsUnpriced).toContain("Fleet (every pool)");
+  expect(budgetsUnpriced).toContain("Pool pool-a");
+  expect(budgetsUnpriced).not.toContain("Usage by pool");
+
+  // Unpriced Rates: omits the link-to-Rates banner and renders the inline rate card setup form directly.
+  const ratesUnpriced = renderToStaticMarkup(
+    <UsageDetails data={unpricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(ratesUnpriced).not.toContain("Usage isn’t priced yet.");
+  expect(ratesUnpriced).toContain("Add rate card");
+  expect(ratesUnpriced).toContain("Prefill Bunny USD defaults");
+
+  // Priced Overview: shows month-to-date, forecast, burn rate, runway, and daily spend without unpriced banner or "No samples".
+  const pricedData: UsageResponse = {
+    ...unpricedData,
+    estimate: {
+      ...unpricedData.estimate,
+      totals: { ...priced, cost: { cpu: 30_000_000, ram: 15_000_000, egress: 5_000_000, total: 50_000_000 } },
+      pools: [{ poolId: "pool-a", ...priced }],
+      regions: [{ region: "DE", ...priced, egressGb: 1.5 }],
+      days: [{ dayStart: start, ...priced, cost: { cpu: 800_000, ram: 100_000, egress: 100_000, total: 1_000_000 } }],
+      forecast: { monthEndMicrodollars: 120_000_000, lookbackDays: 5, dailyAverageMicrodollars: 4_000_000 },
+      forecastUnavailable: null,
+      source: "validated-estimate",
+    },
+    rateCards: [{ effectiveFrom: start, cpuCoreHour: 20_000, ramBlockHour: 313, egressGb: 10_000 }],
+  };
+
+  const overviewPriced = renderToStaticMarkup(
+    <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(overviewPriced).not.toContain("Usage isn’t priced yet.");
+  expect(overviewPriced).toContain("Estimated month to date");
+  expect(overviewPriced).toContain("$50.00");
+  expect(overviewPriced).toContain("Forecast");
+  expect(overviewPriced).toContain("$120.00");
+  expect(overviewPriced).toContain("Burn rate &amp; budget runway");
+  expect(overviewPriced).toContain("Daily spend trend (UTC)");
+  expect(overviewPriced).not.toContain("No samples");
+  expect(overviewPriced).not.toContain("Usage by pool");
+  expect(overviewPriced).not.toContain("Monthly spend limits");
+
+  // Priced Rates: shows saved rate card prices and "Add new prices" button.
+  const ratesPriced = renderToStaticMarkup(
+    <UsageDetails data={pricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
+  );
+  expect(ratesPriced).toContain("Add new prices");
+  expect(ratesPriced).toContain("$0.02");
+  expect(ratesPriced).toContain("$0.000313");
 });

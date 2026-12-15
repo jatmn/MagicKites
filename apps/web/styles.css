@@ -617,7 +617,74 @@ th.numeric, td.numeric { text-align: right; }
 .price-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .5rem 1rem; margin: 0; }
 .price-list dt { color: var(--muted); font-size: .8rem; }
 .price-list dd { font-weight: 650; font-variant-numeric: tabular-nums; }
+.usage-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .35rem 1rem;
+  margin-bottom: .65rem;
+}
+.usage-status { font-size: .82rem; }
+.usage-status:empty { display: none; }
+.usage-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .65rem 1rem;
+  margin-bottom: .75rem;
+}
+.usage-toolbar .filters.panel-filters { flex: 1 1 22rem; padding: 0; }
+.usage-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem;
+  padding: .25rem;
+  margin-bottom: .85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: .6rem;
+}
+.usage-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.15rem;
+  padding: .35rem .8rem;
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  color: var(--muted);
+  font-size: .86rem;
+  font-weight: 620;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.usage-tab:hover { color: var(--ink); }
+.usage-tab[aria-selected="true"] {
+  background: var(--paper);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+.usage-unpriced-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .4rem 1rem;
+  padding: .5rem .8rem;
+  margin-block-end: 0;
+  font-size: .86rem;
+}
+.usage-unpriced-link {
+  color: inherit;
+  font-weight: 680;
+  white-space: nowrap;
+  text-underline-offset: .15rem;
+}
 .usage-details { display: grid; gap: .75rem; }
+.usage-tab-panel { display: grid; gap: .75rem; }
+.usage-tab-panel > .panel-section:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 #usage > [role="status"]:not(:empty) { margin-bottom: .6rem; font-size: .85rem; }
 .usage-details > .panel-section { margin-top: .35rem; }
 #usage details { font-size: .85rem; }
