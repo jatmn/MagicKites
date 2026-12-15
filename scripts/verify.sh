@@ -170,7 +170,7 @@ verify_runner() {
         test ! -w /etc/buildkite-agent/hooks
         test ! -w /usr/local/bin/bunny-buildkite-entrypoint
         # Runner helpers and telemetry hooks are installed read-only.
-        for file in /usr/local/bin/bunny-supervise-bootstrap \
+        for file in /usr/local/bin/bunny-supervise-bootstrap /usr/local/bin/bunny-limit-job \
             /usr/local/bin/bunny-telemetry-reporter /usr/local/bin/bunny-telemetry-mark \
             /etc/buildkite-agent/hooks/environment /etc/buildkite-agent/hooks/pre-exit; do
             test -x "$file"
@@ -197,6 +197,13 @@ verify_runner() {
     else
         printf '%s\n' 'Skipping delegated memory OOM smoke test (Docker cgroup v2 memory controller unavailable).'
     fi
+
+    "${run[@]}" --memory=256m --memory-swap=256m \
+        --env BUILDKITE_AGENT_TOKEN=fixture-token --env BUILDKITE_AGENT_QUEUE=fixture-queue \
+        --env BK_BUNNY_JOB_CPU_MILLIS=1000 --env BK_BUNNY_JOB_MEMORY_MIB=64 \
+        --env BK_BUNNY_TELEMETRY_CGROUP=/nonexistent \
+        --mount "type=bind,source=$PWD/scripts/verify-runner-oom.sh,target=/usr/local/bin/buildkite-agent,readonly" \
+        --entrypoint /usr/local/bin/buildkite-agent "$image" supervisor
 }
 
 verify_manager() {

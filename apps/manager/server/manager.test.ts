@@ -3430,7 +3430,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   });
   const sample = {
     pod: "pod-1",
-    sample: { memoryBytes: 512, memoryPressure: 1.5, oomKills: 0, throttledSeconds: 2, buildsBytes: 4096, leftovers: ["node"] },
+    sample: { memoryBytes: 512, memoryPressure: 1.5, oomKills: 0, throttledSeconds: 2, buildsBytes: 4096, leftovers: ["node"], limitEnforcement: "supervisor" },
     job: { id: job, peakMemoryBytes: 900, cpuSeconds: 12 },
     finished: [{ id: job, startedAt: 100, finishedAt: 160, peakMemoryBytes: 900, cpuSeconds: 12, diskGrowthBytes: -5, oomKills: 0 }],
   };
@@ -3442,6 +3442,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   expect((await report({ ...sample, pod: "pod-unknown" }, {}, other)).status).toBe(403);
   expect((await report("x".repeat(5000))).status).toBe(413);
   expect((await report({ ...sample, pod: "pod-b", sample: { leftovers: ["/usr/bin/env FOO=bar"] } }, {}, other)).status).toBe(400);
+  expect((await report({ ...sample, pod: "pod-b", sample: { limitEnforcement: "bogus" } }, {}, other)).status).toBe(400);
 
   f.advance(20_000);
   expect((await report(sample)).status).toBe(204);
@@ -3455,7 +3456,7 @@ test("telemetry takes only a live runner's own token, for its own pod, and shows
   const fleet = await (await f.send("/v1/fleet", { headers: { Cookie: session } })).json();
   const pod = fleet.pools.flatMap((pool: { runners: Array<{ pods: unknown[] }> }) => pool.runners.flatMap(({ pods }) => pods))
     .find(({ id }: { id: string }) => id === "pod-1");
-  expect(pod.reported).toMatchObject({ memoryBytes: 512, oomKills: 0, buildsBytes: 4096, leftovers: ["node"], job: { id: job, peakMemoryBytes: 900 } });
+  expect(pod.reported).toMatchObject({ memoryBytes: 512, oomKills: 0, buildsBytes: 4096, leftovers: ["node"], limitEnforcement: "supervisor", job: { id: job, peakMemoryBytes: 900 } });
 
   // Another runner claiming the same job ID gets its own row and can't displace this one.
   expect((await report({ ...sample, pod: "pod-b", job: null, finished: [{ ...sample.finished[0], peakMemoryBytes: 1 }] }, {}, other)).status).toBe(204);

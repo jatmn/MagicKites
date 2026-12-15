@@ -179,13 +179,51 @@ variable to leave that resource at Bunny's pod maximum.
 The image derives a spawn cap from whole CPU cores with a minimum of one.
 The runner starts at most one agent per pod. With writable cgroup v2
 controllers, the bundled bootstrap puts native job processes in a limited
-child cgroup. The agent and telemetry reporter stay under the pod's own
-maximum. Telemetry reads throttling from the job cgroup when the latest job
-attached to its CPU quota and uses the pod counter otherwise. Check the
-runner logs for a warning if the runtime cannot enforce a configured limit.
-Jobs on external services need limits set there. For a manager-controlled
-pool, set the defaults and
-runner-slot overrides in the [manager dashboard](managed-deployment.md#runner-cpu-and-memory-limits).
+child cgroup while the agent and telemetry reporter stay under the pod's own
+maximum. When writable cgroup v2 controllers are unavailable or read-only
+(such as Bunny Magic Containers under gVisor), the entrypoint falls back to
+the in-container job limit supervisor (`bunny-limit-job`), which watches the
+job's process tree via `/proc` every 50 ms:
+
+- **CPU throttling and affinity:** Pins the job to `ceil(BK_BUNNY_JOB_CPU_MILLIS / 1000)`
+  CPUs so tools such as `nproc`, `GOMAXPROCS`, and `os.availableParallelism()`
+  observe the configured core count, and enforces the millicore rate using a
+  token bucket (0.2 CPU-second burst) that pauses the job tree with `SIGSTOP`
+  when budget runs out and resumes with `SIGCONT` as budget replenishes. On
+  cancellation signals (`SIGTERM`, `SIGINT`, `SIGHUP`), paused processes are
+  resumed first before forwarding the signal.
+- **Emulated kernel OOM killer:** Sums each process's Proportional Set Size
+  (`Pss` from `/proc/<pid>/smaps_rollup`, falling back to `RssAnon` from
+  `/proc/<pid>/status` when `smaps_rollup` is unavailable) so shared pages are
+  not double-counted across workers. When total job memory exceeds
+  `BK_BUNNY_JOB_MEMORY_MIB`, sends `SIGKILL` only to the single highest-scoring
+  process (largest accounted memory adjusted by `oom_score_adj`, never the
+  supervisor or Buildkite agent), writes a kernel-style
+  `Out of memory: Killed process <pid> (<comm>) total-vm:<kB>kB, anon-rss:<kB>kB, limit:<MiB>MiB`
+  line to the job log, posts a Buildkite warning annotation when
+  `buildkite-agent` is available, and lets the parent and sibling processes
+  continue running.
+- **Toolchain size hints:** Exports unset sizing defaults so build tools stay
+  within the job's budget while explicit pipeline environment variables always
+  take precedence: `MAGICKITES_MEMORY_LIMIT_MIB`, `CARGO_BUILD_JOBS`,
+  `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `DOTNET_PROCESSOR_COUNT`,
+  `DOTNET_GCHeapHardLimit` (75% of memory in hex bytes), `JAVA_TOOL_OPTIONS`
+  (`-XX:MaxRAM` and `-XX:ActiveProcessorCount`), `GOMEMLIMIT` (90% of memory),
+  and `NODE_OPTIONS` (`--max-old-space-size` at 75% of memory). `RLIMIT_AS`
+  stays off so runtimes with large virtual address reservations work normally.
+- **Runtime caveats under gVisor:** `/proc/meminfo` still reports Bunny's pod
+  maximum, container filesystem writes remain bounded by Bunny's pod ephemeral
+  storage limit, and processes daemonized out of a job after its bootstrap
+  exits are no longer tracked once the userspace supervisor returns.
+
+Telemetry reads throttling from the job cgroup when the latest job attached to
+its CPU quota, reads peak RSS, OOM kills, CPU throttling, and enforcement mode
+from the supervisor when cgroup v2 counters are absent, and uses the pod
+counter otherwise. Check the runner logs for a warning if neither writable
+cgroup v2 controllers nor the job limit supervisor are available. Jobs on
+external services need limits set there. For a manager-controlled pool, set the
+defaults and runner-slot overrides in the
+[manager dashboard](managed-deployment.md#runner-cpu-and-memory-limits).
 
 ## Runner telemetry
 

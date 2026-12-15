@@ -24,6 +24,11 @@ const executablePattern = /^[A-Za-z0-9._+-]{1,32}$/;
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
 
+/** How the runner enforces configured CPU/memory limits. */
+export type LimitEnforcement = "cgroup-v2" | "supervisor" | "none";
+
+const validLimitEnforcement = new Set<string>(["cgroup-v2", "supervisor", "none"]);
+
 /** What a runner reported about its pod. Every value is the runner's own claim. */
 export interface ReportedDetail {
   receivedAt: number;
@@ -33,6 +38,7 @@ export interface ReportedDetail {
   throttledSeconds: number | null;
   buildsBytes: number | null;
   leftovers: string[];
+  limitEnforcement?: LimitEnforcement;
   job: { id: string; peakMemoryBytes: number | null; cpuSeconds: number | null } | null;
 }
 
@@ -239,6 +245,13 @@ export function createTelemetryRoute(options: {
       if (!Array.isArray(leftovers) || leftovers.length > 10 || !leftovers.every((name) => typeof name === "string" && executablePattern.test(name))) {
         throw new Refused(400, "invalid-leftovers");
       }
+      let limitEnforcement: LimitEnforcement | undefined;
+      if (sample.limitEnforcement !== undefined && sample.limitEnforcement !== null) {
+        if (typeof sample.limitEnforcement !== "string" || !validLimitEnforcement.has(sample.limitEnforcement)) {
+          throw new Refused(400, "invalid-limit-enforcement");
+        }
+        limitEnforcement = sample.limitEnforcement as LimitEnforcement;
+      }
       let job: ReportedDetail["job"] = null;
       if (body.job !== undefined && body.job !== null) {
         const current = object(body.job, "job");
@@ -290,6 +303,7 @@ export function createTelemetryRoute(options: {
         throttledSeconds: count(sample.throttledSeconds, "sample"),
         buildsBytes: count(sample.buildsBytes, "sample"),
         leftovers: leftovers as string[],
+        ...(limitEnforcement ? { limitEnforcement } : {}),
         job,
       });
       await recordJobResources(options.store, jobs, receivedAt);

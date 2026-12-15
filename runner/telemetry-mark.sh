@@ -47,6 +47,9 @@ case ${1-} in
             if [ -n "$job_cpu_cgroup" ]; then printf 'job-cpu-quota=1\n'; fi &&
             if [ -n "$job_memory_cgroup" ]; then
                 printf 'job-oom-start=%s\n' "$job_oom_start"
+            fi &&
+            if [ "${BK_BUNNY_LIMIT_SUPERVISED-}" = 1 ]; then
+                printf 'limit-supervised=1\n'
             fi
         } > "$file.tmp" 2>/dev/null &&
             mv "$file.tmp" "$file" 2>/dev/null || exit 1
@@ -71,10 +74,18 @@ case ${1-} in
         # Snapshot the same counters the reporter used while the job was running.
         cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
         job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP:-$cgroup}
-        job_memory_cgroup=${2-}
+        supervisor_file=
+        job_memory_cgroup=
+        if [ "${2-}" = --supervisor ]; then
+            supervisor_file=${3-}
+        else
+            job_memory_cgroup=${2-}
+        fi
         has_file=0
         has_cpu_quota=0
         has_oom_start=0
+        has_limit_supervised=0
+        has_finished=0
         if [ -f "$file" ]; then
             has_file=1
             if [ -r "$file" ]; then
@@ -82,16 +93,22 @@ case ${1-} in
                     case $_line in
                         'job-cpu-quota=1') has_cpu_quota=1 ;;
                         job-oom-start=*) has_oom_start=1 ;;
+                        'limit-supervised=1') has_limit_supervised=1 ;;
+                        finished=*) has_finished=1 ;;
                     esac
                 done < "$file" 2>/dev/null
             fi
         fi
-        if [ -n "$job_memory_cgroup" ]; then
+        if [ -n "$supervisor_file" ]; then
+            # A failed launch or a bootstrap that never started has no job to finish.
+            [ "$has_file" -eq 1 ] || exit 0
+            [ "$has_finished" -eq 0 ] || exit 0
+        elif [ -n "$job_memory_cgroup" ]; then
             # A failed attachment or a bootstrap that never started has no job to finish.
             [ "$has_file" -eq 1 ] || exit 0
             [ "$has_cpu_quota" -eq 1 ] && job_cpu_cgroup=$job_memory_cgroup
-        elif [ "$has_oom_start" -eq 1 ]; then
-            # The supervisor will finish this record after even a group OOM.
+        elif [ "$has_oom_start" -eq 1 ] || [ "$has_limit_supervised" -eq 1 ]; then
+            # The supervisor will finish this record after even a group/process OOM.
             exit 0
         fi
         if [ "$has_file" -eq 1 ]; then
@@ -121,11 +138,32 @@ case ${1-} in
                 read_counter oom_kill "$job_memory_cgroup/memory.events"
                 job_oom_end=$counter_val
             fi
+            sup_peak=
+            sup_oom=
+            sup_cpu=
+            sup_throttled=
+            if [ -n "$supervisor_file" ] && [ -f "$supervisor_file" ] && [ -r "$supervisor_file" ]; then
+                while IFS='=' read -r _sk _sv || [ -n "$_sk" ]; do
+                    case $_sk in
+                        peak_rss_bytes) sup_peak=$_sv ;;
+                        oom_kills) sup_oom=$_sv ;;
+                        cpu_usec) sup_cpu=$_sv ;;
+                        throttled_usec) sup_throttled=$_sv ;;
+                    esac
+                done < "$supervisor_file" 2>/dev/null
+            fi
             {
                 printf 'cpu-usec=%s\noom-kill=%s\nthrottled-usec=%s\n' \
                     "$cpu_usec" "$oom_kill" "$throttled_usec" &&
                 if [ -n "$job_memory_cgroup" ]; then
                     printf 'job-oom-end=%s\n' "$job_oom_end"
+                fi &&
+                if [ -n "$supervisor_file" ]; then
+                    [ -n "$sup_peak" ] && printf 'supervisor-peak-bytes=%s\n' "$sup_peak"
+                    [ -n "$sup_oom" ] && printf 'supervisor-oom-kills=%s\n' "$sup_oom"
+                    [ -n "$sup_cpu" ] && printf 'supervisor-cpu-usec=%s\n' "$sup_cpu"
+                    [ -n "$sup_throttled" ] && printf 'supervisor-throttled-usec=%s\n' "$sup_throttled"
+                    true
                 fi &&
                 printf 'finished=%s\n' "$now"
             } >> "$file" 2>/dev/null || failed=1

@@ -62,10 +62,46 @@ case ${1-} in
         exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs \
             /usr/local/bin/bunny-buildkite-entrypoint start
         ;;
+    supervisor)
+        # Non-root container with read-only cgroup: exercises the in-container supervisor fallback.
+        exec /usr/local/bin/bunny-buildkite-entrypoint start
+        ;;
     start)
         # Mirror the agent's native bootstrap invocation. This test's
-        # generated cgroup path contains no spaces or quote characters.
+        # generated paths contain no spaces or quote characters.
         read -r -a bootstrap <<< "${BUILDKITE_BOOTSTRAP_SCRIPT_PATH:?expected the limited job bootstrap}"
+        if [[ ${bootstrap[0]} == /usr/local/bin/bunny-limit-job ]]; then
+            [[ ${BK_BUNNY_LIMIT_ENFORCEMENT-} == supervisor ]]
+            [[ "${bootstrap[*]}" == *'--cpu-millis 1000'* && "${bootstrap[*]}" == *'--memory-mib 64'* && "${bootstrap[*]}" == *'-- /usr/local/bin/bunny-buildkite-bootstrap'* ]]
+            printf '%s\n' 'Offline agent started with in-container job limit supervisor.'
+
+            export BK_BUNNY_TELEMETRY_STATE="$TMPDIR/supervisor-oom-smoke"
+            mkdir -p "$BK_BUNNY_TELEMETRY_STATE/bin"
+            ln -s /usr/local/bin/buildkite-agent "$BK_BUNNY_TELEMETRY_STATE/bin/curl"
+            PATH="$BK_BUNNY_TELEMETRY_STATE/bin:$PATH" \
+                BK_BUNNY_TELEMETRY_URL=https://telemetry.example.test \
+                BK_BUNNY_TELEMETRY_TOKEN=fixture-token BUNNYNET_MC_PODID=fixture-pod \
+                BK_BUNNY_TELEMETRY_INTERVAL=0.1 /usr/local/bin/bunny-telemetry-reporter >/dev/null 2>&1 &
+            reporter=$!
+            trap 'kill "$reporter" 2>/dev/null || true; wait "$reporter" || true' EXIT
+            wait_for_report '"limitEnforcement":"supervisor".*"job":null,"finished":\[\]'
+
+            sup_oom_job=dddddddd-dddd-4ddd-8ddd-dddddddddddd
+            sup_ok_job=eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee
+            oom_log="$TMPDIR/supervisor-oom.log"
+            BUILDKITE_JOB_ID=$sup_oom_job "${bootstrap[@]}" supervisor-workers 2>"$oom_log"
+            cat "$oom_log"
+            grep -q 'Out of memory: Killed process ' "$oom_log"
+            grep -q 'limit:64MiB' "$oom_log"
+            wait_for_report "\"job\":null,\"finished\":\[\{\"id\":\"$sup_oom_job\"[^}]*\"oomKills\":1[,}]"
+            [[ ! -e $BK_BUNNY_TELEMETRY_STATE/current ]]
+            printf '%s\n' 'Supervisor killed only the runaway worker; parent and 3 siblings survived and telemetry reported 1 OOM kill.'
+
+            BUILDKITE_JOB_ID=$sup_ok_job "${bootstrap[@]}" supervisor-ok
+            wait_for_report "\"id\":\"$sup_ok_job\"[^}]*\"oomKills\":0[,}]"
+            printf '%s\n' 'Normal supervised job completed with affinity and hints and 0 OOM kills.'
+            exit 0
+        fi
         [[ ${bootstrap[0]} == /usr/local/bin/bunny-supervise-bootstrap &&
            ${bootstrap[2]} == /usr/local/bin/bunny-buildkite-bootstrap &&
            ${bootstrap[3]} == --job-cgroup && ${bootstrap[5]} == --require-memory-cgroup &&
@@ -131,6 +167,34 @@ case ${1-} in
             printf '%s\n' 'Unexpected job launch' >&2
             exit 99
         fi
+        if [[ $2 == supervisor-workers || $2 == supervisor-ok ]]; then
+            /etc/buildkite-agent/hooks/environment
+            case $2 in
+                supervisor-workers)
+                    /usr/bin/python3 -I -c '
+import os, subprocess, sys, time
+
+small_code = "import time; buf = bytearray(2 * 1024 * 1024); time.sleep(0.8); print(\"alive\")"
+big_code = "import time; buf = bytearray(110 * 1024 * 1024); buf[0::4096] = bytes(len(buf)//4096); time.sleep(5)"
+smalls = [subprocess.Popen([sys.executable, "-I", "-c", small_code], stdout=subprocess.PIPE) for _ in range(3)]
+big = subprocess.Popen([sys.executable, "-I", "-c", big_code])
+big_rc = big.wait(timeout=10)
+assert big_rc == -9, f"expected big worker SIGKILL (-9), got {big_rc}"
+for p in smalls:
+    out, _ = p.communicate(timeout=10)
+    assert p.returncode == 0 and out.strip() == b"alive", f"sibling failed: {p.returncode} {out!r}"
+'
+                    ;;
+                supervisor-ok)
+                    [[ $(nproc) == 1 ]]
+                    [[ ${MAGICKITES_MEMORY_LIMIT_MIB-} == 64 ]]
+                    [[ ${CARGO_BUILD_JOBS-} == 1 ]]
+                    [[ ${MAKEFLAGS-} == -j1 ]]
+                    ;;
+            esac
+            /etc/buildkite-agent/hooks/pre-exit
+            exit 0
+        fi
         [[ $(</proc/self/cgroup) == "$VERIFY_JOB_CGROUP" ]]
         /etc/buildkite-agent/hooks/environment
         case $2 in
@@ -146,5 +210,6 @@ case ${1-} in
         esac
         /etc/buildkite-agent/hooks/pre-exit
         ;;
+    annotate) exit 0 ;;
     *) exit 64 ;;
 esac

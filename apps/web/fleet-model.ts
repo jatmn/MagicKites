@@ -385,6 +385,117 @@ export interface HealthBadge {
   title?: string;
 }
 
+export interface LimitEnforcementSummary {
+  readonly status: "enforced" | "not-enforced" | "unverified";
+  readonly label: "Enforced" | "Not enforced" | "Unverified";
+  readonly detail: string;
+  readonly tone: "good" | "attention" | "inactive";
+  readonly title: string;
+}
+
+function hasConfiguredLimits(limits?: { cpuMillis?: number; memoryMiB?: number } | null): boolean {
+  return Boolean(limits && (limits.cpuMillis !== undefined || limits.memoryMiB !== undefined));
+}
+
+export function runnerLimitEnforcement(row: Pick<ContainerRow, "runner" | "pod">): LimitEnforcementSummary | null {
+  if (!hasConfiguredLimits(row.runner.resourceLimits)) return null;
+  switch (row.pod.reported?.limitEnforcement) {
+    case "cgroup-v2":
+      return {
+        status: "enforced",
+        label: "Enforced",
+        detail: "Enforced (cgroup v2)",
+        tone: "good",
+        title: "Enforced (cgroup v2) · Reported by runner",
+      };
+    case "supervisor":
+      return {
+        status: "enforced",
+        label: "Enforced",
+        detail: "Enforced (in-container supervisor)",
+        tone: "good",
+        title: "Enforced (in-container supervisor) · Reported by runner",
+      };
+    case "none":
+      return {
+        status: "not-enforced",
+        label: "Not enforced",
+        detail: "Not enforced (pod maximum applies)",
+        tone: "attention",
+        title: "Not enforced (pod maximum applies) · Reported by runner",
+      };
+    default:
+      return {
+        status: "unverified",
+        label: "Unverified",
+        detail: "Unverified (no telemetry yet)",
+        tone: "inactive",
+        title: "Runner has not reported limit enforcement yet",
+      };
+  }
+}
+
+export function poolLimitEnforcement(pool: Pick<Pool, "resourceLimits" | "runners">): LimitEnforcementSummary | null {
+  const poolHasLimits = hasConfiguredLimits(pool.resourceLimits);
+  const runners = pool.runners ?? [];
+  const limitedRunners = runners.filter((runner) => hasConfiguredLimits(runner.resourceLimits) || poolHasLimits);
+  if (!poolHasLimits && limitedRunners.length === 0) return null;
+  if (limitedRunners.length === 0) {
+    return {
+      status: "unverified",
+      label: "Unverified",
+      detail: "Unverified (no active runners)",
+      tone: "inactive",
+      title: "No active runners have reported limit enforcement yet",
+    };
+  }
+  let hasNone = false;
+  let hasUnreported = false;
+  let hasCgroup = false;
+  let hasSupervisor = false;
+  for (const runner of limitedRunners) {
+    const modes = runner.pods
+      .map((pod) => pod.reported?.limitEnforcement)
+      .filter((mode): mode is "cgroup-v2" | "supervisor" | "none" => mode !== undefined);
+    if (modes.includes("none")) {
+      hasNone = true;
+    } else if (modes.length === 0) {
+      hasUnreported = true;
+    } else {
+      if (modes.includes("cgroup-v2")) hasCgroup = true;
+      if (modes.includes("supervisor")) hasSupervisor = true;
+    }
+  }
+  if (hasNone) {
+    return {
+      status: "not-enforced",
+      label: "Not enforced",
+      detail: "Not enforced (pod maximum applies)",
+      tone: "attention",
+      title: "Not enforced (pod maximum applies) on one or more runners · Reported by runner",
+    };
+  }
+  if (hasUnreported) {
+    return {
+      status: "unverified",
+      label: "Unverified",
+      detail: "Unverified (awaiting runner telemetry)",
+      tone: "inactive",
+      title: "One or more runners have not reported limit enforcement yet",
+    };
+  }
+  const mechanism = hasCgroup && hasSupervisor
+    ? "cgroup v2 and in-container supervisor"
+    : hasCgroup ? "cgroup v2" : "in-container supervisor";
+  return {
+    status: "enforced",
+    label: "Enforced",
+    detail: `Enforced (${mechanism})`,
+    tone: "good",
+    title: `Enforced (${mechanism}) · Reported by runner`,
+  };
+}
+
 export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
   const badges: HealthBadge[] = [];
   const restarts = row.container.restarts ?? 0;
@@ -583,7 +694,8 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.agent?.job?.startedAt === b.agent?.job?.startedAt &&
     a.agent?.job?.webUrl === b.agent?.job?.webUrl &&
     a.pod.reported?.oomKills === b.pod.reported?.oomKills &&
-    a.pod.reported?.memoryPressure === b.pod.reported?.memoryPressure;
+    a.pod.reported?.memoryPressure === b.pod.reported?.memoryPressure &&
+    a.pod.reported?.limitEnforcement === b.pod.reported?.limitEnforcement;
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string) {

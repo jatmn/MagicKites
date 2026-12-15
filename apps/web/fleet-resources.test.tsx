@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
-import { containerRows, type FleetResponse } from "./fleet-model.ts";
+import { containerRows, sameRunnerRow, type FleetResponse } from "./fleet-model.ts";
+import { PoolDirectory } from "./dashboard-pages.tsx";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import {
@@ -377,4 +378,142 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
   expect(queuedDetailHtml).toContain("Queued");
   expect(queuedDetailHtml).toContain("Not created yet");
   expect(queuedDetailHtml).not.toContain("Show recent logs");
+});
+
+test("surfaces limit enforcement state in fleet table, pool overview, and pool directory without showing unenforced or unreported limits as enforced", async () => {
+  const now = Date.now();
+  const baseReported = {
+    receivedAt: now,
+    memoryBytes: 64 * 2 ** 20,
+    memoryPressure: null,
+    oomKills: 0,
+    throttledSeconds: 0,
+    buildsBytes: 4096,
+    leftovers: [],
+    job: null,
+  };
+  const reportedByPod = new Map<string, typeof baseReported & { limitEnforcement?: "cgroup-v2" | "supervisor" | "none" }>([
+    ["pod-cgroup", { ...baseReported, limitEnforcement: "cgroup-v2" }],
+    ["pod-sup", { ...baseReported, limitEnforcement: "supervisor" }],
+    ["pod-none", { ...baseReported, limitEnforcement: "none" }],
+    ["pod-partial-sup", { ...baseReported, limitEnforcement: "supervisor" }],
+  ]);
+  const makePod = (id: string) => ({
+    id,
+    region: "DE",
+    firstSeenAt: now - 30_000,
+    status: "Running",
+    agent: null,
+    cpuCores: 0.5,
+    cpuLimitCores: 8,
+    ramBytes: 256 * 2 ** 20,
+    ramLimitBytes: 32 * 2 ** 30,
+    ephemeralBytes: null,
+    ephemeralLimitBytes: null,
+    egressBytesPerSecond: null,
+    containers: [{ id: `c-${id}`, name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null }],
+  });
+
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    reported: (podId) => reportedByPod.get(podId) ?? null,
+    readPools: async () => [
+      {
+        id: "pool-enforced", revision: 1, name: "Enforced pool", queue: "q-enforced", region: "DE",
+        inFlight: 2, lastObservedAt: now, queueAgents: [], resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        current: {
+          runners: [
+            { id: "r-cg", name: "ci-cg", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-cgroup")] },
+            { id: "r-sup", name: "ci-sup", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-sup")] },
+          ],
+        },
+      },
+      {
+        id: "pool-unenforced", revision: 1, name: "Unenforced pool", queue: "q-unenforced", region: "DE",
+        inFlight: 2, lastObservedAt: now, queueAgents: [], resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        current: {
+          runners: [
+            { id: "r-ok", name: "ci-ok", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-sup")] },
+            { id: "r-none", name: "ci-none", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-none")] },
+          ],
+        },
+      },
+      {
+        id: "pool-unreported", revision: 1, name: "Unreported pool", queue: "q-unreported", region: "DE",
+        inFlight: 2, lastObservedAt: now, queueAgents: [], resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 },
+        current: {
+          runners: [
+            { id: "r-p1", name: "ci-p1", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-partial-sup")] },
+            { id: "r-p2", name: "ci-p2", state: "ready", release: "0.2.0", digest: null, resourceLimits: { cpuMillis: 2_000, memoryMiB: 4_096 }, pods: [makePod("pod-missing")] },
+          ],
+        },
+      },
+      {
+        id: "pool-unlimited", revision: 1, name: "Unlimited pool", queue: "q-unlimited", region: "DE",
+        inFlight: 1, lastObservedAt: now, queueAgents: [],
+        current: {
+          runners: [
+            { id: "r-unlim", name: "ci-unlim", state: "ready", release: "0.2.0", digest: null, pods: [makePod("pod-unlim")] },
+          ],
+        },
+      },
+    ],
+  });
+
+  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
+
+  // 1. All active runners reporting cgroup-v2 or supervisor -> Enforced.
+  const enforcedPool = pools.find((p) => p.id === "pool-enforced")!;
+  const enforcedPanel = renderToStaticMarkup(<PoolsPanel pool={enforcedPool} status="" actions={actions} />);
+  expect(enforcedPanel).toContain("<dt>Limit enforcement</dt>");
+  expect(enforcedPanel).toContain('<span class="badge good" title="Enforced (cgroup v2 and in-container supervisor) · Reported by runner">Enforced</span>');
+  expect(enforcedPanel).not.toContain("Not enforced");
+
+  // 2. Any runner reporting none -> Not enforced (never looks active/enforced).
+  const unenforcedPool = pools.find((p) => p.id === "pool-unenforced")!;
+  const unenforcedPanel = renderToStaticMarkup(<PoolsPanel pool={unenforcedPool} status="" actions={actions} />);
+  expect(unenforcedPanel).toContain("<dt>Limit enforcement</dt>");
+  expect(unenforcedPanel).toContain('<span class="badge attention" title="Not enforced (pod maximum applies) on one or more runners · Reported by runner">Not enforced</span>');
+  expect(unenforcedPanel).not.toContain(">Enforced<");
+
+  // 3. Any runner missing telemetry -> Unverified (never Enforced).
+  const unreportedPool = pools.find((p) => p.id === "pool-unreported")!;
+  const unreportedPanel = renderToStaticMarkup(<PoolsPanel pool={unreportedPool} status="" actions={actions} />);
+  expect(unreportedPanel).toContain("<dt>Limit enforcement</dt>");
+  expect(unreportedPanel).toContain('<span class="badge inactive" title="One or more runners have not reported limit enforcement yet">Unverified</span>');
+  expect(unreportedPanel).not.toContain(">Enforced<");
+
+  // 4. Pool with no configured limits -> no enforcement row.
+  const unlimitedPool = pools.find((p) => p.id === "pool-unlimited")!;
+  const unlimitedPanel = renderToStaticMarkup(<PoolsPanel pool={unlimitedPool} status="" actions={actions} />);
+  expect(unlimitedPanel).not.toContain("Limit enforcement");
+
+  // 5. PoolDirectory renders matching badges across pools.
+  const directory = renderToStaticMarkup(
+    <PoolDirectory pools={pools} power={actions.power} canCreate={false} />,
+  );
+  expect(directory).toContain(">Enforced<");
+  expect(directory).toContain(">Not enforced<");
+  expect(directory).toContain(">Unverified<");
+  expect(directory.toLowerCase()).not.toContain("ceiling");
+
+  // 6. Fleet RunnerTable renders per-runner badges and sameRunnerRow reacts to enforcement changes.
+  const rows = containerRows(pools, now);
+  const table = renderToStaticMarkup(
+    <RunnerTable rows={rows} pools={pools} completeCoverage open={() => {}} state={initialRunnerTableState} onChange={() => {}} />,
+  );
+  expect(table).toContain('title="Enforced (cgroup v2) · Reported by runner">Enforced</span>');
+  expect(table).toContain('title="Enforced (in-container supervisor) · Reported by runner">Enforced</span>');
+  expect(table).toContain('title="Not enforced (pod maximum applies) · Reported by runner">Not enforced</span>');
+  expect(table).toContain('title="Runner has not reported limit enforcement yet">Unverified</span>');
+  expect(table.toLowerCase()).not.toContain("ceiling");
+
+  const missingRow = rows.find((r) => r.runner.id === "r-p2")!;
+  const updatedRow = {
+    ...missingRow,
+    pod: { ...missingRow.pod, reported: { ...baseReported, limitEnforcement: "supervisor" as const } },
+  };
+  expect(sameRunnerRow(missingRow, updatedRow)).toBe(false);
 });

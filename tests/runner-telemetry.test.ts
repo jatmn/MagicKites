@@ -334,3 +334,114 @@ test("leftovers deduplicates and caps at 10 unique names in pure POSIX sh withou
   expect(sample.leftovers).toHaveLength(10);
   expect(new Set(sample.leftovers).size).toBe(10);
 });
+
+test("reports supervisor stats and enforcement mode when cgroup v2 files are absent", () => {
+  const f = fixture();
+  const emptyCgroup = join(f.root, "no-cgroup");
+  mkdirSync(emptyCgroup);
+  const supFile = join(f.state, "supervisor.state");
+  const shortJob = "5f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  const step = join(f.root, "step.sh");
+  writeFileSync(step, `case "$1" in
+  1)
+    cat > "${supFile}" <<'EOF'
+enforcement=supervisor
+job_id=${job}
+active=1
+rss_bytes=33554432
+peak_rss_bytes=50331648
+oom_kills=1
+cpu_usec=2500000
+throttled_usec=750000
+throttled_seconds=0.750
+EOF
+    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BK_BUNNY_LIMIT_SUPERVISED=1 BUILDKITE_JOB_ID=${job} sh "${mark}" job-start
+    ;;
+  2)
+    # pre-exit skips when limit-supervised=1 so bunny-limit-job writes the final metrics.
+    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" finished
+    cat > "${supFile}" <<'EOF'
+enforcement=supervisor
+job_id=${job}
+active=0
+rss_bytes=0
+peak_rss_bytes=67108864
+oom_kills=1
+cpu_usec=3200000
+throttled_usec=1250000
+throttled_seconds=1.250
+EOF
+    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${job} sh "${mark}" finished --supervisor "${supFile}"
+    # Also simulate a short supervised job that starts and finishes between samples.
+    cat > "${supFile}" <<'EOF'
+enforcement=supervisor
+job_id=${shortJob}
+active=0
+rss_bytes=0
+peak_rss_bytes=16777216
+oom_kills=2
+cpu_usec=500000
+throttled_usec=250000
+throttled_seconds=0.250
+EOF
+    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BK_BUNNY_LIMIT_SUPERVISED=1 BUILDKITE_JOB_ID=${shortJob} sh "${mark}" job-start
+    BK_BUNNY_TELEMETRY_STATE="${f.state}" BK_BUNNY_TELEMETRY_CGROUP="${emptyCgroup}" BUILDKITE_JOB_ID=${shortJob} sh "${mark}" finished --supervisor "${supFile}"
+    ;;
+esac
+exit 0
+`);
+
+  const result = f.run({
+    BK_BUNNY_TELEMETRY_CGROUP: emptyCgroup,
+    BK_BUNNY_LIMIT_ENFORCEMENT: "supervisor",
+    BK_BUNNY_TELEMETRY_ROUNDS: "3",
+    ON_POST: step,
+  });
+  expect(result.exitCode).toBe(0);
+  const [idle, running, finished] = f.payloads();
+  expect(idle.sample).toMatchObject({
+    memoryBytes: null,
+    oomKills: null,
+    throttledSeconds: null,
+    limitEnforcement: "supervisor",
+  });
+  expect(running.sample).toMatchObject({
+    memoryBytes: 33554432,
+    oomKills: 1,
+    throttledSeconds: 0.75,
+    limitEnforcement: "supervisor",
+  });
+  expect(running.job).toEqual({
+    id: job,
+    peakMemoryBytes: 50331648,
+    cpuSeconds: 2.5,
+  });
+  expect(finished.sample).toMatchObject({
+    oomKills: 3,
+    throttledSeconds: 1.5,
+    limitEnforcement: "supervisor",
+  });
+  expect(finished.finished).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      id: job,
+      peakMemoryBytes: 67108864,
+      cpuSeconds: 3.2,
+      oomKills: 1,
+      throttledSeconds: 1.25,
+    }),
+    expect.objectContaining({
+      id: shortJob,
+      peakMemoryBytes: 16777216,
+      cpuSeconds: 0.5,
+      oomKills: 2,
+      throttledSeconds: 0.25,
+    }),
+  ]));
+});
+
+test("reports unenforced limit status when configured limits could not be enforced", () => {
+  const f = fixture();
+  expect(f.run({ BK_BUNNY_LIMIT_ENFORCEMENT: "none" }).exitCode).toBe(0);
+  const [payload] = f.payloads();
+  expect(payload.sample.limitEnforcement).toBe("none");
+});

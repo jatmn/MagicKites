@@ -77,6 +77,7 @@ export interface ReportedSnapshot {
   readonly throttledSeconds: number | null;
   readonly buildsBytes: number | null;
   readonly leftovers: readonly string[];
+  readonly limitEnforcement?: "cgroup-v2" | "supervisor" | "none";
   readonly job: { readonly id: string; readonly peakMemoryBytes: number | null; readonly cpuSeconds: number | null } | null;
 }
 

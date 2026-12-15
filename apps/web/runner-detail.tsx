@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { formatUsage, JobLink, LifecycleBadge, LocalTime, runnerResourceReadings, Stat } from "./fleet-view.tsx";
+import { Badge, formatUsage, JobLink, LifecycleBadge, LocalTime, runnerResourceReadings, Stat } from "./fleet-view.tsx";
 import {
-  bytes, cores, count, displayAgent, downloadTextFile, formatDuration, resolveRowLifecycle, type ContainerRow,
+  bytes, cores, count, displayAgent, downloadTextFile, formatDuration, resolveRowLifecycle,
+  runnerLimitEnforcement, type ContainerRow,
 } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
@@ -220,12 +221,21 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   </section>;
 }
 
+function formatLimitEnforcement(mode: "cgroup-v2" | "supervisor" | "none"): string {
+  switch (mode) {
+    case "cgroup-v2": return "Enforced (cgroup v2)";
+    case "supervisor": return "Enforced (in-container supervisor)";
+    case "none": return "Not enforced (pod maximum applies)";
+  }
+}
+
 export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: boolean }) {
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const agent = displayAgent(row);
   const currentJob = agent?.job;
   const { cpu, ram } = runnerResourceReadings(row);
+  const enforcement = runnerLimitEnforcement(row);
 
   const sections = [
     section("Lifecycle & Buildkite agent", [
@@ -245,6 +255,8 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Configured CPU", cpu.configured],
       ["RAM used / Bunny pod maximum", formatUsage(ram.used, ram.ceiling, bytes)],
       ["Configured RAM", ram.configured],
+      ...(enforcement
+        ? [["Limit enforcement", <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />] as [string, ReactNode]] : []),
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
       ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
     ]),
@@ -259,9 +271,11 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
     ...(pod.reported ? [section("Reported by the runner", [
       ["Reported", <LocalTime value={pod.reported.receivedAt} />],
+      ...(pod.reported.limitEnforcement
+        ? [["Limit enforcement", formatLimitEnforcement(pod.reported.limitEnforcement)] as [string, ReactNode]] : []),
       ["Current job peak RAM", pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
       ["Current job CPU", pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
-      ["Container memory", pod.reported.memoryBytes === null ? "Unknown" : bytes(pod.reported.memoryBytes)],
+      [pod.reported.limitEnforcement === "supervisor" ? "Supervised job memory" : "Container memory", pod.reported.memoryBytes === null ? "Unknown" : bytes(pod.reported.memoryBytes)],
       ["Memory pressure", pod.reported.memoryPressure === null ? "Unknown" : `${pod.reported.memoryPressure}% (10 s)`],
       ["OOM kills", count(pod.reported.oomKills)],
       ["CPU throttled", pod.reported.throttledSeconds === null ? "Unknown" : `${pod.reported.throttledSeconds.toFixed(1)} s`],
