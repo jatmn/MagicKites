@@ -65,7 +65,7 @@ export function recentMonths(now: number): string[] {
 export interface BudgetView {
   scope: { kind: "fleet" } | { kind: "pool"; poolId: string };
   policy: { revision: number; mode: "warn" | "block" | "shutdown"; limitMicrodollars: number | null; reserveMicrodollars: number; warningMicrodollars: number | null; runnerAllowanceMicrodollars: number };
-  hold: { mode: "block" | "shutdown"; latchedAtMs: number; reason: "zero-limit" | "exhausted"; spendMicrodollars: number | null } | null;
+  hold: { mode: "block" | "shutdown"; latchedAtMs: number; periodStartMs?: number; reason: "zero-limit" | "exhausted"; spendMicrodollars: number | null } | null;
   /** The fleet's per-runner allowance, which every create reserves. */
   effectiveAllowanceMicrodollars: number;
   holdGeneration: number;
@@ -86,14 +86,23 @@ const usageStatusText: Record<BudgetView["usageStatus"], string> = {
 };
 
 /** One line on where a budget stands and what it is doing to its runners. */
-export function describeBudgetStanding(budget: BudgetView): string {
+export function describeBudgetStanding(budget: BudgetView, currentPeriodStartMs?: number): string {
   const spent = budget.usage ? formatMicrodollars(budget.usage.spendMicrodollars) : "unknown";
   const limit = budget.policy.limitMicrodollars === null ? "no limit" : formatMicrodollars(budget.policy.limitMicrodollars);
   // A latched hold stays in force whatever the policy now says, until an Admin releases it.
   if (budget.hold) {
+    const latchedAt = new Date(budget.hold.latchedAtMs).toISOString().slice(0, 16).replace("T", " ");
+    const priorMonth = currentPeriodStartMs !== undefined && budget.hold.periodStartMs !== undefined &&
+      budget.hold.periodStartMs < currentPeriodStartMs;
+    if (priorMonth) {
+      const holdMonth = new Date(budget.hold.periodStartMs!).toISOString().slice(0, 7);
+      return budget.hold.mode === "shutdown"
+        ? `Shutdown hold latched in a previous UTC month (${holdMonth}, ${latchedAt} UTC): draining runners to zero until reviewed and released. Spent ${spent} of ${limit}.`
+        : `Hold latched in a previous UTC month (${holdMonth}, ${latchedAt} UTC): no new runners until reviewed and released. Spent ${spent} of ${limit}.`;
+    }
     return budget.hold.mode === "shutdown"
-      ? `Shutdown hold since ${new Date(budget.hold.latchedAtMs).toISOString().slice(0, 16).replace("T", " ")} UTC: draining runners to zero. Spent ${spent} of ${limit}.`
-      : `Hold since ${new Date(budget.hold.latchedAtMs).toISOString().slice(0, 16).replace("T", " ")} UTC: no new runners; running ones keep working. Spent ${spent} of ${limit}.`;
+      ? `Shutdown hold since ${latchedAt} UTC: draining runners to zero. Spent ${spent} of ${limit}.`
+      : `Hold since ${latchedAt} UTC: no new runners; running ones keep working. Spent ${spent} of ${limit}.`;
   }
   if (budget.policy.limitMicrodollars === null) return "No limit set.";
   if (budget.exhausted) return `Spent ${spent} of ${limit}: exhausted; the next pass applies ${budget.policy.mode === "warn" ? "a warning" : "a hold"}.`;
@@ -103,4 +112,279 @@ export function describeBudgetStanding(budget: BudgetView): string {
   // Without an allowance nothing is reserved, so several runners can start before usage measures them.
   const unreserved = enforcing && budget.effectiveAllowanceMicrodollars === 0 ? " No per-runner reservation is set, so runners started before the next measurement aren't counted yet." : "";
   return `Spent ${spent} of ${limit}${budget.warning ? " · past its warning" : ""}${headroom}.${unreserved}`;
+}
+
+const dayMs = 86_400_000;
+const lookbackDays = 7;
+export const spendAnomalyMultiplier = 2;
+export const spendAnomalyFloorMicrodollars = 500_000;
+
+export interface DailySpendPoint {
+  dayStart: number;
+  cost: { total: number };
+  pricedMinutes?: { any: number };
+  unpricedPodMinutes?: number;
+}
+
+export interface BudgetRunway {
+  dailyBurnRateMicrodollars: number | null;
+  projectedMonthEndMicrodollars: number | null;
+  projectedOverrunMicrodollars: number;
+  daysRemainingInPeriod: number;
+  daysUntilExhaustion: number | null;
+  status: "on-track" | "projected-overrun" | "exceeded" | "insufficient-data";
+}
+
+export interface SpendAnomaly {
+  dayStart: number;
+  spendMicrodollars: number;
+  baselineAverageMicrodollars: number;
+  baselineDays: number;
+  deltaMicrodollars: number;
+  multiplier: number;
+}
+
+/** Runner-reported 7-day job telemetry summary per pool (advisory only). */
+export interface PoolJobInsightsView {
+  poolId: string;
+  jobCount: number;
+  maxPeakMemoryBytes: number | null;
+  p95PeakMemoryBytes: number | null;
+  avgCpuCores: number | null;
+  maxCpuCores: number | null;
+  oomKills: number;
+  throttledSeconds: number;
+  throttledJobs: number;
+  avgCheckoutSeconds: number | null;
+  avgArtifactSeconds: number | null;
+  maxDiskGrowthBytes: number | null;
+}
+
+function isUnpricedOnly(entry: DailySpendPoint): boolean {
+  return (entry.unpricedPodMinutes ?? 0) > 0 && (entry.pricedMinutes?.any ?? 1) === 0;
+}
+
+function completeUtcDays(days: readonly DailySpendPoint[], throughMs?: number): DailySpendPoint[] {
+  const cutoff = throughMs === undefined ? Infinity : Math.floor(throughMs / dayMs) * dayMs;
+  return days
+    .filter((entry) => entry.dayStart < cutoff && !isUnpricedOnly(entry))
+    .sort((a, b) => a.dayStart - b.dayStart);
+}
+
+/** Daily burn rate in integer microdollars from forecast or trailing complete UTC days. */
+export function dailyBurnRate(estimate: {
+  forecast?: { dailyAverageMicrodollars?: number } | null;
+  days?: readonly DailySpendPoint[];
+  through: number;
+}): number | null {
+  const forecastDaily = estimate.forecast?.dailyAverageMicrodollars;
+  if (typeof forecastDaily === "number" && Number.isFinite(forecastDaily) && forecastDaily >= 0) {
+    return Math.round(forecastDaily);
+  }
+  const complete = completeUtcDays(estimate.days ?? [], estimate.through);
+  if (!complete.length) return null;
+  const trailing = complete.slice(-lookbackDays);
+  return Math.round(trailing.reduce((sum, entry) => sum + entry.cost.total, 0) / trailing.length);
+}
+
+/** Project budget runway and month-end overrun against a monthly budget limit. */
+export function computeBudgetRunway(input: {
+  limitMicrodollars: number | null;
+  spendMicrodollars: number;
+  dailyAverageMicrodollars: number | null;
+  projectedMonthEndMicrodollars?: number | null;
+  nowMs: number;
+  periodEndMs: number;
+}): BudgetRunway {
+  const daysRemainingInPeriod = Math.max(0, (input.periodEndMs - input.nowMs) / dayMs);
+  const burnRate = input.dailyAverageMicrodollars !== null && Number.isFinite(input.dailyAverageMicrodollars) && input.dailyAverageMicrodollars >= 0
+    ? Math.round(input.dailyAverageMicrodollars)
+    : null;
+  const projectedMonthEnd = input.projectedMonthEndMicrodollars !== undefined && input.projectedMonthEndMicrodollars !== null
+    ? Math.round(input.projectedMonthEndMicrodollars)
+    : burnRate !== null
+      ? Math.round(input.spendMicrodollars + burnRate * daysRemainingInPeriod)
+      : null;
+
+  if (input.limitMicrodollars === null) {
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projectedMonthEnd,
+      projectedOverrunMicrodollars: 0,
+      daysRemainingInPeriod,
+      daysUntilExhaustion: null,
+      status: "insufficient-data",
+    };
+  }
+
+  if (input.spendMicrodollars >= input.limitMicrodollars) {
+    const projected = projectedMonthEnd ?? input.spendMicrodollars;
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projected,
+      projectedOverrunMicrodollars: Math.max(0, projected - input.limitMicrodollars),
+      daysRemainingInPeriod,
+      daysUntilExhaustion: 0,
+      status: "exceeded",
+    };
+  }
+
+  if (burnRate === null || projectedMonthEnd === null) {
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projectedMonthEnd,
+      projectedOverrunMicrodollars: 0,
+      daysRemainingInPeriod,
+      daysUntilExhaustion: null,
+      status: "insufficient-data",
+    };
+  }
+
+  const remainingBudget = input.limitMicrodollars - input.spendMicrodollars;
+  const daysUntilExhaustion = burnRate > 0 ? remainingBudget / burnRate : null;
+  const projectedOverrunMicrodollars = Math.max(0, projectedMonthEnd - input.limitMicrodollars);
+  return {
+    dailyBurnRateMicrodollars: burnRate,
+    projectedMonthEndMicrodollars: projectedMonthEnd,
+    projectedOverrunMicrodollars,
+    daysRemainingInPeriod,
+    daysUntilExhaustion,
+    status: projectedOverrunMicrodollars > 0 ? "projected-overrun" : "on-track",
+  };
+}
+
+/** Detect a spend spike on the newest complete UTC day vs the trailing 7-day baseline. */
+export function detectSpendAnomaly(days: readonly DailySpendPoint[], throughMs?: number): SpendAnomaly | null {
+  const complete = completeUtcDays(days, throughMs);
+  if (complete.length < 2) return null;
+  const latest = complete[complete.length - 1]!;
+  const windowStart = latest.dayStart - lookbackDays * dayMs;
+  const baseline = complete.slice(0, -1).filter((entry) => entry.dayStart >= windowStart);
+  if (!baseline.length) return null;
+  const baselineAvg = baseline.reduce((sum, entry) => sum + entry.cost.total, 0) / baseline.length;
+  if (baselineAvg <= 0) return null;
+  const delta = latest.cost.total - baselineAvg;
+  if (latest.cost.total < spendAnomalyMultiplier * baselineAvg || delta < spendAnomalyFloorMicrodollars) {
+    return null;
+  }
+  return {
+    dayStart: latest.dayStart,
+    spendMicrodollars: latest.cost.total,
+    baselineAverageMicrodollars: Math.round(baselineAvg),
+    baselineDays: baseline.length,
+    deltaMicrodollars: Math.round(delta),
+    multiplier: latest.cost.total / baselineAvg,
+  };
+}
+
+type EgressZone = keyof typeof regionalEgress.microdollarsPerGb;
+
+const regionZoneMap: Readonly<Record<string, EgressZone>> = {
+  // Europe and North America
+  DE: "Europe and North America", NL: "Europe and North America", UK: "Europe and North America", GB: "Europe and North America",
+  FR: "Europe and North America", ES: "Europe and North America", IT: "Europe and North America", SE: "Europe and North America",
+  PL: "Europe and North America", CZ: "Europe and North America", RO: "Europe and North America", BG: "Europe and North America",
+  AT: "Europe and North America", CH: "Europe and North America", BE: "Europe and North America", NO: "Europe and North America",
+  DK: "Europe and North America", FI: "Europe and North America", IE: "Europe and North America", PT: "Europe and North America",
+  NY: "Europe and North America", LA: "Europe and North America", MI: "Europe and North America", WA: "Europe and North America",
+  TX: "Europe and North America", IL: "Europe and North America", GA: "Europe and North America", VA: "Europe and North America",
+  CA: "Europe and North America", US: "Europe and North America", NJ: "Europe and North America", FL: "Europe and North America",
+  EU: "Europe and North America", NA: "Europe and North America",
+  // Asia and Oceania
+  SG: "Asia and Oceania", JP: "Asia and Oceania", HK: "Asia and Oceania", KR: "Asia and Oceania",
+  IN: "Asia and Oceania", AU: "Asia and Oceania", NZ: "Asia and Oceania", SY: "Asia and Oceania",
+  TW: "Asia and Oceania", ID: "Asia and Oceania", MY: "Asia and Oceania", TH: "Asia and Oceania",
+  AP: "Asia and Oceania", OC: "Asia and Oceania",
+  // South America
+  BR: "South America", SP: "South America", AR: "South America", CL: "South America",
+  PE: "South America", UY: "South America", SA: "South America", LATAM: "South America",
+  // Middle East and Africa
+  ZA: "Middle East and Africa", AE: "Middle East and Africa", BH: "Middle East and Africa",
+  QA: "Middle East and Africa", EG: "Middle East and Africa", KE: "Middle East and Africa",
+  NG: "Middle East and Africa", TR: "Middle East and Africa", MEA: "Middle East and Africa",
+};
+
+/** Map a Bunny region code to its published Bunny regional egress tier, or null if unknown. */
+export function regionalEgressForCode(region: string): { zone: EgressZone; microdollarsPerGb: number } | null {
+  const zone = regionZoneMap[region.trim().toUpperCase()];
+  if (!zone) return null;
+  return { zone, microdollarsPerGb: regionalEgress.microdollarsPerGb[zone] };
+}
+
+export interface UsageExportTotals {
+  runnerHours: number;
+  coreHours: number;
+  ramGbHours: number;
+  egressGb: number;
+  cost: { cpu: number; ram: number; egress: number; total: number };
+}
+
+export interface UsageExportInput {
+  period: { start: number; end: number; current: boolean };
+  estimate: {
+    through: number;
+    totals: UsageExportTotals;
+    pools: Array<{ poolId: string } & UsageExportTotals>;
+    regions?: Array<{ region: string } & UsageExportTotals>;
+    days?: Array<{ dayStart: number } & UsageExportTotals>;
+    forecast: { monthEndMicrodollars: number; lookbackDays: number; dailyAverageMicrodollars?: number } | null;
+  };
+  jobInsights?: { source: "runner-reported"; windowDays: number; from: number; to: number; pools: PoolJobInsightsView[] };
+}
+
+/** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes. */
+export function csvCell(value: string | number): string {
+  const raw = String(value);
+  const safe = /^[=+@\t\r]/.test(raw) || (raw.startsWith("-") && !/^-\d+(\.\d+)?$/.test(raw))
+    ? `'${raw}`
+    : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+function usdFixed(microdollars: number): string {
+  return (microdollars / 1_000_000).toFixed(6);
+}
+
+/** Build a CSV export covering monthly pool totals, regional breakdown, and daily spend series. */
+export function buildUsageCsv(data: UsageExportInput): string {
+  const header = ["section", "scope", "runner_hours", "core_hours", "ram_gb_hours", "egress_gb", "cpu_usd", "memory_usd", "egress_usd", "total_usd"];
+  const row = (section: string, scope: string, t: UsageExportTotals) => [
+    section, scope,
+    t.runnerHours.toFixed(4), t.coreHours.toFixed(4), t.ramGbHours.toFixed(4), t.egressGb.toFixed(4),
+    usdFixed(t.cost.cpu), usdFixed(t.cost.ram), usdFixed(t.cost.egress), usdFixed(t.cost.total),
+  ].map(csvCell).join(",");
+
+  const lines = [header.join(",")];
+  lines.push(row("total", "all", data.estimate.totals));
+  for (const pool of data.estimate.pools) lines.push(row("pool", pool.poolId, pool));
+  for (const region of data.estimate.regions ?? []) lines.push(row("region", region.region, region));
+  for (const entry of data.estimate.days ?? []) {
+    lines.push(row("day", new Date(entry.dayStart).toISOString().slice(0, 10), entry));
+  }
+  return lines.join("\n") + "\n";
+}
+
+/** Build a structured JSON export of the monthly usage report. */
+export function buildUsageJson(data: UsageExportInput): string {
+  const burnRate = dailyBurnRate(data.estimate);
+  const anomaly = detectSpendAnomaly(data.estimate.days ?? [], data.estimate.through);
+  return JSON.stringify({
+    period: {
+      start: new Date(data.period.start).toISOString(),
+      end: new Date(data.period.end).toISOString(),
+      current: data.period.current,
+    },
+    through: new Date(data.estimate.through).toISOString(),
+    totals: data.estimate.totals,
+    dailyBurnRateMicrodollars: burnRate,
+    forecast: data.estimate.forecast,
+    anomaly,
+    pools: data.estimate.pools,
+    regions: data.estimate.regions ?? [],
+    days: (data.estimate.days ?? []).map((entry) => ({
+      date: new Date(entry.dayStart).toISOString().slice(0, 10),
+      ...entry,
+    })),
+    ...(data.jobInsights ? { jobInsights: data.jobInsights } : {}),
+  }, null, 2) + "\n";
 }

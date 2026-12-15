@@ -44,4 +44,119 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
   expect(describeBudgetStanding({ ...base, policy: { ...base.policy, limitMicrodollars: null },
     hold: { mode: "block", latchedAtMs: Date.UTC(2027, 0, 2, 3, 4), reason: "exhausted", spendMicrodollars: 1 } })).toContain("Hold since 2027-01-02 03:04 UTC");
   expect(describeBudgetStanding({ ...base, effectiveAllowanceMicrodollars: 0 })).toContain("No per-runner reservation is set");
+
+  // A hold latched in a previous UTC month explicitly tells the operator so it can be reviewed and released.
+  const priorMonthHold = {
+    ...base,
+    hold: {
+      mode: "block" as const,
+      latchedAtMs: Date.UTC(2026, 11, 28, 14, 30),
+      periodStartMs: Date.UTC(2026, 11, 1),
+      reason: "exhausted" as const,
+      spendMicrodollars: 1_000_000,
+    },
+  };
+  const currentPeriodStart = Date.UTC(2027, 0, 1);
+  expect(describeBudgetStanding(priorMonthHold, currentPeriodStart))
+    .toContain("Hold latched in a previous UTC month (2026-12, 2026-12-28 14:30 UTC)");
+  expect(describeBudgetStanding(priorMonthHold, currentPeriodStart)).toContain("reviewed and released");
+  // Same-month hold keeps the current-month phrasing.
+  expect(describeBudgetStanding({
+    ...priorMonthHold,
+    hold: { ...priorMonthHold.hold, periodStartMs: currentPeriodStart },
+  }, currentPeriodStart)).toContain("Hold since 2026-12-28 14:30 UTC");
+});
+
+test("computes runway, detects anomalies, maps regional egress, and exports CSV/JSON", async () => {
+  const {
+    buildUsageCsv, buildUsageJson, computeBudgetRunway, dailyBurnRate, detectSpendAnomaly, regionalEgressForCode,
+  } = await import("../../web/usage-model.ts");
+  const day = 86_400_000;
+  const start = Date.UTC(2026, 10, 1);
+  const end = Date.UTC(2026, 11, 1);
+  const days = [
+    ...Array.from({ length: 7 }, (_, i) => ({
+      dayStart: start + i * day,
+      runnerHours: 1, coreHours: 1, ramGbHours: 1, egressGb: 0.5,
+      cost: { cpu: 800_000, ram: 100_000, egress: 100_000, total: 1_000_000 },
+    })),
+    {
+      dayStart: start + 7 * day,
+      runnerHours: 3, coreHours: 3, ramGbHours: 3, egressGb: 1,
+      cost: { cpu: 2_000_000, ram: 300_000, egress: 100_000, total: 2_400_000 },
+    },
+  ];
+  const through = start + 8 * day;
+  expect(dailyBurnRate({ forecast: null, days, through })).toBe(1_200_000);
+  expect(detectSpendAnomaly(days, through)).toMatchObject({ multiplier: 2.4, deltaMicrodollars: 1_400_000 });
+  expect(computeBudgetRunway({
+    limitMicrodollars: 20_000_000, spendMicrodollars: 9_400_000, dailyAverageMicrodollars: 1_200_000,
+    nowMs: through, periodEndMs: end,
+  })).toMatchObject({ status: "projected-overrun", projectedOverrunMicrodollars: 15_800_000 });
+
+  expect(regionalEgressForCode("DE")).toEqual({ zone: "Europe and North America", microdollarsPerGb: 10_000 });
+  expect(regionalEgressForCode("SG")).toEqual({ zone: "Asia and Oceania", microdollarsPerGb: 30_000 });
+  expect(regionalEgressForCode("BR")).toEqual({ zone: "South America", microdollarsPerGb: 45_000 });
+  expect(regionalEgressForCode("ZA")).toEqual({ zone: "Middle East and Africa", microdollarsPerGb: 60_000 });
+  expect(regionalEgressForCode("XX")).toBeNull();
+
+  const report = {
+    period: { start, end, current: true },
+    estimate: {
+      through,
+      totals: { runnerHours: 10, coreHours: 10, ramGbHours: 10, egressGb: 4.5, cost: { cpu: 7_600_000, ram: 1_000_000, egress: 800_000, total: 9_400_000 } },
+      pools: [{ poolId: "pool-a", runnerHours: 10, coreHours: 10, ramGbHours: 10, egressGb: 4.5, cost: { cpu: 7_600_000, ram: 1_000_000, egress: 800_000, total: 9_400_000 } }],
+      regions: [{ region: "DE", runnerHours: 10, coreHours: 10, ramGbHours: 10, egressGb: 4.5, cost: { cpu: 7_600_000, ram: 1_000_000, egress: 800_000, total: 9_400_000 } }],
+      days,
+      forecast: { monthEndMicrodollars: 35_800_000, lookbackDays: 7, dailyAverageMicrodollars: 1_200_000 },
+    },
+  };
+  const csv = buildUsageCsv(report);
+  expect(csv).toContain("section,scope,runner_hours,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
+  expect(csv).toContain("pool,pool-a,10.0000");
+  expect(csv).toContain("region,DE,10.0000");
+  expect(csv).toContain("day,2026-11-08,3.0000");
+  const json = JSON.parse(buildUsageJson(report)) as { anomaly: { multiplier: number } | null; dailyBurnRateMicrodollars: number; regions: unknown[] };
+  expect(json.dailyBurnRateMicrodollars).toBe(1_200_000);
+  expect(json.anomaly?.multiplier).toBe(2.4);
+  expect(json.regions).toHaveLength(1);
+});
+
+test("neutralizes CSV formula prefixes while preserving negative numbers", async () => {
+  const { buildUsageCsv, csvCell } = await import("../../web/usage-model.ts");
+  expect(csvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
+  expect(csvCell("+SUM(A1:A2)")).toBe("'+SUM(A1:A2)");
+  expect(csvCell("@HYPERLINK(\"https://evil.test\")")).toBe("\"'@HYPERLINK(\"\"https://evil.test\"\")\"");
+  expect(csvCell("-foo")).toBe("'-foo");
+  expect(csvCell("\t=1+1")).toBe("'\t=1+1");
+  expect(csvCell("\r=1+1")).toBe("\"'\r=1+1\"");
+  // Valid negative numbers remain unprefixed.
+  expect(csvCell("-1.25")).toBe("-1.25");
+  expect(csvCell(-42)).toBe("-42");
+
+  const start = Date.UTC(2026, 10, 1);
+  const zeroTotals = {
+    runnerHours: 0, coreHours: 0, ramGbHours: 0, egressGb: 0,
+    cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+  };
+  const csv = buildUsageCsv({
+    period: { start, end: Date.UTC(2026, 11, 1), current: true },
+    estimate: {
+      through: start + 86_400_000,
+      totals: zeroTotals,
+      pools: [
+        { poolId: "=1+1", ...zeroTotals },
+        { poolId: "+evil", ...zeroTotals },
+        { poolId: "@risk", ...zeroTotals },
+        { poolId: "-cmd", ...zeroTotals },
+      ],
+      regions: [],
+      days: [],
+      forecast: null,
+    },
+  });
+  expect(csv).toContain("pool,'=1+1,");
+  expect(csv).toContain("pool,'+evil,");
+  expect(csv).toContain("pool,'@risk,");
+  expect(csv).toContain("pool,'-cmd,");
 });

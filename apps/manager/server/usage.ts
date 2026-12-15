@@ -5,6 +5,7 @@ import { utcBudgetPeriod } from "../../../packages/control/budget/budget.ts";
 import { ramBlockBytes } from "../../../packages/control/budget/usage.ts";
 import { measurePeriod } from "../../../packages/control/loop/usage.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
+import { readPoolJobInsights } from "../../../packages/control/store/job-insights.ts";
 import { addRateCard, latestCostSnapshots, readRateCards } from "../../../packages/control/store/usage.ts";
 
 export interface UsageRoutesOptions {
@@ -20,6 +21,8 @@ const oldestMonths = 13;
 /** A rate in microdollars may not exceed $1,000 per unit. */
 const maxRate = 1_000_000_000;
 const hour = 3_600_000;
+const jobInsightsWindowDays = 7;
+const jobInsightsWindowMs = jobInsightsWindowDays * 86_400_000;
 
 function reply(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -71,9 +74,12 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       poolIds = [pool];
     }
 
-    const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots] = await Promise.all([
+    const insightsTo = Math.min(time, period.endMs);
+    const insightsFrom = insightsTo - jobInsightsWindowMs;
+    const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots, jobInsightPools] = await Promise.all([
       measurePeriod(options.store, { poolIds, period, now: time }),
       latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs }),
+      readPoolJobInsights(options.store, { poolIds, from: insightsFrom, to: insightsTo }),
     ]);
     return reply({
       period: { start: period.startMs, end: period.endMs, current: period.startMs === current.startMs },
@@ -95,6 +101,14 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         apps: snapshots.length,
         observedAt: snapshots.length ? Math.max(...snapshots.map(({ observedAt }) => observedAt)) : null,
         note: "Bunny's monthlyCost per app. Its currency, period and whether it is accrued spend or a projection are pilot checks, so it is shown beside the estimate and not used for budgets.",
+      },
+      // Runner-reported per-pool telemetry for advisory right-sizing only; never used for budgets or cost estimates.
+      jobInsights: {
+        source: "runner-reported" as const,
+        windowDays: jobInsightsWindowDays,
+        from: insightsFrom,
+        to: insightsTo,
+        pools: jobInsightPools,
       },
       assumptions,
     });

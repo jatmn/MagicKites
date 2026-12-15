@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
-import { costPerPass, idleSpend, sizing, suggestedCooldown } from "./savings-model.ts";
+import { buildPoolLeaderboard, costPerPass, evaluateRightSizing, idleSpend, sizing, suggestedCooldown } from "./savings-model.ts";
 import { activeRateCard } from "./usage-model.ts";
 
 function series(width: number, values: (number | null)[]): AnalyticsResponse {
@@ -27,24 +27,108 @@ test("idle coverage counts measured zeroes and leaves missing hours out of the e
   expect(idleSpend({ ...idle, rateCardMissing: true })).toBeNull();
 });
 
-test("sizing requires six measured intervals per runner and a positive peak", () => {
+test("sizing handles long-lived pools with high confidence and ephemeral/limited pools with partial confidence", () => {
   const runners = [{ id: "*" }];
+  // Zero peaks or unavailable runner inventory still return null.
   expect(sizing(series(60, [0, 0, 0, 0, 0, 0]), runners, 1024, 64)).toBeNull();
+  expect(sizing(series(60, [1, 1, 1, 1, 1, 2]), null, 1024, 64)).toBeNull();
+
+  // Dense >=6 intervals with all active runners measured yields high confidence.
   const pool = series(60, [1, 1, 1, 1, 1, 2]);
-  expect(sizing(pool, runners, 1024, 64)?.suggested).toBe(2560);
-  expect(sizing(pool, null, 1024, 64)).toBeNull();
-  expect(sizing({ ...pool, missingRunners: true }, runners, 1024, 64)).toBeNull();
-  runners.push({ id: "second" });
-  expect(sizing(pool, runners, 1024, 64)).toBeNull();
-  const sparse = series(60, [1, 1, 1, 1, 3, null]);
-  expect(sizing(sparse, [{ id: "*" }], 1024, 64)).toBeNull();
-  pool.current.push({ ...sparse.current[0]!, id: "second" });
-  expect(sizing(pool, runners, 1024, 64)).toBeNull();
-  const last = pool.current[1]!.points[5]!;
-  last.value = 1;
-  expect(sizing(pool, runners, 1024, 64)).toBeNull();
-  last.samples = 1;
-  expect(sizing(pool, runners, 1024, 64)).toEqual({ peak: 3072, suggested: 3840 });
+  expect(sizing(pool, runners, 1024, 64)).toEqual({
+    peak: 2048, suggested: 2560, samples: 6, measuredRunners: 1, confidence: "high", source: "metrics",
+  });
+
+  // Short-lived ephemeral runner (<6 intervals) still produces a recommendation with partial confidence.
+  const ephemeral = series(60, [1.5, 2, null]);
+  expect(sizing(ephemeral, [], 1024, 64)).toEqual({
+    peak: 2048, suggested: 2560, samples: 2, measuredRunners: 1, confidence: "partial", source: "metrics",
+  });
+
+  // Newly started runner not yet in measuredIds or missingRunners downgrades confidence to partial instead of returning null.
+  expect(sizing({ ...pool, missingRunners: true }, runners, 1024, 64)?.confidence).toBe("partial");
+  expect(sizing(pool, [...runners, { id: "new-runner" }], 1024, 64)?.confidence).toBe("partial");
+  expect(sizing(pool, runners, 1024, 64, { seriesLimited: true })?.confidence).toBe("partial");
+
+  // Runner-reported job telemetry peak provides sizing even when metrics series are absent or truncated.
+  expect(sizing(undefined, [], 1024, 64, { telemetryPeak: 1500, telemetryJobs: 8 })).toEqual({
+    peak: 1500, suggested: 1920, samples: 8, measuredRunners: 0, confidence: "partial", source: "job-telemetry",
+  });
+
+  // Combined mode picks the higher peak across Bunny metrics and runner-reported job telemetry.
+  expect(sizing(pool, runners, 1024, 64, { telemetryPeak: 3000, telemetryJobs: 4 })).toMatchObject({
+    peak: 3000, suggested: 3776, source: "combined", samples: 10,
+  });
+});
+
+test("evaluateRightSizing enforces OOM and CPU throttling guardrails and estimates over-provisioned savings", () => {
+  const cpuPeak = { peak: 800, suggested: 1000, samples: 12, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const };
+  const ramPeak = { peak: 1024, suggested: 1280, samples: 12, measuredRunners: 1, confidence: "high" as const, source: "metrics" as const };
+
+  // Over-provisioned pool with clean telemetry recommends shrinking and estimates monthly envelope savings.
+  const over = evaluateRightSizing({
+    cpu: cpuPeak,
+    ram: ramPeak,
+    limits: { cpuMillis: 4000, memoryMiB: 4096 },
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
+    monthlyRunnerHours: 100,
+  });
+  expect(over.cpu).toMatchObject({ status: "over-provisioned", recommendedMillis: 1000, headroomPercent: 80, warning: null });
+  expect(over.ram).toMatchObject({ status: "over-provisioned", recommendedMiB: 1280, headroomPercent: 75, warning: null });
+  // Saved 3 cores * $0.02 * 100h = $6.00 + saved 44 blocks (64-20) * $0.001 * 100h = $4.40 -> $10.40 = 10_400_000.
+  expect(over.estimatedMonthlySavingsMicrodollars).toBe(10_400_000);
+
+  // OOM kills NEVER recommend shrinking RAM, and CPU throttling NEVER recommends shrinking CPU.
+  const risky = evaluateRightSizing({
+    cpu: cpuPeak,
+    ram: ramPeak,
+    limits: { cpuMillis: 2000, memoryMiB: 2048 },
+    insights: {
+      poolId: "pool-a", jobCount: 10, maxPeakMemoryBytes: 1800 * 1024 * 1024, p95PeakMemoryBytes: 1500 * 1024 * 1024,
+      avgCpuCores: 1.2, maxCpuCores: 1.9, oomKills: 2, throttledSeconds: 8.5, throttledJobs: 3,
+      avgCheckoutSeconds: 4, avgArtifactSeconds: 2, maxDiskGrowthBytes: 1024,
+    },
+    rateCard: { cpuCoreHour: 20_000, ramBlockHour: 1_000 },
+    monthlyRunnerHours: 100,
+  });
+  expect(risky.ram.status).toBe("oom-risk");
+  expect(risky.ram.recommendedMiB).toBeGreaterThan(2048);
+  expect(risky.ram.warning).toContain("OOM risk");
+  expect(risky.cpu.status).toBe("cpu-throttled");
+  expect(risky.cpu.recommendedMillis).toBeGreaterThan(2000);
+  expect(risky.cpu.warning).toContain("CPU throttling");
+  expect(risky.estimatedMonthlySavingsMicrodollars).toBeNull();
+});
+
+test("buildPoolLeaderboard sorts pools by idle waste descending and handles partial analytics", () => {
+  const poolSeries = (entries: Array<[string, number[]]>) => ({
+    from: 0, to: 3600_000, width: 3600_000, rateCardMissing: false, previous: null, events: [], moreEvents: false,
+    current: entries.map(([id, vals]) => ({
+      id, label: id, points: vals.map((value, i) => ({ at: i * 3600_000, value, samples: 1 })),
+    })),
+  });
+  const pools = [
+    { id: "pool-lean", name: "Lean", region: "DE", desired: 0, observed: 0 },
+    { id: "pool-idle", name: "Idle Heavy", region: "NY", desired: 3, observed: 3 },
+    { id: "pool-empty", name: "Unused", region: "SG", power: { off: true, remaining: 0 } },
+  ];
+  const rows = buildPoolLeaderboard(pools, {
+    cost: poolSeries([["pool-lean", [4]], ["pool-idle", [10]]]),
+    idleCost: poolSeries([["pool-lean", [0.5]], ["pool-idle", [7.5]]]),
+    busyCost: poolSeries([["pool-lean", [3.5]], ["pool-idle", [2.5]]]),
+    passed: poolSeries([["pool-lean", [8]], ["pool-idle", [2]]]),
+    failed: poolSeries([["pool-lean", [0]], ["pool-idle", [2]]]),
+    perBuildMinute: poolSeries([["pool-lean", [0.02]], ["pool-idle", [0.15]]]),
+  });
+  expect(rows.map((r) => r.poolId)).toEqual(["pool-idle", "pool-lean", "pool-empty"]);
+  expect(rows[0]).toMatchObject({
+    spendUsd: 10, idleWasteUsd: 7.5, idlePercent: 75, passedJobs: 2, failedJobs: 2,
+    costPerJobUsd: 2.5, costPerBuildMinuteUsd: 0.15, scalingSummary: "Active (target 3)",
+  });
+  expect(rows[1]).toMatchObject({
+    spendUsd: 4, idleWasteUsd: 0.5, idlePercent: 13, costPerJobUsd: 0.5, scalingSummary: "Scale-to-zero (idle)",
+  });
+  expect(rows[2]).toMatchObject({ spendUsd: null, idleWasteUsd: null, scalingSummary: "Powered off" });
 });
 
 test("the rate comparison uses the current saved rate, including free egress", () => {

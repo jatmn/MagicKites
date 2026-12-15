@@ -281,3 +281,154 @@ export function estimateUsage(input: {
     forecastUnavailable,
   };
 }
+
+export interface DailySpendPoint {
+  dayStart: number;
+  cost: { total: number };
+  pricedMinutes?: { any: number };
+  unpricedPodMinutes?: number;
+}
+
+export interface BudgetRunway {
+  dailyBurnRateMicrodollars: number | null;
+  projectedMonthEndMicrodollars: number | null;
+  projectedOverrunMicrodollars: number;
+  daysRemainingInPeriod: number;
+  daysUntilExhaustion: number | null;
+  status: "on-track" | "projected-overrun" | "exceeded" | "insufficient-data";
+}
+
+export interface SpendAnomaly {
+  dayStart: number;
+  spendMicrodollars: number;
+  baselineAverageMicrodollars: number;
+  baselineDays: number;
+  deltaMicrodollars: number;
+  multiplier: number;
+}
+
+/** Minimum spike multiple and dollar delta ($0.50) to avoid alerting on micro-spend noise. */
+export const spendAnomalyMultiplier = 2;
+export const spendAnomalyFloorMicrodollars = 500_000;
+
+function isUnpricedOnly(entry: DailySpendPoint): boolean {
+  return (entry.unpricedPodMinutes ?? 0) > 0 && (entry.pricedMinutes?.any ?? 1) === 0;
+}
+
+function completeUtcDays(days: readonly DailySpendPoint[], throughMs?: number): DailySpendPoint[] {
+  const cutoff = throughMs === undefined ? Infinity : Math.floor(throughMs / day) * day;
+  return days
+    .filter((entry) => entry.dayStart < cutoff && !isUnpricedOnly(entry))
+    .sort((a, b) => a.dayStart - b.dayStart);
+}
+
+/** Daily burn rate in integer microdollars from the forecast or trailing complete UTC days. */
+export function dailyBurnRate(estimate: {
+  forecast?: { dailyAverageMicrodollars?: number } | null;
+  days?: readonly DailySpendPoint[];
+  through: number;
+}): number | null {
+  const forecastDaily = estimate.forecast?.dailyAverageMicrodollars;
+  if (typeof forecastDaily === "number" && Number.isFinite(forecastDaily) && forecastDaily >= 0) {
+    return Math.round(forecastDaily);
+  }
+  const complete = completeUtcDays(estimate.days ?? [], estimate.through);
+  if (!complete.length) return null;
+  const trailing = complete.slice(-forecastLookbackDays);
+  const sum = trailing.reduce((total, entry) => total + entry.cost.total, 0);
+  return Math.round(sum / trailing.length);
+}
+
+/** Project budget runway and month-end overrun against a monthly limit. */
+export function computeBudgetRunway(input: {
+  limitMicrodollars: number | null;
+  spendMicrodollars: number;
+  dailyAverageMicrodollars: number | null;
+  projectedMonthEndMicrodollars?: number | null;
+  nowMs: number;
+  periodEndMs: number;
+}): BudgetRunway {
+  const daysRemainingInPeriod = Math.max(0, (input.periodEndMs - input.nowMs) / day);
+  const burnRate = input.dailyAverageMicrodollars !== null && Number.isFinite(input.dailyAverageMicrodollars) && input.dailyAverageMicrodollars >= 0
+    ? Math.round(input.dailyAverageMicrodollars)
+    : null;
+  const projectedMonthEnd = input.projectedMonthEndMicrodollars !== undefined && input.projectedMonthEndMicrodollars !== null
+    ? Math.round(input.projectedMonthEndMicrodollars)
+    : burnRate !== null
+      ? Math.round(input.spendMicrodollars + burnRate * daysRemainingInPeriod)
+      : null;
+
+  if (input.limitMicrodollars === null) {
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projectedMonthEnd,
+      projectedOverrunMicrodollars: 0,
+      daysRemainingInPeriod,
+      daysUntilExhaustion: null,
+      status: "insufficient-data",
+    };
+  }
+
+  if (input.spendMicrodollars >= input.limitMicrodollars) {
+    const projected = projectedMonthEnd ?? input.spendMicrodollars;
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projected,
+      projectedOverrunMicrodollars: Math.max(0, projected - input.limitMicrodollars),
+      daysRemainingInPeriod,
+      daysUntilExhaustion: 0,
+      status: "exceeded",
+    };
+  }
+
+  if (burnRate === null || projectedMonthEnd === null) {
+    return {
+      dailyBurnRateMicrodollars: burnRate,
+      projectedMonthEndMicrodollars: projectedMonthEnd,
+      projectedOverrunMicrodollars: 0,
+      daysRemainingInPeriod,
+      daysUntilExhaustion: null,
+      status: "insufficient-data",
+    };
+  }
+
+  const remainingBudget = input.limitMicrodollars - input.spendMicrodollars;
+  const daysUntilExhaustion = burnRate > 0 ? remainingBudget / burnRate : null;
+  const projectedOverrunMicrodollars = Math.max(0, projectedMonthEnd - input.limitMicrodollars);
+  return {
+    dailyBurnRateMicrodollars: burnRate,
+    projectedMonthEndMicrodollars: projectedMonthEnd,
+    projectedOverrunMicrodollars,
+    daysRemainingInPeriod,
+    daysUntilExhaustion,
+    status: projectedOverrunMicrodollars > 0 ? "projected-overrun" : "on-track",
+  };
+}
+
+/**
+ * Compare the newest complete UTC day against the trailing 7-day baseline
+ * (excluding that day). Flags an anomaly when spend is at least 2x baseline
+ * and at least $0.50 above baseline.
+ */
+export function detectSpendAnomaly(days: readonly DailySpendPoint[], throughMs?: number): SpendAnomaly | null {
+  const complete = completeUtcDays(days, throughMs);
+  if (complete.length < 2) return null;
+  const latest = complete[complete.length - 1]!;
+  const windowStart = latest.dayStart - forecastLookbackDays * day;
+  const baseline = complete.slice(0, -1).filter((entry) => entry.dayStart >= windowStart);
+  if (!baseline.length) return null;
+  const baselineAvg = baseline.reduce((sum, entry) => sum + entry.cost.total, 0) / baseline.length;
+  if (baselineAvg <= 0) return null;
+  const delta = latest.cost.total - baselineAvg;
+  if (latest.cost.total < spendAnomalyMultiplier * baselineAvg || delta < spendAnomalyFloorMicrodollars) {
+    return null;
+  }
+  return {
+    dayStart: latest.dayStart,
+    spendMicrodollars: latest.cost.total,
+    baselineAverageMicrodollars: Math.round(baselineAvg),
+    baselineDays: baseline.length,
+    deltaMicrodollars: Math.round(delta),
+    multiplier: latest.cost.total / baselineAvg,
+  };
+}
