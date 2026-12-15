@@ -65,6 +65,7 @@ export interface PoolPassResult {
 }
 
 type PassDecision = PoolPassResult & { submittedRevision?: number };
+type StoredPoolActivity = PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number; spares?: Spare[] };
 
 interface Observed {
   activity: PoolActivity;
@@ -249,8 +250,10 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   // in pool order. Never leave an observation running beyond this pass.
   for (let offset = 0; offset < state.pools.length; offset += 2) {
     const pair = state.pools.slice(offset, offset + 2);
-    const reads = await Promise.allSettled(pair.map(async pool =>
-      observe(deps, pool, pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity : null, queueAgentsCache)));
+    const reads = await Promise.allSettled(pair.map(async pool => {
+      const previous = pool.activityJson ? JSON.parse(pool.activityJson) as StoredPoolActivity : null;
+      return { previous, observed: await observe(deps, pool, previous, queueAgentsCache) };
+    }));
     for (const [index, pool] of pair.entries()) {
       const read = reads[index]!;
       // If budgets couldn't be read at all, the pass changes nothing: a shutdown drain must not be superseded.
@@ -260,7 +263,7 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
         // A pool's explicit Off hold can drain it even when budget evaluation fails.
         const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
         if (read.status === "rejected") throw read.reason;
-        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value));
+        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value.previous, read.value.observed));
       } catch (error) {
         if (error instanceof GuardFailedError) return results;
         results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -280,9 +283,9 @@ async function passPool(
   fleetOccupied: number,
   pool: LoopPool,
   budget: PoolBudget,
+  previous: StoredPoolActivity | null,
   observation: Observed,
 ): Promise<PoolPassResult> {
-  const previous = pool.activityJson ? JSON.parse(pool.activityJson) as PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number; spares?: Spare[] } : null;
 
   let policy: ScalingPolicy | null = null;
   const policyIssues: PoolPolicyIssue[] = [];
@@ -355,7 +358,14 @@ async function passPool(
         if (sample && sample.at <= checkedAt && checkedAt - sample.at <= poolObservationFreshnessMs) {
           const continuous = previous?.queueIdleSince !== undefined &&
             now - previous.observedAt <= poolObservationFreshnessMs;
-          queue = { ...sample, idleSince: continuous ? previous.queueIdleSince! : now };
+          const idleAnchor = !continuous && sample.jobs === 0 &&
+            previous !== null && previous.observedAt <= now && now - previous.observedAt <= poolObservationFreshnessMs &&
+            observed.activity.complete && observed.activity.state === "idle" &&
+            observed.idleRunners.size === pool.runners.length &&
+            observed.activity.latestFinish !== null && observed.activity.latestFinish > previous.observedAt
+            ? Math.min(now, observed.activity.latestFinish)
+            : now;
+          queue = { ...sample, idleSince: continuous ? previous.queueIdleSince! : idleAnchor };
         }
       } catch (error) {
         deps.log?.("loop-buildkite-queue-error", { pool: pool.poolId, error: providerErrorKind(error) });
@@ -521,7 +531,7 @@ async function passPool(
   await recordObservation(deps.store, lease, {
     poolId: pool.poolId,
     activity: observed.activity,
-    snapshotJson: JSON.stringify({
+    snapshot: {
       ...observed.activity,
       policyNotice,
       capacityTarget,
@@ -530,7 +540,7 @@ async function passPool(
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
         : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
-    }),
+    },
     analytics: { region: pool.region, runners: observed.analytics },
     recoveredRegistrations: observed.recoveredRegistrations,
     abandonedBefore: pool.runners.some(r => r.abandonedScale && !r.registrationTimeout)

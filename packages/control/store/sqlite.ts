@@ -105,7 +105,10 @@ export function parameterNames(sql: string): Set<string> {
   if (cached) return cached;
   const code = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
   cached = new Set(code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? []);
-  if (parameterNamesCache.size > 512) parameterNamesCache.clear();
+  if (parameterNamesCache.size >= 512) {
+    const first = parameterNamesCache.keys().next().value;
+    if (first !== undefined) parameterNamesCache.delete(first);
+  }
   parameterNamesCache.set(sql, cached);
   return cached;
 }

@@ -42,77 +42,119 @@ config=$state/curl.conf
 printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" > "$config" || exit 0
 unset BK_BUNNY_TELEMETRY_TOKEN token
 
-# A whole number as JSON: digits only, at most 15 of them, no leading zeros, or null.
-whole() {
+# Set _ret to a whole number as JSON: digits only, at most 15 of them, no leading zeros, or null.
+whole_val() {
     case $1 in
-        ''|*[!0-9]*|????????????????*) printf 'null' ;;
+        ''|*[!0-9]*|????????????????*) _ret=null ;;
         *)
             _w=${1#"${1%%[!0]*}"}
-            printf '%s' "${_w:-0}"
+            _ret=${_w:-0}
             ;;
     esac
 }
 
-# A whole number from a file, or null.
-number() {
+# Set _ret to a whole number from a file, or null.
+number_val() {
     _n=
     if [ -f "$1" ] && { IFS= read -r _n < "$1" 2>/dev/null || [ -n "$_n" ]; }; then
-        whole "$_n"
+        whole_val "$_n"
     else
-        printf 'null'
+        _ret=null
     fi
 }
 
-# The number after a key in "key value" lines, such as cgroup v2 stat files.
-field() {
-    [ -f "$1" ] || { printf 'null'; return; }
-    whole "$(while read -r name rest; do [ "$name" = "$2" ] && printf '%s' "$rest" && break; done < "$1")"
-}
-
-# A key's value in a job file.
-job_value() {
+# Set _ret to the number after a key in "key value" lines, such as cgroup v2 stat files.
+field_val() {
+    _ret=null
     [ -f "$1" ] || return 0
-    while IFS='=' read -r name rest; do [ "$name" = "$2" ] && printf '%s' "$rest" && break; done < "$1"
+    while read -r _fname _frest || [ -n "$_fname" ]; do
+        if [ "$_fname" = "$2" ]; then
+            whole_val "$_frest"
+            return 0
+        fi
+    done < "$1"
 }
 
-# $1 minus $2 for JSON numbers, or null when either is null.
-difference() {
-    if [ "$1" = null ] || [ "$2" = null ]; then printf 'null'; else printf '%s' $(($1 - $2)); fi
+# Read usage_usec and throttled_usec from a cgroup v2 cpu.stat file in a single pass.
+read_cpu_stat() {
+    cpu=null
+    pod_throttled=null
+    [ -f "$1" ] || return 0
+    while read -r _cname _crest || [ -n "$_cname" ]; do
+        case $_cname in
+            usage_usec) whole_val "$_crest"; cpu=$_ret ;;
+            throttled_usec) whole_val "$_crest"; pod_throttled=$_ret ;;
+        esac
+        [ "$cpu" != null ] && [ "$pod_throttled" != null ] && break
+    done < "$1"
 }
 
-# A non-negative difference, or null: counters that went backwards mean nothing.
-increase() {
-    value=$(difference "$1" "$2")
-    case $value in null|-*) printf 'null' ;; *) printf '%s' "$value" ;; esac
+# Set _ret to a key's value in a job file, or empty when missing.
+job_value_val() {
+    _ret=
+    [ -f "$1" ] || return 0
+    while IFS='=' read -r _jname _jrest || [ -n "$_jname" ]; do
+        if [ "$_jname" = "$2" ]; then
+            _ret=$_jrest
+            return 0
+        fi
+    done < "$1"
 }
 
-# Microseconds to seconds with three decimals, or null.
-seconds() {
-    case $1 in null|-*) printf 'null' ;; *) printf '%d.%03d' $(($1 / 1000000)) $((($1 / 1000) % 1000)) ;; esac
+# Set _ret to $1 minus $2 for JSON numbers, or null when either is null.
+difference_val() {
+    if [ "$1" = null ] || [ "$2" = null ]; then _ret=null; else _ret=$(($1 - $2)); fi
 }
 
-# The builds directory's size; bounded in time, since a big tree is slow to walk.
-builds_bytes() {
-    kilobytes=$(timeout 5 du -sk "$builds" 2>/dev/null | { read -r size _ && printf '%s' "$size"; }) || kilobytes=
-    case $(whole "$kilobytes") in null) printf 'null' ;; *) printf '%s' $(($(whole "$kilobytes") * 1024)) ;; esac
+# Set _ret to a non-negative difference, or null: counters that went backwards mean nothing.
+increase_val() {
+    difference_val "$1" "$2"
+    case $_ret in null|-*) _ret=null ;; esac
 }
 
-# Executables still running while no job is: up to ten names, safe characters only.
-leftovers() {
-    for comm in "$proc"/[0-9]*/comm; do
-        name=
-        [ -r "$comm" ] && { IFS= read -r name < "$comm" 2>/dev/null || [ -n "$name" ]; } || continue
-        case $name in
+# Set _ret to microseconds formatted as seconds with three decimals, or null.
+seconds_val() {
+    case $1 in
+        null|-*) _ret=null ;;
+        *)
+            _ms=$((($1 / 1000) % 1000))
+            if [ "$_ms" -lt 10 ]; then _ms="00$_ms"
+            elif [ "$_ms" -lt 100 ]; then _ms="0$_ms"
+            fi
+            _ret="$(($1 / 1000000)).$_ms"
+            ;;
+    esac
+}
+
+# Set _ret to the builds directory's size; bounded in time, since a big tree is slow to walk.
+builds_bytes_val() {
+    _kb=$(timeout 5 du -sk "$builds" 2>/dev/null) || _kb=
+    _kb=${_kb%%	*}
+    _kb=${_kb%% *}
+    whole_val "$_kb"
+    case $_ret in null) ;; *) _ret=$((_ret * 1024)) ;; esac
+}
+
+# Set _ret to a JSON array of executables still running while no job is: up to ten unique names, safe characters only.
+leftovers_val() {
+    _lseen='|'
+    _llist=
+    _lcount=0
+    for _lcomm in "$proc"/[0-9]*/comm; do
+        _lname=
+        [ -r "$_lcomm" ] && { IFS= read -r _lname < "$_lcomm" 2>/dev/null || [ -n "$_lname" ]; } || continue
+        case $_lname in
             # The agent, shells and the reporter's own tools aren't leftovers.
             buildkite-agent|bash|sh|dash|sleep|cat|du|curl|sort|head|tail|tr|sed|timeout|tini|dumb-init|bunny-*) continue ;;
             *[!A-Za-z0-9._+-]*|'') continue ;;
         esac
-        printf '%s\n' "$name"
-    done | sort -u | head -n 10 | {
-        list=
-        while read -r name; do list="$list${list:+,}\"$name\""; done
-        printf '[%s]' "$list"
-    }
+        case $_lseen in *"|$_lname|"*) continue ;; esac
+        _lseen="$_lseen$_lname|"
+        _llist="$_llist${_llist:+,}\"$_lname\""
+        _lcount=$((_lcount + 1))
+        [ "$_lcount" -ge 10 ] && break
+    done
+    _ret="[$_llist]"
 }
 
 uuid_pattern='[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
@@ -145,14 +187,13 @@ round=0
 : >> "$state/finished"
 while :; do
     round=$((round + 1))
-    memory=$(number "$cgroup/memory.current")
-    oom=$(field "$cgroup/memory.events" oom_kill)
-    cpu=$(field "$cgroup/cpu.stat" usage_usec)
-    pod_throttled=$(field "$cgroup/cpu.stat" throttled_usec)
+    number_val "$cgroup/memory.current"; memory=$_ret
+    field_val "$cgroup/memory.events" oom_kill; oom=$_ret
+    read_cpu_stat "$cgroup/cpu.stat"
     quota_throttled=$pod_throttled
     sample_throttled=$pod_throttled
     if [ "$job_cpu_cgroup" != "$cgroup" ]; then
-        quota_throttled=$(field "$job_cpu_cgroup/cpu.stat" throttled_usec)
+        field_val "$job_cpu_cgroup/cpu.stat" throttled_usec; quota_throttled=$_ret
         # A prepared quota applies only after the job reports attachment.
         _jcg=
         if [ -r "$state/job-cpu-cgroup" ]; then
@@ -164,9 +205,15 @@ while :; do
     fi
     throttled=$pod_throttled
     [ "$tracked_quota" = 1 ] && throttled=$quota_throttled
-    pressure=$( [ -f "$cgroup/memory.pressure" ] && while read -r kind avg _; do
-        [ "$kind" = some ] && printf '%s' "${avg#avg10=}" && break
-    done < "$cgroup/memory.pressure")
+    pressure=null
+    if [ -f "$cgroup/memory.pressure" ]; then
+        while read -r _pkind _pavg _ || [ -n "$_pkind" ]; do
+            if [ "$_pkind" = some ]; then
+                pressure=${_pavg#avg10=}
+                break
+            fi
+        done < "$cgroup/memory.pressure"
+    fi
     case $pressure in [0-9]*.[0-9]*) case $pressure in *[!0-9.]*|*.*.*) pressure=null ;; esac ;; *) pressure=null ;; esac
     current=
     if [ -r "$state/current" ]; then
@@ -182,7 +229,7 @@ while :; do
     # (including a short job that started and finished between samples); skip repeated du walks when idle.
     if [ -n "$tracked" ] || [ -n "$current" ] || [ -z "$quiet" ]; then builds_dirty=1; fi
     if [ $((round % 6)) -eq 1 ] && [ "$builds_dirty" = 1 ]; then
-        size=$(builds_bytes)
+        builds_bytes_val; size=$_ret
         if [ -z "$tracked" ] && [ -z "$current" ] && [ -n "$quiet" ]; then builds_dirty=0; fi
     fi
     if [ -n "$tracked" ] && [ -n "$quiet" ] && [ "$memory" != null ] && { [ "$peak" = null ] || [ "$memory" -gt "$peak" ]; }; then
@@ -197,33 +244,41 @@ while :; do
         # Published job files only: a hook's temporary file is the hook's to rename.
         # shellcheck disable=SC2254
         case $id in $uuid_pattern) ;; *) continue ;; esac
-        finished=$(whole "$(job_value "$file" finished)")
+        job_value_val "$file" finished; whole_val "$_ret"; finished=$_ret
         [ "$finished" = null ] && continue
-        started=$(whole "$(job_value "$file" started)")
-        checkout=$(increase "$(whole "$(job_value "$file" checkout-end)")" "$(whole "$(job_value "$file" checkout-start)")")
-        artifact=$(increase "$(whole "$(job_value "$file" artifact-end)")" "$(whole "$(job_value "$file" artifact-start)")")
+        job_value_val "$file" started; whole_val "$_ret"; started=$_ret
+        job_value_val "$file" checkout-end; whole_val "$_ret"; _cend=$_ret
+        job_value_val "$file" checkout-start; whole_val "$_ret"; _cstart=$_ret
+        increase_val "$_cend" "$_cstart"; checkout=$_ret
+        job_value_val "$file" artifact-end; whole_val "$_ret"; _aend=$_ret
+        job_value_val "$file" artifact-start; whole_val "$_ret"; _astart=$_ret
+        increase_val "$_aend" "$_astart"; artifact=$_ret
         # The job cgroup's own OOM counter is available even between samples.
-        job_oom=$(increase "$(whole "$(job_value "$file" job-oom-end)")" "$(whole "$(job_value "$file" job-oom-start)")")
+        job_value_val "$file" job-oom-end; whole_val "$_ret"; _oend=$_ret
+        job_value_val "$file" job-oom-start; whole_val "$_ret"; _ostart=$_ret
+        increase_val "$_oend" "$_ostart"; job_oom=$_ret
         if [ "$id" = "$tracked" ]; then
             # The counters the finish hook read as the job ended; without them, this round's, unless a
             # newer job has run since. The builds directory is measured only while no newer job has.
-            end_cpu=$(whole "$(job_value "$file" cpu-usec)")
-            end_oom=$(whole "$(job_value "$file" oom-kill)")
-            end_throttled=$(whole "$(job_value "$file" throttled-usec)")
+            job_value_val "$file" cpu-usec; whole_val "$_ret"; end_cpu=$_ret
+            job_value_val "$file" oom-kill; whole_val "$_ret"; end_oom=$_ret
+            job_value_val "$file" throttled-usec; whole_val "$_ret"; end_throttled=$_ret
             growth=null
             if [ -n "$quiet" ]; then
                 [ "$end_cpu" = null ] && end_cpu=$cpu
                 [ "$end_oom" = null ] && end_oom=$oom
                 [ "$end_throttled" = null ] && end_throttled=$throttled
-                size=$(builds_bytes)
-                growth=$(difference "$size" "$base_builds")
+                builds_bytes_val; size=$_ret
+                difference_val "$size" "$base_builds"; growth=$_ret
                 # The walk can take seconds; a job that started meanwhile may have written to the tree.
                 newer_job && growth=null
             fi
-            [ "$job_oom" = null ] && job_oom=$(increase "$end_oom" "$base_oom")
-            measured=$(printf '"peakMemoryBytes":%s,"cpuSeconds":%s,"diskGrowthBytes":%s,"throttledSeconds":%s' \
-                "$peak" "$(seconds "$(increase "$end_cpu" "$base_cpu")")" "$growth" \
-                "$(seconds "$(increase "$end_throttled" "$base_throttled")")")
+            if [ "$job_oom" = null ]; then
+                increase_val "$end_oom" "$base_oom"; job_oom=$_ret
+            fi
+            increase_val "$end_cpu" "$base_cpu"; seconds_val "$_ret"; _cpu_s=$_ret
+            increase_val "$end_throttled" "$base_throttled"; seconds_val "$_ret"; _thr_s=$_ret
+            measured="\"peakMemoryBytes\":$peak,\"cpuSeconds\":$_cpu_s,\"diskGrowthBytes\":$growth,\"throttledSeconds\":$_thr_s"
             tracked=
         else
             measured='"peakMemoryBytes":null,"cpuSeconds":null,"diskGrowthBytes":null,"throttledSeconds":null'
@@ -237,10 +292,10 @@ while :; do
     if [ -n "$current" ] && [ "$current" != "$tracked" ] && [ -f "$state/jobs/$current" ]; then
         # A job seen for the first time: follow its counters from here.
         tracked=$current
-        tracked_quota=$(job_value "$state/jobs/$tracked" job-cpu-quota)
+        job_value_val "$state/jobs/$tracked" job-cpu-quota; tracked_quota=$_ret
         base_cpu=$cpu base_oom=$oom base_throttled=$pod_throttled peak=$memory
         [ "$tracked_quota" = 1 ] && base_throttled=$quota_throttled
-        size=$(builds_bytes)
+        builds_bytes_val; size=$_ret
         base_builds=$size
     fi
 
@@ -257,12 +312,16 @@ while :; do
 
     job=null
     if [ -n "$tracked" ]; then
-        job=$(printf '{"id":"%s","peakMemoryBytes":%s,"cpuSeconds":%s}' "$tracked" "$peak" "$(seconds "$(increase "$cpu" "$base_cpu")")")
+        increase_val "$cpu" "$base_cpu"; seconds_val "$_ret"; _job_cpu_s=$_ret
+        job="{\"id\":\"$tracked\",\"peakMemoryBytes\":$peak,\"cpuSeconds\":$_job_cpu_s}"
     fi
     left='[]'
-    [ -z "$current" ] && left=$(leftovers)
+    if [ -z "$current" ]; then
+        leftovers_val; left=$_ret
+    fi
+    seconds_val "$sample_throttled"; _sample_thr_s=$_ret
     printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s},"job":%s,"finished":[%s]}' \
-        "$pod" "$memory" "$pressure" "$oom" "$(seconds "$sample_throttled")" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
+        "$pod" "$memory" "$pressure" "$oom" "$_sample_thr_s" "$size" "$left" "$job" "$finished_records" > "$state/report.json"
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.

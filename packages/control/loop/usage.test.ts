@@ -89,3 +89,23 @@ test("a round where every read failed still waits five minutes before the next",
   expect(await collectCostSnapshots(f.deps)).toBeNull();
   expect(f.calls).toHaveLength(2);
 });
+
+test("latestCostSnapshots picks each app's newest sample within the requested window and pool filter", async () => {
+  const f = await fixture();
+  const t0 = f.now;
+  await collectCostSnapshots(f.deps);
+  f.costs.set("app-1", 4.25);
+  f.costs.set("app-2", 5.5);
+  f.advance(5 * minute);
+  const t1 = f.now;
+  await collectCostSnapshots(f.deps);
+  f.costs.set("app-1", 9.99);
+  f.advance(5 * minute);
+  await collectCostSnapshots(f.deps);
+
+  const windowSnapshots = await latestCostSnapshots(f.store, { poolIds: ["pool-a"], from: t0, to: t1 + 1 });
+  expect(windowSnapshots).toEqual([
+    { appId: "app-1", poolId: "pool-a", observedAt: t1, monthlyCost: 4.25 },
+    { appId: "app-2", poolId: "pool-a", observedAt: t1, monthlyCost: 5.5 },
+  ]);
+});

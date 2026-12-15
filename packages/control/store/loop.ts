@@ -195,6 +195,30 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
   };
 }
 
+export interface ActiveRunnerApp {
+  poolId: string;
+  runnerId: string;
+  appId: string;
+  state: string;
+}
+
+/** Lightweight listing of active runners with a Bunny app across non-archived pools. */
+export async function listActiveRunnerApps(store: BatchRunner): Promise<ActiveRunnerApp[]> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.app_id AS appId, runners.state
+      FROM runners JOIN pools ON pools.pool_id = runners.pool_id
+      WHERE pools.archived_at IS NULL AND runners.deleted_at IS NULL
+        AND runners.app_id IS NOT NULL AND runners.state IN (${occupying})
+      ORDER BY runners.pool_id, runners.slot`,
+  }]);
+  return rows!.map((row) => ({
+    poolId: String(row.poolId),
+    runnerId: String(row.runnerId),
+    appId: String(row.appId),
+    state: String(row.state),
+  }));
+}
+
 export interface RunnerActivityUpdate {
   runnerId: string;
   generation: number;
@@ -212,14 +236,22 @@ export async function recordObservation(
   observation: {
     poolId: string;
     activity: { generation: number; state: string; observedAt: number; idleSince: number | null };
-    snapshotJson: string;
     runners: readonly RunnerActivityUpdate[];
     analytics?: { region: string; runners: readonly AnalyticsRunnerSample[] };
     abandonedBefore?: number;
     recoveredRegistrations?: readonly { runnerId: string; appId: string }[];
-  },
+  } & ({ snapshot: Record<string, unknown>; snapshotJson?: never } | { snapshotJson: string; snapshot?: never }),
 ): Promise<void> {
   const { activity, analytics } = observation;
+  const analyticsAgents = analytics
+    ? analytics.runners.flatMap(({ runnerId, region, agent }) =>
+      agent ? [{ runnerId, region: region ?? analytics.region, agent }] : [])
+    : undefined;
+  const snapshot = observation.snapshot !== undefined
+    ? JSON.stringify(analyticsAgents ? { ...observation.snapshot, analyticsAgents } : observation.snapshot)
+    : analyticsAgents
+      ? JSON.stringify({ ...JSON.parse(observation.snapshotJson), analyticsAgents })
+      : observation.snapshotJson;
   await store.runBatch([
     leaseGuard(lease),
     {
@@ -229,10 +261,7 @@ export async function recordObservation(
           observed_at = excluded.observed_at, idle_since = excluded.idle_since, snapshot_json = excluded.snapshot_json`,
       args: {
         $poolId: observation.poolId, $generation: activity.generation, $state: activity.state,
-        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: analytics ? JSON.stringify({
-          ...JSON.parse(observation.snapshotJson), analyticsAgents: analytics.runners.flatMap(({ runnerId, region, agent }) =>
-            agent ? [{ runnerId, region: region ?? analytics.region, agent }] : []),
-        }) : observation.snapshotJson,
+        $observedAt: activity.observedAt, $idleSince: activity.idleSince, $snapshot: snapshot,
       },
     },
     ...(analytics ? [{

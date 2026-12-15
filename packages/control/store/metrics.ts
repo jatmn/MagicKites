@@ -112,18 +112,25 @@ export async function recordPodMinutes(
     });
   }
   // Bound the search to this batch's minutes so it reads only the rows just written.
-  const fetchedAt = [...new Set(rows.map(({ fetchedAt }) => fetchedAt))];
-  const minutes = rows.map(({ minuteStart }) => minuteStart);
-  for (const [tier, width] of Object.entries(tierWidths)) {
-    for (const at of fetchedAt) {
-      statements.push({
-        sql: `UPDATE metric_watermarks SET position = min(position, (
-            SELECT min(minute_start) - min(minute_start) % $width FROM pod_minutes
-            WHERE minute_start >= $first AND minute_start <= $last AND fetched_at = $fetchedAt))
-          WHERE name = $name AND EXISTS (SELECT 1 FROM pod_minutes
-            WHERE minute_start >= $first AND minute_start <= $last AND fetched_at = $fetchedAt)`,
-        args: { $width: width, $fetchedAt: at, $name: `rollup:${tier}`, $first: Math.min(...minutes), $last: Math.max(...minutes) },
-      });
+  if (rows.length > 0) {
+    const fetchedAt = [...new Set(rows.map(({ fetchedAt }) => fetchedAt))];
+    let firstMinute = rows[0]!.minuteStart;
+    let lastMinute = firstMinute;
+    for (let i = 1; i < rows.length; i++) {
+      const minuteStart = rows[i]!.minuteStart;
+      if (minuteStart < firstMinute) firstMinute = minuteStart;
+      if (minuteStart > lastMinute) lastMinute = minuteStart;
+    }
+    for (const [tier, width] of Object.entries(tierWidths)) {
+      for (const at of fetchedAt) {
+        statements.push({
+          sql: `UPDATE metric_watermarks SET position = min(position, coalesce((
+              SELECT min(minute_start) - min(minute_start) % $width FROM pod_minutes
+              WHERE minute_start >= $first AND minute_start <= $last AND fetched_at = $fetchedAt), position))
+            WHERE name = $name`,
+          args: { $width: width, $fetchedAt: at, $name: `rollup:${tier}`, $first: firstMinute, $last: lastMinute },
+        });
+      }
     }
   }
   if (collected) {
@@ -230,10 +237,9 @@ export async function readAllPodMinutes(
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || pods.app_id), 0) <= pods.last_seen_at + $confirm)`;
   const [pods, rows] = await store.runBatch([
     {
+      // Used strictly by rollupTiers, which discards workerName and only stores aggregate metric_buckets.
       sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed,
-          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
-            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
+          pods.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
         FROM pods JOIN runners ON runners.runner_id = pods.runner_id
         WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND pods.first_seen_at < $to
           AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
@@ -251,7 +257,7 @@ export async function readAllPodMinutes(
       podId: String(pod.podId),
       poolId: String(pod.poolId),
       region: String(pod.region),
-      workerName: typeof pod.workerName === "string" ? pod.workerName : null,
+      workerName: null,
       activeFrom: Math.floor(Number(pod.firstSeenAt) / minute) * minute,
       activeUntil: Math.max(
         Math.floor(Number(pod.lastSeenAt) / minute) * minute + minute,
@@ -407,6 +413,9 @@ export async function pruneMetrics(store: BatchRunner, lease: LeaseIdentity, now
     { sql: "DELETE FROM metric_buckets WHERE tier = 'five-minute' AND bucket_start < $cutoff", args: { $cutoff: now - 35 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'hourly' AND bucket_start < $cutoff", args: { $cutoff: now - 400 * day } },
     { sql: "DELETE FROM metric_buckets WHERE tier = 'daily' AND bucket_start < $cutoff", args: { $cutoff: now - 5 * 366 * day } },
+    { sql: "DELETE FROM runner_activity WHERE runner_id IN (SELECT runner_id FROM runners WHERE deleted_at IS NOT NULL)" },
+    { sql: "DELETE FROM capacity_reservations WHERE covered_until < $reservationCutoff", args: { $reservationCutoff: now - day } },
+    { sql: "DELETE FROM job_resources WHERE reported_at < $jobCutoff", args: { $jobCutoff: now - 400 * day } },
     {
       sql: `INSERT INTO metric_watermarks (name, position) VALUES ('metrics:pruned', $now)
         ON CONFLICT (name) DO UPDATE SET position = max(metric_watermarks.position, excluded.position)`,

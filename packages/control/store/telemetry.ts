@@ -49,14 +49,20 @@ export interface JobResources {
   reportedAt: number;
 }
 
+const jobPruneIntervalMs = 60 * 60_000;
+const lastJobPruneAt = new WeakMap<object, number>();
+
 /**
  * Record finished jobs a runner reported. A job the same runner already
  * reported keeps its first report, so resending one changes nothing, and
  * another runner's claim to the same job ID is a separate row. Rows past 400
- * days are dropped.
+ * days are pruned periodically (at most once per hour per store here, and
+ * also by `pruneMetrics`).
  */
 export async function recordJobResources(store: BatchRunner, jobs: readonly JobResources[], now: number): Promise<void> {
   if (!jobs.length) return;
+  const lastPruned = lastJobPruneAt.get(store);
+  const shouldPrune = lastPruned === undefined || now < lastPruned || now - lastPruned >= jobPruneIntervalMs;
   await store.runBatch([
     ...jobs.map((job) => ({
       sql: `INSERT INTO job_resources (job_id, runner_id, pool_id, pod_id, started_at, finished_at, peak_memory_bytes,
@@ -70,8 +76,11 @@ export async function recordJobResources(store: BatchRunner, jobs: readonly JobR
         $at: job.reportedAt,
       },
     })),
-    { sql: "DELETE FROM job_resources WHERE reported_at < $cutoff", args: { $cutoff: now - 400 * 86_400_000 } },
+    ...(shouldPrune
+      ? [{ sql: "DELETE FROM job_resources WHERE reported_at < $cutoff", args: { $cutoff: now - 400 * 86_400_000 } }]
+      : []),
   ]);
+  if (shouldPrune) lastJobPruneAt.set(store, now);
 }
 
 /** A pool's most recently reported jobs, newest first. */

@@ -63,7 +63,11 @@ async function fixture() {
   };
   return {
     store, observe, deps, chartValues,
-    setAllocation(value: number | null) { cpuAllocation = value; },
+    setAllocation(value: number | null) {
+      cpuAllocation = value;
+      // Use a fresh client reference so mid-test allocation changes bypass the per-client overview cache.
+      deps.bunny = { ...deps.bunny };
+    },
     advance(ms: number) { now += ms; },
     get now() { return now; },
   };
@@ -209,7 +213,10 @@ async function twoRunners() {
   })).map(({ bucketStart, average, completeMinutes, expectedMinutes }) => [(bucketStart - start) / minute, average, completeMinutes, expectedMinutes]);
   return {
     ...f, deps, failing, missing, start, run, fleet,
-    setCpuAllocation(value: number) { allocation = value; },
+    setCpuAllocation(value: number) {
+      allocation = value;
+      deps.bunny = { ...deps.bunny };
+    },
     setPods(next: typeof podFor) { podFor = next; },
     reverse() { reversed = true; },
   };
@@ -365,4 +372,101 @@ test("with nothing stored, the roll-up still records how far it has measured", a
   f.observe.run("DELETE FROM runners");
   await rollupTiers(f.deps);
   expect(f.observe.query("SELECT count(*) AS n FROM metric_watermarks WHERE name LIKE 'rollup:%'").get()).toEqual({ n: 3 });
+});
+
+test("collectMetrics caches positive CPU limits per app within TTL and invalidates on expiry or deletion", async () => {
+  const f = await fixture();
+  const base = Math.floor(f.now / minute) * minute;
+  let overviewCalls = 0;
+  let cpuCores: number | null = 4;
+  f.deps.bunny = {
+    ...f.deps.bunny,
+    getOverview: async () => {
+      overviewCalls++;
+      return {
+        status: "active", activeInstances: 1, desiredInstances: 1,
+        limits: { cpuCores, ramBytes: 1, outboundBytesPerSecond: null }, regions: [],
+      };
+    },
+  };
+  f.chartValues.set(base - minute, 50);
+  await collectMetrics(f.deps);
+  expect(overviewCalls).toBe(1);
+
+  // Within TTL, getOverview is skipped and cached 4-core limit is reused.
+  f.advance(minute);
+  f.chartValues.set(base, 50);
+  cpuCores = 8;
+  await collectMetrics(f.deps);
+  expect(overviewCalls).toBe(1);
+  const beforeExpiry = await readPodMinutes(f.store, { poolIds: "*", metric: "cpuCores", from: base, to: base + minute });
+  expect(beforeExpiry.rows.find(({ minuteStart }) => minuteStart === base)?.value).toBe(2);
+
+  // Past 10-minute TTL, getOverview refreshes and picks up the new 8-core limit.
+  f.advance(10 * minute);
+  f.chartValues.set(base + 10 * minute, 50);
+  await collectMetrics(f.deps);
+  expect(overviewCalls).toBe(2);
+  const afterExpiry = await readPodMinutes(f.store, { poolIds: "*", metric: "cpuCores", from: base + 10 * minute, to: base + 11 * minute });
+  expect(afterExpiry.rows.find(({ minuteStart }) => minuteStart === base + 10 * minute)?.value).toBe(4);
+
+  // Null allocations are never cached, so the next pass fetches again.
+  cpuCores = null;
+  f.advance(10 * minute);
+  await collectMetrics(f.deps);
+  expect(overviewCalls).toBe(3);
+  f.advance(minute);
+  await collectMetrics(f.deps);
+  expect(overviewCalls).toBe(4);
+});
+
+test("rollupTiers pre-partitions across multiple pools and pods and prunes stale activity, reservations, and job_resources", async () => {
+  const f = await fixture();
+  await createPool(f.store, {
+    poolId: "pool-b", orgSlug: "org", clusterId: "c", queueId: "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b", queueKey: "ci-b",
+    region: "US", registryId: "1", namePattern: "b-%02d", encryptedAgentToken: new Uint8Array([1]),
+    desiredVersion: "0.2.0", image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 3, actorId: "1", now: f.now,
+    namePrefix: "b-",
+  });
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
+    created_at) VALUES ('runner-2', 'pool-b', 1, 'b-01', 'app-2', '${digest}', 'ready', 'k2', 1)`);
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key,
+    created_at, deleted_at) VALUES ('runner-gone', 'pool-a', 2, 'ci-02', 'app-gone', '${digest}', 'deleted', 'k3', 1, 100)`);
+  const start = Date.parse("2026-11-30T09:50:00Z");
+  f.observe.run(`INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at)
+    VALUES ('pod-1', 'runner-1', 'app-1', 'DE', ${start}, ${start + 4 * minute}),
+           ('pod-2', 'runner-2', 'app-2', 'US', ${start}, ${start + 4 * minute})`);
+  for (let i = 0; i < 5; i++) {
+    f.observe.run(`INSERT INTO pod_minutes (pod_id, pool_id, metric, minute_start, value, partial, source, fetched_at)
+      VALUES ('pod-1', 'pool-a', 'cpuCores', ${start + i * minute}, 2, 0, 'bunny-minute', ${start + (i + 1) * minute}),
+             ('pod-2', 'pool-b', 'cpuCores', ${start + i * minute}, 6, 0, 'bunny-minute', ${start + (i + 1) * minute})`);
+  }
+  const day = 24 * 60 * minute;
+  f.observe.run(`INSERT INTO runner_activity (runner_id, generation, observed_at)
+    VALUES ('runner-1', 1, ${f.now}), ('runner-gone', 1, ${f.now - 1000})`);
+  f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity,
+      target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+    VALUES ('op-old', 'pool-a', 'rk1', 'rh1', 0, 'scale', 1, '{}', 'system', 'loop', 'test', 0, 'done', 1, 2, 2),
+           ('op-new', 'pool-a', 'rk2', 'rh2', 0, 'scale', 1, '{}', 'system', 'loop', 'test', 0, 'done', 1, 2, 2)`);
+  f.observe.run(`INSERT INTO capacity_reservations (operation_id, scope_kind, scope_id, instances, reserved_at, covered_until)
+    VALUES ('op-old', 'fleet', '*', 1, 1, ${f.now - day - 1}), ('op-new', 'fleet', '*', 1, 1, ${f.now})`);
+  f.observe.run(`INSERT INTO job_resources (job_id, runner_id, pool_id, pod_id, started_at, finished_at, reported_at)
+    VALUES ('00000000-0000-4000-8000-000000000001', 'runner-1', 'pool-a', 'pod-1', 1, 2, ${f.now - 401 * day}),
+           ('00000000-0000-4000-8000-000000000002', 'runner-1', 'pool-a', 'pod-1', 1, 2, ${f.now - day})`);
+
+  await rollupTiers(f.deps);
+  const fleet = await readBuckets(f.store, { tier: "five-minute", scopeKind: "fleet", scopeIds: ["*"], metric: "cpuCores", from: start, to: start + 5 * minute });
+  const poolA = await readBuckets(f.store, { tier: "five-minute", scopeKind: "pool", scopeIds: ["pool-a"], metric: "cpuCores", from: start, to: start + 5 * minute });
+  const poolB = await readBuckets(f.store, { tier: "five-minute", scopeKind: "pool", scopeIds: ["pool-b"], metric: "cpuCores", from: start, to: start + 5 * minute });
+  const pod1 = await readBuckets(f.store, { tier: "five-minute", scopeKind: "pod", scopeIds: ["pod-1"], metric: "cpuCores", from: start, to: start + 5 * minute });
+  const pod2 = await readBuckets(f.store, { tier: "five-minute", scopeKind: "pod", scopeIds: ["pod-2"], metric: "cpuCores", from: start, to: start + 5 * minute });
+  expect(fleet[0]?.average).toBe(8);
+  expect(poolA[0]?.average).toBe(2);
+  expect(poolB[0]?.average).toBe(6);
+  expect(pod1[0]?.average).toBe(2);
+  expect(pod2[0]?.average).toBe(6);
+
+  expect(f.observe.query("SELECT runner_id FROM runner_activity").all()).toEqual([{ runner_id: "runner-1" }]);
+  expect(f.observe.query("SELECT operation_id FROM capacity_reservations").all()).toEqual([{ operation_id: "op-new" }]);
+  expect(f.observe.query("SELECT job_id FROM job_resources").all()).toEqual([{ job_id: "00000000-0000-4000-8000-000000000002" }]);
 });

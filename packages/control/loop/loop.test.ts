@@ -1234,3 +1234,120 @@ test("a missing finish starts a fresh interval and a future finish cannot prove 
   expect(await pass()).toMatchObject({ outcome: "submitted", target: 1 });
   expect(JSON.parse(f.operations()[0]!.target).spare.finished).toBeNull();
 });
+
+test("queue idle reclamation anchors queueIdleSince to latestFinish only when latestFinish > previous.observedAt", async () => {
+  const f = await fixture(queuePolicy);
+  f.addRunner();
+  let jobs = 1;
+  f.deps.buildkite.getQueueDemand = async () => ({ at: f.now, jobs });
+  const pass = async () => (await runPass(f.deps))[0]!;
+
+  // Pass 1 at t=0: queue has 1 job, runner observed idle -> previous.observedAt = t0.
+  const t0 = f.now;
+  expect((await pass()).target).toBe(1);
+
+  // Job completes at t0 + 10s, pass 2 runs at t0 + 60s with queue empty.
+  const finishedAt = t0 + 10_000;
+  f.registrations[0]!.lastJobFinishedAt = new Date(finishedAt).toISOString();
+  jobs = 0;
+  f.advance(minute);
+  expect((await pass()).target).toBe(1);
+  const readIdleSince = () => (JSON.parse(
+    (f.observe.query("SELECT snapshot_json AS json FROM pool_activity WHERE pool_id = 'pool-a'").get() as { json: string }).json,
+  ) as { queueIdleSince?: number }).queueIdleSince;
+  expect(readIdleSince()).toBe(finishedAt);
+
+  // poolIdleMinutes is 2 -> reclaims at finishedAt + 2m (50s earlier than t0 + 1m + 2m).
+  f.advance(minute + 10_000);
+  expect(await pass()).toMatchObject({ outcome: "submitted", target: 0 });
+  expect(f.operations().map(({ target }) => target)).toEqual(['{"runners":0}']);
+
+  // An older latestFinish <= previous.observedAt must NOT backdate queueIdleSince to previous.observedAt.
+  const stale = await fixture(queuePolicy);
+  stale.addRunner(stale.now - 30_000);
+  let staleJobs = 1;
+  stale.deps.buildkite.getQueueDemand = async () => ({ at: stale.now, jobs: staleJobs });
+  expect((await runPass(stale.deps))[0]!.target).toBe(1);
+  staleJobs = 0;
+  stale.advance(minute);
+  const transitionNow = stale.now;
+  expect((await runPass(stale.deps))[0]!.target).toBe(1);
+  const staleIdleSince = (JSON.parse(
+    (stale.observe.query("SELECT snapshot_json AS json FROM pool_activity WHERE pool_id = 'pool-a'").get() as { json: string }).json,
+  ) as { queueIdleSince?: number }).queueIdleSince;
+  expect(staleIdleSince).toBe(transitionNow);
+});
+
+test("evaluateBudgets records usage for scopes without limits, skips repeat scans when inputs are unchanged, and invalidates on state changes", async () => {
+  const f = await fixture(fixed(2));
+  f.addRunner();
+  seedSpend(f);
+
+  let bucketScans = 0;
+  const realRunBatch = f.store.runBatch.bind(f.store);
+  f.store.runBatch = async (statements) => {
+    if (statements.some(({ sql }) => sql.includes("FROM metric_buckets AS b"))) bucketScans++;
+    return realRunBatch(statements);
+  };
+
+  // Without any budget limit, first pass still records budget_state usage and evaluated_at.
+  await runPass(f.deps);
+  expect(bucketScans).toBe(1);
+  expect(f.observe.query("SELECT evaluated_at AS evaluatedAt, json_extract(usage_json, '$.spendMicrodollars') AS spend FROM budget_state WHERE scope_kind = 'fleet'").get())
+    .toEqual({ evaluatedAt: f.now, spend: 1_000_000 });
+
+  // Repeat pass without limits and with unchanged inputs hits cache and skips full-month scan.
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(1);
+
+  // Configure a limit -> policy revision/version change invalidates cache and scans once.
+  await budget(f, fleetScope, "block", 10_000_000);
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(2);
+
+  // Next pass with unchanged watermarks/rate-cards/policy/pods -> cache hit, zero extra bucket scans.
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "operation-active" });
+  expect(bucketScans).toBe(2);
+
+  // Advancing rollup:five-minute watermark invalidates the cache and triggers a fresh scan.
+  f.advance(minute);
+  f.observe.run("UPDATE metric_watermarks SET position = ? WHERE name = 'rollup:five-minute'", [f.now]);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(3);
+
+  // Moving a runner to deleted changes active pod/runner state and invalidates the cache.
+  f.advance(minute);
+  f.observe.run("UPDATE runners SET state = 'deleted', deleted_at = ? WHERE runner_id = 'runner-1'", [f.now]);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(4);
+
+  // Shifting unmeasured runner ownership from pool-a to pool-b (same global count = 1) invalidates the cache.
+  await createPool(f.store, {
+    poolId: "pool-b", orgSlug: "org", clusterId: "cluster", queueId: "5f7a3c2e-1b2d-4e5f-8a9b-0c1d2e3f4a5b", queueKey: "ci-b",
+    region: "DE", registryId: "1", namePattern: "b-%02d", encryptedAgentToken: new Uint8Array([1]), desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest }, adminCeiling: 3, actorId: "1234", now: f.now,
+    namePrefix: "b-", scalingJson: JSON.stringify(fixed(1)),
+  });
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+    VALUES ('runner-a2', 'pool-a', 2, 'ci-2', 'app-a2', '${digest}', 'ready', 'ka2', 1),
+           ('runner-b1', 'pool-b', 1, 'b-1', 'app-b1', '${digest}', 'ready', 'kb1', 1)`);
+  f.observe.run("INSERT INTO metric_watermarks (name, position) VALUES ('collected:app-b1', ?)", [f.now]);
+  f.advance(minute);
+  await runPass(f.deps);
+  const scansBeforeShift = bucketScans;
+  // Swap which pool holds the single unmeasured app (global count stays 1, per-pool map flips).
+  f.observe.run("UPDATE metric_watermarks SET name = 'collected:app-a2' WHERE name = 'collected:app-b1'");
+  f.advance(minute);
+  await runPass(f.deps);
+  expect(bucketScans).toBe(scansBeforeShift + 1);
+
+  // Letting stored usage age past 20 minutes still blocks growth even on a cache hit.
+  f.advance(25 * minute);
+  f.finishAll();
+  const scansBeforeStale = bucketScans;
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady", target: 1, budget: "budget-usage-unavailable" });
+  expect(bucketScans).toBe(scansBeforeStale);
+});

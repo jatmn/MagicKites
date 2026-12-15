@@ -110,12 +110,11 @@ export async function latestCostSnapshots(
   query: { poolIds: "*" | readonly string[]; from: number; to: number },
 ): Promise<CostSnapshot[]> {
   const [rows] = await store.runBatch([{
-    sql: `SELECT app_id AS appId, pool_id AS poolId, observed_at AS observedAt, monthly_cost AS monthlyCost
-      FROM cost_snapshots AS s
+    sql: `SELECT app_id AS appId, pool_id AS poolId, max(observed_at) AS observedAt, monthly_cost AS monthlyCost
+      FROM cost_snapshots
       WHERE observed_at >= $from AND observed_at < $to
         AND ($all OR pool_id IN (SELECT value FROM json_each($pools)))
-        AND observed_at = (SELECT max(observed_at) FROM cost_snapshots
-          WHERE app_id = s.app_id AND observed_at >= $from AND observed_at < $to)
+      GROUP BY app_id
       ORDER BY pool_id, app_id`,
     args: {
       $from: query.from, $to: query.to, $all: query.poolIds === "*" ? 1 : 0,
@@ -289,8 +288,7 @@ export async function readUsagePeriodInputs(
     WHERE b.scope_kind = 'pod' AND b.tier = $tier
       AND b.metric IN ('cpuCores', 'ramBytes', 'outboundBytes')
       AND b.bucket_start >= $from AND b.bucket_start < $to
-      AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))
-    ORDER BY b.bucket_start, b.scope_id, b.metric`;
+      AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`;
   const unconfirmed = `(r.state IN ('starting', 'ready', 'draining') AND coalesce((
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + $confirm)`;
 
