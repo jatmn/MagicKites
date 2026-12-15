@@ -1,5 +1,9 @@
 #!/bin/sh
-# Records the job phase for runner telemetry; never fails the job.
+# Force post-job cleanup of build checkouts, temp files and workspace caches
+# after every job (pass, fail or cancel), then record job finish for telemetry.
+if [ -x /usr/local/bin/bunny-cleanup-job ]; then
+    /usr/local/bin/bunny-cleanup-job --post-job || printf '%s\n' 'Runner post-job cleanup reported an error.' >&2
+fi
 if [ -f "${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}/curl.conf" ]; then
     /usr/local/bin/bunny-telemetry-mark finished 2>/dev/null || printf '%s\n' 'Runner telemetry could not record finished.' >&2
 fi

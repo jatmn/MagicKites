@@ -9,6 +9,9 @@ import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
+import { recordPodEviction } from "../store/activity.ts";
+import { ephemeralStorageCriticalRatio, ephemeralStorageLimitBytes } from "../store/runner-resources.ts";
+import type { BunnyClient } from "../../providers/bunny.ts";
 import {
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
@@ -43,6 +46,8 @@ export interface LoopDependencies {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
+  /** Optional Bunny read client used to record pod evictions and pause/replace runners near the ephemeral disk cap. */
+  bunny?: Pick<BunnyClient, "getOverview">;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -77,7 +82,11 @@ interface Observed {
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
   workingRunners: Set<string>;
+  /** Ready runners whose pod ephemeral usage reached the critical replacement threshold (>= 90%). */
+  highDiskRunners: Array<{ runnerId: string; podId: string; ratio: number }>;
 }
+
+const evictedStatusPattern = /evict/i;
 
 /**
  * Observe a pool's runners on Buildkite. The observation is complete only if
@@ -211,7 +220,42 @@ async function observe(
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, poolObservationFreshnessMs);
-  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics };
+  const highDiskRunners: Observed["highDiskRunners"] = [];
+  if (deps.bunny) {
+    for (const runner of pool.runners) {
+      if (!runner.appId || (runner.state !== "ready" && runner.state !== "starting")) continue;
+      const overview = await deps.bunny.getOverview(runner.appId).catch(() => null);
+      if (!overview) continue;
+      for (const { pods } of overview.regions) {
+        for (const pod of pods) {
+          const evictedContainer = pod.containers.find((container) => evictedStatusPattern.test(container.status));
+          if (evictedStatusPattern.test(pod.status) || evictedContainer) {
+            const limitBytes = pod.ephemeralStorageLimitBytes || ephemeralStorageLimitBytes;
+            const diskEviction = pod.ephemeralStorageBytes !== null && limitBytes > 0 && pod.ephemeralStorageBytes >= limitBytes * ephemeralStorageCriticalRatio;
+            const reason = diskEviction ? "ephemeral-storage-evicted" : (evictedContainer?.status || pod.status || "pod-evicted");
+            await recordPodEviction(deps.store, {
+              podId: pod.name,
+              poolId: pool.poolId,
+              runnerId: runner.runnerId,
+              runnerName: runner.plannedName,
+              reason,
+              ephemeralBytes: pod.ephemeralStorageBytes,
+              ephemeralLimitBytes: pod.ephemeralStorageLimitBytes,
+              occurredAt: observedAt,
+            }).catch(() => {});
+          }
+          if (runner.state === "ready" && pod.ephemeralStorageBytes !== null) {
+            const limitBytes = pod.ephemeralStorageLimitBytes || ephemeralStorageLimitBytes;
+            const ratio = limitBytes > 0 ? pod.ephemeralStorageBytes / limitBytes : 0;
+            if (ratio >= ephemeralStorageCriticalRatio) {
+              highDiskRunners.push({ runnerId: runner.runnerId, podId: pod.name, ratio });
+            }
+          }
+        }
+      }
+    }
+  }
+  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics, highDiskRunners };
 }
 
 /** The runners the scaling policy asks for, before the pool's limits and any runners it keeps. */
@@ -494,6 +538,8 @@ async function passPool(
         : demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
         : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
+    } else if (observed.highDiskRunners.some(({ runnerId }) => observed.workingRunners.has(runnerId)) && deps.writesEnabled) {
+      result = { ...await guardHighDiskRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
     } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
         pool.runners.every(({ state }) => state === "ready")) {
       // A pool on a new release replaces its runners one at a time: create on the new release, verify it registers,
@@ -622,6 +668,42 @@ function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, 
   const digest = active.rollbackDigest ?? recorded.digest;
   // Smoke verification handles the changed pin and can drain the temporary successor itself.
   return active.step !== "smoke" && recorded.upgrade === true && digest !== undefined && digest !== pool.imageDigest;
+}
+
+/**
+ * Pause or replace a runner whose pod ephemeral storage reached >= 90% of its
+ * fixed 10 GiB limit, preventing the next job from triggering pod eviction.
+ */
+async function guardHighDiskRunner(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  steady: number,
+  budget: PoolBudget,
+  fleetCeiling: number,
+  fleetOccupied: number,
+  missingGates: readonly PilotGate[],
+  now: number,
+): Promise<PassDecision> {
+  const highDisk = [...observed.highDiskRunners]
+    .filter(({ runnerId }) => observed.workingRunners.has(runnerId))
+    .sort((a, b) => b.ratio - a.ratio)[0]!;
+  const canReplace = missingGates.length === 0 && budget.mayGrow && observed.idleRunners.has(highDisk.runnerId);
+  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  if (canReplace && room) {
+    return submit(
+      deps, lease, pool, `disk-replace:${highDisk.runnerId}:${highDisk.podId}`, "replace-runner",
+      { runnerId: highDisk.runnerId, steady }, highDisk.runnerId, now, "ephemeral-storage-high",
+    );
+  }
+  if (observed.workingRunners.has(highDisk.runnerId)) {
+    return submit(
+      deps, lease, pool, `disk-pause:${highDisk.runnerId}:${highDisk.podId}`, "pause-agent",
+      { runnerId: highDisk.runnerId, timeoutMinutes: 60 }, highDisk.runnerId, now, "ephemeral-storage-high",
+    );
+  }
+  return { poolId: pool.poolId, outcome: "steady" };
 }
 
 /** Ready runners created from a release other than the pool's current one. */

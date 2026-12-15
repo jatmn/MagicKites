@@ -453,6 +453,7 @@ export function createManager(parts: ManagerParts) {
       parallelStarts: config.parallelStarts,
       terminationGracePeriodSeconds: 60,
       telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
+      readPodCeiling: () => readPodCeiling(defaultPodResourceCeiling),
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -462,7 +463,9 @@ export function createManager(parts: ManagerParts) {
   });
   const loop = new ControlLoop({
     loop: {
-      store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite, now, log: parts.log,
+      store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite,
+      bunny: { getOverview: (appId) => parts.bunny.getOverview(appId) },
+      now, log: parts.log,
       trimIdleRunners: config.trimIdleRunners,
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
@@ -614,7 +617,7 @@ export function createManager(parts: ManagerParts) {
   }
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-    readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
+    readPools, readPodCeiling, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
     statisticsPermissionMissing: () => bunnyPermissions?.missingPermissions.includes("Statistics") ?? false,
     collectionFailures: () => loop.collectionFailures(),
   });

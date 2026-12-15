@@ -39,6 +39,9 @@ export interface ReportedDetail {
   buildsBytes: number | null;
   leftovers: string[];
   limitEnforcement?: LimitEnforcement;
+  cleanupOutcome?: "ok" | "failed" | null;
+  postCleanupBytes?: number | null;
+  ephemeralUsedBytes?: number | null;
   job: { id: string; peakMemoryBytes: number | null; cpuSeconds: number | null } | null;
 }
 
@@ -252,6 +255,14 @@ export function createTelemetryRoute(options: {
         }
         limitEnforcement = sample.limitEnforcement as LimitEnforcement;
       }
+      let cleanupOutcome: "ok" | "failed" | null | undefined;
+      if (Object.hasOwn(sample, "cleanupOutcome")) {
+        if (sample.cleanupOutcome === null) cleanupOutcome = null;
+        else if (sample.cleanupOutcome === "ok" || sample.cleanupOutcome === "failed") cleanupOutcome = sample.cleanupOutcome;
+        else throw new Refused(400, "invalid-cleanup-outcome");
+      }
+      const postCleanupBytes = Object.hasOwn(sample, "postCleanupBytes") ? count(sample.postCleanupBytes, "sample") : undefined;
+      const ephemeralUsedBytes = Object.hasOwn(sample, "ephemeralUsedBytes") ? count(sample.ephemeralUsedBytes, "sample") : undefined;
       let job: ReportedDetail["job"] = null;
       if (body.job !== undefined && body.job !== null) {
         const current = object(body.job, "job");
@@ -304,6 +315,9 @@ export function createTelemetryRoute(options: {
         buildsBytes: count(sample.buildsBytes, "sample"),
         leftovers: leftovers as string[],
         ...(limitEnforcement ? { limitEnforcement } : {}),
+        ...(cleanupOutcome !== undefined ? { cleanupOutcome } : {}),
+        ...(postCleanupBytes !== undefined ? { postCleanupBytes } : {}),
+        ...(ephemeralUsedBytes !== undefined ? { ephemeralUsedBytes } : {}),
         job,
       });
       await recordJobResources(options.store, jobs, receivedAt);

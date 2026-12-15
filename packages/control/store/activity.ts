@@ -133,6 +133,36 @@ function savedScalingPolicy(json: unknown) {
   }
 }
 
+export interface PodEvictionRecord {
+  podId: string;
+  poolId: string;
+  runnerId: string;
+  runnerName: string;
+  reason: string;
+  ephemeralBytes: number | null;
+  ephemeralLimitBytes: number | null;
+  occurredAt: number;
+}
+
+/** Record a distinct pod eviction event for Activity and Analytics (idempotent per pod ID). */
+export async function recordPodEviction(store: BatchRunner, eviction: PodEvictionRecord): Promise<void> {
+  await store.runBatch([{
+    sql: `INSERT OR IGNORE INTO pod_evictions (
+        pod_id, pool_id, runner_id, runner_name, reason, ephemeral_bytes, ephemeral_limit_bytes, occurred_at
+      ) VALUES ($podId, $poolId, $runnerId, $runnerName, $reason, $ephemeralBytes, $ephemeralLimitBytes, $occurredAt)`,
+    args: {
+      $podId: eviction.podId,
+      $poolId: eviction.poolId,
+      $runnerId: eviction.runnerId,
+      $runnerName: eviction.runnerName,
+      $reason: eviction.reason,
+      $ephemeralBytes: eviction.ephemeralBytes,
+      $ephemeralLimitBytes: eviction.ephemeralLimitBytes,
+      $occurredAt: eviction.occurredAt,
+    },
+  }]);
+}
+
 /**
  * The newest operations, pool settings changes and budget events, newest
  * first, for the given pools. Fleet-wide budget events are included only for
@@ -155,7 +185,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
             AND nth.activity_at IS NOT NULL ORDER BY nth.activity_at DESC LIMIT 1 OFFSET $recentOffset), 0)`,
       args: { $recentOffset: recentLimit - 1 },
     };
-  const [operations, settings, budgets, capacity, releases, policies, missingApps, rateCardEvents] = await store.runBatch([
+  const [operations, settings, budgets, capacity, releases, policies, missingApps, rateCardEvents, podEvictions] = await store.runBatch([
     {
       // Candidates: every operation still running or being confirmed, and the most recently active ones by
       // their latest step, per pool for a caller with some pools and fleet-wide for one with all. Each comes
@@ -221,6 +251,12 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         FROM rate_card_events WHERE $all ORDER BY occurred_at DESC, rowid DESC LIMIT $limit`,
       args: { $all: poolIds === "*" ? 1 : 0, $limit: limit },
     },
+    {
+      sql: `SELECT pod_id AS podId, pool_id AS poolId, runner_id AS runnerId, runner_name AS runnerName,
+          reason, ephemeral_bytes AS ephemeralBytes, ephemeral_limit_bytes AS ephemeralLimitBytes, occurred_at AS at
+        FROM pod_evictions WHERE ${scope("pool_id")} ORDER BY occurred_at DESC, pod_id DESC LIMIT $limit`,
+      args,
+    },
   ]);
   const entries: ActivityEntry[] = [
     ...operations!.map((row): ActivityEntry => ({
@@ -276,6 +312,21 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
         action: "scaling-paused", detail: notice.issues,
       };
     }),
+    ...podEvictions!.map((row): ActivityEntry => ({
+      at: Number(row.at),
+      kind: "control-loop",
+      poolId: String(row.poolId),
+      actor: "system:manager",
+      action: "pod-evicted",
+      detail: {
+        podId: String(row.podId),
+        runnerId: String(row.runnerId),
+        runnerName: String(row.runnerName),
+        reason: String(row.reason),
+        ephemeralBytes: row.ephemeralBytes === null ? null : Number(row.ephemeralBytes),
+        ephemeralLimitBytes: row.ephemeralLimitBytes === null ? null : Number(row.ephemeralLimitBytes),
+      },
+    })),
   ];
   return entries.sort((a, b) => b.at - a.at).slice(0, limit);
 }
@@ -469,6 +520,8 @@ export const fleetOnlyAlertKinds = new Set([
 const budgetAlertKinds = new Set(["budget-hold", "budget-warning", "budget-usage-stale"]);
 const poolObservationAlertKinds = new Set([
   "pod-failing",
+  "pod-evicted",
+  "container-unhealthy",
   "container-restarts",
   "storage-high",
   "agent-ambiguous",

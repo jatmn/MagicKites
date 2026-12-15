@@ -8,6 +8,7 @@ import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
 import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
+import { readAnalyticsEvents } from "../store/analytics-events.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import { BunnyClient } from "../../providers/bunny.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -1387,4 +1388,54 @@ test("budgets evaluate immediately with the built-in Bunny default rate card and
   await retireRateCard(f.store, { effectiveFrom: 0, actorId: "1234", now: f.now });
   await runPass(f.deps);
   expect(readSpend()).toBe(50_000);
+});
+
+test("control loop records pod eviction in Activity and Analytics and replaces runners near the 90% ephemeral disk cap", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  f.deps.bunny = {
+    getOverview: async () => ({
+      status: "Running",
+      activeInstances: 1,
+      desiredInstances: 1,
+      limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+      regions: [{
+        region: "DE",
+        pods: [{
+          name: "pod-near-cap",
+          status: "Evicted",
+          lastHeartbeat: null,
+          cpuCores: 0.2,
+          ramBytes: 256 * 2 ** 20,
+          ephemeralStorageBytes: Math.round(9.5 * 2 ** 30),
+          ephemeralStorageLimitBytes: 10 * 2 ** 30,
+          outboundBytesPerSecond: 0,
+          containers: [{ id: "c1", name: "runner", status: "Evicted", restarts: 0, exitCode: 137 }],
+        }],
+      }],
+    }),
+  };
+
+  const [result] = await runPass(f.deps);
+  expect(result).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+
+  // Submitted operation is a replace-runner with reason ephemeral-storage-high.
+  const op = f.observe.query("SELECT kind, reason FROM operations WHERE id = ?").get(result!.operationId!) as { kind: string; reason: string };
+  expect(op).toEqual({ kind: "replace-runner", reason: "ephemeral-storage-high" });
+
+  // Distinct pod eviction is recorded in Activity and Analytics.
+  const activity = await readActivity(f.store, "*", 20);
+  expect(activity).toContainEqual(expect.objectContaining({
+    kind: "control-loop",
+    action: "pod-evicted",
+    poolId: "pool-a",
+    detail: expect.objectContaining({ podId: "pod-near-cap", reason: "ephemeral-storage-evicted" }),
+  }));
+  const events = await readAnalyticsEvents(f.store, { pools: "*", filters: {}, group: "fleet" }, f.now - minute, f.now + minute);
+  expect(events).toContainEqual(expect.objectContaining({
+    id: "eviction:pod-near-cap",
+    kind: "error",
+    action: "pod-evicted",
+    outcome: "ephemeral-storage-evicted",
+  }));
 });

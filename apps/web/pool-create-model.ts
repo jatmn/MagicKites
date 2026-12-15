@@ -1,7 +1,7 @@
 import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
 import {
-  bytesPerMiB, invalidRunnerLimit,
-  type PodResourceCeiling, type RunnerResourceLimits,
+  bytesPerMiB, invalidRunnerLimit, validatePodLayout,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { describeBunnyRegionCode } from "./bunny-regions.ts";
 import {
@@ -264,6 +264,8 @@ export function buildCreatePoolPayload(input: {
   image: BunnyImageRepository & { tag: string; digest: string };
   adminCeiling: number;
   limits: RunnerResourceLimits;
+  extraContainers?: readonly PoolExtraContainer[];
+  volumes?: readonly PoolVolume[];
   scalingPolicy?: Record<string, unknown>;
 }): Record<string, unknown> {
   return {
@@ -283,6 +285,8 @@ export function buildCreatePoolPayload(input: {
     },
     adminCeiling: input.adminCeiling,
     runnerResources: { limits: input.limits, overrides: [] },
+    ...(input.extraContainers?.length ? { extraContainers: input.extraContainers } : {}),
+    ...(input.volumes?.length ? { volumes: input.volumes } : {}),
     ...(input.scalingPolicy ? { scalingPolicy: input.scalingPolicy } : {}),
   };
 }
@@ -305,6 +309,8 @@ export interface PoolCreateSummaryInput {
   customCpu: string;
   customMemory: string;
   podCeiling: PodResourceCeiling;
+  extraContainers?: readonly PoolExtraContainer[];
+  volumes?: readonly PoolVolume[];
   maxRunners: number | null;
   initialPolicy: boolean;
   scalingMode: string;
@@ -348,7 +354,16 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
     { size: input.size, customCpu: input.customCpu, customMemory: input.customMemory },
     input.podCeiling,
   );
-  if ("error" in resolvedSize) missing.push("runner size");
+  if ("error" in resolvedSize) {
+    missing.push("runner size");
+  } else if ((input.extraContainers?.length ?? 0) > 0 || (input.volumes?.length ?? 0) > 0) {
+    const layoutIssues = validatePodLayout({
+      runnerLimits: resolvedSize.value,
+      extraContainers: input.extraContainers,
+      volumes: input.volumes,
+    }, input.podCeiling);
+    if (layoutIssues.length > 0) missing.push("pod layout limits");
+  }
 
   const poolId = input.poolId.trim();
   const namePattern = input.namePattern.trim();

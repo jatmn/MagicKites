@@ -13,6 +13,7 @@ export function buildAnalyticsEventsQuery(
   });
   const releaseScope = analyticFilter(selection, { pool: "release.pool_id", release: "release.version" });
   const powerScope = analyticFilter(selection, { pool: "power.pool_id" });
+  const evictionScope = analyticFilter(selection, { pool: "eviction.pool_id", runner: "eviction.runner_id" });
   return {
     sql: `WITH events AS (
       SELECT 'op:' || e.operation_id || ':' || e.sequence AS id, e.occurred_at AS at, o.pool_id AS poolId,
@@ -37,9 +38,13 @@ export function buildAnalyticsEventsQuery(
       SELECT 'power:' || power.rowid, power.occurred_at, power.pool_id, 'drain', 'Pool turned off', NULL
       FROM pool_power_events AS power WHERE power.occurred_at >= $from AND power.occurred_at < $to
         AND power.power_off = 1 AND ${powerScope.sql}
+      UNION ALL
+      SELECT 'eviction:' || eviction.pod_id, eviction.occurred_at, eviction.pool_id, 'error', 'pod-evicted', eviction.reason
+      FROM pod_evictions AS eviction WHERE eviction.occurred_at >= $from AND eviction.occurred_at < $to
+        AND ${evictionScope.sql}
     ) SELECT * FROM events WHERE kind IS NOT NULL AND ($id IS NULL OR id = $id)
       ORDER BY at DESC, id LIMIT $limit`,
-    args: { ...operationScope.args, ...releaseScope.args, ...powerScope.args, $from: from, $to: to, $id: id, $limit: id ? 1 : analyticsEventLimit + 1 },
+    args: { ...operationScope.args, ...releaseScope.args, ...powerScope.args, ...evictionScope.args, $from: from, $to: to, $id: id, $limit: id ? 1 : analyticsEventLimit + 1 },
   };
 }
 

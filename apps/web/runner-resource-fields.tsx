@@ -1,7 +1,7 @@
 import { useState, type ComponentProps } from "react";
 import {
-  bytesPerMiB, invalidRunnerLimit,
-  type PodResourceCeiling, type RunnerResourceLimits,
+  bytesPerMiB, ephemeralStorageLimitGiB, invalidRunnerLimit,
+  type PodResourceCeiling, type PoolExtraContainer, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import {
   computeResourceEnvelope, defaultMemoryMiBForCpu, formatMemoryMiB, parseCpuCores, parseMemoryMiB, runnerSizePresets,
@@ -41,7 +41,7 @@ function LimitInput({ name, error, ...input }: ComponentProps<"input"> & { name:
   </>;
 }
 
-export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxRunners, isOverride = false, inheritedLimits, onLimitsChange }: {
+export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxRunners, isOverride = false, inheritedLimits, extraContainers, onLimitsChange }: {
   ceiling: PodResourceCeiling;
   limits?: RunnerResourceLimits;
   prefix: string;
@@ -49,6 +49,7 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
   maxRunners?: number | null;
   isOverride?: boolean;
   inheritedLimits?: RunnerResourceLimits | null;
+  extraContainers?: readonly PoolExtraContainer[];
   onLimitsChange?: (limits: RunnerResourceLimits) => void;
 }) {
   const [cpuText, setCpuText] = useState(limits?.cpuMillis === undefined ? "" : String(limits.cpuMillis / 1_000));
@@ -65,9 +66,12 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
     setMemoryText(nextMemory);
     onLimitsChange?.(liveLimitsFromText(nextCpu, nextMemory, ceiling, !isOverride && !isUntouchedLegacyCpuOnly(nextCpu, nextMemory)));
   };
-  const cpuMax = Math.max(ceiling.cpuMillis, limits?.cpuMillis ?? 0) / 1_000;
-  const memoryMax = Math.max(Math.floor(ceiling.memoryBytes / bytesPerMiB), limits?.memoryMiB ?? 0);
-  const presets = runnerSizePresets(ceiling);
+  const reservedCpuMillis = (extraContainers ?? []).reduce((sum, entry) => sum + (Number.isFinite(entry.cpuMillis) && entry.cpuMillis > 0 ? entry.cpuMillis : 0), 0);
+  const reservedMemoryMiB = (extraContainers ?? []).reduce((sum, entry) => sum + (Number.isFinite(entry.memoryMiB) && entry.memoryMiB > 0 ? entry.memoryMiB : 0), 0);
+  // Never widen input bounds above the active pod maximum (no grandfather bypass).
+  const cpuMax = Math.max(0.001, (ceiling.cpuMillis - reservedCpuMillis) / 1_000);
+  const memoryMax = Math.max(1, Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemoryMiB);
+  const presets = runnerSizePresets(ceiling, { cpuMillis: reservedCpuMillis, memoryMiB: reservedMemoryMiB });
   const legacyCpuOnlyUnchanged = isUntouchedLegacyCpuOnly(cpuText, memoryText);
   const defaultMemoryForCpu = !isOverride && !legacyCpuOnlyUnchanged;
   const envelope = computeResourceEnvelope(
@@ -157,6 +161,10 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
             {envelope.memoryCeilingPercent !== null && <span className="muted font-normal"> · {envelope.memoryCeilingPercent}% of pod maximum memory</span>}
           </dd>
         </div>
+        <div>
+          <dt>Temporary disk</dt>
+          <dd>{ephemeralStorageLimitGiB} GiB per container <span className="muted font-normal">(fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default)</span></dd>
+        </div>
         {envelope.poolMaxRunners !== null && envelope.poolMaxCpuCores !== null && envelope.poolMaxMemoryMiB !== null && <div>
           <dt>Pool max envelope ({envelope.poolMaxRunners} {envelope.poolMaxRunners === 1 ? "runner" : "runners"})</dt>
           <dd>{envelope.poolMaxCpuCores} cores · {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
@@ -195,7 +203,7 @@ export function readResourceLimits(
     const defaulted = defaultMemoryMiBForCpu(result.cpuMillis / 1_000, ceiling);
     if (defaulted) result.memoryMiB = defaulted.memoryMiB;
   }
-  const invalid = invalidRunnerLimit(result, ceiling, saved);
+  const invalid = invalidRunnerLimit(result, ceiling);
   if (invalid === "cpuMillis") {
     throw Object.assign(new Error(`Enter CPU in increments of 0.001 cores, up to ${ceiling.cpuMillis / 1_000} cores.`), { field: `${prefix}Cpu` });
   }

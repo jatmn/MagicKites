@@ -1,16 +1,20 @@
 import {
   bytesPerMiB,
+  ephemeralStorageLimitGiB,
   type PodResourceCeiling,
+  type PoolExtraContainer,
+  type PoolVolume,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 
-export type RunnerPresetId = "slim" | "standard" | "large" | "xl" | "2xl";
+export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
 
 export interface RunnerPresetDefinition {
   id: RunnerPresetId;
   name: string;
   cpuMillis: number;
   memoryMiB: number;
+  ephemeralGiB: number;
   githubLabel: string;
 }
 
@@ -19,6 +23,16 @@ export interface ResourcePreset extends RunnerPresetDefinition {
   unavailableReason: string | null;
   specLabel: string;
   label: string;
+}
+
+export interface RunnerLayoutTemplate {
+  id: "single-runner" | "runner-postgres" | "runner-redis";
+  name: string;
+  description: string;
+  runnerLimits: Required<RunnerResourceLimits>;
+  runnerEphemeralGiB: number;
+  extraContainers: readonly PoolExtraContainer[];
+  volumes: readonly PoolVolume[];
 }
 
 export interface ResourceEnvelopeSummary {
@@ -45,13 +59,95 @@ export interface ResourceEnvelopeSummary {
 /** Default memory ratio when an operator enters only custom CPU cores (4 GiB per vCPU). */
 export const DEFAULT_MEMORY_MIB_PER_VCPU = 4_096;
 
-/** Shared runner size presets aligned with GitHub-hosted Linux runner shapes. */
+/**
+ * Shared runner size presets aligned with GitHub-hosted Linux runner shapes.
+ * Every built-in preset fits within Bunny's standard per-pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral disk).
+ */
 export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
-  { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, githubLabel: "like ubuntu-slim" },
-  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, githubLabel: "like ubuntu-latest (private)" },
-  { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, githubLabel: "like ubuntu-latest (public) / 4-core" },
-  { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, githubLabel: "like 8-core larger" },
-  { id: "2xl", name: "2XL", cpuMillis: 16_000, memoryMiB: 65_536, githubLabel: "like 16-core larger" },
+  { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-slim" },
+  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (private)" },
+  { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (public) / 4-core" },
+  { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like 8-core larger" },
+];
+
+/** Built-in pod layout templates (single-container default and common localhost sidecars). */
+export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
+  {
+    id: "single-runner",
+    name: "Single container (runner only)",
+    description: "Default single-container runner with 10 GiB fixed temporary disk.",
+    runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    runnerEphemeralGiB: ephemeralStorageLimitGiB,
+    extraContainers: [],
+    volumes: [],
+  },
+  {
+    id: "runner-postgres",
+    name: "Runner + Postgres sidecar (localhost:5432)",
+    description: "Buildkite runner paired with a Postgres 16 container reachable on localhost:5432.",
+    runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    runnerEphemeralGiB: ephemeralStorageLimitGiB,
+    extraContainers: [
+      {
+        name: "postgres",
+        registryId: "dockerhub",
+        image: {
+          namespace: "library",
+          name: "postgres",
+          tag: "16-alpine",
+          digest: "sha256:4a2f76c7e2c79d6c01f74f9e2f2f1e1a0b0c0d0e0f1a2b3c4d5e6f708192a3b4",
+        },
+        environment: {
+          POSTGRES_USER: "ci",
+          POSTGRES_PASSWORD: "ci",
+          POSTGRES_DB: "ci_test",
+        },
+        cpuMillis: 1_000,
+        memoryMiB: 2_048,
+        ephemeralGiB: ephemeralStorageLimitGiB,
+        readinessProbe: {
+          type: "tcp",
+          port: 5432,
+          initialDelaySeconds: 5,
+          periodSeconds: 5,
+          timeoutSeconds: 2,
+          failureThreshold: 6,
+        },
+      },
+    ],
+    volumes: [],
+  },
+  {
+    id: "runner-redis",
+    name: "Runner + Redis sidecar (localhost:6379)",
+    description: "Buildkite runner paired with a Redis 7 container reachable on localhost:6379.",
+    runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    runnerEphemeralGiB: ephemeralStorageLimitGiB,
+    extraContainers: [
+      {
+        name: "redis",
+        registryId: "dockerhub",
+        image: {
+          namespace: "library",
+          name: "redis",
+          tag: "7-alpine",
+          digest: "sha256:9b1e5a4d3c2b1a0f8e7d6c5b4a39281716253443526170899a8b7c6d5e4f3a2b",
+        },
+        cpuMillis: 500,
+        memoryMiB: 1_024,
+        ephemeralGiB: ephemeralStorageLimitGiB,
+        readinessProbe: {
+          type: "tcp",
+          port: 6379,
+          initialDelaySeconds: 3,
+          periodSeconds: 5,
+          timeoutSeconds: 2,
+          failureThreshold: 6,
+        },
+      },
+    ],
+    volumes: [],
+  },
 ];
 
 export function formatCores(cores: number): string {
@@ -100,22 +196,30 @@ export function defaultMemoryMiBForCpu(
 }
 
 /**
- * Return the shared runner size presets evaluated against the current Bunny pod maximum.
- * Presets that exceed the pod maximum remain visible with `available: false` and a clear reason.
+ * Return the shared runner size presets evaluated against the current Bunny pod maximum
+ * (minus any CPU/memory reserved by configured extra containers).
+ * Presets that exceed the active maximum remain visible with `available: false` and a clear reason.
  */
-export function runnerSizePresets(ceiling: PodResourceCeiling): ResourcePreset[] {
-  const maxCpuMillis = Math.max(0, ceiling.cpuMillis);
-  const maxMemoryMiB = Math.max(0, Math.floor(ceiling.memoryBytes / bytesPerMiB));
+export function runnerSizePresets(
+  ceiling: PodResourceCeiling,
+  reserved?: { cpuMillis?: number; memoryMiB?: number },
+): ResourcePreset[] {
+  const reservedCpu = Math.max(0, reserved?.cpuMillis ?? 0);
+  const reservedMemory = Math.max(0, reserved?.memoryMiB ?? 0);
+  const maxCpuMillis = Math.max(0, ceiling.cpuMillis - reservedCpu);
+  const maxMemoryMiB = Math.max(0, Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemory);
+  const hasReserved = reservedCpu > 0 || reservedMemory > 0;
+  const scopeLabel = hasReserved ? "remaining pod maximum" : "pod maximum";
   return RUNNER_SIZE_PRESETS.map((preset) => {
     const cpuExceeded = preset.cpuMillis > maxCpuMillis;
     const memoryExceeded = preset.memoryMiB > maxMemoryMiB;
     const available = !cpuExceeded && !memoryExceeded;
     const unavailableReason = cpuExceeded && memoryExceeded
-      ? `Exceeds pod maximum (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
+      ? `Exceeds ${scopeLabel} (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
       : cpuExceeded
-        ? `Exceeds pod maximum CPU (${formatCores(maxCpuMillis / 1_000)})`
+        ? `Exceeds ${scopeLabel} CPU (${formatCores(maxCpuMillis / 1_000)})`
         : memoryExceeded
-          ? `Exceeds pod maximum memory (${formatMemoryMiB(maxMemoryMiB)})`
+          ? `Exceeds ${scopeLabel} memory (${formatMemoryMiB(maxMemoryMiB)})`
           : null;
     const specLabel = `${formatCores(preset.cpuMillis / 1_000)} / ${formatMemoryMiB(preset.memoryMiB)}`;
     const baseLabel = `${preset.name} · ${specLabel} (${preset.githubLabel})`;
@@ -130,8 +234,11 @@ export function runnerSizePresets(ceiling: PodResourceCeiling): ResourcePreset[]
   });
 }
 
-export function firstAvailablePreset(ceiling: PodResourceCeiling): ResourcePreset | null {
-  return runnerSizePresets(ceiling).find((preset) => preset.available) ?? null;
+export function firstAvailablePreset(
+  ceiling: PodResourceCeiling,
+  reserved?: { cpuMillis?: number; memoryMiB?: number },
+): ResourcePreset | null {
+  return runnerSizePresets(ceiling, reserved).find((preset) => preset.available) ?? null;
 }
 
 /** Compute the live per-runner and pool-wide provisioned resource envelope from current form values. */

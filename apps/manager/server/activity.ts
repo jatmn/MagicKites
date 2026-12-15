@@ -13,6 +13,10 @@ import { readBudgets, type StoredBudget } from "../../../packages/control/store/
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
 import { isBunnyReadyStatus, withFleetDeadline } from "./observe.ts";
+import {
+  defaultPodResourceCeiling, ephemeralStorageCriticalRatio, ephemeralStorageWarningRatio, validatePoolResources,
+  type PodResourceCeiling,
+} from "../../../packages/control/store/runner-resources.ts";
 
 /** The alerts request answers within this, like the fleet request. */
 const alertsBudgetMs = 7_000;
@@ -31,6 +35,7 @@ export interface ActivityRoutesOptions {
   store: BatchRunner;
   /** The fleet reader: the same shared provider observations the dashboard uses. */
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
+  readPodCeiling?(): Promise<PodResourceCeiling>;
   bunny: Pick<BunnyClient, "getLogs">;
   inventoryStartupFailure?: () => ProviderFailure | null;
   statisticsPermissionMissing?: () => boolean;
@@ -185,6 +190,7 @@ export function computeAlerts(input: {
   pools: readonly PoolSnapshot[];
   facts: AlertFacts;
   budgets: readonly StoredBudget[] | null;
+  podCeiling?: PodResourceCeiling;
   inventoryStartupFailure?: ProviderFailure | null;
   statisticsPermissionMissing?: boolean;
   collectionFailures?: CollectionFailures;
@@ -409,6 +415,24 @@ export function computeAlerts(input: {
     const poolOff = pool.power?.off === true;
     const poolIdleOff = isPoolIdleOff(pool.id);
     const link = poolLink(pool.id);
+    const poolLimitCeiling = input.podCeiling ?? defaultPodResourceCeiling;
+    const limitIssues = validatePoolResources({
+      runnerResources: pool.runnerResources ?? (pool.resourceLimits ? { limits: pool.resourceLimits, overrides: [] } : undefined),
+      extraContainers: pool.extraContainers,
+      volumes: pool.volumes,
+    }, poolLimitCeiling);
+    if (limitIssues.length > 0) {
+      alerts.push({
+        key: stableAlertKey(["pod-limits-exceeded", pool.id]),
+        kind: "pod-limits-exceeded",
+        severity: "critical",
+        poolId: pool.id,
+        poolName: pool.name,
+        link,
+        eventFingerprint: limitIssues.map((issue) => `${issue.code}:${issue.field}`).sort().join("|"),
+        message: `Pool ${pool.name} exceeds Bunny's per-pod maximum (${limitIssues[0]!.message}). New runners are blocked until Runner configuration is updated.`,
+      });
+    }
     const policyNotice = pool.control?.policyNotice;
     const policyIssues = policyNotice?.issues;
     if (policyIssues?.length) {
@@ -505,7 +529,19 @@ export function computeAlerts(input: {
       const where = { poolId: pool.id, poolName: pool.name, runnerId: runner.id, runnerName: runner.name, podId: pod.id, link };
       // Pods of runners being created or retired pass through other states on purpose.
       const settled = runner.state === "ready";
-      if (settled && !isBunnyReadyStatus(pod.status)) {
+      const evictedContainer = pod.containers.find((container) => container.status && /evict/i.test(container.status));
+      const podEvicted = /evict/i.test(pod.status) || evictedContainer !== undefined;
+      if (podEvicted) {
+        const reason = evictedContainer?.status || pod.status;
+        alerts.push({
+          key: stableAlertKey(["pod-evicted", pool.id, pod.id]),
+          kind: "pod-evicted",
+          severity: "critical",
+          ...where,
+          eventFingerprint: `evicted:${reason}`,
+          message: `${runner.name}'s pod was evicted (${reason}).`,
+        });
+      } else if (settled && !isBunnyReadyStatus(pod.status)) {
         alerts.push({
           key: stableAlertKey(["pod-failing", pool.id, pod.id]),
           kind: "pod-failing",
@@ -516,7 +552,19 @@ export function computeAlerts(input: {
         });
       }
       const restarts = pod.containers.reduce((sum, { restarts: count }) => sum + (count ?? 0), 0);
-      const down = pod.containers.some(({ ready }) => !ready);
+      const unreadyContainers = pod.containers.filter(({ ready }) => !ready);
+      const down = unreadyContainers.length > 0;
+      if (settled && !podEvicted && down && (restarts === 0 || pod.containers.length > 1)) {
+        const names = unreadyContainers.map(({ name, status }) => status ? `${name} (${status})` : name).join(", ");
+        alerts.push({
+          key: stableAlertKey(["container-unhealthy", pool.id, pod.id]),
+          kind: "container-unhealthy",
+          severity: "critical",
+          ...where,
+          eventFingerprint: `unready:${unreadyContainers.map(({ name, status }) => `${name}:${status ?? "unready"}`).sort().join(",")}`,
+          message: `${runner.name} has unready container${unreadyContainers.length === 1 ? "" : "s"}: ${names}.`,
+        });
+      }
       if (restarts > 0 && (down || restarts >= repeatedRestarts)) {
         alerts.push({
           key: stableAlertKey(["container-restarts", pool.id, pod.id]),
@@ -527,14 +575,19 @@ export function computeAlerts(input: {
           message: down ? `${runner.name}'s container is restarting (${restarts} so far).` : `${runner.name}'s container has restarted ${restarts} times.`,
         });
       }
-      if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * 0.8) {
+      if (pod.ephemeralBytes !== null && pod.ephemeralLimitBytes && pod.ephemeralBytes > pod.ephemeralLimitBytes * ephemeralStorageWarningRatio) {
+        const ratio = pod.ephemeralBytes / pod.ephemeralLimitBytes;
+        const pct = Math.round(ratio * 100);
+        const critical = ratio >= ephemeralStorageCriticalRatio;
         alerts.push({
           key: stableAlertKey(["storage-high", pool.id, pod.id]),
           kind: "storage-high",
-          severity: "warning",
+          severity: critical ? "critical" : "warning",
           ...where,
-          eventFingerprint: "storage-high",
-          message: `${runner.name} is using over 80% of its ephemeral storage.`,
+          eventFingerprint: critical ? "storage-critical" : "storage-high",
+          message: critical
+            ? `${runner.name} is at ${pct}% of its ephemeral storage limit (≥90%); pause and replace to avoid pod eviction.`
+            : `${runner.name} is using over 80% (${pct}%) of its ephemeral storage.`,
         });
       }
       if (settled && agentsReadable && pod.agentAmbiguous) {
@@ -678,17 +731,18 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     if (pending) return pending.then(({ snapshot }) => snapshot);
     const gen = generation;
     const request = (async () => {
-      const [pools, rawFacts, databaseBytes, budgets] = await Promise.all([
+      const [pools, rawFacts, databaseBytes, budgets, podCeiling] = await Promise.all([
         // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
         withFleetDeadline(deadline - responseReserveMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
         readAlertFacts(options.store, poolIds, time, { databaseBytes: null }),
         readCachedDatabaseBytes(),
         readBudgetDetails(poolIds, deadline),
+        options.readPodCeiling ? options.readPodCeiling().catch(() => defaultPodResourceCeiling) : Promise.resolve(defaultPodResourceCeiling),
       ]);
       // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
       const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
       const activeAlerts: ActiveAlertInput[] = computeAlerts({
-        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, now: time, collectionFailures,
+        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, podCeiling, now: time, collectionFailures,
         inventoryStartupFailure: startupFailure,
         statisticsPermissionMissing,
       });

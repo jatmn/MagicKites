@@ -5,6 +5,7 @@ import { containerRows, sameRunnerRow, type FleetResponse } from "./fleet-model.
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
+import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerSizePresets,
 } from "./runner-resource-fields.tsx";
@@ -65,20 +66,20 @@ test("the resource editor accepts fractional cores and whole MiB within the ceil
   expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("whole MiB");
 });
 
-test("existing limits can stay above the temporary trial bounds during unrelated edits", () => {
+test("closed grandfather gap: over-limit saved limits are rejected on save and input max stays capped at active pod maximum", () => {
   const saved = { cpuMillis: 2_000, memoryMiB: 8_192 };
   const fields = new FormData();
   fields.set("limitCpu", "2");
   fields.set("limitMemory", "8192");
   const editor = renderToStaticMarkup(<ResourceLimitFields ceiling={minimumPodResourceCeiling} limits={saved} prefix="limit" />);
-  expect(editor).toContain('max="2"');
-  expect(editor).toContain('max="8192"');
-  expect(readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toEqual(saved);
-  fields.set("limitCpu", "1.5");
+  expect(editor).toContain('max="1"');
+  expect(editor).toContain('max="4096"');
+  expect(editor).toContain("Exceeds pod maximum");
+  expect(editor).toContain("10 GiB per container");
   expect(() => readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toThrow("increments");
-  fields.set("limitCpu", "2");
-  fields.set("limitMemory", "8191");
-  expect(() => readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toThrow("whole MiB");
+  fields.set("limitCpu", "1");
+  fields.set("limitMemory", "4096");
+  expect(readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toEqual({ cpuMillis: 1_000, memoryMiB: 4_096 });
 });
 
 test("a refused limit is marked next to its own input", () => {
@@ -105,9 +106,7 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
     ["standard", 2_000, 8_192, true],
     ["large", 4_000, 16_384, true],
     ["xl", 8_000, 32_768, true],
-    ["2xl", 16_000, 65_536, false],
   ]);
-  expect(fullPresets.find((p) => p.id === "2xl")?.unavailableReason).toBe("Exceeds pod maximum (8 vCPU / 32 GiB)");
 
   const trialPresets = runnerSizePresets(minimumPodResourceCeiling);
   expect(trialPresets.every((p) => !p.available && p.unavailableReason !== null)).toBe(true);
@@ -157,10 +156,7 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   expect(html).toContain("(like ubuntu-latest (public) / 4-core)");
   expect(html).toContain("XL · 8 vCPU / 32 GiB");
   expect(html).toContain("(like 8-core larger)");
-  expect(html).toContain("2XL · 16 vCPU / 64 GiB");
-  expect(html).toContain("(like 16-core larger)");
-  expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="2XL · 16 vCPU \/ 64 GiB \(like 16-core larger\) — Exceeds pod maximum \(8 vCPU \/ 32 GiB\)"/);
-  expect(html).toContain("Exceeds pod maximum (8 vCPU / 32 GiB)");
+  expect(html).toContain("10 GiB per container");
   expect(html).toContain("128 × 64 MiB blocks");
   expect(html).toContain("25% of pod maximum CPU");
   expect(html).toContain("25% of pod maximum memory");
@@ -169,11 +165,11 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
-  // On a 16 vCPU / 64 GiB account, 2XL is enabled too.
-  const largeAccountHtml = renderToStaticMarkup(
-    <ResourceLimitFields ceiling={{ cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 }} prefix="poolLimit" />,
+  // On a 4 vCPU / 32 GiB account, XL is disabled with an exact reason.
+  const fourCoreHtml = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={{ cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }} prefix="poolLimit" />,
   );
-  expect(largeAccountHtml).not.toMatch(/<button[^>]*disabled=""[^>]*aria-label="2XL/);
+  expect(fourCoreHtml).toMatch(/<button[^>]*disabled=""[^>]*aria-label="XL · 8 vCPU \/ 32 GiB \(like 8-core larger\) — Exceeds pod maximum CPU \(4 vCPU\)"/);
 });
 
 test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while overrides still inherit pool memory", () => {
@@ -516,4 +512,112 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
     pod: { ...missingRow.pod, reported: { ...baseReported, limitEnforcement: "supervisor" as const } },
   };
   expect(sameRunnerRow(missingRow, updatedRow)).toBe(false);
+});
+
+test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy when an extra container fails, and renders PoolLayoutFields headroom without ceiling prose", async () => {
+  const now = Date.now();
+  const pgDigest = `sha256:${"d".repeat(64)}`;
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPodCeiling: async () => minimumPodResourceCeiling,
+    readPools: async () => [{
+      id: "pool-over",
+      revision: 3,
+      name: "Over-limit pool",
+      queue: "ci-pg",
+      region: "DE",
+      inFlight: 1,
+      lastObservedAt: now,
+      queueAgents: [],
+      resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+      extraContainers: [{
+        name: "postgres",
+        registryId: "dockerhub",
+        image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+        cpuMillis: 1_000,
+        memoryMiB: 2_048,
+      }],
+      volumes: [{ name: "pgdata", sizeGb: 20 }],
+      current: {
+        agentsReadable: true,
+        runners: [{
+          id: "r-multi",
+          name: "ci-pg-01",
+          state: "ready",
+          release: "0.2.0",
+          digest: pgDigest,
+          pods: [{
+            id: "pod-multi",
+            region: "DE",
+            firstSeenAt: now - 30_000,
+            status: "Running",
+            agent: { id: "a-1", name: "ci-pg-01", connection: "connected", activity: "idle", paused: false, job: null },
+            cpuCores: 0.5,
+            cpuLimitCores: 8,
+            ramBytes: 256 * 2 ** 20,
+            ramLimitBytes: 32 * 2 ** 30,
+            ephemeralBytes: Math.round(8.5 * 2 ** 30),
+            ephemeralLimitBytes: 10 * 2 ** 30,
+            egressBytesPerSecond: null,
+            containers: [
+              { id: "c-runner", name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null },
+              { id: "c-pg", name: "postgres", status: "CrashLoopBackOff", ready: false, restarts: 2, exitCode: 1 },
+            ],
+          }],
+        }],
+      },
+    }],
+  });
+
+  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  expect(pools[0]!.podLimitsExceeded?.length).toBeGreaterThan(0);
+
+  const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
+  const panelHtml = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status="" actions={actions} />);
+  expect(panelHtml).toContain("Limits exceed pod maximum");
+  expect(panelHtml).toContain("Saved limits exceed the active per-pod maximum.");
+  expect(panelHtml).toContain("Pod containers");
+  expect(panelHtml).toContain("runner, postgres");
+  expect(panelHtml).toContain("$2.00/mo per runner");
+  expect(panelHtml).toContain("10 MB/s");
+  expect(panelHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
+
+  // Even the runner row is marked Failed when sibling sidecar postgres is in CrashLoopBackOff.
+  const rows = containerRows(pools, now);
+  const runnerRow = rows.find((row) => row.container.name === "runner")!;
+  expect(runnerRow.state).toBe("Failed");
+  expect(runnerRow.lifecycle?.detail).toContain("Container postgres: CrashLoopBackOff");
+
+  const detailHtml = renderToStaticMarkup(<RunnerDetail row={runnerRow} viewLogs={false} />);
+  expect(detailHtml).toContain("Pod containers");
+  expect(detailHtml).toContain("postgres");
+  expect(detailHtml).toContain("CrashLoopBackOff");
+  expect(detailHtml).toContain("Restarts: 2");
+
+  // PoolLayoutFields shows live headroom, fixed 10 GiB disk, 10 MB/s, $0.10/GB-month, and exact over-limit errors.
+  const layoutHtml = renderToStaticMarkup(
+    <PoolLayoutFields
+      ceiling={defaultPodResourceCeiling}
+      runnerLimits={{ cpuMillis: 7_000, memoryMiB: 28_672 }}
+      extraContainers={[{
+        name: "postgres",
+        registryId: "dockerhub",
+        image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+        cpuMillis: 2_000,
+        memoryMiB: 8_192,
+      }]}
+      volumes={[{ name: "cache", sizeGb: 25, runnerMountPath: "/var/lib/ci-cache" }]}
+      onExtraContainersChange={() => {}}
+      onVolumesChange={() => {}}
+    />,
+  );
+  expect(layoutHtml).toContain("Exceeds pod maximum");
+  expect(layoutHtml).toContain("10 GiB per container");
+  expect(layoutHtml).toContain("10 MB/s read/write");
+  expect(layoutHtml).toContain("$0.10/GB-month");
+  expect(layoutHtml).toContain("$2.50/mo per runner");
+  expect(layoutHtml).toContain("Total pod CPU (9 cores across runner + extra containers) exceeds the per-pod maximum (8 cores).");
+  expect(layoutHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 });

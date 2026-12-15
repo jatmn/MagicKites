@@ -307,6 +307,8 @@ export function describeOperationCode(code: string | null | undefined): string |
   if (!code) return null;
   if (code === "pool-ceiling") return "pool maximum runners reached";
   if (code === "fleet-ceiling") return "fleet maximum runners reached";
+  if (code === "pod-resource-limit-exceeded") return "pod resource limits exceed Bunny's per-pod maximum";
+  if (code === "ephemeral-storage-high") return "ephemeral storage near 10 GiB limit";
   return null;
 }
 
@@ -343,6 +345,10 @@ export function describeActivity(entry: ActivityView): string {
   if (entry.kind === "control-loop" && entry.action === "runner-app-missing") {
     const { runnerName } = (entry.detail ?? {}) as { runnerName?: string };
     return `The manager removed ${runnerName ? `runner ${runnerName}` : "a runner"} from ${where} after Bunny reported its app missing.`;
+  }
+  if (entry.kind === "control-loop" && entry.action === "pod-evicted") {
+    const { podId, runnerName, reason } = (entry.detail ?? {}) as { podId?: string; runnerName?: string; reason?: string };
+    return `Pod ${podId ?? "unknown"} for ${runnerName ? `runner ${runnerName}` : "a runner"} on ${where} was evicted (${reason ?? "ephemeral-storage-evicted"}).`;
   }
   if (entry.kind === "control-loop" && Array.isArray(entry.detail)) return describePolicyIssues(entry.detail, where);
   if (entry.kind === "release") {

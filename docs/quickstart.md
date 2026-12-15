@@ -337,3 +337,60 @@ is in public preview. Confirm custom endpoint support, object lifecycle,
 multipart writes and restores before relying on it for Buildkite Cache.
 The example makes no assumption about preview interoperability and requires
 no paid persistent volume.
+
+## Multi-container sidecars (Postgres on localhost) and storage guidance
+
+Existing single-container pools (`runner` only) stay the default with no extra
+configuration. When jobs need a local database or cache service without Docker
+in Docker, add an extra container to the pool in **Create pool** or **Runner
+configuration**. All containers in a Bunny Magic Containers pod share the same
+network namespace (`localhost`) and share the pod's per-pod CPU and memory
+maximum (normally **8 vCPU / 32 GiB**, or **1 vCPU / 4 GiB** on trial
+accounts).
+
+### Example: Runner + Postgres sidecar on `localhost`
+
+1. Keep the primary `runner` container at **Standard** (`2 vCPU / 8 GiB`) or
+   another size that leaves headroom for the sidecar.
+2. Under **Optional extra containers (sidecars)**, add `postgres`:
+   - **Image:** `library/postgres:16-alpine` pinned to a Linux AMD64 `sha256:` digest
+   - **CPU / memory share:** `1 vCPU / 2048 MiB` (total pod allocation: `3 vCPU / 10 GiB`, well within `8 vCPU / 32 GiB`)
+   - **Environment variables:** `POSTGRES_USER=ci`, `POSTGRES_PASSWORD=ci`, `POSTGRES_DB=ci_test`
+   - **Readiness probe:** TCP port `5432`
+3. In your Buildkite pipeline step, connect directly to `localhost:5432`:
+
+```yaml
+steps:
+  - label: "Integration tests"
+    agents:
+      queue: ci-linux
+    command: |
+      export DATABASE_URL="postgres://ci:ci@127.0.0.1:5432/ci_test"
+      bun test
+```
+
+A multi-container runner counts as ready only when **all** containers in the
+pod are ready. If `postgres` fails its readiness probe or restarts repeatedly,
+Fleet marks the runner unhealthy and raises an alert.
+
+### Temporary disk (10 GiB cap), automatic cleanup, and persistent volumes
+
+- **Fixed 10 GiB temporary disk per container:** Each container gets 10 GiB of
+  temporary storage that is wiped on pod replacement. This is smaller than
+  GitHub-hosted runners' 14 GB default.
+- **Forced post-job cleanup and pre-job guard:** After every job (pass, fail,
+  or cancel), the built-in `pre-exit` hook runs `/usr/local/bin/bunny-cleanup-job`
+  to remove the job's build checkout, job `/tmp` files, and workspace caches
+  under `$HOME` without touching preinstalled image layers, then reports
+  post-cleanup usage in runner telemetry. Before starting a job, the
+  `environment` hook checks writable ephemeral disk usage and refuses a job at
+  or above 90% of the 10 GiB limit to prevent silent pod eviction.
+- **80% / 90% warnings and pod eviction handling:** Fleet and Alerts warn above
+  80% ephemeral usage and mark ≥90% critical so the control loop can pause or
+  replace the runner before eviction. If Bunny evicts a pod anyway, Activity
+  and Analytics record `pod-evicted` as a distinct failure reason.
+- **Optional persistent volumes:** Attach up to **2 persistent volumes** per
+  app, **1–100 GB** each, shared across containers in the pod. Bunny persistent
+  volumes provide **10 MB/s read/write throughput** and cost **$0.10/GB-month**
+  per runner app—use them for large caches or datasets that outgrow 10 GiB
+  temporary disk rather than IOPS-heavy build scratch directories.

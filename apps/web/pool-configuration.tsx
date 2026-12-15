@@ -8,8 +8,11 @@ import {
 } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
-  maxRunnerSlot, type PodResourceCeiling, type PoolRunnerResources, type RunnerResourceLimits, type RunnerResourceOverride,
+  maxRunnerSlot, validatePoolResources,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume,
+  type RunnerResourceLimits, type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
+import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
@@ -20,6 +23,8 @@ interface Configuration {
   queueId: string;
   queueKey: string;
   runnerResources?: PoolRunnerResources;
+  extraContainers?: PoolExtraContainer[];
+  volumes?: PoolVolume[];
 }
 
 const heading = "pool-configuration-heading";
@@ -35,6 +40,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const [loaded, setLoaded] = useState<{ configuration: Configuration; podCeiling: PodResourceCeiling }>();
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
   const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>({});
+  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
+  const [volumes, setVolumes] = useState<PoolVolume[]>([]);
   const current = loaded?.configuration;
   const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>([]);
   const nextRow = useRef(0);
@@ -57,6 +64,8 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       if (!active()) return;
       setLoaded(data);
       setPoolLimits(data.configuration.runnerResources?.limits ?? {});
+      setExtraContainers(data.configuration.extraContainers ?? []);
+      setVolumes(data.configuration.volumes ?? []);
       setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
       nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
       setStatus("");
@@ -108,8 +117,22 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           return { slot, ...override };
         }).sort((a, b) => a.slot - b.slot);
         const next = { limits, overrides };
+        const layoutIssues = validatePoolResources({
+          runnerResources: next,
+          extraContainers,
+          volumes,
+        }, podCeiling);
+        if (layoutIssues.length > 0) {
+          throw Object.assign(new Error(layoutIssues[0]!.message), { field: layoutIssues[0]!.field });
+        }
         if (JSON.stringify(next) !== JSON.stringify(current.runnerResources ?? { limits: {}, overrides: [] })) {
           change.runnerResources = next;
+        }
+        if (JSON.stringify(extraContainers) !== JSON.stringify(current.extraContainers ?? [])) {
+          change.extraContainers = extraContainers;
+        }
+        if (JSON.stringify(volumes) !== JSON.stringify(current.volumes ?? [])) {
+          change.volumes = volumes;
         }
       } catch (error) {
         const { message, field } = error as LimitError;
@@ -168,7 +191,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     }
   }
 
-  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources">, allowed: boolean, resetConfirm = false) {
+  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources" | "extraContainers" | "volumes">, allowed: boolean, resetConfirm = false) {
     const error = errors[name];
     return <label className="field">{label}
       <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
@@ -182,6 +205,12 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     <DialogHeading id={heading} close={dismiss}>Runner configuration saved</DialogHeading>
     <PoolTokenWarnings warningDetails={savedWarnings} />
   </>;
+
+  const savedOverLimitIssues = loaded && current ? validatePoolResources({
+    runnerResources: current.runnerResources,
+    extraContainers: current.extraContainers,
+    volumes: current.volumes,
+  }, loaded.podCeiling) : [];
 
   return <>
     <DialogHeading id={heading} close={dismiss} disabled={pending}>Runner configuration · {poolId}</DialogHeading>
@@ -201,6 +230,10 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       // The prompt only points at highlighted fields, so it goes with the last of them.
       if (!Object.values(next).some(Boolean)) setStatus((shown) => shown === reviewFields ? "" : shown);
     }}>
+      {savedOverLimitIssues.length > 0 && <div className="notice" data-tone="error" role="alert">
+        <strong>Saved limits exceed the active per-pod maximum.</strong> New runners are blocked until limits are lowered and saved:
+        {" "}{savedOverLimitIssues[0]!.message}
+      </div>}
       <p className="notice" data-tone="warning">Stop the pool and wait for all runners and operations to finish before saving.</p>
       <fieldset className="form-group" disabled={pending}>
         <legend>Runner placement</legend>
@@ -213,7 +246,16 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         <legend>Runner resource limits</legend>
         <p className="muted">Pick a runner size preset or enter custom limits. Leave both blank to use Bunny's per-pod maximum; enter CPU alone to default memory to 4 GiB per vCPU.</p>
         <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
-          prefix="poolLimit" errors={errors} maxRunners={maxRunners} onLimitsChange={setPoolLimits} /></div>
+          prefix="poolLimit" errors={errors} maxRunners={maxRunners} extraContainers={extraContainers} onLimitsChange={setPoolLimits} /></div>
+        <PoolLayoutFields
+          ceiling={loaded.podCeiling}
+          runnerLimits={poolLimits}
+          extraContainers={extraContainers}
+          volumes={volumes}
+          disabled={pending}
+          onExtraContainersChange={(next) => { markFormDirty(); setExtraContainers(next); }}
+          onVolumesChange={(next) => { markFormDirty(); setVolumes(next); }}
+        />
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>
         {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
           <legend>Runner override</legend>

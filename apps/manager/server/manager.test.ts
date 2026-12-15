@@ -4193,7 +4193,7 @@ test("verified account ceilings take precedence over later app allocations, per 
   expect(await (await edit({ memoryMiB: 8_192 })).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.memoryMiB" });
 });
 
-test("resource edits validate changed values and keep saved limits at the same slot during an outage", async () => {
+test("resource edits close the grandfather gap and reject over-limit saved limits until lowered within the active pod maximum", async () => {
   const f = await fixture({ grants: "1234:admin:*", setupFetch: async () => Response.json({}, { status: 403 }) });
   await f.lease.step();
   seed(f.observe);
@@ -4205,21 +4205,97 @@ test("resource edits validate changed values and keep saved limits at the same s
   const write = await sessionWithCsrf(f.send);
   const config = "/v1/pools/pool-b/configuration";
   const edit = (runnerResources: object, revision = 0) => f.send(config, write({ revision, runnerResources }, "PUT"));
-  const lowered = {
+
+  // Under trial pod maximum (1 vCPU / 4 GiB), keeping over-limit saved values is rejected (no grandfather bypass).
+  const keepOverLimit = {
     limits: { cpuMillis: 2_000, memoryMiB: 4_096 },
     overrides: [{ slot: 1, cpuMillis: 3_000 }],
   };
+  const rejected = await edit(keepOverLimit);
+  expect(rejected.status).toBe(400);
+  expect(await rejected.json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
 
-  const response = await edit(lowered);
+  // Lowering both pool default and slot override within the active pod maximum (1 vCPU / 4 GiB) succeeds.
+  const withinLimit = {
+    limits: { cpuMillis: 1_000, memoryMiB: 4_096 },
+    overrides: [{ slot: 1, cpuMillis: 500, memoryMiB: 2_048 }],
+  };
+  const response = await edit(withinLimit);
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ configuration: { revision: 1, runnerResources: lowered }, podCeiling: minimumPodResourceCeiling });
+  expect(await response.json()).toMatchObject({ configuration: { revision: 1, runnerResources: withinLimit }, podCeiling: minimumPodResourceCeiling });
 
-  const moved = { ...lowered, overrides: [{ ...lowered.overrides[0], slot: 2 }] };
-  expect(await (await edit(moved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.overrides.cpuMillis" });
-  const increased = { ...lowered, limits: { ...lowered.limits, cpuMillis: 2_500 } };
-  expect(await (await edit(increased, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+  const overOverride = { ...withinLimit, overrides: [{ slot: 2, cpuMillis: 1_001 }] };
+  expect(await (await edit(overOverride, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.overrides.cpuMillis" });
+  const overDefault = { ...withinLimit, limits: { ...withinLimit.limits, cpuMillis: 1_001 } };
+  expect(await (await edit(overDefault, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
   expect(await (await edit(saved)).json()).toEqual({ error: "revision-conflict" });
-  expect(await (await edit(saved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.memoryMiB" });
+  expect(await (await edit(saved, 1)).json()).toEqual({ error: "invalid-field", field: "runnerResources.limits.cpuMillis" });
+});
+
+test("pool configuration API validates and persists extra containers and persistent volumes against active pod maximum", async () => {
+  const f = await fixture({
+    grants: "1234:admin:*",
+    setupFetch: async (url) => {
+      if (url.pathname.endsWith("/mc/limits")) {
+        return Response.json({ maxCpuMilliCoresPerPod: 8_000, maxMemoryBytesPerPod: 32 * 2 ** 30 });
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+  await f.lease.step();
+  seed(f.observe);
+  const write = await sessionWithCsrf(f.send);
+  const config = "/v1/pools/pool-b/configuration";
+  const pgDigest = `sha256:${"f".repeat(64)}`;
+
+  // Over summed CPU maximum (7 + 2 = 9 > 8 cores) is rejected with exact message.
+  const overSum = await f.send(config, write({
+    revision: 0,
+    runnerResources: { limits: { cpuMillis: 7_000, memoryMiB: 16_384 }, overrides: [] },
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+      cpuMillis: 2_000,
+      memoryMiB: 4_096,
+      readinessProbe: { type: "tcp", port: 5432 },
+    }],
+  }, "PUT"));
+  expect(overSum.status).toBe(400);
+  expect(await overSum.json()).toMatchObject({ error: "invalid-field", field: "extraContainers" });
+
+  // Over volume cap (>2 volumes) is rejected.
+  const overVols = await f.send(config, write({
+    revision: 0,
+    volumes: [{ name: "v1", sizeGb: 10 }, { name: "v2", sizeGb: 10 }, { name: "v3", sizeGb: 10 }],
+  }, "PUT"));
+  expect(overVols.status).toBe(400);
+  expect(await overVols.json()).toMatchObject({ error: "invalid-field", field: "volumes" });
+
+  // Valid multi-container + volume layout persists and reloads cleanly.
+  const savedRes = await f.send(config, write({
+    revision: 0,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+      environment: { POSTGRES_PASSWORD: "ci" },
+      cpuMillis: 1_000,
+      memoryMiB: 2_048,
+      readinessProbe: { type: "tcp", port: 5432 },
+      volumeMounts: [{ volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" }],
+    }],
+    volumes: [{ name: "pgdata", sizeGb: 20 }],
+  }, "PUT"));
+  expect(savedRes.status).toBe(200);
+  expect(await savedRes.json()).toMatchObject({
+    configuration: {
+      revision: 1,
+      extraContainers: [expect.objectContaining({ name: "postgres", cpuMillis: 1_000, memoryMiB: 2_048 })],
+      volumes: [{ name: "pgdata", sizeGb: 20 }],
+    },
+  });
 });
 
 test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role end-to-end", async () => {

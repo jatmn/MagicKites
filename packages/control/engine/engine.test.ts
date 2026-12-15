@@ -3417,3 +3417,91 @@ test("analytics collection flushes already-fetched agent job reads when a mid-pa
   expect(f.observe.query("SELECT job_id FROM analytics_jobs ORDER BY job_id").all())
     .toEqual([{ job_id: "job-agent-1" }, { job_id: "job-agent-2" }]);
 });
+
+test("closed grandfather gap blocks creating new runners on an over-limit saved pool before createRunnerApp", async () => {
+  const f = await fixture();
+  // Simulate a grandfathered saved pool whose runner limits exceed the active trial pod maximum (1 vCPU / 4 GiB).
+  f.observe.run("UPDATE pools SET runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 4_000, memoryMiB: 16_384 }, overrides: [] }),
+  ]);
+  f.deps.readPodCeiling = async () => ({ cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 });
+  const op = await f.submit("pool-a", "scale", { runners: 1 });
+  const result = await advance(f.deps, op);
+  expect(result).toEqual({ nextAt: null, outcome: "pod-resource-limit-exceeded" });
+  expect(f.calls.create).toEqual([]);
+  expect(f.runners()).toEqual([]);
+});
+
+test("multi-container pool passes extraContainers and volumes to createRunnerApp and requires all containers ready before promoting runner", async () => {
+  const f = await fixture();
+  const pgDigest = `sha256:${"e".repeat(64)}`;
+  const extraContainers = [{
+    name: "postgres",
+    registryId: "dockerhub",
+    image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+    environment: { POSTGRES_PASSWORD: "ci" },
+    cpuMillis: 1_000,
+    memoryMiB: 2_048,
+    readinessProbe: { type: "tcp" as const, port: 5432 },
+    volumeMounts: [{ volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" }],
+  }];
+  const volumes = [{ name: "pgdata", sizeGb: 10 }];
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+    extraContainers,
+    volumes,
+  })).toBe("saved");
+
+  // While postgres is still Starting, Buildkite registration alone cannot mark the runner ready.
+  let postgresStatus = "Starting";
+  f.deps.bunny.getOverview = async () => ({
+    status: "Running",
+    activeInstances: 1,
+    desiredInstances: 1,
+    limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+    regions: [{
+      region: "DE",
+      pods: [{
+        name: "pod-1",
+        status: "Running",
+        lastHeartbeat: null,
+        cpuCores: 0.2,
+        ramBytes: 256 * 2 ** 20,
+        ephemeralStorageBytes: 0,
+        ephemeralStorageLimitBytes: 10 * 2 ** 30,
+        outboundBytesPerSecond: 0,
+        containers: [
+          { id: "c-runner", name: "runner", status: "Running", restarts: 0, exitCode: null },
+          { id: "c-pg", name: "postgres", status: postgresStatus, restarts: 0, exitCode: null },
+        ],
+      }],
+    }],
+  });
+
+  const op = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, op)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(1);
+  expect(f.calls.create[0]).toMatchObject({ extraContainers, volumes });
+
+  // Register the Buildkite agent for the newly created app, but postgres is still Starting.
+  const createdAppId = f.runners()[0]!.appId!;
+  f.registrations.push({
+    id: "agent-multi-1", graphqlId: "gql-multi-1", name: "pool-a-01", queue: "queue-pool-a",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: createdAppId, bunnyPodId: "pod-1", bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, op)).outcome).toBe("containers-not-ready");
+  expect(f.runners()[0]!.state).toBe("starting");
+
+  // Once postgres is Running, the runner promotes to ready and the operation completes.
+  postgresStatus = "Running";
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, op)).outcome).toBe("registered");
+  expect((await advance(f.deps, op)).outcome).toBe("done");
+  expect(f.runners()[0]!.state).toBe("ready");
+});

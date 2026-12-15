@@ -1,0 +1,268 @@
+import {
+  computePodHeadroom,
+  ephemeralStorageLimitGiB,
+  maxExtraContainersPerApp,
+  maxPersistentVolumeSizeGb,
+  maxPersistentVolumesPerApp,
+  minPersistentVolumeSizeGb,
+  persistentVolumeThroughputMBps,
+  persistentVolumeUsdPerGbMonth,
+  type PodResourceCeiling,
+  type PoolExtraContainer,
+  type PoolVolume,
+  type RunnerResourceLimits,
+} from "../../packages/control/store/runner-resources.ts";
+import { formatCores, formatMemoryMiB, RUNNER_LAYOUT_TEMPLATES } from "./runner-presets.ts";
+import { Button } from "./ui/button.tsx";
+
+function parseEnvLines(text: string): Record<string, string> | undefined {
+  const entries: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    entries[line.slice(0, eq).trim()] = line.slice(eq + 1);
+  }
+  return Object.keys(entries).length ? entries : undefined;
+}
+
+function formatEnvLines(env: Record<string, string> | undefined): string {
+  if (!env) return "";
+  return Object.entries(env).map(([key, value]) => `${key}=${value}`).join("\n");
+}
+
+function defaultExtraContainer(index: number): PoolExtraContainer {
+  return {
+    name: index === 0 ? "sidecar" : `sidecar-${index + 1}`,
+    registryId: "dockerhub",
+    image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: "" },
+    cpuMillis: 1_000,
+    memoryMiB: 2_048,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+  };
+}
+
+function defaultVolume(index: number): PoolVolume {
+  return {
+    name: index === 0 ? "cache" : `data-${index + 1}`,
+    sizeGb: 10,
+    runnerMountPath: index === 0 ? "/var/lib/ci-cache" : `/var/lib/ci-data-${index + 1}`,
+  };
+}
+
+export function PoolLayoutFields({
+  ceiling,
+  runnerLimits,
+  extraContainers,
+  volumes,
+  disabled = false,
+  onExtraContainersChange,
+  onVolumesChange,
+}: {
+  ceiling: PodResourceCeiling;
+  runnerLimits: RunnerResourceLimits;
+  extraContainers: readonly PoolExtraContainer[];
+  volumes: readonly PoolVolume[];
+  disabled?: boolean;
+  onExtraContainersChange: (next: PoolExtraContainer[]) => void;
+  onVolumesChange: (next: PoolVolume[]) => void;
+}) {
+  const headroom = computePodHeadroom({ runnerLimits, extraContainers, volumes }, ceiling);
+  const postgresTemplate = RUNNER_LAYOUT_TEMPLATES.find((template) => template.id === "runner-postgres")?.extraContainers[0];
+  const redisTemplate = RUNNER_LAYOUT_TEMPLATES.find((template) => template.id === "runner-redis")?.extraContainers[0];
+
+  function updateContainer(index: number, patch: Partial<PoolExtraContainer>) {
+    onExtraContainersChange(extraContainers.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  }
+
+  function updateVolume(index: number, patch: Partial<PoolVolume>) {
+    onVolumesChange(volumes.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+  }
+
+  const remainingCpuLabel = headroom.remainingCpuMillis >= 0
+    ? `${formatCores(headroom.remainingCpuMillis / 1_000)} remaining`
+    : `${formatCores(Math.abs(headroom.remainingCpuMillis) / 1_000)} over pod maximum`;
+  const remainingMemLabel = headroom.remainingMemoryMiB >= 0
+    ? `${formatMemoryMiB(headroom.remainingMemoryMiB)} remaining`
+    : `${formatMemoryMiB(Math.abs(headroom.remainingMemoryMiB))} over pod maximum`;
+
+  return <div className="grid gap-3">
+    <div className="grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>Pod resource headroom ({headroom.containerCount} {headroom.containerCount === 1 ? "container" : "containers"})</strong>
+        <span className={`badge ${headroom.overLimit ? "critical" : "good"}`}>
+          {headroom.overLimit ? "Exceeds pod maximum" : "Within pod maximum"}
+        </span>
+      </div>
+      <dl className="price-list">
+        <div>
+          <dt>Total pod CPU</dt>
+          <dd>
+            {formatCores(headroom.totalCpuMillis / 1_000)} / {formatCores(headroom.maxCpuMillis / 1_000)}
+            <span className="muted font-normal"> · {remainingCpuLabel}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Total pod memory</dt>
+          <dd>
+            {formatMemoryMiB(headroom.totalMemoryMiB)} / {formatMemoryMiB(headroom.maxMemoryMiB)}
+            <span className="muted font-normal"> · {remainingMemLabel}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>Temporary disk</dt>
+          <dd>
+            {headroom.ephemeralPerContainerGiB} GiB per container (fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default)
+          </dd>
+        </div>
+        <div>
+          <dt>Persistent volumes</dt>
+          <dd>
+            {headroom.volumeCount} / {headroom.maxVolumes} configured
+            {headroom.volumeCount > 0 && ` · ${headroom.totalVolumeGb} GB ($${headroom.volumeMonthlyUsd.toFixed(2)}/mo per runner)`}
+            <span className="muted font-normal"> · {persistentVolumeThroughputMBps} MB/s read/write · ${persistentVolumeUsdPerGbMonth.toFixed(2)}/GB-month</span>
+          </dd>
+        </div>
+      </dl>
+      {headroom.issues.length > 0 && <ul className="field-error" role="alert">
+        {headroom.issues.map((issue) => <li key={`${issue.field}:${issue.code}`}>{issue.message}</li>)}
+      </ul>}
+    </div>
+
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>Optional extra containers (sidecars)</strong>
+        <div className="flex flex-wrap gap-1.5">
+          {postgresTemplate && !extraContainers.some((entry) => entry.name === "postgres") && <Button
+            variant="outline"
+            disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
+            className="!min-h-7 !px-2.5 !py-1 !text-xs"
+            onClick={() => onExtraContainersChange([...extraContainers, { ...postgresTemplate, image: { ...postgresTemplate.image }, environment: postgresTemplate.environment ? { ...postgresTemplate.environment } : undefined, readinessProbe: postgresTemplate.readinessProbe ? { ...postgresTemplate.readinessProbe } : undefined }])}
+          >+ Postgres (localhost:5432)</Button>}
+          {redisTemplate && !extraContainers.some((entry) => entry.name === "redis") && <Button
+            variant="outline"
+            disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
+            className="!min-h-7 !px-2.5 !py-1 !text-xs"
+            onClick={() => onExtraContainersChange([...extraContainers, { ...redisTemplate, image: { ...redisTemplate.image }, readinessProbe: redisTemplate.readinessProbe ? { ...redisTemplate.readinessProbe } : undefined }])}
+          >+ Redis (localhost:6379)</Button>}
+          <Button
+            variant="outline"
+            disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
+            className="!min-h-7 !px-2.5 !py-1 !text-xs"
+            onClick={() => onExtraContainersChange([...extraContainers, defaultExtraContainer(extraContainers.length)])}
+          >Add container</Button>
+        </div>
+      </div>
+      <p className="muted field-hint">
+        Leave empty for a single-container runner (default). Sidecars share the pod network on <code>localhost</code> and share the pod&apos;s CPU and memory maximum. Every container must be ready for the runner to be healthy.
+      </p>
+      {extraContainers.map((container, index) => <fieldset className="form-group" key={`${container.name}-${index}`} disabled={disabled}>
+        <legend>Extra container {index + 1}: {container.name || "unnamed"}</legend>
+        <div className="form-grid">
+          <label className="field">Container name
+            <input name={`extraName${index}`} value={container.name} required
+              onChange={(event) => updateContainer(index, { name: event.target.value })} />
+          </label>
+          <label className="field">Registry ID
+            <input name={`extraRegistry${index}`} value={container.registryId} required
+              onChange={(event) => updateContainer(index, { registryId: event.target.value })} />
+          </label>
+          <label className="field">Image namespace
+            <input name={`extraNamespace${index}`} value={container.image.namespace} required
+              onChange={(event) => updateContainer(index, { image: { ...container.image, namespace: event.target.value } })} />
+          </label>
+          <label className="field">Image name
+            <input name={`extraImageName${index}`} value={container.image.name} required
+              onChange={(event) => updateContainer(index, { image: { ...container.image, name: event.target.value } })} />
+          </label>
+          <label className="field">Image tag
+            <input name={`extraTag${index}`} value={container.image.tag} required
+              onChange={(event) => updateContainer(index, { image: { ...container.image, tag: event.target.value } })} />
+          </label>
+          <label className="field">Linux AMD64 digest
+            <input name={`extraDigest${index}`} value={container.image.digest} placeholder="sha256:..." required
+              onChange={(event) => updateContainer(index, { image: { ...container.image, digest: event.target.value } })} />
+          </label>
+          <label className="field">CPU share (cores)
+            <input name={`extraCpu${index}`} type="number" min={0.001} max={ceiling.cpuMillis / 1_000} step={0.001}
+              value={container.cpuMillis / 1_000}
+              onChange={(event) => {
+                const parsed = Number(event.target.value);
+                updateContainer(index, { cpuMillis: Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 1_000) : 0 });
+              }} />
+          </label>
+          <label className="field">Memory share (MiB)
+            <input name={`extraMemory${index}`} type="number" min={1} max={Math.floor(ceiling.memoryBytes / (2 ** 20))} step={1}
+              value={container.memoryMiB}
+              onChange={(event) => updateContainer(index, { memoryMiB: Number(event.target.value) })} />
+          </label>
+          <label className="field">Readiness probe port (optional)
+            <input name={`extraProbePort${index}`} type="number" min={1} max={65_535} step={1}
+              value={container.readinessProbe?.port ?? ""}
+              placeholder="e.g. 5432"
+              onChange={(event) => {
+                const text = event.target.value.trim();
+                if (!text) {
+                  updateContainer(index, { readinessProbe: undefined });
+                } else {
+                  updateContainer(index, {
+                    readinessProbe: {
+                      type: container.readinessProbe?.type ?? "tcp",
+                      port: Number(text),
+                      ...(container.readinessProbe?.path ? { path: container.readinessProbe.path } : {}),
+                    },
+                  });
+                }
+              }} />
+          </label>
+          <label className="field">Environment variables (KEY=VALUE per line)
+            <textarea name={`extraEnv${index}`} rows={2}
+              value={formatEnvLines(container.environment)}
+              onChange={(event) => updateContainer(index, { environment: parseEnvLines(event.target.value) })} />
+          </label>
+        </div>
+        <Button variant="destructive" onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))}>
+          Remove container
+        </Button>
+      </fieldset>)}
+    </div>
+
+    <div className="grid gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>Optional persistent volumes</strong>
+        <Button
+          variant="outline"
+          disabled={disabled || volumes.length >= maxPersistentVolumesPerApp}
+          className="!min-h-7 !px-2.5 !py-1 !text-xs"
+          onClick={() => onVolumesChange([...volumes, defaultVolume(volumes.length)])}
+        >Add persistent volume</Button>
+      </div>
+      <p className="muted field-hint">
+        Up to {maxPersistentVolumesPerApp} persistent volumes per app, {minPersistentVolumeSizeGb}–{maxPersistentVolumeSizeGb} GB each.
+        Persistent volumes provide {persistentVolumeThroughputMBps} MB/s read/write throughput and cost ${persistentVolumeUsdPerGbMonth.toFixed(2)}/GB-month per runner app.
+      </p>
+      {volumes.map((volume, index) => <fieldset className="form-group" key={`${volume.name}-${index}`} disabled={disabled}>
+        <legend>Volume {index + 1}: {volume.name || "unnamed"} (${(volume.sizeGb * persistentVolumeUsdPerGbMonth).toFixed(2)}/mo)</legend>
+        <div className="form-grid">
+          <label className="field">Volume name
+            <input name={`volumeName${index}`} value={volume.name} required
+              onChange={(event) => updateVolume(index, { name: event.target.value })} />
+          </label>
+          <label className="field">Size (GB, {minPersistentVolumeSizeGb}–{maxPersistentVolumeSizeGb})
+            <input name={`volumeSize${index}`} type="number" min={minPersistentVolumeSizeGb} max={maxPersistentVolumeSizeGb} step={1}
+              value={volume.sizeGb}
+              onChange={(event) => updateVolume(index, { sizeGb: Number(event.target.value) })} />
+          </label>
+          <label className="field">Runner mount path (optional)
+            <input name={`volumeMount${index}`} value={volume.runnerMountPath ?? ""} placeholder="/var/lib/ci-cache"
+              onChange={(event) => updateVolume(index, { runnerMountPath: event.target.value || undefined })} />
+          </label>
+        </div>
+        <Button variant="destructive" onClick={() => onVolumesChange(volumes.filter((_, idx) => idx !== index))}>
+          Remove volume
+        </Button>
+      </fieldset>)}
+    </div>
+  </div>;
+}

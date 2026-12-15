@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { BuildkiteWriteClient } from "./buildkite.ts";
-import { BunnyWriteClient, type RunnerAppRequest } from "./bunny.ts";
+import { allContainersMatchDigests, BunnyWriteClient, type RunnerAppRequest } from "./bunny.ts";
 import { ProviderWriteError, type ProviderFetch } from "./http.ts";
 
 interface Seen {
@@ -362,4 +362,93 @@ test("a write is sent once even when the provider drops a reused connection", as
   } finally {
     raw.stop(true);
   }
+});
+
+test("createRunnerApp adds extra containers and persistent volumes when configured and keeps single-container requests unchanged", async () => {
+  const { seen, fetch } = fixture(() => Response.json({ id: "app-multi" }, { status: 201 }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  const pgDigest = `sha256:${"b".repeat(64)}`;
+
+  expect(await client.createRunnerApp({
+    ...runner,
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+      environment: { POSTGRES_PASSWORD: "ci" },
+      cpuMillis: 1_000,
+      memoryMiB: 2_048,
+      readinessProbe: { type: "tcp", port: 5432, initialDelaySeconds: 5, periodSeconds: 5 },
+      volumeMounts: [{ volumeName: "pgdata", mountPath: "/var/lib/postgresql/data" }],
+    }],
+    volumes: [
+      { name: "cache", sizeGb: 20, runnerMountPath: "/var/lib/ci-cache" },
+      { name: "pgdata", sizeGb: 10 },
+    ],
+  })).toEqual({ id: "app-multi" });
+
+  expect(seen).toHaveLength(1);
+  const body = seen[0]!.body as {
+    containerTemplates: Array<Record<string, unknown>>;
+    volumes: Array<Record<string, unknown>>;
+  };
+  expect(body.volumes).toEqual([
+    { name: "cache", size: 20 },
+    { name: "pgdata", size: 10 },
+  ]);
+  expect(body.containerTemplates).toHaveLength(2);
+  expect(body.containerTemplates[0]).toMatchObject({
+    name: "runner",
+    volumeMounts: [{ name: "cache", mountPath: "/var/lib/ci-cache" }],
+  });
+  expect(body.containerTemplates[1]).toMatchObject({
+    name: "postgres",
+    imageNamespace: "library",
+    imageName: "postgres",
+    imageTag: "16-alpine",
+    imageDigest: pgDigest,
+    imageRegistryId: "dockerhub",
+    environmentVariables: [{ name: "POSTGRES_PASSWORD", value: "ci" }],
+    volumeMounts: [{ name: "pgdata", mountPath: "/var/lib/postgresql/data" }],
+    probes: { readiness: { type: "tcp", port: 5432, initialDelaySeconds: 5, periodSeconds: 5 } },
+  });
+
+  // Rejects > 2 volumes, > 100 GB volume, reserved "runner" extra container name, or unreferenced volume mount.
+  expect(await writeFailure(client.createRunnerApp({
+    ...runner,
+    volumes: [{ name: "a", sizeGb: 1 }, { name: "b", sizeGb: 1 }, { name: "c", sizeGb: 1 }],
+  }))).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(await writeFailure(client.createRunnerApp({
+    ...runner,
+    volumes: [{ name: "big", sizeGb: 101 }],
+  }))).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(await writeFailure(client.createRunnerApp({
+    ...runner,
+    extraContainers: [{
+      name: "runner",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16", digest: pgDigest },
+    }],
+  }))).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(await writeFailure(client.createRunnerApp({
+    ...runner,
+    extraContainers: [{
+      name: "postgres",
+      registryId: "dockerhub",
+      image: { namespace: "library", name: "postgres", tag: "16", digest: pgDigest },
+      volumeMounts: [{ volumeName: "missing", mountPath: "/data" }],
+    }],
+  }))).toMatchObject({ kind: "invalid-request", details: { uncertain: false } });
+  expect(seen).toHaveLength(1);
+
+  expect(allContainersMatchDigests(
+    [{ name: "runner", imageDigest: runner.image.digest }, { name: "postgres", imageDigest: pgDigest }],
+    runner.image.digest,
+    [{ name: "postgres", image: { digest: pgDigest } }],
+  )).toBe(true);
+  expect(allContainersMatchDigests(
+    [{ name: "runner", imageDigest: runner.image.digest }, { name: "postgres", imageDigest: "sha256:" + "c".repeat(64) }],
+    runner.image.digest,
+    [{ name: "postgres", image: { digest: pgDigest } }],
+  )).toBe(false);
 });
