@@ -2,7 +2,7 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
 import {
-  bytes, cores, count, formatDuration, metricFraction, poolOverview, type FleetResponse, type Pool,
+  bytes, cores, count, formatDuration, metricFraction, poolLimitEnforcement, poolOverview, type FleetResponse, type Pool,
 } from "./fleet-model.ts";
 import {
   Badge, MetricTrack, PoolObservation, PoolPowerFeedback, PoolPowerSwitch, useSecondClock, type PowerControls,
@@ -268,6 +268,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
       {filtered.map((pool) => {
         const overview = poolOverview(pool);
         const agents = poolAgentCounts(pool);
+        const enforcement = poolLimitEnforcement(pool);
         return <li key={pool.id} className="pool-directory-item">
           <div className="pool-directory-main">
             <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
@@ -289,6 +290,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
           </div>
           <div className="directory-actions">
             <PoolObservation pool={pool} includeWarnings />
+            {enforcement && <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}
             {pool.capped && <Badge tone="attention" label={`Capped ${count(pool.capped.maximum)}/${count(pool.capped.requested)}`}
               title={`Scaling asks for ${pool.capped.requested} runners, capped at ${pool.capped.maximum}`} />}
             <PoolPowerSwitch pool={pool} controls={power} />

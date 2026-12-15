@@ -105,6 +105,62 @@ for idx, p in enumerate(smalls):
   expect(annotated).toContain("128 MiB");
 }, 15_000);
 
+test("does not false-OOM idle multi-worker trees whose shared VmRSS exceeds the limit while PSS stays within budget", () => {
+  const dir = tempDir("limit-job-shared-pss-");
+  const telemetryFile = join(dir, "supervisor.state");
+
+  // 16 idle Python workers + parent share ~6-9 MiB of interpreter/libc pages each (~140+ MiB VmRSS total)
+  // while their combined PSS/RssAnon stays around ~50 MiB, well under the 96 MiB cap.
+  const driver = `
+import os, subprocess, sys, time
+
+procs = [subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(0.5)"]) for _ in range(16)]
+time.sleep(0.25)
+total_vmrss_kb = 0
+for pid in [os.getpid(), *(p.pid for p in procs)]:
+    with open(f"/proc/{pid}/status", "r", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("VmRSS:"):
+                total_vmrss_kb += int(line.split()[1])
+                break
+codes = [p.wait(timeout=10) for p in procs]
+print(f"total_vmrss_kb={total_vmrss_kb}")
+print(f"nonzero={sum(1 for c in codes if c != 0)}")
+`;
+
+  const result = Bun.spawnSync(
+    [
+      "python3",
+      "-I",
+      limitJob,
+      "--memory-mib",
+      "96",
+      "--telemetry-file",
+      telemetryFile,
+      "--",
+      "python3",
+      "-I",
+      "-c",
+      driver,
+    ],
+    { env: { PATH: process.env.PATH } },
+  );
+
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).not.toContain("Out of memory:");
+  const out = parseKv(result.stdout.toString());
+  // Confirm combined VmRSS really exceeded 96 MiB so the test genuinely guards against VmRSS overcounting.
+  expect(Number(out.total_vmrss_kb)).toBeGreaterThan(96 * 1024);
+  expect(out.nonzero).toBe("0");
+
+  const kv = parseKv(readFileSync(telemetryFile, "utf8"));
+  expect(kv.enforcement).toBe("supervisor");
+  expect(kv.active).toBe("0");
+  expect(kv.oom_kills).toBe("0");
+  expect(Number(kv.peak_rss_bytes)).toBeGreaterThan(0);
+  expect(Number(kv.peak_rss_bytes)).toBeLessThan(96 * 1024 * 1024);
+}, 15_000);
+
 test("kills an orphaned grandchild caught by PR_SET_CHILD_SUBREAPER when it exceeds memory limit", () => {
   const dir = tempDir("limit-job-orphan-");
   const telemetryFile = join(dir, "supervisor.state");

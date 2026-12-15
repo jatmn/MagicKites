@@ -192,10 +192,13 @@ job's process tree via `/proc` every 50 ms:
   when budget runs out and resumes with `SIGCONT` as budget replenishes. On
   cancellation signals (`SIGTERM`, `SIGINT`, `SIGHUP`), paused processes are
   resumed first before forwarding the signal.
-- **Emulated kernel OOM killer:** When total job RSS exceeds
+- **Emulated kernel OOM killer:** Sums each process's Proportional Set Size
+  (`Pss` from `/proc/<pid>/smaps_rollup`, falling back to `RssAnon` from
+  `/proc/<pid>/status` when `smaps_rollup` is unavailable) so shared pages are
+  not double-counted across workers. When total job memory exceeds
   `BK_BUNNY_JOB_MEMORY_MIB`, sends `SIGKILL` only to the single highest-scoring
-  process (largest RSS adjusted by `oom_score_adj`, never the supervisor or
-  Buildkite agent), writes a kernel-style
+  process (largest accounted memory adjusted by `oom_score_adj`, never the
+  supervisor or Buildkite agent), writes a kernel-style
   `Out of memory: Killed process <pid> (<comm>) total-vm:<kB>kB, anon-rss:<kB>kB, limit:<MiB>MiB`
   line to the job log, posts a Buildkite warning annotation when
   `buildkite-agent` is available, and lets the parent and sibling processes
@@ -209,9 +212,9 @@ job's process tree via `/proc` every 50 ms:
   and `NODE_OPTIONS` (`--max-old-space-size` at 75% of memory). `RLIMIT_AS`
   stays off so runtimes with large virtual address reservations work normally.
 - **Runtime caveats under gVisor:** `/proc/meminfo` still reports Bunny's pod
-  maximum, RSS accounting sums resident pages across processes (including
-  shared pages), and container filesystem writes remain bounded by Bunny's pod
-  ephemeral storage limit.
+  maximum, container filesystem writes remain bounded by Bunny's pod ephemeral
+  storage limit, and processes daemonized out of a job after its bootstrap
+  exits are no longer tracked once the userspace supervisor returns.
 
 Telemetry reads throttling from the job cgroup when the latest job attached to
 its CPU quota, reads peak RSS, OOM kills, CPU throttling, and enforcement mode

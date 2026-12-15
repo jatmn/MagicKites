@@ -534,14 +534,17 @@ leaving siblings and the parent alive), and exports unset toolchain sizing
 hints (`MAGICKITES_MEMORY_LIMIT_MIB`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`,
 `CMAKE_BUILD_PARALLEL_LEVEL`, `DOTNET_PROCESSOR_COUNT`,
 `DOTNET_GCHeapHardLimit`, `JAVA_TOOL_OPTIONS`, `GOMEMLIMIT`, `NODE_OPTIONS`)
-without overriding pipeline variables and without setting `RLIMIT_AS`. Under
+without overriding pipeline variables and without setting `RLIMIT_AS`. Memory
+accounting reads `Pss` from `/proc/<pid>/smaps_rollup` with an `RssAnon`
+fallback so shared library pages are not double-counted across workers. Under
 the in-container supervisor, `/proc/meminfo` still shows Bunny's pod maximum,
-RSS counts shared pages across processes, and container filesystem writes
-remain bounded by Bunny's pod ephemeral storage limit. Telemetry reads
+container filesystem writes remain bounded by Bunny's pod ephemeral storage
+limit, and processes daemonized after a job's bootstrap exits are no longer
+tracked once the supervisor returns. Telemetry reads
 throttling from the job cgroup once the latest job reports attachment to its
-CPU quota, reads per-job peak RSS, OOM kills, CPU throttling, and enforcement
+CPU quota, reads per-job peak memory, OOM kills, CPU throttling, and enforcement
 mode from the supervisor when cgroup v2 files are absent, and reports the
-active enforcement mode in the runner detail view. If the bundled bootstrap,
+active enforcement status in fleet, pool, and runner detail views. If the bundled bootstrap,
 writable cgroup v2 controllers, and supervisor are all unavailable, the runner
 warns and continues under Bunny's pod maximum. External services need their own
 limits. Job code shares the agent's user, so the limits are for trusted

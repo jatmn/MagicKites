@@ -4,10 +4,11 @@ import { describePolicyIssues } from "../../packages/control/activity/policy.ts"
 import { describeInventoryFailure } from "./activity-model.ts";
 import {
   bytes, containerStatusLabel, cores, count, displayAgent, downloadTextFile, formatDuration,
-  formatStaleLifecycleLabel, metricFraction, poolOverview, resolveRowLifecycle, rowHealthBadges,
-  rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
-  type ContainerRow, type Filters, type FleetResponse, type Job, type LifecycleTone, type Pool,
-  type QuickStatusFilter, type RunnerLifecycle, type RunnerState, type SortField,
+  formatStaleLifecycleLabel, metricFraction, poolLimitEnforcement, poolOverview, resolveRowLifecycle,
+  rowHealthBadges, rowNeedsAttention, runnerLimitEnforcement, runnersToCsv, runnersToJson, safeJobUrl,
+  sameRunnerRow, selectRows, type ContainerRow, type Filters, type FleetResponse, type Job,
+  type LifecycleTone, type LimitEnforcementSummary, type Pool, type QuickStatusFilter, type RunnerLifecycle,
+  type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { Button } from "./ui/button.tsx";
@@ -319,13 +320,15 @@ export function runnerResourceReadings({ pool, runner, pod }: ContainerRow) {
   };
 }
 
-function RunnerResourceReading({ reading, metric }: {
+function RunnerResourceReading({ reading, metric, enforcement }: {
   reading: { used: number | null; ceiling: number; configured: string };
   metric: "cpu" | "ram";
+  enforcement?: LimitEnforcementSummary | null;
 }) {
   const { used, ceiling, configured } = reading;
   const format = metric === "cpu" ? cores : bytes;
-  return <div className="runner-metric" title={`Configured ${configured} · Bunny per pod ${format(ceiling)}`}>
+  const configuredDetail = enforcement && configured !== "Unset" ? `${configured} · ${enforcement.label}` : configured;
+  return <div className="runner-metric" title={`Configured ${configuredDetail} · Bunny per pod ${format(ceiling)}`}>
     {format(used)}
     <MetricTrack metric={metric} label={metric === "cpu" ? "Runner CPU utilization" : "Runner memory utilization"}
       value={used} limit={ceiling} format={format} />
@@ -341,6 +344,7 @@ function SettingsNotice({ open, children }: { open?: () => void; children: React
 
 function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const overview = poolOverview(pool);
+  const enforcement = poolLimitEnforcement(pool);
   const { settings } = actions;
   const openSettings = settings && (() => settings(pool));
   const agents = pool.queueAgents;
@@ -369,6 +373,9 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
         <small>Bunny per pod {bytes(pool.podCeiling.memoryBytes)}</small>
         <MetricTrack metric="ram" label="Pool memory utilization" value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
       </div></Stat>
+      {enforcement && <Stat label="Limit enforcement">
+        <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />
+      </Stat>}
       <Stat label="Last observed"><LocalTime value={pool.lastObservedAt} /></Stat>
     </dl>
     {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
@@ -427,12 +434,14 @@ function AgentState({ row }: { row: ContainerRow }) {
   const { pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const health = rowHealthBadges(row);
+  const enforcement = runnerLimitEnforcement(row);
   const showContainerStatus = pod.id !== "" && !container.ready &&
     lifecycle.state !== "Failed" && lifecycle.state !== "Stopped" &&
     lifecycle.state !== "Pulling image" && lifecycle.state !== "Creating container" && lifecycle.state !== "Booting";
   return <>
     <div className="state-badges">
       <LifecycleBadge lifecycle={lifecycle} />
+      {enforcement && <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}
       {health.map((badge) => <Badge key={badge.kind} label={badge.label} tone={badge.tone} title={badge.title} />)}
     </div>
     {lifecycle.detail && <small>{lifecycle.detail}</small>}
@@ -442,6 +451,7 @@ function AgentState({ row }: { row: ContainerRow }) {
 
 const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; open: (row: ContainerRow) => void }) {
   const resources = runnerResourceReadings(row);
+  const enforcement = runnerLimitEnforcement(row);
   const lifecycle = resolveRowLifecycle(row);
   const shownAgent = displayAgent(row);
   return <tr data-row-key={row.key}>
@@ -455,8 +465,8 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
     </td>
     <td><AgentState row={row} /></td>
     <td><JobContent agent={shownAgent} lifecycle={lifecycle} /></td>
-    <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
-    <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
+    <td><RunnerResourceReading reading={resources.cpu} metric="cpu" enforcement={enforcement} /></td>
+    <td><RunnerResourceReading reading={resources.ram} metric="ram" enforcement={enforcement} /></td>
     <td>{row.runner.release || "Unknown"}</td>
   </tr>;
 }, (prev, next) => prev.open === next.open && sameRunnerRow(prev.row, next.row));

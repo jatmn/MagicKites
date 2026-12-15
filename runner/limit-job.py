@@ -51,6 +51,7 @@ class ProcInfo:
     vm_size_kb: int
     vm_rss_kb: int
     anon_rss_kb: int
+    accounted_kb: int
     oom_score_adj: int
 
     @property
@@ -248,6 +249,19 @@ def _read_proc_status(pid: int) -> tuple[int | None, int | None, int | None]:
     return vm_size_kb, vm_rss_kb, anon_rss_kb
 
 
+def _read_proc_pss_kb(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/smaps_rollup", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("Pss:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def _read_oom_score_adj(pid: int) -> int:
     try:
         with open(f"/proc/{pid}/oom_score_adj", "r", encoding="utf-8") as fh:
@@ -320,6 +334,8 @@ def read_job_tree(
             vm_rss_kb = max(0, (rss_pages * page_size) // 1024)
         if anon_rss_kb is None:
             anon_rss_kb = vm_rss_kb
+        pss_kb = _read_proc_pss_kb(pid)
+        accounted_kb = pss_kb if pss_kb is not None else anon_rss_kb
         oom_score_adj = _read_oom_score_adj(pid)
         result[pid] = ProcInfo(
             pid=pid,
@@ -335,6 +351,7 @@ def read_job_tree(
             vm_size_kb=vm_size_kb,
             vm_rss_kb=vm_rss_kb,
             anon_rss_kb=anon_rss_kb,
+            accounted_kb=accounted_kb,
             oom_score_adj=oom_score_adj,
         )
     return result
@@ -673,7 +690,9 @@ def main() -> int:
             total_cpu_seconds += delta_cpu_seconds
 
             # --- Memory accounting & emulated kernel OOM killer ---
-            total_rss_bytes = sum(proc.vm_rss_kb * 1024 for proc in tree.values())
+            # Use Proportional Set Size (smaps_rollup Pss) with RssAnon fallback so shared
+            # executable and library pages are never double-counted across worker processes.
+            total_rss_bytes = sum(proc.accounted_kb * 1024 for proc in tree.values())
             current_rss_bytes = total_rss_bytes
             if total_rss_bytes > peak_rss_bytes:
                 peak_rss_bytes = total_rss_bytes
@@ -681,7 +700,7 @@ def main() -> int:
             if memory_mib is not None:
                 limit_bytes = memory_mib * 1024 * 1024
                 effective_rss_bytes = sum(
-                    proc.vm_rss_kb * 1024
+                    proc.accounted_kb * 1024
                     for proc in tree.values()
                     if proc.key not in recently_killed
                 )
@@ -699,9 +718,9 @@ def main() -> int:
                         victim = max(
                             candidates,
                             key=lambda p: (
-                                p.vm_rss_kb + (p.oom_score_adj * limit_kb) / 1000.0,
+                                p.accounted_kb + (p.oom_score_adj * limit_kb) / 1000.0,
                                 p.pid != child_pid,
-                                p.vm_rss_kb,
+                                p.accounted_kb,
                                 p.pid,
                             ),
                         )
