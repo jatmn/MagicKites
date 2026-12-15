@@ -150,11 +150,7 @@ async function drainBody(
       ]);
       clearTimeout(cancelTimer);
     }
-    try {
-      reader.releaseLock();
-    } catch {
-      // A stalled cancel leaves the reader locked; drop the reference without extending the request budget.
-    }
+    reader.releaseLock();
   }
 }
 
