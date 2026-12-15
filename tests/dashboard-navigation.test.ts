@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  dashboardHref, dashboardSections, isShortcutIgnoredTarget, navigationShortcuts,
+  analyticsTabs, dashboardHref, dashboardSections, isShortcutIgnoredTarget, navigationShortcuts,
   parseDashboardRoute, rememberDashboardDestination, resolveGoShortcut, takeDashboardDestination, usageTabs,
 } from "../apps/web/dashboard-navigation.ts";
 
@@ -31,11 +31,25 @@ describe("dashboard navigation", () => {
     }
   });
 
+  test("round trips every Analytics tab and supports #/history and #/analytics", () => {
+    expect(parseDashboardRoute("#/history")).toEqual({ section: "history" });
+    expect(parseDashboardRoute("#/analytics")).toEqual({ section: "history" });
+    expect(dashboardHref({ section: "history" })).toBe("#/history");
+    for (const { id } of analyticsTabs) {
+      const route = { section: "history", tab: id } as const;
+      const href = dashboardHref(route);
+      expect(href).toBe(`#/analytics/${id}`);
+      expect(parseDashboardRoute(href)).toEqual(route);
+      expect(parseDashboardRoute(`#/history/${id}`)).toEqual(route);
+    }
+  });
+
   test("handles invalid or unrelated fragments without an arbitrary pool route", () => {
     for (const hash of [
       "#main", "#/unknown", "#/fleet/extra", "#/pools/", "#/pools/..",
       "#/pools/a/b", "#/pools/a%2Fb", "#/pools/a%5Cb", "#/pools/a%00b", "#/pools/%",
       "#/usage/", "#/usage/unknown", "#/usage/by-pool/extra",
+      "#/analytics/", "#/analytics/unknown", "#/analytics/jobs/extra",
     ]) {
       expect(parseDashboardRoute(hash)).toEqual({ section: "fleet" });
     }
@@ -88,6 +102,14 @@ test("preserves a Usage tab bookmark through sign-in", () => {
   rememberDashboardDestination(browser);
   browser.location.hash = "";
   expect(takeDashboardDestination(browser)).toBe("#/usage/rates");
+});
+
+test("preserves an Analytics tab bookmark through sign-in", () => {
+  const link = dashboardHref({ section: "history", tab: "resources" });
+  const browser = browserWithSessionStorage(link);
+  rememberDashboardDestination(browser);
+  browser.location.hash = "";
+  expect(takeDashboardDestination(browser)).toBe("#/analytics/resources");
 });
 
 test("preserves an older analytics marker through sign-in and the Activity route", () => {
