@@ -10,6 +10,8 @@ const userUrl = "https://api.github.com/user";
 const sessionKey = Buffer.alloc(32, 7).toString("base64url");
 const otherKey = Buffer.alloc(32, 4).toString("base64url");
 const now = 1_800_000_000_000;
+const defaultIdleSeconds = 604_800;
+const defaultMaxSeconds = 2_592_000;
 const tokenFixture = "github-fixture-token";
 const clientSecret = "oauth-fixture-secret";
 
@@ -17,11 +19,19 @@ function fixture(githubId = 101, scope = "") {
   const records = new Map<string, SessionRecord>();
   const requests: Array<{ url: string; init: RequestInit }> = [];
   const lookups: string[] = [];
+  const touches: Array<{ tokenHash: string; expiresAt: number }> = [];
   const store: SessionStore = {
     async create(record) { records.set(record.tokenHash, { ...record }); },
     async find(key) {
       lookups.push(key);
       return records.get(key) ?? null;
+    },
+    async touch(key, expiresAt) {
+      touches.push({ tokenHash: key, expiresAt });
+      const record = records.get(key);
+      if (record && record.revokedAt === null) {
+        records.set(key, { ...record, expiresAt });
+      }
     },
     async revoke(key, revokedAt) {
       const record = records.get(key);
@@ -49,7 +59,7 @@ function fixture(githubId = 101, scope = "") {
     fetch,
     now: () => now,
   };
-  return { options, records, requests, lookups, auth: new GitHubAuth(options) };
+  return { options, records, requests, lookups, touches, auth: new GitHubAuth(options) };
 }
 
 function request(path: string, init?: RequestInit) {
@@ -301,7 +311,7 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   const { auth, records, requests } = fixture();
   const { session, location, rawCookie } = await signIn(auth);
   const rawSessionToken = session.split("=")[1]!;
-  expect(rawCookie).toContain("Max-Age=3600");
+  expect(rawCookie).toContain(`Max-Age=${defaultIdleSeconds}`);
   assertCookieSecurity(rawCookie);
   expect(requests.map(({ url, init }) => [url, init.method, init.redirect])).toEqual([
     [tokenUrl, "POST", "error"], [userUrl, "GET", "error"],
@@ -320,11 +330,14 @@ test("exchanges the PKCE verifier once and stores only the hashed opaque session
   expect([...records.keys()]).toEqual([key]);
   expect(records.get(key)).toMatchObject({
     tokenHash: key, csrfVerifier: expectedVerifier, githubUserId: 101, login: "renamed-account",
-    expiresAt: now + 3_600_000, revokedAt: null,
+    expiresAt: now + defaultIdleSeconds * 1000, absoluteExpiresAt: now + defaultMaxSeconds * 1000, revokedAt: null,
   });
   const signedIn = await auth.handle(request("/v1/session", { headers: { Cookie: session } }));
   expect(signedIn.status).toBe(200);
   expect(signedIn.headers.get("Cache-Control")).toBe("private, no-store");
+  const refreshedCookie = cookie(signedIn, "__Host-bk-bunny-session");
+  expect(refreshedCookie).toContain(`Max-Age=${defaultIdleSeconds}`);
+  assertCookieSecurity(refreshedCookie);
   const payload = await signedIn.json() as { csrfToken: string };
   expect(payload).toMatchObject({
     githubUserId: 101, login: "renamed-account", role: "manager", pools: ["linux"],
@@ -385,7 +398,7 @@ test("session reads apply the current grant and absolute expiry", async () => {
   const incoming = request("/v1/session", { headers: { Cookie: session } });
   const restricted = new GitHubAuth({ ...options, grants: new GitHubGrants("101:read-only:windows") });
   const denied = new GitHubAuth({ ...options, grants: new GitHubGrants("") });
-  const expired = new GitHubAuth({ ...options, now: () => now + 3_600_000 });
+  const expired = new GitHubAuth({ ...options, now: () => now + defaultIdleSeconds * 1000 });
   const response = await restricted.handle(incoming);
   expect(await response.json()).toMatchObject({
     githubUserId: 101, role: "read-only", pools: ["windows"],
@@ -579,4 +592,166 @@ test("parses session cookies cleanly across surrounding cookies and rejects dupl
     headers: { Cookie: session },
   }))).toBeNull();
   expect(lookups).toHaveLength(2);
+});
+
+test("slides active sessions past the 7-day idle window with a 1-hour write throttle and caps at 30 days", async () => {
+  const { options, records, touches } = fixture();
+  let currentTime = now;
+  const auth = new GitHubAuth({ ...options, now: () => currentTime });
+  const { session } = await signIn(auth);
+  const headers = { Cookie: session };
+  const [key] = [...records.keys()];
+
+  // Within 1 hour: readPrincipal and GET /v1/session do not touch the store.
+  currentTime = now + 30 * 60 * 1_000;
+  expect(await auth.readPrincipal(request("/v1/pools", { headers }))).toEqual({
+    githubUserId: 101, login: "renamed-account", role: "manager",
+  });
+  expect(touches).toHaveLength(0);
+
+  currentTime = now + 60 * 60 * 1_000;
+  const atThrottleBoundary = await auth.handle(request("/v1/session", { headers }));
+  expect(atThrottleBoundary.status).toBe(200);
+  expect(touches).toHaveLength(0);
+  expect(cookie(atThrottleBoundary, "__Host-bk-bunny-session")).toContain(`Max-Age=${defaultIdleSeconds - 3_600}`);
+
+  // Past 1 hour: readPrincipal extends stored expiry once; an immediate follow-up is throttled.
+  currentTime = now + 60 * 60 * 1_000 + 1;
+  expect(await auth.readPrincipal(request("/v1/pools", { headers }))).not.toBeNull();
+  expect(touches).toHaveLength(1);
+  expect(records.get(key!)?.expiresAt).toBe(currentTime + defaultIdleSeconds * 1000);
+  expect(await auth.readPrincipal(request("/v1/pools", { headers }))).not.toBeNull();
+  expect(touches).toHaveLength(1);
+
+  // Periodic activity carries the session past the original 7-day idle expiry and refreshes cookie Max-Age.
+  for (let day = 5; day <= 25; day += 5) {
+    currentTime = now + day * 86_400_000;
+    const response = await auth.handle(request("/v1/session", { headers }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const expectedExpiresAt = Math.min(currentTime + defaultIdleSeconds * 1000, now + defaultMaxSeconds * 1000);
+    const expectedMaxAge = Math.floor((expectedExpiresAt - currentTime) / 1000);
+    expect(await response.json()).toMatchObject({ expiresAt: expectedExpiresAt });
+    const refreshed = cookie(response, "__Host-bk-bunny-session");
+    expect(refreshed).toContain(`Max-Age=${expectedMaxAge}`);
+    assertCookieSecurity(refreshed);
+    expect(records.get(key!)?.expiresAt).toBe(expectedExpiresAt);
+  }
+
+  // On day 25 the remaining lifetime is 5 days (clamped to the 30-day absolute cap, not 7 days).
+  expect(records.get(key!)?.expiresAt).toBe(now + defaultMaxSeconds * 1000);
+
+  // At day 30, continuous activity still hits the absolute cap and ends the session.
+  currentTime = now + defaultMaxSeconds * 1000;
+  const expired = await auth.handle(request("/v1/session", { headers }));
+  expect(expired.status).toBe(401);
+  expect(cookie(expired, "__Host-bk-bunny-session")).toBeUndefined();
+  expect(await auth.readPrincipal(request("/v1/pools", { headers }))).toBeNull();
+});
+
+test("a failed or timed-out session touch behaves like a store error and does not sign the user out", async () => {
+  const { options } = fixture();
+  let currentTime = now;
+  const auth = new GitHubAuth({ ...options, now: () => currentTime });
+  const { session } = await signIn(auth);
+  const headers = { Cookie: session };
+
+  currentTime = now + 2 * 3_600_000;
+  const failingTouch = new GitHubAuth({
+    ...options,
+    now: () => currentTime,
+    sessions: {
+      ...options.sessions,
+      async touch() { throw new Error("write unavailable"); },
+    },
+  });
+  const response = await failingTouch.handle(request("/v1/session", { headers }));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ error: "authentication-unavailable" });
+  expect(cookie(response, "__Host-bk-bunny-session")).toBeUndefined();
+  await expect(failingTouch.readPrincipal(request("/v1/pools", { headers }))).rejects.toThrow("write unavailable");
+
+  let observedSignal: AbortSignal | undefined;
+  const stalledTouch = new GitHubAuth({
+    ...options,
+    now: () => currentTime,
+    sessionStoreTimeoutMs: 50,
+    sessions: {
+      ...options.sessions,
+      touch(_key, _expiresAt, signal) {
+        observedSignal = signal;
+        return new Promise<never>(() => {});
+      },
+    },
+  });
+  const timedOut = await stalledTouch.handle(request("/v1/session", { headers }));
+  expect(timedOut.status).toBe(503);
+  expect(await timedOut.json()).toEqual({ error: "authentication-unavailable" });
+  expect(cookie(timedOut, "__Host-bk-bunny-session")).toBeUndefined();
+  expect(observedSignal?.aborted).toBe(true);
+});
+
+test("supports custom idleSeconds and maxSeconds and never extends pre-migration sessions past original expiry", async () => {
+  const { options, records, touches } = fixture();
+  let currentTime = now;
+  const custom = new GitHubAuth({ ...options, idleSeconds: 900, maxSeconds: 1_800, now: () => currentTime });
+  const { session, rawCookie } = await signIn(custom);
+  expect(rawCookie).toContain("Max-Age=900");
+
+  // Minimum 900s idle window still slides on activity and caps at maxSeconds (1800s).
+  currentTime = now + 600_000;
+  const renewed = await custom.handle(request("/v1/session", { headers: { Cookie: session } }));
+  expect(renewed.status).toBe(200);
+  expect(touches).toHaveLength(1);
+  expect(cookie(renewed, "__Host-bk-bunny-session")).toContain("Max-Age=900");
+
+  currentTime = now + 1_200_000;
+  const nearCap = await custom.handle(request("/v1/session", { headers: { Cookie: session } }));
+  expect(nearCap.status).toBe(200);
+  expect(cookie(nearCap, "__Host-bk-bunny-session")).toContain("Max-Age=600");
+
+  currentTime = now + 1_800_000;
+  expect((await custom.handle(request("/v1/session", { headers: { Cookie: session } }))).status).toBe(401);
+
+  // Pre-migration session (absoluteExpiresAt === expiresAt) stays valid until expiry without sliding past it.
+  currentTime = now;
+  const { session: legacySession } = await signIn(new GitHubAuth({ ...options, now: () => currentTime }));
+  const legacyKey = createHash("sha256").update(legacySession.split("=")[1]!).digest("base64url");
+  const legacyRecord = records.get(legacyKey)!;
+  const legacyExpiry = now + 3_600_000;
+  records.set(legacyKey, { ...legacyRecord, expiresAt: legacyExpiry, absoluteExpiresAt: legacyExpiry });
+  touches.length = 0;
+
+  currentTime = now + 1_800_000;
+  const activeLegacy = await new GitHubAuth({ ...options, now: () => currentTime })
+    .handle(request("/v1/session", { headers: { Cookie: legacySession } }));
+  expect(activeLegacy.status).toBe(200);
+  expect(touches).toHaveLength(0);
+  expect(records.get(legacyKey)?.expiresAt).toBe(legacyExpiry);
+  expect(cookie(activeLegacy, "__Host-bk-bunny-session")).toContain("Max-Age=1800");
+
+  currentTime = legacyExpiry;
+  expect((await new GitHubAuth({ ...options, now: () => currentTime })
+    .handle(request("/v1/session", { headers: { Cookie: legacySession } }))).status).toBe(401);
+
+  expect(() => new GitHubAuth({ ...options, idleSeconds: 0 })).toThrow("Invalid SESSION_IDLE_TIMEOUT_SECONDS");
+  expect(() => new GitHubAuth({ ...options, idleSeconds: 1_800, maxSeconds: 900 })).toThrow("Invalid SESSION_MAX_LIFETIME_SECONDS");
+});
+
+test("logout does not extend the session before revoking it", async () => {
+  const { options, touches } = fixture();
+  let currentTime = now;
+  const auth = new GitHubAuth({ ...options, now: () => currentTime });
+  const { session } = await signIn(auth);
+  const { csrfToken } = await (await auth.handle(request("/v1/session", { headers: { Cookie: session } }))).json() as { csrfToken: string };
+  touches.length = 0;
+
+  currentTime = now + 2 * 3_600_000;
+  const response = await auth.handle(request("/auth/logout", {
+    method: "POST",
+    headers: { Cookie: session, Origin: publicUrl, "X-CSRF-Token": csrfToken },
+  }));
+  expect(response.status).toBe(204);
+  expect(cookie(response, "__Host-bk-bunny-session")).toContain("Max-Age=0");
+  expect(touches).toHaveLength(0);
 });

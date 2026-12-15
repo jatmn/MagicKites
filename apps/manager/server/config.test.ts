@@ -29,8 +29,24 @@ function failure(overrides: Record<string, string | undefined>): ConfigError {
 
 test("reads the manager template's environment with the default port and asset directory", () => {
   const config = readConfig(environment);
-  expect(config).toMatchObject({ publicUrl: environment.PUBLIC_URL, port: 3000, assetsDirectory: "/app/web" });
+  expect(config).toMatchObject({
+    publicUrl: environment.PUBLIC_URL,
+    port: 3000,
+    assetsDirectory: "/app/web",
+    sessionIdleTimeoutSeconds: 604_800,
+    sessionMaxLifetimeSeconds: 2_592_000,
+  });
   expect(config.grants.roleFor(1234)).toBe("admin");
+  expect(readConfig({
+    ...environment,
+    SESSION_IDLE_TIMEOUT_SECONDS: "900",
+    SESSION_MAX_LIFETIME_SECONDS: "900",
+  })).toMatchObject({ sessionIdleTimeoutSeconds: 900, sessionMaxLifetimeSeconds: 900 });
+  expect(readConfig({
+    ...environment,
+    SESSION_IDLE_TIMEOUT_SECONDS: "2592000",
+    SESSION_MAX_LIFETIME_SECONDS: "7776000",
+  })).toMatchObject({ sessionIdleTimeoutSeconds: 2_592_000, sessionMaxLifetimeSeconds: 7_776_000 });
   expect(readConfig({ ...environment, PORT: "8080", MANAGER_ASSETS_DIR: "/srv/ui" }))
     .toMatchObject({ port: 8080, assetsDirectory: "/srv/ui", writesEnabled: false });
   expect(readConfig({ ...environment, BK_BUNNY_WRITES: "on" }).writesEnabled).toBe(true);
@@ -91,8 +107,26 @@ test.each([
   ["BK_BUNNY_PARALLEL_STARTS", "0"],
   ["BK_BUNNY_PARALLEL_STARTS", "9"],
   ["BK_BUNNY_VERIFIED", "resume,everything"],
+  ["SESSION_IDLE_TIMEOUT_SECONDS", "899"],
+  ["SESSION_IDLE_TIMEOUT_SECONDS", "2592001"],
+  ["SESSION_IDLE_TIMEOUT_SECONDS", "1200.5"],
+  ["SESSION_IDLE_TIMEOUT_SECONDS", "-900"],
+  ["SESSION_IDLE_TIMEOUT_SECONDS", "one-week"],
+  ["SESSION_MAX_LIFETIME_SECONDS", "604799"],
+  ["SESSION_MAX_LIFETIME_SECONDS", "7776001"],
+  ["SESSION_MAX_LIFETIME_SECONDS", "not-a-number"],
 ])("rejects %s=%s", (name, value) => {
   expect(failure({ [name]: value }).invalid).toEqual([name]);
+});
+
+test("rejects SESSION_MAX_LIFETIME_SECONDS below a custom SESSION_IDLE_TIMEOUT_SECONDS", () => {
+  const error = failure({
+    SESSION_IDLE_TIMEOUT_SECONDS: "86400",
+    SESSION_MAX_LIFETIME_SECONDS: "43200",
+  });
+  expect(error.invalid).toEqual(["SESSION_MAX_LIFETIME_SECONDS"]);
+  expect(error.message).toContain("SESSION_MAX_LIFETIME_SECONDS");
+  expect(error.message).not.toContain("43200");
 });
 
 test("accepts a loopback reference database over plain HTTP", () => {

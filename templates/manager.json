@@ -20,6 +20,8 @@
         "GITHUB_CLIENT_ID": { "required": true, "secret": false },
         "GITHUB_CLIENT_SECRET": { "required": true, "secret": true },
         "SESSION_KEY": { "required": true, "secret": true },
+        "SESSION_IDLE_TIMEOUT_SECONDS": { "required": false, "secret": false },
+        "SESSION_MAX_LIFETIME_SECONDS": { "required": false, "secret": false },
         "SECRETS_KEY": { "required": true, "secret": true },
         "BK_BUNNY_GRANTS": { "required": true, "secret": false },
         "BUNNY_API_KEY": { "required": true, "secret": true },

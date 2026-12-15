@@ -130,7 +130,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }]);
   });
 });
 
@@ -144,7 +144,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }]);
   });
 });
 
@@ -405,6 +405,7 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
       login: "display-name",
       csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
       expiresAt: 4_102_444_800_457,
+      absoluteExpiresAt: 4_105_036_800_457,
       revokedAt: null,
     };
     await first.create(session);
@@ -421,10 +422,15 @@ test("stores session digests as BLOBs and preserves expiry and revocation across
       csrf: Buffer.from(session.csrfVerifier, "base64url").toString("hex").toUpperCase(),
     });
 
+    const touchedExpiresAt = session.expiresAt + 86_400_000;
+    await second.touch(session.tokenHash, touchedExpiresAt);
+    expect(await first.find(session.tokenHash)).toEqual({ ...session, expiresAt: touchedExpiresAt });
+
     const revokedAt = session.expiresAt - 123;
     await second.revoke(session.tokenHash, revokedAt);
     await first.revoke(session.tokenHash, revokedAt + 1);
-    expect(await first.find(session.tokenHash)).toEqual({ ...session, revokedAt });
+    await first.touch(session.tokenHash, touchedExpiresAt + 86_400_000);
+    expect(await first.find(session.tokenHash)).toEqual({ ...session, expiresAt: touchedExpiresAt, revokedAt });
 
     const active = { ...session, tokenHash: Buffer.alloc(32, 10).toString("base64url") };
     const expired = { ...session, tokenHash: Buffer.alloc(32, 11).toString("base64url"), expiresAt: 2 };
@@ -498,7 +504,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -535,6 +541,73 @@ test("retains the timeout of a starting runner from a version 10 database", () =
       { runner_id: "unverified", state: "starting", registration_timeout: null },
     ]);
   });
+});
+
+test("migration 22 backfills pre-migration sessions with absolute_expires_at equal to expires_at", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    const tokenHash = createHash("sha256").update("legacy-session-token").digest("base64url");
+    const csrfVerifier = createHash("sha256").update("legacy-csrf-token").digest("base64url");
+    const originalExpiresAt = 4_102_444_800_000;
+    observe.transaction(() => {
+      for (const migration of migrations.filter(({ version }) => version <= 21)) {
+        observe.exec(migration.sql);
+        observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, 500)", [migration.version]);
+      }
+      observe.query(`
+        INSERT INTO web_sessions (token_hash, github_user_id, github_login, csrf_verifier, expires_at, revoked_at)
+        VALUES (?, ?, ?, ?, ?, NULL)
+      `).run(Buffer.from(tokenHash, "base64url"), 42, "legacy-user", Buffer.from(csrfVerifier, "base64url"), originalExpiresAt);
+    })();
+
+    expect(first.applyMigrations(lease)).toBe(true);
+    expect(await first.find(tokenHash)).toEqual({
+      tokenHash,
+      githubUserId: 42,
+      login: "legacy-user",
+      csrfVerifier,
+      expiresAt: originalExpiresAt,
+      absoluteExpiresAt: originalExpiresAt,
+      revokedAt: null,
+    });
+  });
+});
+
+test("re-opening a SQLite store preserves active sessions and touched expiry across restart", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "control-store-restart-"));
+  const filename = join(directory, "store.sqlite");
+  const session = {
+    tokenHash: createHash("sha256").update("persisted-token").digest("base64url"),
+    githubUserId: 77,
+    login: "operator",
+    csrfVerifier: createHash("sha256").update("persisted-csrf").digest("base64url"),
+    expiresAt: 4_102_444_800_000,
+    absoluteExpiresAt: 4_105_036_800_000,
+    revokedAt: null,
+  };
+  const extendedExpiresAt = session.expiresAt + 172_800_000;
+  try {
+    const first = new SqliteControlStore(filename, () => 1_000, { synchronous: "OFF" });
+    try {
+      expect(first.applyMigrations(first.claimLease("manager-1", 60_000)!)).toBe(true);
+      await first.create(session);
+      await first.touch(session.tokenHash, extendedExpiresAt);
+    } finally {
+      first.close();
+    }
+
+    const reopened = new SqliteControlStore(filename, () => 2_000, { synchronous: "OFF" });
+    try {
+      expect(await reopened.find(session.tokenHash)).toEqual({
+        ...session,
+        expiresAt: extendedExpiresAt,
+      });
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("pool image pins are complete and contain valid components", () => {

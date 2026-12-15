@@ -31,6 +31,8 @@ import {
   sessionDigest,
   submissionStateArgs,
   submissionStateSql,
+  touchSessionArgs,
+  touchSessionSql,
   type LeaseIdentity,
   type ManagerLease,
   type OperationSubmission,
@@ -277,6 +279,11 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
       database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
     );
     return readSession(result.rows[0]);
+  }
+
+  async touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void> {
+    const database = this.#sessionDatabase(signal);
+    await immediate(database, database.prepare(touchSessionSql).bind(...touchSessionArgs(tokenHash, expiresAt)));
   }
 
   async revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void> {

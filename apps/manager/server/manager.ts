@@ -39,7 +39,10 @@ export interface ManagerParts {
   config: Partial<Pick<ManagerConfig, "webhookSecret">> & Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
-    Partial<Pick<ManagerConfig, "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" | "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled">>;
+    Partial<Pick<ManagerConfig,
+      "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" |
+      "parallelStarts" | "trimIdleRunners" | "poolArchiveEnabled" |
+      "sessionIdleTimeoutSeconds" | "sessionMaxLifetimeSeconds">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
   bunny: FleetSources["bunny"] & EngineDependencies["bunny"] & Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "getCharts" | "getSummary" | "getLogs"> &
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
@@ -76,6 +79,8 @@ export function createManager(parts: ManagerParts) {
     sessionKey: config.sessionKey,
     grants: config.grants,
     sessions: parts.store,
+    idleSeconds: config.sessionIdleTimeoutSeconds,
+    maxSeconds: config.sessionMaxLifetimeSeconds,
     fetch: parts.githubFetch,
     now: parts.now,
   });

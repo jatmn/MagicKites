@@ -106,7 +106,7 @@ test("generates both digest-pinned templates from the tagged commit and verifies
     expect(manager.endpoints).toEqual([{ kind: "cdn", container: "manager", port: 3000 }]);
     expect(manager.containers[0].environment.BK_BUNNY_WRITES.default).toBe("off");
     expect(manager.containers[0].environment.BK_BUNNY_WEBHOOK_SECRET).toEqual({ required: false, secret: true });
-    for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS"]) {
+    for (const key of ["BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", "SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"]) {
       expect(manager.containers[0].environment[key]).toEqual({ required: false, secret: false });
     }
     expect(releaseCommand(directory, "validate", "--directory", "assets").exitCode).toBe(0);

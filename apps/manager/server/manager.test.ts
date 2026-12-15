@@ -134,6 +134,7 @@ async function fixture(options: {
       runBatch: (statements) => store.runBatch(statements),
       submitOperation: (command) => store.submitOperation(command),
       create: (record) => store.create(record),
+      touch: (tokenHash, expiresAt) => store.touch(tokenHash, expiresAt),
       revoke: (tokenHash, revokedAt) => store.revoke(tokenHash, revokedAt),
       find: (tokenHash) => {
         providers.slowSession();
@@ -4467,4 +4468,80 @@ test("zero-app startup skips per-app probes, live 403 collection raises the spec
     .toEqual([]);
   const recoveredAlerts = await (await f2.send("/v1/alerts", { headers: { Cookie: cookie2 } })).json();
   expect(recoveredAlerts.alerts.some((a: { kind: string }) => a.kind === "bunny-statistics-permission-missing")).toBe(false);
+});
+
+test("manager wires sliding session timeouts and rejects invalid session env vars with exit 64", async () => {
+  const f = await fixture();
+  const custom = createManager({
+    ...f.parts,
+    config: {
+      ...f.parts.config,
+      sessionIdleTimeoutSeconds: 7_200,
+      sessionMaxLifetimeSeconds: 14_400,
+    },
+  });
+  await custom.lease.step();
+  seed(f.observe);
+  const send = (path: string, init: RequestInit = {}) => custom.app(
+    new Request(`http://10.0.0.5:3000${path}`, {
+      ...init,
+      headers: { Host: "ci-admin.example.test", ...(init.headers as Record<string, string> | undefined) },
+    }),
+    "203.0.113.1",
+  );
+  const session = await signIn(send);
+
+  // Advance 5400s (> 1h throttle, < 7200s idle): /v1/fleet slides the DB session, then /v1/session refreshes the cookie.
+  f.advance(5_400_000);
+  expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);
+  const refreshed = await send("/v1/session", { headers: { Cookie: session } });
+  expect(refreshed.status).toBe(200);
+  expect(refreshed.headers.get("Cache-Control")).toBe("private, no-store");
+  expect(refreshed.headers.getSetCookie().find((c) => c.startsWith("__Host-bk-bunny-session="))).toContain("Max-Age=7200");
+
+  // Past the initial 7200s idle window (now at 9000s, right at the 1h throttle boundary), the slid session is still valid.
+  f.advance(3_600_000);
+  const atThrottle = await send("/v1/session", { headers: { Cookie: session } });
+  expect(atThrottle.status).toBe(200);
+  expect(atThrottle.headers.getSetCookie().find((c) => c.startsWith("__Host-bk-bunny-session="))).toContain("Max-Age=3600");
+
+  // One second past the 1h throttle boundary (now at 9001s), the session slides up to the 14400s absolute cap.
+  f.advance(1_000);
+  const pastInitialIdle = await send("/v1/session", { headers: { Cookie: session } });
+  expect(pastInitialIdle.status).toBe(200);
+  expect(pastInitialIdle.headers.getSetCookie().find((c) => c.startsWith("__Host-bk-bunny-session="))).toContain("Max-Age=5399");
+
+  // At the 14400s absolute lifetime cap, the session expires even with activity.
+  f.advance(5_399_000);
+  expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(401);
+  await custom.lease.stop();
+
+  const baseEnv: Record<string, string> = {
+    PUBLIC_URL: "https://ci-admin.example.test",
+    GITHUB_CLIENT_ID: "fixture-client",
+    GITHUB_CLIENT_SECRET: "fixture-secret",
+    SESSION_KEY: Buffer.alloc(32, 1).toString("base64url"),
+    SECRETS_KEY: Buffer.alloc(32, 2).toString("base64url"),
+    BK_BUNNY_GRANTS: "1234:admin:*",
+    BUNNY_API_KEY: "fixture-bunny-key",
+    BUILDKITE_API_TOKEN: "fixture-buildkite-token",
+    BUILDKITE_ORG: "example-org",
+    BUNNY_DATABASE_URL: "libsql://example.test",
+    BUNNY_DATABASE_AUTH_TOKEN: "fixture-db-token",
+    BK_BUNNY_WRITES: "off",
+  };
+  for (const [name, badValue] of [
+    ["SESSION_IDLE_TIMEOUT_SECONDS", "60"],
+    ["SESSION_MAX_LIFETIME_SECONDS", "60"],
+  ] as const) {
+    const result = Bun.spawnSync({
+      cmd: [process.execPath, "run", new URL("./main.ts", import.meta.url).pathname],
+      env: { ...baseEnv, [name]: badValue },
+      stderr: "pipe",
+      stdout: "pipe",
+    });
+    expect(result.exitCode).toBe(64);
+    expect(result.stderr.toString()).toContain(name);
+    expect(result.stderr.toString()).not.toContain(badValue);
+  }
 });
