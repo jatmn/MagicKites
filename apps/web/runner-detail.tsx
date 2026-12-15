@@ -62,27 +62,11 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   const inFlight = useRef<AbortController | null>(null);
   const tailTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
-  useEffect(() => {
-    hasStartedLoadRef.current = false;
-    hasLinesRef.current = false;
-    nextOffsetRef.current = null;
-    anchorRef.current = null;
-    appliedQueryRef.current = { search: "", windowId: "15m", limit: "200" };
-    setSearch("");
-    setWindowId("15m");
-    setLimit("200");
-    setLogs(null);
-    setHasLines(false);
-    setNextOffset(null);
-    setMessage("");
-    setAutoTail(false);
-    setLoading(false);
-    return () => {
-      inFlight.current?.abort();
-      inFlight.current = null;
-      clearInterval(tailTimer.current);
-    };
-  }, [runnerId, pod, container]);
+  useEffect(() => () => {
+    inFlight.current?.abort();
+    inFlight.current = null;
+    clearInterval(tailTimer.current);
+  }, []);
 
   const readLogs = useCallback(async (mode: "fresh" | "older" | "tail" = "fresh", queryOverride?: AppliedLogQuery) => {
     if (mode === "tail" && document.hidden) return;
