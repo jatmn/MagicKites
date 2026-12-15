@@ -86,7 +86,7 @@ case ${1-} in
         PATH="$BK_BUNNY_TELEMETRY_STATE/bin:$PATH" \
             BK_BUNNY_TELEMETRY_URL=https://telemetry.example.test \
             BK_BUNNY_TELEMETRY_TOKEN=fixture-token BUNNYNET_MC_PODID=fixture-pod \
-            BK_BUNNY_TELEMETRY_INTERVAL=1 /usr/local/bin/bunny-telemetry-reporter >/dev/null 2>&1 &
+            BK_BUNNY_TELEMETRY_INTERVAL=0.1 /usr/local/bin/bunny-telemetry-reporter >/dev/null 2>&1 &
         reporter=$!
         trap 'kill "$reporter" 2>/dev/null || true; wait "$reporter" || true' EXIT
         wait_for_report '"job":null,"finished":\[\]'

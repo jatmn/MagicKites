@@ -166,6 +166,9 @@ export function createTelemetryRoute(options: {
   const now = options.now ?? Date.now;
   // Share in-flight reads and keep successful lists for a minute. An unavailable list is not evidence of absence.
   const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
+  // Once a pod is verified to belong to an app, that pairing is immutable; cache it to skip DB lookups on 10s reports.
+  const verifiedPods = new Map<string, number>();
+  const verifiedPodTtlMs = 10 * 60_000;
   const livePods = (appId: string): Promise<readonly string[]> => {
     const time = now();
     const cached = live.get(appId);
@@ -213,8 +216,18 @@ export function createTelemetryRoute(options: {
       const pod = body.pod;
       if (typeof pod !== "string" || !podPattern.test(pod)) throw new Refused(400, "invalid-pod");
       // The pod must be one the manager has seen in this runner's app, stored or listed by Bunny now.
-      if (!await podInApp(options.store, pod, runner.appId) && !(await livePods(runner.appId)).includes(pod)) {
-        throw new Refused(403, "unknown-pod");
+      const pairKey = `${runner.appId}\0${pod}`;
+      const verifiedAt = verifiedPods.get(pairKey);
+      const checkTime = now();
+      if (verifiedAt === undefined || checkTime - verifiedAt >= verifiedPodTtlMs) {
+        if (!await podInApp(options.store, pod, runner.appId) && !(await livePods(runner.appId)).includes(pod)) {
+          throw new Refused(403, "unknown-pod");
+        }
+        if (verifiedPods.size > 4_000) {
+          for (const [k, at] of verifiedPods) if (checkTime - at >= verifiedPodTtlMs) verifiedPods.delete(k);
+          if (verifiedPods.size > 4_000) verifiedPods.clear();
+        }
+        verifiedPods.set(pairKey, checkTime);
       }
       const owner: TelemetryRunner = runner;
       const podId: string = pod;

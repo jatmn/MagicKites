@@ -48,6 +48,50 @@ test("replaces a handler's cache policy with private no-store", async () => {
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
 });
 
+test("compresses static assets and large JSON responses when Accept-Encoding includes gzip", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { loadAssets } = await import("./app.ts");
+  const dir = mkdtempSync(join(tmpdir(), "app-gzip-"));
+  try {
+    const html = `<!doctype html><html><body>${"hello magickites ".repeat(80)}</body></html>`;
+    const js = `console.log(${JSON.stringify("magickites ".repeat(120))});`;
+    writeFileSync(join(dir, "index.html"), html);
+    writeFileSync(join(dir, "main-abcd1234.js"), js);
+    const assets = await loadAssets(dir);
+    const largePayload = { items: Array.from({ length: 80 }, (_, i) => ({ id: `pool-${i}`, note: "runner capacity snapshot" })) };
+    const jsonHandler = async () => Response.json(largePayload);
+    const fetch = createManagerApp({
+      publicUrl: "https://ci-admin.example.test",
+      auth: jsonHandler, fleet: jsonHandler, operations: jsonHandler, policies: jsonHandler,
+      metrics: jsonHandler, usage: jsonHandler, budgets: jsonHandler, telemetry: jsonHandler,
+      activity: jsonHandler, stream: jsonHandler, releases: jsonHandler,
+      assets, ready: () => true,
+      limits: { login: new RateLimiter(30, 60_000), denied: new RateLimiter(120, 60_000) },
+    });
+    const send = (path: string, encoding?: string) => fetch(new Request(`http://10.0.0.5:3000${path}`, {
+      headers: { Host: "ci-admin.example.test", ...(encoding ? { "Accept-Encoding": encoding } : {}) },
+    }), "peer");
+
+    const plainAsset = await send("/main-abcd1234.js");
+    expect(plainAsset.headers.get("Content-Encoding")).toBeNull();
+    expect(await plainAsset.text()).toBe(js);
+
+    const gzipAsset = await send("/main-abcd1234.js", "gzip, br");
+    expect(gzipAsset.headers.get("Content-Encoding")).toBe("gzip");
+    expect(gzipAsset.headers.get("Vary")).toContain("Accept-Encoding");
+    expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await gzipAsset.arrayBuffer())))).toBe(js);
+
+    const gzipApi = await send("/v1/fleet", "gzip");
+    expect(gzipApi.headers.get("Content-Encoding")).toBe("gzip");
+    expect(gzipApi.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(JSON.parse(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await gzipApi.arrayBuffer()))))).toEqual(largePayload);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the rate limiter forgets expired windows and bounds tracked keys", () => {
   let now = 0;
   const limiter = new RateLimiter(2, 1_000, () => now, 2);

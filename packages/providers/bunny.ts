@@ -9,6 +9,7 @@ const maxLogOffset = 2_147_483_647;
 interface BunnyClientOptions {
   accessKey: string;
   fetch?: ProviderFetch;
+  writeTimeoutMs?: number;
 }
 
 interface DateRange {
@@ -526,6 +527,7 @@ function inspectBunnyError(body: unknown) {
 export class BunnyWriteClient {
   #accessKey: string;
   #fetch: ProviderFetch;
+  #writeTimeoutMs?: number;
 
   constructor(options: BunnyClientOptions) {
     if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
@@ -533,6 +535,7 @@ export class BunnyWriteClient {
     }
     this.#accessKey = options.accessKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#writeTimeoutMs = options.writeTimeoutMs;
   }
 
   /** Create one single-replica runner app with no endpoints or volumes, and deploy it. */
@@ -543,6 +546,7 @@ export class BunnyWriteClient {
       url: new URL("apps", apiRoot),
       method: "POST",
       fetch: this.#fetch,
+      timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },
       body: {
         name: request.name,
@@ -592,6 +596,7 @@ export class BunnyWriteClient {
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",
       fetch: this.#fetch,
+      timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },
     });
   }

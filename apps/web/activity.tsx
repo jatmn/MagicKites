@@ -1,10 +1,11 @@
 import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
 import { QueryObserver, useQuery } from "@tanstack/react-query";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { describeActivity, type ActivityView, type AlertView } from "./activity-model.ts";
 import { fetchJson, queries } from "./queries.ts";
+import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -53,7 +54,6 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
     hide() {
       unsubscribe?.();
       unsubscribe = undefined;
-      queries.removeQueries({ queryKey, exact: true });
       container.hidden = true;
       last = undefined;
       lastStatus = "";
@@ -96,21 +96,45 @@ const columns: ColumnDef<ActivityView>[] = [
   { id: "activity", header: "Event", cell: ({ row }) => describeActivity(row.original) },
 ];
 
+type ActivityFilter = "all" | "operation" | "settings" | "budget" | "attention";
+
+function matchesFilter(entry: ActivityView, filter: ActivityFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "operation") return entry.kind === "operation";
+  if (filter === "settings") return entry.kind === "settings" || entry.kind === "capacity" || entry.kind === "release";
+  if (filter === "budget") return entry.kind === "budget";
+  return entry.kind === "operation" && entry.operation !== undefined && (entry.operation.phase === "needs_attention" || entry.operation.phase === "deferred");
+}
+
 function ActivityTable({ entries }: { entries: ActivityView[] }) {
-  const table = useReactTable({ data: entries, columns, getCoreRowModel: getCoreRowModel() });
+  const [filter, setFilter] = useState<ActivityFilter>("all");
+  const filtered = entries.filter((entry) => matchesFilter(entry, filter));
+  const table = useReactTable({ data: filtered, columns, getCoreRowModel: getCoreRowModel() });
   if (!entries.length) return <p className="muted">Nothing has happened yet.</p>;
-  return <div className="table-wrap" tabIndex={0} role="region" aria-label="Recent activity">
-    <table className="activity-table">
-      <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>
-        {group.headers.map((header) => <th scope="col" key={header.id}>
-          {flexRender(header.column.columnDef.header, header.getContext())}
-        </th>)}
-      </tr>)}</thead>
-      <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id}>
-        {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
-      </tr>)}</tbody>
-    </table>
-  </div>;
+  return <>
+    <div className="analytics-actions" role="group" aria-label="Filter activity">
+      {([
+        ["all", "All"],
+        ["operation", "Operations"],
+        ["settings", "Settings"],
+        ["budget", "Budgets"],
+        ["attention", "Needs attention"],
+      ] as const).map(([id, label]) =>
+        <Button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>)}
+    </div>
+    {filtered.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Recent activity">
+      <table className="activity-table">
+        <thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>
+          {group.headers.map((header) => <th scope="col" key={header.id}>
+            {flexRender(header.column.columnDef.header, header.getContext())}
+          </th>)}
+        </tr>)}</thead>
+        <tbody>{table.getRowModel().rows.map((row) => <tr key={row.id}>
+          {row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div> : <p className="muted">No matching activity entries.</p>}
+  </>;
 }
 
 type ActivityTarget = Pick<AnalyticsEvent, "id" | "at">;

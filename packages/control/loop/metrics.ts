@@ -4,10 +4,9 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 import { loadLoopState } from "../store/loop.ts";
 import {
   missingAppRevision,
-  oldestMinute,
   pruneMetrics,
-  readPodMinutes,
-  readWatermark,
+  readAllPodMinutes,
+  readWatermarks,
   recordBuckets,
   startWatermark,
   recordPodMinutes,
@@ -31,6 +30,7 @@ const overlapMs = 10 * minute;
 const backfillMs = 2 * 60 * minute;
 const metrics: StoredMetric[] = ["cpuCores", "ramBytes", "ephemeralStorageBytes", "outboundBytes"];
 const maxBucketsPerPass = 48;
+const collectConcurrency = 6;
 
 export interface MetricsDependencies {
   store: BatchRunner;
@@ -52,20 +52,25 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
   if (!lease) return { apps: 0, minutes: 0, failed: 0, failedPools: [] };
   const now = deps.now();
   const state = await loadLoopState(deps.store);
+  const targets = state.pools.flatMap((pool) =>
+    pool.runners.filter((runner) => runner.appId).map((runner) => ({ poolId: pool.poolId, runner })),
+  );
+  if (!targets.length) return { apps: 0, minutes: 0, failed: 0, failedPools: [] };
+  const watermarks = await readWatermarks(deps.store, targets.map(({ runner }) => `collected:${runner.appId!}`));
   let apps = 0;
   let stored = 0;
   let failed = 0;
   const failedPools = new Set<string>();
-  for (const pool of state.pools) {
-    for (const runner of pool.runners) {
-      if (!runner.appId) continue;
+  for (let offset = 0; offset < targets.length; offset += collectConcurrency) {
+    await Promise.all(targets.slice(offset, offset + collectConcurrency).map(async ({ poolId, runner }) => {
+      const appId = runner.appId!;
       try {
-        const collected = await readWatermark(deps.store, `collected:${runner.appId}`);
+        const collected = watermarks.get(`collected:${appId}`) ?? null;
         const from = Math.max(now - backfillMs, Math.min(now, collected ?? now) - overlapMs);
-        const overview = await deps.bunny.getOverview(runner.appId);
-        const charts = await deps.bunny.getCharts(runner.appId, {
-          from: new Date(from), to: new Date(now), granularity: "Minute",
-        });
+        const [overview, charts] = await Promise.all([
+          deps.bunny.getOverview(appId),
+          deps.bunny.getCharts(appId, { from: new Date(from), to: new Date(now), granularity: "Minute" }),
+        ]);
         const allocation = overview.limits.cpuCores;
         const rows: PodMinuteRow[] = [];
         const seen = new Map<string, PodRecord>();
@@ -75,7 +80,7 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
               const minuteStart = Math.floor(Date.parse(at) / minute) * minute;
               if (!Number.isFinite(minuteStart) || minuteStart > now) continue;
               rows.push({
-                podId: pod, poolId: pool.poolId, metric, minuteStart,
+                podId: pod, poolId, metric, minuteStart,
                 value: value === null ? null : convert(value),
                 // A minute that hasn't closed yet is overwritten until it does.
                 partial: minuteStart + minute > now,
@@ -86,7 +91,7 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
               if (minuteStart + minute > now) continue;
               const known = seen.get(pod);
               seen.set(pod, {
-                podId: pod, runnerId: runner.runnerId, appId: runner.appId!, region,
+                podId: pod, runnerId: runner.runnerId, appId, region,
                 firstSeenAt: Math.min(known?.firstSeenAt ?? minuteStart, minuteStart),
                 lastSeenAt: Math.max(known?.lastSeenAt ?? minuteStart, minuteStart),
               });
@@ -104,23 +109,23 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
           }
         });
         if (invalidCpu) {
-          failedPools.add(pool.poolId);
-          deps.log?.("metrics-cpu-conversion-error", { pool: pool.poolId, app: runner.appId });
+          failedPools.add(poolId);
+          deps.log?.("metrics-cpu-conversion-error", { pool: poolId, app: appId });
         }
         add("ramBytes", charts.ramBytes, (value) => value);
         add("ephemeralStorageBytes", charts.ephemeralStorageBytes, (value) => value);
         add("outboundBytes", charts.trafficBytes, (value) => value);
-        await recordPodMinutes(deps.store, lease, [...seen.values()], rows, { appId: runner.appId, through: now });
+        await recordPodMinutes(deps.store, lease, [...seen.values()], rows, { appId, through: now });
         apps++;
         stored += rows.length;
       } catch (error) {
         const kind = providerErrorKind(error);
-        if (kind === "not-found" && await reconcileMissingApp(deps, lease, runner)) continue;
+        if (kind === "not-found" && await reconcileMissingApp(deps, lease, runner)) return;
         failed++;
-        failedPools.add(pool.poolId);
-        deps.log?.("metrics-app-error", { pool: pool.poolId, app: runner.appId, error: kind });
+        failedPools.add(poolId);
+        deps.log?.("metrics-app-error", { pool: poolId, app: appId, error: kind });
       }
-    }
+    }));
   }
   return { apps, minutes: stored, failed, failedPools: [...failedPools] };
 }
@@ -134,46 +139,71 @@ export async function rollupTiers(deps: MetricsDependencies): Promise<number> {
   const lease = deps.lease();
   if (!lease) return 0;
   const now = deps.now();
-  const removalRevision = await readWatermark(deps.store, missingAppRevision) ?? 0;
+  const tiers = Object.keys(tierWidths) as BucketTier[];
+  const [watermarkRows, oldestRows] = await deps.store.runBatch([
+    {
+      sql: "SELECT name, position FROM metric_watermarks WHERE name IN (SELECT value FROM json_each($names))",
+      args: { $names: JSON.stringify([missingAppRevision, ...tiers.map((tier) => `rollup:${tier}`)]) },
+    },
+    { sql: "SELECT min(minute_start) AS oldest FROM pod_minutes" },
+  ]);
+  const marks = new Map(watermarkRows!.map((row) => [String(row.name), Number(row.position)]));
+  const removalRevision = marks.get(missingAppRevision) ?? 0;
+  const oldestVal = oldestRows![0]?.oldest;
+  const oldest = oldestVal === null || oldestVal === undefined ? null : Number(oldestVal);
   let written = 0;
-  for (const tier of Object.keys(tierWidths) as BucketTier[]) {
+  for (const tier of tiers) {
     const width = tierWidths[tier];
     // Leave two minutes for the last minute of a bucket to close.
     const closedUntil = Math.floor((now - 2 * minute) / width) * width;
     const name = `rollup:${tier}`;
     // A tier with no watermark starts at the oldest stored minute.
-    const oldest = await oldestMinute(deps.store);
-    let start = await readWatermark(deps.store, name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
+    let start = marks.get(name) ?? (oldest === null ? closedUntil : Math.floor(oldest / width) * width);
     // A bucket is rolled up only while every minute of it is still kept; an older one is never rewritten.
     start = Math.max(start, Math.ceil((now - minuteRetentionMs) / width) * width);
     // With nothing stored yet, the history is measured up to now: an empty fleet reads as no usage, not unknown.
     if (oldest === null && start >= closedUntil) await startWatermark(deps.store, lease, name, closedUntil);
     // Bound each pass's work; the watermark carries the rest to the next pass.
     for (let done = 0; start < closedUntil && done < maxBucketsPerPass; start += width, done++) {
+      const { pods, rows: allStored } = await readAllPodMinutes(deps.store, { poolIds: "*", from: start, to: start + width });
+      const byMetric = new Map<StoredMetric, PodMinute[]>();
+      const ramBlocksByPod = new Map<string, { count: number; blocks: number }>();
+      for (const row of allStored) {
+        let list = byMetric.get(row.metric);
+        if (!list) {
+          list = [];
+          byMetric.set(row.metric, list);
+        }
+        list.push({ ...row, source: "bunny-minute" as const });
+        if (row.metric === "ramBytes" && !row.partial && row.value !== null &&
+            row.minuteStart >= start && row.minuteStart < start + width) {
+          const acc = ramBlocksByPod.get(row.podId) ?? { count: 0, blocks: 0 };
+          acc.count++;
+          acc.blocks += Math.ceil(row.value / ramBlockBytes);
+          ramBlocksByPod.set(row.podId, acc);
+        }
+      }
+      const allowedPoolIds = new Set(pods.map(({ poolId }) => poolId));
+      const scopes: Array<{ kind: "fleet" | "pool" | "pod"; id: string; scope: MetricScope }> = [
+        { kind: "fleet", id: "*", scope: { kind: "fleet" } },
+        ...[...allowedPoolIds].map((id) => ({ kind: "pool" as const, id, scope: { kind: "pool" as const, poolId: id } })),
+        ...pods.map(({ podId }) => ({ kind: "pod" as const, id: podId, scope: { kind: "pod" as const, podId } })),
+      ];
       const rows: BucketRow[] = [];
       for (const metric of metrics) {
-        const { pods, rows: stored } = await readPodMinutes(deps.store, { poolIds: "*", metric, from: start, to: start + width });
-        const samples: PodMinute[] = stored.map((row) => ({ ...row, source: "bunny-minute" as const }));
-        const scopes: Array<{ kind: "fleet" | "pool" | "pod"; id: string; scope: MetricScope }> = [
-          { kind: "fleet", id: "*", scope: { kind: "fleet" } },
-          ...[...new Set(pods.map(({ poolId }) => poolId))].map((id) => ({ kind: "pool" as const, id, scope: { kind: "pool" as const, poolId: id } })),
-          ...pods.map(({ podId }) => ({ kind: "pod" as const, id: podId, scope: { kind: "pod" as const, podId } })),
-        ];
+        const samples = byMetric.get(metric) ?? [];
         for (const { kind, id, scope } of scopes) {
           const { points } = rollupMinuteSeries({
-            metric, scope, allowedPoolIds: new Set(pods.map(({ poolId }) => poolId)),
+            metric, scope, allowedPoolIds,
             pods, samples, from: start, to: start + width, now, bucketMilliseconds: width,
           });
           const point = points.find(({ bucketStart }) => bucketStart === start);
           if (!point || point.expectedMinutes === 0) continue;
           // A pod's memory total is its block-minutes, which add up the same in every tier.
-          const blocks = kind === "pod" && metric === "ramBytes"
-            ? samples.filter((sample) => sample.podId === id && !sample.partial && sample.value !== null &&
-                sample.minuteStart >= start && sample.minuteStart < start + width)
-            : [];
           // Without a measured minute the block-minutes are unknown, not zero.
+          const ramInfo = kind === "pod" && metric === "ramBytes" ? ramBlocksByPod.get(id) : undefined;
           const total = kind === "pod" && metric === "ramBytes"
-            ? blocks.length ? blocks.reduce((sum, sample) => sum + Math.ceil(sample.value! / ramBlockBytes), 0) : null
+            ? (ramInfo && ramInfo.count > 0 ? ramInfo.blocks : null)
             : point.total;
           rows.push({
             tier, scopeKind: kind, scopeId: id, metric, bucketStart: start, average: point.average, peak: point.peak,

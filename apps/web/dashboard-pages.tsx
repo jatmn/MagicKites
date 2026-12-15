@@ -40,7 +40,7 @@ const subscribeToAlerts = (changed: () => void) => queries.getQueryCache().subsc
 });
 const getAlertState = () => queries.getQueryState<{ alerts: AlertView[] }>(alertsKey);
 
-export function FleetAttention({ data, canCreate }: { data: FleetResponse; canCreate: boolean }) {
+export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data: FleetResponse; canCreate: boolean; canSeeUsage?: boolean }) {
   const state = useSyncExternalStore(subscribeToAlerts, getAlertState);
   const alerts = state?.data?.alerts;
   const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
@@ -53,7 +53,10 @@ export function FleetAttention({ data, canCreate }: { data: FleetResponse; canCr
   return <Card className="fleet-attention" aria-label="Fleet health">
     <div className="attention-summary">
       <a href={dashboardHref({ section: "activity" })}><Badge tone={alertTone} label={alertSummary} /></a>
-      <a className="activity-link" href="#/activity">View activity →</a>
+      <span className="activity-link">
+        <a href="#/activity">View activity →</a>
+        {canSeeUsage && <> · <a href="#/savings">Cost savings →</a></>}
+      </span>
       {unavailable > 0 && <Badge tone="attention" label={`${unavailable} ${unavailable === 1 ? "pool" : "pools"} with unavailable observations`} />}
       {data.runnerActions?.writesEnabled === false && <Badge tone="attention" label="Provider writes are off" />}
       {!data.pools.length && <div className="first-pool">
@@ -66,19 +69,37 @@ export function FleetAttention({ data, canCreate }: { data: FleetResponse; canCr
   </Card>;
 }
 
-export function PoolDirectory({ pools, settings, canCreate = false }: {
-  pools: readonly Pool[]; settings?: (pool: Pool) => void; canCreate?: boolean;
+function poolCountSummary(pool: Pool): string {
+  const desired = pool.desired === null ? "—" : String(pool.desired);
+  const parts = [`${pool.inFlight}/${desired} runners`];
+  let busy = 0;
+  let idle = 0;
+  for (const runner of pool.runners ?? []) {
+    for (const pod of runner.pods) {
+      if (pod.agent && pod.agent !== "unknown" && pod.agent.connection === "connected" && !pod.agent.paused) {
+        if (pod.agent.activity === "busy") busy++;
+        else if (pod.agent.activity === "idle") idle++;
+      }
+    }
+  }
+  if (busy > 0 || idle > 0) parts.push(`${busy} busy, ${idle} idle`);
+  if (pool.power?.off) parts.push("Powered off");
+  return parts.join(" · ");
+}
+
+export function PoolDirectory({ pools, settings, canCreate = false, title }: {
+  pools: readonly Pool[]; settings?: (pool: Pool) => void; canCreate?: boolean; title?: string;
 }) {
   return <Card className="pool-directory" aria-labelledby="pool-directory-heading">
     <div className="panel-section-heading">
-      <CardTitle id="pool-directory-heading">{settings ? "Pool settings" : "Runner pools"}</CardTitle>
-      {!settings && canCreate && <Button variant="default" asChild><a href="#/setup">New pool</a></Button>}
+      <CardTitle id="pool-directory-heading">{title ?? (settings ? "Pool settings" : "Runner pools")}</CardTitle>
+      {canCreate && <Button variant="default" asChild><a href="#/setup">New pool</a></Button>}
     </div>
     {pools.length > 0 ? <ul className="dashboard-pool-directory">
       {pools.map((pool) => <li key={pool.id}>
         <div>
           <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
-          <p className="muted">{pool.queue} · {pool.region}</p>
+          <p className="muted">{pool.queue} · {pool.region} · {poolCountSummary(pool)}</p>
         </div>
         <div className="directory-actions">
           <PoolObservation pool={pool} includeWarnings />

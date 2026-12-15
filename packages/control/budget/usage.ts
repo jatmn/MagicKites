@@ -123,19 +123,40 @@ export function estimateUsage(input: {
   const { from, through } = input;
   const width = (tier: UsageBucket["tier"]) => tier === "hourly" ? hour : 5 * minute;
   // Pick one tier per pod hour.
-  const hourly = new Set<string>();
+  const hourlyByPod = new Map<string, Set<number>>();
   for (const bucket of input.buckets) {
-    if (bucket.tier === "hourly") hourly.add(`${bucket.podId}\0${bucket.bucketStart}`);
+    if (bucket.tier === "hourly") {
+      let hours = hourlyByPod.get(bucket.podId);
+      if (!hours) {
+        hours = new Set();
+        hourlyByPod.set(bucket.podId, hours);
+      }
+      hours.add(bucket.bucketStart);
+    }
   }
   // Group the chosen buckets by pod and start, so a bucket's three metrics are read together.
   const groups = new Map<string, UsageBucket[]>();
+  const coveredHoursByPod = new Map<string, Set<number>>();
+  const coveredFivesByPod = new Map<string, Set<number>>();
   for (const bucket of input.buckets) {
     if (bucket.bucketStart < from || bucket.bucketStart + width(bucket.tier) > through) continue;
     const hourStart = Math.floor(bucket.bucketStart / hour) * hour;
-    const useHourly = hourly.has(`${bucket.podId}\0${hourStart}`);
+    const useHourly = hourlyByPod.get(bucket.podId)?.has(hourStart) === true;
     if ((bucket.tier === "hourly") !== useHourly) continue;
     const key = `${bucket.podId}\0${bucket.tier}\0${bucket.bucketStart}`;
-    groups.set(key, [...groups.get(key) ?? [], bucket]);
+    let list = groups.get(key);
+    if (!list) {
+      list = [];
+      groups.set(key, list);
+      const map = bucket.tier === "hourly" ? coveredHoursByPod : coveredFivesByPod;
+      let set = map.get(bucket.podId);
+      if (!set) {
+        set = new Set();
+        map.set(bucket.podId, set);
+      }
+      set.add(bucket.bucketStart);
+    }
+    list.push(bucket);
   }
 
   const totals = empty();
@@ -191,26 +212,33 @@ export function estimateUsage(input: {
   }
 
   // Five-minute slots of a pod's life that no chosen bucket covers were never measured.
-  const covered = new Set<string>();
-  for (const group of groups.values()) {
-    const { podId, tier, bucketStart } = group[0]!;
-    for (let at = bucketStart; at < bucketStart + width(tier); at += 5 * minute) covered.add(`${podId}\0${at}`);
-  }
   for (const pod of input.pods ?? []) {
     const start = Math.max(from, Math.floor(pod.activeFrom / (5 * minute)) * 5 * minute);
-    for (let at = start; at < Math.min(through, pod.activeUntil); at += 5 * minute) {
-      if (covered.has(`${pod.podId}\0${at}`)) continue;
-      const missing = Math.round((Math.min(at + 5 * minute, pod.activeUntil, through) - Math.max(at, pod.activeFrom)) / minute);
-      if (missing <= 0) continue;
-      const dayStart = Math.floor(at / day) * day;
-      for (const target of [
-        totals,
-        pools.get(pod.poolId) ?? pools.set(pod.poolId, empty()).get(pod.poolId)!,
-        regions.get(pod.region) ?? regions.set(pod.region, empty()).get(pod.region)!,
-        days.get(dayStart) ?? days.set(dayStart, empty()).get(dayStart)!,
-      ]) {
-        target.expectedPodMinutes += missing;
+    const limit = Math.min(through, pod.activeUntil);
+    const podHours = coveredHoursByPod.get(pod.podId);
+    const podFives = coveredFivesByPod.get(pod.podId);
+    for (let at = start; at < limit; ) {
+      const hourStart = Math.floor(at / hour) * hour;
+      if (podHours?.has(hourStart)) {
+        // Entire hour is covered by an hourly bucket — skip straight to the next hour.
+        at = hourStart + hour;
+        continue;
       }
+      if (!podFives?.has(at)) {
+        const missing = Math.round((Math.min(at + 5 * minute, pod.activeUntil, through) - Math.max(at, pod.activeFrom)) / minute);
+        if (missing > 0) {
+          const dayStart = Math.floor(at / day) * day;
+          for (const target of [
+            totals,
+            pools.get(pod.poolId) ?? pools.set(pod.poolId, empty()).get(pod.poolId)!,
+            regions.get(pod.region) ?? regions.set(pod.region, empty()).get(pod.region)!,
+            days.get(dayStart) ?? days.set(dayStart, empty()).get(dayStart)!,
+          ]) {
+            target.expectedPodMinutes += missing;
+          }
+        }
+      }
+      at += 5 * minute;
     }
   }
 

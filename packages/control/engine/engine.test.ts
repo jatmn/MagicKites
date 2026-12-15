@@ -36,6 +36,7 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
   let now = 1_800_000_000_000;
   const store = new SqliteControlStore(filename, () => now);
   const observe = new Database(filename);
+  observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());
   let lease: { holderId: string; fence: number } = store.claimLease("engine-test", 86_400_000)!;
   store.applyMigrations(lease);

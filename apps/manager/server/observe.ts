@@ -61,7 +61,8 @@ type StartDirect = (pod: string, id: string) =>
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus">;
+  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus"> &
+    Partial<Pick<BuildkiteReadClient, "getAgentStatuses">>;
   now?: () => number;
   log?: (event: string, detail: { error: string }) => void;
   /** Viewers share one finished provider observation per pool for this long. */
@@ -327,6 +328,27 @@ export function createFleetReader(sources: FleetSources) {
       for (let index = 0; index < candidates.length; index += queueStatusBatchSize) {
         if (queueReads.get(key) !== queue) return;
         const batch = candidates.slice(index, index + queueStatusBatchSize);
+        const batchable = batch.filter(({ registration }) => !statuses.has(registration.id));
+        if (sources.buildkite.getAgentStatuses && batchable.length > 1) {
+          const registrations = batchable.map(({ registration }) => registration);
+          const batchRead = sources.buildkite.getAgentStatuses(registrations).catch((error: unknown) => {
+            logReadFailure("fleet-buildkite-status-error", error);
+            return null;
+          });
+          registrations.forEach((registration, idx) => {
+            const p = batchRead.then((list) => {
+              const value = list?.[idx] ?? null;
+              const entry = queue.agents?.get(registration.id);
+              if (entry) {
+                entry.snapshot = agentSnapshot(entry.registration, value);
+                entry.detailed = value !== null;
+              }
+              return value;
+            });
+            statuses.set(registration.id, p);
+          });
+          await batchRead;
+        }
         await Promise.all(batch.map(({ registration }) => readStatus(registration)));
       }
     }).finally(() => { queue.completedAt = now(); });

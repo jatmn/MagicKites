@@ -71,8 +71,10 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       poolIds = [pool];
     }
 
-    const { estimate, measured, lastCollectedAt, rateCards } = await measurePeriod(options.store, { poolIds, period, now: time });
-    const snapshots = await latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs });
+    const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots] = await Promise.all([
+      measurePeriod(options.store, { poolIds, period, now: time }),
+      latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs }),
+    ]);
     return reply({
       period: { start: period.startMs, end: period.endMs, current: period.startMs === current.startMs },
       pool,

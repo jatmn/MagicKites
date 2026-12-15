@@ -32,7 +32,7 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
   const [brush, setBrush] = useState(false);
-  const [textColor, setTextColor] = useState("");
+  const [themeRevision, setThemeRevision] = useState(0);
   useEffect(() => {
     const host = element.current!;
     const instance = init(host, undefined, { renderer: "svg" });
@@ -41,19 +41,26 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       instance.group = link;
       connect(link);
     }
-    const updateColor = () => setTextColor(getComputedStyle(host).color);
-    updateColor();
+    const updateColor = () => setThemeRevision((n) => n + 1);
     const theme = new MutationObserver(updateColor);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     const scheme = matchMedia("(prefers-color-scheme: dark)");
     scheme.addEventListener("change", updateColor);
-    const size = new ResizeObserver(() => instance.resize());
+    let rafId = 0;
+    const size = new ResizeObserver(() => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        instance.resize();
+      });
+    });
     size.observe(host);
     instance.on("click", { seriesId: "events" }, ({ data }) => {
       const event = (data as { event: AnalyticsEvent }).event;
       window.location.hash = analyticsEventHref(event);
     });
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       size.disconnect();
       theme.disconnect();
       scheme.removeEventListener("change", updateColor);
@@ -62,9 +69,13 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
     };
   }, [link]);
   useEffect(() => {
+    const host = element.current!;
+    const textColor = getComputedStyle(host).color;
     const clock = data.width < 60_000 ? preciseDate : analyticsDate;
-    const groups = new Set([...data.current, ...(data.previous?.series ?? [])].map(({ id }) => id));
-    const groupIds = [...groups];
+    const groupIndex = new Map<string, number>();
+    for (const { id } of [...data.current, ...(data.previous?.series ?? [])]) {
+      if (!groupIndex.has(id)) groupIndex.set(id, groupIndex.size);
+    }
     const all = [
       { from: data.from, lines: data.current, shift: 0, prior: false },
       ...(data.previous ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }] : []),
@@ -80,7 +91,7 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
         const start = Math.max(at, from);
         return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
       });
-      const color = colors[groupIds.indexOf(id) % colors.length];
+      const color = colors[(groupIndex.get(id) ?? 0) % colors.length];
       const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
       return stacked ? {
         ...item, type: "bar" as const, stack: prior ? "prior" : "current",
@@ -125,7 +136,7 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       series,
     };
     chart.current?.setOption(options, { replaceMerge: ["series"] });
-  }, [data, unit, stacked, textColor]);
+  }, [data, unit, stacked, themeRevision]);
   const applyBrush = (active: boolean) => {
     setBrush(active);
     chart.current?.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: active });

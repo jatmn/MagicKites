@@ -84,6 +84,16 @@ export function SaveStatus({ feedback, section, pending, target }: {
     data-tone={shown ? pending ? "loading" : feedback.tone : undefined}>{shown ? feedback.text : ""}</p>;
 }
 
+const supportedTimeZones: readonly string[] = (() => {
+  try {
+    return typeof Intl !== "undefined" && "supportedValuesOf" in Intl
+      ? (Intl as typeof Intl & { supportedValuesOf(key: string): string[] }).supportedValuesOf("timeZone")
+      : [];
+  } catch {
+    return [];
+  }
+})();
+
 function Schedule({ current, enabled, save, message, status, invalid, recheck }: {
   current: SettingsView; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck: Recheck;
 }) {
@@ -105,8 +115,11 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
       else void save("schedule", { schedule: result.value }, { settingsVersion });
     }} onInvalid={(event) => reportInvalid(event, message, rename)} onInput={(event) => recheck(event, rename)}>
       <label className="field">Time zone
-        <input name="timeZone" disabled={!enabled} aria-invalid={flag("timeZone")} defaultValue={schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
-        <span className="muted field-hint">An IANA name such as Europe/Berlin.</span>
+        <input name="timeZone" list={supportedTimeZones.length ? "magickites-timezones" : undefined} disabled={!enabled} aria-invalid={flag("timeZone")} defaultValue={schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone} />
+        {supportedTimeZones.length > 0 && <datalist id="magickites-timezones">
+          {supportedTimeZones.map((tz) => <option key={tz} value={tz} />)}
+        </datalist>}
+        <span className="muted field-hint">An IANA name such as Europe/Berlin or America/New_York.</span>
       </label>
       <fieldset className="weekdays">
         <legend>Working days</legend>
@@ -176,11 +189,12 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
   current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
 }) {
-  const [preview, setPreview] = useState(false);
+  const [preview, setPreview] = useState(true);
   const previewPool = enabled && preview ? current.poolId : null;
   const activity = useQuery({
     queryKey: ["balanced", previewPool],
     enabled: previewPool !== null,
+    staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const path = "/v1/analytics?range=24h&group=fleet&metric=busy&pool=" + encodeURIComponent(current.poolId);
       return suggestedCooldown(await fetchJson<AnalyticsResponse>(path, signal));
@@ -202,6 +216,11 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
     const edits = { ...draft };
     if (value === defaults[name]) delete edits[name];
     else edits[name] = value;
+    if (name === "mode") {
+      const nextInactive: (keyof Draft)[] = value === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"]
+        : value === "queue" ? ["fixedCount", "idleMin"] : ["fixedCount"];
+      for (const field of nextInactive) delete edits[field];
+    }
     setDraft(edits);
   }
   const inactive: (keyof Draft)[] = values.mode === "fixed" ? ["idleMin", "busyTarget", "poolIdleMinutes"]
@@ -220,22 +239,24 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
   const showSchedule = scheduled !== null && scheduled !== warm;
   function estimate(label: string, count: number) {
     const rate = Number(idleRate);
-    const cost = rate * count * 100;
+    const cost100 = rate * count * 100;
+    const costMonth = rate * count * 24 * 30;
+    const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
     return <p role="status">{label} · {count}
-      {idleRate && rate >= 0 && Number.isFinite(cost) &&
-        " · " + cost.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 4 }) + " per 100 idle hours"}</p>;
+      {idleRate && rate >= 0 && Number.isFinite(cost100) &&
+        ` · ${usd(cost100)} per 100 idle hours (~${usd(costMonth)}/mo at 24/7)`}</p>;
   }
   return <Section title="Scaling">
-    {enabled && maximum > 0 && <details className="profile-preview" onToggle={event => setPreview(event.currentTarget.open)}>
-      <summary>Start from a scaling profile</summary>
-      <p className="muted">Choose a draft, then review the fields below before saving. Profiles replace runner counts and idle timers.</p>
+    {enabled && maximum > 0 && <details className="profile-preview" open={preview} onToggle={event => setPreview(event.currentTarget.open)}>
+      <summary>Quick scaling presets</summary>
+      <p className="muted">Pick a preset to fill the form below (Economy saves the most on Bunny.net by scaling to zero after 2 min idle):</p>
       <div className="profile-choices">
-        <Button onClick={() => profile("economy")}>Economy · 2 min</Button>
-        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")}>
+        <Button onClick={() => profile("economy")} title="Scale to 0 after 2 min idle · lowest Bunny cost">Economy · 2 min</Button>
+        <Button disabled={cooldown === undefined} onClick={() => profile("balanced")} title="Scale to 0 with cooldown tuned from 24h job gaps">
           Balanced{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
         </Button>
-        <Button onClick={() => profile("performance")}>Performance · 1 warm</Button>
-        <Button disabled={!current.schedule} onClick={() => profile("scheduled")}>Scheduled</Button>
+        <Button onClick={() => profile("performance")} title="Keep 1 warm runner for instant job starts">Performance · 1 warm</Button>
+        <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title="Fixed runners during scheduled working hours">Scheduled</Button>
         <Button onClick={() => setDraft({})}>Reset to saved</Button>
       </div>
       {preview && (activity.isError && !activity.isFetching ?
@@ -454,7 +475,9 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
         : "No scaling policy is saved. Save one before the control loop can start runners."}</p>}
       <div className="settings-pages" role="group" aria-label="Pool settings sections">
         {(["Scaling", "Schedule", "Capacity"] as const).map((name) =>
-          <Button key={name} aria-pressed={page === name} onClick={() => setPage(name)}>{name}</Button>)}
+          <Button key={name} aria-pressed={page === name} onClick={() => setPage(name)}>
+            {name}{name === "Scaling" && Object.keys(draft).length > 0 ? " •" : ""}
+          </Button>)}
       </div>
       <div hidden={page !== "Scaling"}>
         <Scaling current={view} draft={draft} setDraft={setDraft} conflicting={conflicting}
@@ -466,6 +489,10 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
           invalid={invalid("scaling-policy")} recheck={recheck("scaling-policy")} />
       </div>
       <div hidden={page !== "Schedule"}>
+        {!view.scaling && <p className="notice" data-tone="warning">
+          Save a scaling policy under Scaling before setting working hours.{" "}
+          <Button onClick={() => setPage("Scaling")}>Go to Scaling</Button>
+        </p>}
         <Schedule current={view} enabled={can("edit-schedule") && view.scaling !== null} save={save}
           message={notify("schedule")} status={statusFor("schedule")} invalid={invalid("schedule")} recheck={recheck("schedule")} />
         {can("set-manual-override") && <Override current={view} save={save} message={notify("override")} invalid={invalid("override")}
@@ -473,6 +500,7 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
       </div>
       <div hidden={page !== "Capacity"}>
         <Section title="Capacity">
+          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (minimum of operating maximum and admin ceiling).</p>
           <CapacityField label="Operating maximum" button="Save limit" hint={`Admin ceiling: ${view.adminCeiling ?? "not set"}.`}
             value={view.operatingMaximum} enabled={can("set-operating-limit")}
             onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "operating maximum")}

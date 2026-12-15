@@ -54,3 +54,25 @@ test("a manifest that doesn't match its release, a foreign asset host or a faile
   expect(await refused({ message: "rate limited" })).toBe("invalid-response");
   expect(() => new GitHubReleaseClient({ repository: "not a repo" })).toThrow(RangeError);
 });
+
+test("reuses ETag conditional responses and cached manifests across checks", async () => {
+  const seen: Array<{ url: string; ifNoneMatch: string | null }> = [];
+  const fetch = (async (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    seen.push({ url, ifNoneMatch: headers.get("If-None-Match") });
+    if (url.startsWith("https://api.github.com/")) {
+      if (headers.get("If-None-Match") === 'W/"rel-etag"') return new Response(null, { status: 304 });
+      return Response.json([entry("v0.2.0")], { headers: { ETag: 'W/"rel-etag"' } });
+    }
+    return Response.json(manifest("0.2.0"));
+  }) as unknown as typeof globalThis.fetch;
+  const releases = new GitHubReleaseClient({ repository: "jatmn/MagicKites", fetch });
+  const first = await releases.latest("stable");
+  const second = await releases.latest("stable");
+  expect(second).toEqual(first);
+  expect(seen).toEqual([
+    { url: "https://api.github.com/repos/jatmn/MagicKites/releases?per_page=20", ifNoneMatch: null },
+    { url: "https://github.com/jatmn/MagicKites/releases/download/v0.2.0/release.json", ifNoneMatch: null },
+    { url: "https://api.github.com/repos/jatmn/MagicKites/releases?per_page=20", ifNoneMatch: 'W/"rel-etag"' },
+  ]);
+});

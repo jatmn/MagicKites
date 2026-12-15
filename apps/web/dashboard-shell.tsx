@@ -63,6 +63,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
             <div id="identity" className="identity" hidden>
               <span id="account-name"></span>
               <span className="role" id="account-role"></span>
+              <Button id="sign-out" variant="ghost" type="button">Sign out</Button>
             </div>
             <ThemeControl initial={theme} />
           </div>

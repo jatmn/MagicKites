@@ -46,6 +46,7 @@ function byId<T extends HTMLElement = HTMLElement>(id: string): T {
 const identity = byId("identity");
 const accountName = byId("account-name");
 const accountRole = byId("account-role");
+const signOutButton = byId<HTMLButtonElement>("sign-out");
 const update = byId("fleet-update");
 const notice = byId("notice");
 const signIn = byId("sign-in");
@@ -127,7 +128,7 @@ function closeFleetStream(retryDelay = 0) {
 
 function openFleetStream(session: Session) {
   if (fleetStream || typeof EventSource === "undefined" || Date.now() < nextStreamAttempt) return;
-  const source = new EventSource("/v1/stream");
+  const source = new EventSource("/v1/stream?dedupe=1");
   fleetStream = source;
   const fallback = () => {
     if (fleetStream !== source) return;
@@ -145,10 +146,17 @@ function openFleetStream(session: Session) {
       const data = JSON.parse(event.data) as FleetResponse;
       if (!sameAccess(session, data.access) || !sameAccess(currentSession, data.access)) return fallback();
       streamedFleet = { data, at: Date.now() };
+      // Render live updates right away instead of waiting for the next 10s poll tick.
+      renderFleet(data);
       watch();
     } catch {
       fallback();
     }
+  });
+  source.addEventListener("heartbeat", () => {
+    if (fleetStream !== source) return;
+    if (streamedFleet) streamedFleet.at = Date.now();
+    watch();
   });
   source.addEventListener("activity", (event: MessageEvent<string>) => {
     if (fleetStream !== source) return;
@@ -272,6 +280,62 @@ function visiblePool(): Pool | undefined {
   return fleetData?.pools.find((pool) => pool.id === id);
 }
 
+async function applyEconomyScaling(pool: Pool, session: Session): Promise<string> {
+  if (!sameAccess(currentSession, session)) return "Session changed. Refresh and try again.";
+  try {
+    const currentRes = await read(`/v1/pools/${encodeURIComponent(pool.id)}/settings`);
+    if (!currentRes.ok) return "Could not read current pool settings.";
+    const { settings } = await currentRes.json() as {
+      settings: {
+        policyRevision: number;
+        effectiveOperatingMaximum: number;
+        scaling: {
+          busyTarget?: number;
+          fixedCount?: number;
+          shutdownQuietMinutes?: number;
+          runnerRefreshMinutes?: number | null;
+        } | null;
+      };
+    };
+    const ceiling = settings.effectiveOperatingMaximum;
+    if (ceiling < 1) return "Set a pool capacity limit of at least 1 in Pool settings first.";
+    const busyTarget = Math.min(ceiling, Math.max(1, settings.scaling?.busyTarget ?? settings.scaling?.fixedCount ?? Math.min(ceiling, 2)));
+    const res = await send(`/v1/pools/${encodeURIComponent(pool.id)}/scaling-policy`, session, "PUT", {
+      revision: settings.policyRevision,
+      policy: {
+        mode: "queue",
+        busyTarget,
+        poolIdleMinutes: 2,
+        shutdownQuietMinutes: settings.scaling?.shutdownQuietMinutes ?? 10,
+        runnerRefreshMinutes: settings.scaling?.runnerRefreshMinutes ?? null,
+      },
+    });
+    if (res.ok) {
+      void poll(true);
+      void queries.invalidateQueries({ queryKey: ["savings"] });
+      return `Saved Economy scale-to-zero (up to ${busyTarget} ${busyTarget === 1 ? "runner" : "runners"}, 2 min idle) for ${pool.name}.`;
+    }
+    if (res.status === 409) return "Pool settings changed while saving. Try again.";
+    const problem = await res.json().catch(() => null) as { message?: string } | null;
+    if (problem?.message) return problem.message;
+    return "Could not save scaling policy. Open Tune scaling policy to review.";
+  } catch {
+    return "Could not reach the manager to save scaling policy.";
+  }
+}
+
+let autoOpenedSetup = false;
+
+function openSettingsDialog(pool: Pool, session: Session, scope: string) {
+  poolEditors.open(scope, (dialog, onDismiss) =>
+    openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss));
+}
+
+function openConfigurationDialog(pool: Pool, session: Session, scope: string) {
+  poolEditors.open(scope, (dialog, onDismiss) =>
+    openPoolConfiguration(dialog, pool.id, session, () => { void poll(true); }, onDismiss));
+}
+
 function renderPage(focus = false) {
   const session = currentSession;
   const data = fleetData;
@@ -300,23 +364,45 @@ function renderPage(focus = false) {
   for (const slot of sectionSlots) {
     slot.hidden = !section || slot.dataset.dashboardSection !== section || (section === "pools" && !pool);
   }
+  const canViewPolicy = session?.capabilities.pool.includes("view-policy") ?? false;
+  const canEditScaling = session?.capabilities.pool.includes("edit-scaling-policy") ?? false;
+  const canEditConfig = session ? (session.capabilities.pool.includes("set-runner-resources") || session.capabilities.pool.includes("set-runner-name-pattern")) : false;
   let lead: ReactNode = null;
   if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
-  else if (section === "savings" && data) lead = <Suspense fallback={<p role="status">Loading savings…</p>}><Savings pools={data.pools} /></Suspense>;
-  else if (section === "fleet" && data) lead = <FleetAttention data={data} canCreate={canCreate} />;
-  else if (section === "pools" && data && !pool) {
-    lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory pools={data.pools} canCreate={canCreate} />;
+  else if (section === "savings" && data && session) {
+    lead = <Suspense fallback={<p role="status">Loading savings…</p>}><Savings
+      pools={data.pools}
+      openSettings={canViewPolicy ? (target) => openSettingsDialog(target, session, "savings") : undefined}
+      openConfiguration={canEditConfig ? (target) => openConfigurationDialog(target, session, "savings") : undefined}
+      applyEconomy={canEditScaling ? (target) => applyEconomyScaling(target, session) : undefined}
+    /></Suspense>;
+  } else if (section === "fleet" && data) {
+    lead = <>
+      <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
+      {data.pools.length > 0 && rows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
+        settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "fleet") : undefined} />}
+    </>;
+  } else if (section === "pools" && data && !pool) {
+    lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory
+      pools={data.pools} title="Runner pools" canCreate={canCreate}
+      settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "pools") : undefined}
+    />;
   } else if (section === "setup" && session) {
     const create = canCreate ? () => poolCreation.open("setup", (dialog, onDismiss) =>
-      openPoolCreation(dialog, session, () => { void poll(true); }, onDismiss)) : undefined;
+      openPoolCreation(dialog, session, (createdId) => {
+        void poll(true).then(() => {
+          if (createdId && currentSession) window.location.hash = dashboardHref({ section: "pools", poolId: createdId });
+        });
+      }, onDismiss)) : undefined;
     lead = <SetupPage create={create} />;
-  } else if (section === "settings" && data && session?.capabilities.pool.includes("view-policy")) {
-    lead = <PoolDirectory pools={data.pools} canCreate={canCreate} settings={(pool) => {
-      window.location.hash = dashboardHref({ section: "pools", poolId: pool.id });
-      poolEditors.open(pool.id, (dialog, onDismiss) =>
-        openPoolSettings(dialog, pool.id, session, () => { void poll(); }, onDismiss));
-    }} />;
+    if (create && !autoOpenedSetup) {
+      autoOpenedSetup = true;
+      create();
+    }
+  } else if (section === "settings" && data && session && canViewPolicy) {
+    lead = <PoolDirectory pools={data.pools} settings={(target) => openSettingsDialog(target, session, "settings")} />;
   }
+  if (section !== "setup") autoOpenedSetup = false;
   intro.hidden = lead === null;
   introRoot.render(lead);
   if (section === "settings" && session) loadFleetCapacity(session);
@@ -325,7 +411,9 @@ function renderPage(focus = false) {
   renderRunnerTable();
   if (section !== "settings" && maintenanceDialog.open) maintenanceDialog.close();
   const creationScope = section === "setup" && canCreate ? "setup" : undefined;
-  const editorScope = section === "pools" && (pool || !data) ? poolId : undefined;
+  const editorScope = section === "pools" && (pool || !data) ? poolId
+    : section === "settings" || section === "savings" || section === "fleet" || section === "pools" ? section
+    : undefined;
   poolCreation.suspendOutside(creationScope);
   poolEditors.suspendOutside(editorScope);
   // A restored modal records this page's heading as its return focus.
@@ -436,7 +524,7 @@ function renderFleet(data: FleetResponse) {
   rows = containerRows(data.pools);
   if (currentSession) maintenance.update(currentSession, data.pools, rows);
   fleetData = data;
-  poolEditors.retain(new Set(data.pools.map(({ id }) => id)));
+  poolEditors.retain(new Set([...data.pools.map(({ id }) => id), "fleet", "pools", "savings", "settings"]));
   totals.render(data.pools.length ? <FleetTotals values={data.totals} /> : null);
   renderPage();
 
@@ -470,13 +558,19 @@ async function poll(force = false) {
   let accountLoaded = false;
 
   try {
-    // Each read gets its own deadline, even when the session check uses most of its time.
+    // On cold boot or forced refresh, fetch session and fleet in parallel to cut an entire roundtrip.
+    const useStreamed = !forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000;
+    const fleetPromise = useStreamed ? null : read("/v1/fleet", controller.signal);
     const sessionResponse = await read("/v1/session", controller.signal);
     if (sessionResponse.status === 401 || sessionResponse.status === 403) {
+      fleetPromise?.catch(() => {});
       showSignedOut();
       return;
     }
-    if (!sessionResponse.ok) throw new Error("session-unavailable");
+    if (!sessionResponse.ok) {
+      fleetPromise?.catch(() => {});
+      throw new Error("session-unavailable");
+    }
     const session = await sessionResponse.json() as Session;
     if (controller.signal.aborted) return;
     signIn.hidden = true;
@@ -495,10 +589,10 @@ async function poll(force = false) {
     currentSession = session;
 
     let data: FleetResponse;
-    if (!forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000) {
+    if (useStreamed && streamedFleet) {
       data = streamedFleet.data;
     } else {
-      const response = await read("/v1/fleet", controller.signal);
+      const response = await (fleetPromise ?? read("/v1/fleet", controller.signal));
       if (response.status === 401 || response.status === 403) {
         showSignedOut();
         return;
@@ -513,6 +607,7 @@ async function poll(force = false) {
       displayedAccess = null;
       resetRouteViews();
       resetQueries();
+      clearFleet();
       // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
       history.hide();
       usage.hide();
@@ -550,17 +645,39 @@ async function poll(force = false) {
   } catch {
     if (controller.signal.aborted) return;
     if (fleetStream) closeFleetStream(60_000);
-    clearFleet();
-    renderNotice(accountLoaded ? "Fleet observations are temporarily unavailable. Use Refresh to retry."
-      : "The session is temporarily unavailable. Use Refresh to retry.", "error");
+    // Keep the last known fleet rendered during transient blips instead of wiping the screen blank.
+    if (!fleetData) clearFleet();
+    renderNotice(accountLoaded
+      ? (fleetData ? "Live refresh failed — showing last known fleet state. Use Refresh to retry."
+        : "Fleet observations are temporarily unavailable. Use Refresh to retry.")
+      : "The session is temporarily unavailable. Use Refresh to retry.", "warning");
   } finally {
     inFlight = null;
     refresh.hidden = signedOut;
     refresh.removeAttribute("aria-disabled");
     const refreshNow = forceNextPoll || controller.signal.aborted;
-    if (!document.hidden && !signedOut) schedule(refreshNow ? 0 : 10_000);
+    // When SSE is healthy, check session/access on a slower cadence instead of polling every 10s.
+    const nextDelay = refreshNow ? 0 : (fleetStream && streamedFleet ? 60_000 : 10_000);
+    if (!document.hidden && !signedOut) schedule(nextDelay);
   }
 }
+
+signOutButton.addEventListener("click", () => {
+  const session = currentSession;
+  if (!session) return;
+  signOutButton.disabled = true;
+  void send("/auth/logout", session, "POST")
+    .then((response) => {
+      if (response.ok || response.status === 401) showSignedOut();
+      else renderNotice("Could not sign out right now. Try again.", "error");
+    })
+    .catch(() => {
+      renderNotice("Could not sign out right now. Try again.", "error");
+    })
+    .finally(() => {
+      signOutButton.disabled = false;
+    });
+});
 
 detail.addEventListener("close", () => {
   if (detail.open) return;

@@ -19,6 +19,7 @@ async function withStore(exercise: (db: Database, read: (query: string, live?: A
   const path = join(directory, "analytics.db");
   const store = new SqliteControlStore(path, () => now);
   const db = new Database(path);
+  db.run("PRAGMA synchronous = OFF");
   const grant = new GitHubGrants("1:read-only:a").summarize(1)!;
   try {
     const lease = store.claimLease("holder", 60_000)!;

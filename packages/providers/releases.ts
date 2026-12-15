@@ -59,17 +59,27 @@ export class GitHubReleaseClient {
     this.#timeoutMs = options.timeoutMs ?? 10_000;
   }
 
-  async #get(url: string, accept: string): Promise<Response> {
+  #releasesEtag: string | null = null;
+  #cachedReleases: unknown[] | null = null;
+  #manifestCache = new Map<string, ReleaseManifest>();
+
+  async #get(url: string, accept: string, etag?: string | null): Promise<Response> {
     let response: Response;
     try {
+      const headers: Record<string, string> = { Accept: accept, "User-Agent": "buildkite-magic-containers-manager" };
+      if (etag) headers["If-None-Match"] = etag;
       response = await this.#fetch(url, {
         // A generic client name; nothing about this installation is sent.
-        headers: { Accept: accept, "User-Agent": "buildkite-magic-containers-manager" },
+        headers,
         redirect: "follow",
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch {
       throw new ReleaseCheckError("unavailable");
+    }
+    if (response.status === 304 && etag) {
+      await response.body?.cancel();
+      return response;
     }
     if (!response.ok) {
       await response.body?.cancel();
@@ -79,17 +89,33 @@ export class GitHubReleaseClient {
   }
 
   async latest(channel: ReleaseChannel): Promise<PublishedRelease> {
-    const listing = await this.#get(`https://api.github.com/repos/${this.#repository}/releases?per_page=20`, "application/vnd.github+json");
+    const listing = await this.#get(
+      `https://api.github.com/repos/${this.#repository}/releases?per_page=20`,
+      "application/vnd.github+json",
+      this.#cachedReleases ? this.#releasesEtag : null,
+    );
     let releases: unknown;
-    try {
-      // Twenty releases with long notes; GitHub allows about 125,000 characters each.
-      releases = JSON.parse(await readCapped(listing, 16 * 1024 * 1024));
-    } catch (error) {
-      if (error instanceof ReleaseCheckError) throw error;
-      throw new ReleaseCheckError("invalid-response");
+    if (listing.status === 304 && this.#cachedReleases) {
+      releases = this.#cachedReleases;
+    } else {
+      try {
+        // Twenty releases with long notes; GitHub allows about 125,000 characters each.
+        releases = JSON.parse(await readCapped(listing, 16 * 1024 * 1024));
+      } catch (error) {
+        if (error instanceof ReleaseCheckError) throw error;
+        throw new ReleaseCheckError("invalid-response");
+      }
+      if (!Array.isArray(releases)) throw new ReleaseCheckError("invalid-response");
+      const etag = listing.headers.get("ETag");
+      if (etag) {
+        this.#releasesEtag = etag;
+        this.#cachedReleases = releases;
+      } else {
+        this.#releasesEtag = null;
+        this.#cachedReleases = null;
+      }
     }
-    if (!Array.isArray(releases)) throw new ReleaseCheckError("invalid-response");
-    const release = releases.find((entry): entry is Record<string, unknown> =>
+    const release = (releases as unknown[]).find((entry): entry is Record<string, unknown> =>
       typeof entry === "object" && entry !== null && (entry as Record<string, unknown>).draft !== true &&
       (channel === "prerelease" || (entry as Record<string, unknown>).prerelease !== true));
     if (!release) throw new ReleaseCheckError("no-release");
@@ -101,15 +127,23 @@ export class GitHubReleaseClient {
     if (!download || !tag || !page || !download.startsWith("https://github.com/") || !page.startsWith("https://github.com/")) {
       throw new ReleaseCheckError("invalid-response");
     }
-    let manifest: ReleaseManifest;
-    try {
-      manifest = parseReleaseManifest(JSON.parse(await readCapped(await this.#get(download, "application/octet-stream"), maxManifestBytes)));
-    } catch (error) {
-      if (error instanceof ReleaseCheckError && error.kind === "unavailable") throw error;
-      throw new ReleaseCheckError("invalid-response");
+    const assetUpdatedAt = typeof asset?.updated_at === "string" ? asset.updated_at : "";
+    const manifestKey = `${download}\0${assetUpdatedAt}`;
+    let manifest = this.#manifestCache.get(manifestKey);
+    if (!manifest) {
+      try {
+        manifest = parseReleaseManifest(JSON.parse(await readCapped(await this.#get(download, "application/octet-stream"), maxManifestBytes)));
+      } catch (error) {
+        if (error instanceof ReleaseCheckError && error.kind === "unavailable") throw error;
+        throw new ReleaseCheckError("invalid-response");
+      }
     }
     // The manifest must describe the release it was published with.
     if (tag.replace(/^v/, "") !== manifest.version) throw new ReleaseCheckError("invalid-response");
+    if (!this.#manifestCache.has(manifestKey)) {
+      if (this.#manifestCache.size >= 32) this.#manifestCache.clear();
+      this.#manifestCache.set(manifestKey, manifest);
+    }
     return {
       tag,
       prerelease: release.prerelease === true,

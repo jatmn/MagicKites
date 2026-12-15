@@ -45,6 +45,7 @@ interface GitHubAuthOptions {
   sessions: SessionStore;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
+  sessionStoreTimeoutMs?: number;
 }
 
 interface Transaction {
@@ -133,14 +134,17 @@ async function providerJson(response: Response): Promise<Record<string, unknown>
   return data as Record<string, unknown>;
 }
 
-async function withStoreDeadline<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function withStoreDeadline<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = sessionStoreTimeoutMs,
+): Promise<T> {
   const controller = new AbortController();
   const deadline = Promise.withResolvers<never>();
   const timer = setTimeout(() => {
     const error = new Error("Session store operation timed out");
     deadline.reject(error);
     controller.abort(error);
-  }, sessionStoreTimeoutMs);
+  }, timeoutMs);
   try {
     return await Promise.race([operation(controller.signal), deadline.promise]);
   } finally {
@@ -152,12 +156,16 @@ export class GitHubAuth {
   readonly #origin: URL;
   readonly #callbackUrl: string;
   readonly #key: Promise<CryptoKey>;
-  readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now">;
+  readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now" | "sessionStoreTimeoutMs">;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
   readonly #now: () => number;
+  readonly #storeTimeoutMs: number;
   #nextTransactionSlot = 0;
 
-  constructor({ publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now, ...config }: GitHubAuthOptions) {
+  constructor({
+    publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now,
+    sessionStoreTimeoutMs: storeTimeoutMs = sessionStoreTimeoutMs, ...config
+  }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
     this.#callbackUrl = new URL("/auth/github/callback", this.#origin).href;
     if (!tokenPattern.test(sessionKey)) throw new Error("Invalid SESSION_KEY");
@@ -168,6 +176,7 @@ export class GitHubAuth {
     this.#config = config;
     this.#fetch = fetch;
     this.#now = now;
+    this.#storeTimeoutMs = storeTimeoutMs;
   }
 
   #isCanonical(request: Request): boolean {
@@ -339,7 +348,7 @@ export class GitHubAuth {
         expiresAt: this.#now() + sessionSeconds * 1000,
         revokedAt: null,
       };
-      await withStoreDeadline((signal) => this.#config.sessions.create(record, signal));
+      await withStoreDeadline((signal) => this.#config.sessions.create(record, signal), this.#storeTimeoutMs);
       headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, sessionSeconds));
       return redirect("/", headers);
     } catch {
@@ -391,7 +400,7 @@ export class GitHubAuth {
   async #readSession(token: string | null) {
     if (!token) return null;
     const key = await digest(token);
-    const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal));
+    const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal), this.#storeTimeoutMs);
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
         !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
 
@@ -428,7 +437,7 @@ export class GitHubAuth {
     if (!session) return fail(401, "authentication-required");
     if (!equalToken(await digest(csrf), session.record.csrfVerifier)) return fail(403, "invalid-csrf");
 
-    await withStoreDeadline((signal) => this.#config.sessions.revoke(session.record.tokenHash, this.#now(), signal));
+    await withStoreDeadline((signal) => this.#config.sessions.revoke(session.record.tokenHash, this.#now(), signal), this.#storeTimeoutMs);
     const headers = noStoreHeaders();
     headers.append("Set-Cookie", cookiesFor(sessionCookie, "", 0));
     return new Response(null, { status: 204, headers });

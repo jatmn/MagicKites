@@ -182,7 +182,7 @@ test("the write deadline covers stalled headers and response bodies", async () =
     });
     return new Response(stream, { status, headers: { "Content-Type": "application/json" } });
   });
-  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch, writeTimeoutMs: 50 });
   const startedAt = performance.now();
   try {
     const [headers, successBody, errorBody] = await Promise.all([
@@ -193,12 +193,12 @@ test("the write deadline covers stalled headers and response bodies", async () =
     expect(headers).toMatchObject({ kind: "unavailable", status: undefined, details: { uncertain: true } });
     expect(successBody).toMatchObject({ kind: "invalid-response", status: 201, details: { uncertain: true } });
     expect(errorBody).toMatchObject({ kind: "invalid-request", status: 422, details: { uncertain: true } });
-    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(9_500);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(40);
     expect(seen).toHaveLength(3);
   } finally {
     silent.resolve(new Response(null, { status: 200 }));
   }
-}, 15_000);
+});
 
 test.each([
   ["a floating image", { image: { ...runner.image, digest: "" } }],

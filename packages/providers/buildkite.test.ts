@@ -406,15 +406,17 @@ function preflightFixture({
   identity = () => Response.json(preflightIdentity),
   queue = () => Response.json(preflightQueueEntry),
   scope = () => Response.json(preflightScope),
+  tokenReadTimeoutMs,
 }: {
   identity?: (signal: AbortSignal) => Promise<Response> | Response;
   queue?: () => Response;
   scope?: () => Response;
+  tokenReadTimeoutMs?: number;
 } = {}) {
   const reads: string[] = [];
   const agentToken = "fake-agent-credential";
   const client = new BuildkiteReadClient({
-    organization, token,
+    organization, token, tokenReadTimeoutMs,
     async fetch(url, init) {
       reads.push(url.pathname);
       expect(init.method).toBe("GET");
@@ -531,6 +533,7 @@ test.each([201, 404, 503])("allows unverified saves after identity HTTP %i and s
 
 test("lets the identity read time out without cancelling the queue check", async () => {
   const { reads, run } = preflightFixture({
+    tokenReadTimeoutMs: 50,
     identity: (signal) => new Promise((_resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     }),

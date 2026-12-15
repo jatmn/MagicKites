@@ -57,6 +57,23 @@ function immediate<Result>(database: Database, work: () => Result): Result {
   }
 }
 
+function deferred<Result>(database: Database, work: () => Result): Result {
+  try {
+    return database.transaction(work).deferred();
+  } catch (error) {
+    if (error instanceof SQLiteError && error.code?.startsWith("SQLITE_BUSY")) {
+      throw new ControlStoreBusyError();
+    }
+    throw error;
+  }
+}
+
+const writeSqlPattern = /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|VACUUM|REINDEX|ATTACH|DETACH)\b/i;
+
+function isReadOnlyBatch(statements: readonly BatchStatement[]): boolean {
+  return statements.every((statement) => !statement.guard && !writeSqlPattern.test(statement.sql));
+}
+
 function validateHolder(holderId: string): void {
   if (!holderId.trim()) throw new RangeError("The lease holder ID must be nonempty");
 }
@@ -76,26 +93,42 @@ function expiry(now: number, ttlMs: number): number {
   return until;
 }
 
+const parameterNamesCache = new Map<string, Set<string>>();
+
 /**
  * The named parameters a statement binds, ignoring text inside string
  * literals, quoted identifiers and comments. Names follow SQLite's syntax,
  * including `::` segments and a parenthesised suffix.
  */
 export function parameterNames(sql: string): Set<string> {
+  let cached = parameterNamesCache.get(sql);
+  if (cached) return cached;
   const code = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
-  return new Set(code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? []);
+  cached = new Set(code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? []);
+  if (parameterNamesCache.size > 512) parameterNamesCache.clear();
+  parameterNamesCache.set(sql, cached);
+  return cached;
+}
+
+export interface SqliteControlStoreOptions {
+  busyTimeoutMs?: number;
 }
 
 export class SqliteControlStore implements SessionStore, BatchRunner {
   readonly #db: Database;
   readonly #clock: () => number;
 
-  constructor(filename: string, clock: () => number = Date.now) {
+  constructor(filename: string, clock: () => number = Date.now, options: SqliteControlStoreOptions = {}) {
     this.#clock = clock;
     this.#db = new Database(filename);
+    const busyTimeoutMs = options.busyTimeoutMs ?? 250;
     try {
       this.#db.run("PRAGMA foreign_keys = ON");
-      this.#db.run("PRAGMA busy_timeout = 250");
+      this.#db.run(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`);
+      // Test-only local SQLite store: skip per-commit fsync barriers while preserving
+      // full locking, foreign-key, rollback, and transaction semantics.
+      this.#db.run("PRAGMA synchronous = OFF");
+      this.#db.run("PRAGMA temp_store = MEMORY");
       immediate(this.#db, () => this.#db.exec(bootstrap));
     } catch (error) {
       this.#db.close();
@@ -202,7 +235,8 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   }
 
   async runBatch(statements: readonly BatchStatement[]): Promise<BatchRow[][]> {
-    return immediate(this.#db, () => {
+    const run = isReadOnlyBatch(statements) ? deferred : immediate;
+    return run(this.#db, () => {
       const now = this.#now();
       return statements.map((statement) => {
         const sql = statement.sql.replaceAll("{{now}}", "$__now");
@@ -223,7 +257,7 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
 
   listPools(selection: PoolSelection): PoolRecord[] {
     const args = listPoolsArgs(selection);
-    return immediate(this.#db, () => assemblePools(
+    return deferred(this.#db, () => assemblePools(
       this.#db.query<PoolRecordRow, [typeof args]>(listPoolsSql).all(args),
       this.#db.query<RunnerRecordRow, [typeof args]>(listRunnersSql).all(args),
     ));

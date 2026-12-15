@@ -73,6 +73,7 @@ async function fixture(options: {
   let now = 1_800_000_000_000;
   const store = new SqliteControlStore(filename, () => now);
   const observe = new Database(filename);
+  observe.run("PRAGMA synchronous = OFF");
   cleanup.push(() => observe.close(), () => store.close());
 
   const calls = { overview: 0, agents: 0, status: 0, direct: 0 };
@@ -186,7 +187,7 @@ async function fixture(options: {
     // Never GitHub: no release is published in a test unless the test says so.
     releases: { latest: async () => providers.release() },
     holderId: "manager-a",
-    fleetResponseBudgetMs: 200,
+    fleetResponseBudgetMs: 30,
     now: () => now,
     githubFetch: async (url) => url.includes("access_token")
       ? Response.json({ access_token: "fixture-github-token", token_type: "bearer", scope: "" })
@@ -1159,11 +1160,11 @@ test("slow session and pool reads end in a 503 within the request budget", async
   const session = await signIn(f.send);
   const slow = createManager({
     ...f.parts,
-    fleetBudgetMs: 300,
+    fleetBudgetMs: 80,
     store: {
       ...f.parts.store,
-      find: (tokenHash: string) => Bun.sleep(200).then(() => f.store.find(tokenHash)),
-      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(200).then(() => f.store.listPools(selection)),
+      find: (tokenHash: string) => Bun.sleep(50).then(() => f.store.find(tokenHash)),
+      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(50).then(() => f.store.listPools(selection)),
     },
   });
   await f.lease.stop();
@@ -1177,7 +1178,7 @@ test("slow session and pool reads end in a 503 within the request budget", async
   expect(await response.json()).toEqual({ error: "fleet-unavailable" });
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
-  expect(performance.now() - started).toBeLessThan(380);
+  expect(performance.now() - started).toBeLessThan(150);
   await slow.lease.stop();
 });
 
@@ -1194,13 +1195,13 @@ test("database reads that finish in time still leave room for a partial response
     config: { ...f.parts.config, grants: new GitHubGrants("1234:read-only:*") },
     // Real time here: the hard timer and the provider wait must not race.
     now: Date.now,
-    fleetBudgetMs: 1_500,
-    fleetResponseBudgetMs: 6_000,
+    fleetBudgetMs: 300,
+    fleetResponseBudgetMs: 1_200,
     bunny: { ...f.parts.bunny, getOverview: (appId: string) => appId === "app-slow" ? new Promise(() => {}) : f.parts.bunny.getOverview(appId) },
     store: {
       ...f.parts.store,
-      find: (tokenHash: string) => Bun.sleep(200).then(() => f.store.find(tokenHash)),
-      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(200).then(() => f.store.listPools(selection)),
+      find: (tokenHash: string) => Bun.sleep(40).then(() => f.store.find(tokenHash)),
+      listPools: (selection: Parameters<typeof f.store.listPools>[0]) => Bun.sleep(40).then(() => f.store.listPools(selection)),
     },
   });
   await f.lease.stop();
@@ -1355,6 +1356,7 @@ test("pool setup discovers authorized provider choices and a pinned image withou
       ]);
     } else if (url.host === "api.bunny.net") {
       expect(headers.get("AccessKey")).toBe("fixture-bunny-key");
+      if (url.pathname === "/mc/limits") return new Response(null, { status: 404 });
       if (url.pathname === "/mc/registries") return Response.json({
         items: [{ id: 4821, displayName: "Runner images", firstPasswordSymbols: "private", userName: "registry-user" }],
       });
@@ -1684,7 +1686,7 @@ test("pool configuration validates only changed patterns against Bunny app names
 });
 
 test.each(["create", "rename"] as const)("a late inventory response cannot commit an expired pool %s", async (action) => {
-  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 100 });
+  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 30 });
   await f.lease.step();
   const write = await sessionWithCsrf(f.send);
   if (action === "rename") expect((await f.send("/v1/pools", write(newPool))).status).toBe(201);
@@ -1698,7 +1700,7 @@ test.each(["create", "rename"] as const)("a late inventory response cannot commi
     ? f.send("/v1/pools", write(newPool))
     : f.send("/v1/pools/pool-c/configuration", write({ revision: 0, namePattern: "worker-%d" }, "PUT"));
   await inventoryStarted.promise;
-  const first = await Promise.race([request, Bun.sleep(200).then(() => null)]);
+  const first = await Promise.race([request, Bun.sleep(100).then(() => null)]);
   inventory.resolve([]);
   const response = await request;
   expect(response.status).toBe(503);
@@ -1709,11 +1711,12 @@ test.each(["create", "rename"] as const)("a late inventory response cannot commi
 });
 
 test("an expired pool save cancels Bunny inventory retries", async () => {
-  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 100 });
+  const f = await fixture({ grants: "1234:admin:*", poolSaveBudgetMs: 30 });
   await f.lease.step();
   const write = await sessionWithCsrf(f.send);
   // Use the production pagination and retry client. Only the provider transport is faked.
   const attempts: AbortSignal[] = [];
+  const listAppsSettled = Promise.withResolvers<void>();
   const bunny = new BunnyClient({
     accessKey: "fixture-only",
     async fetch(_url, init) {
@@ -1722,11 +1725,17 @@ test("an expired pool save cancels Bunny inventory retries", async () => {
       return Response.json({ items: [], cursor: null, meta: { totalItems: 0 } });
     },
   });
-  f.parts.bunny.listApps = bunny.listApps.bind(bunny);
+  f.parts.bunny.listApps = async (signal) => {
+    try {
+      return await bunny.listApps(signal);
+    } finally {
+      listAppsSettled.resolve();
+    }
+  };
   const response = await f.send("/v1/pools", write(newPool));
   expect(response.status).toBe(503);
   expect(await response.json()).toEqual({ error: "app-inventory-unavailable", field: "namePattern" });
-  await Bun.sleep(1_100);
+  await listAppsSettled.promise;
   expect(attempts).toHaveLength(1);
   expect(attempts[0]!.aborted).toBe(true);
   expect(f.observe.query("SELECT pool_id FROM pools WHERE pool_id = 'pool-c'").get()).toBeNull();
@@ -3338,26 +3347,23 @@ test("activity and alerts show only the caller's pools, and the fleet budget onl
   expect(alerts.some(({ poolId }) => poolId === "pool-b")).toBe(false);
   expect(alerts.some(({ kind }) => kind === "budget-hold")).toBe(false);
   // Over five hundred newer submissions don't crowd out an older operation that just finished.
-  for (let n = 0; n < 510; n++) {
-    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
-        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
-      VALUES ('op-old-${n}', 'pool-a', 'k-old-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, 1)`);
-  }
+  f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 509)
+    INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+      initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+    SELECT 'op-old-' || i, 'pool-a', 'k-old-' || i, 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, 1 FROM n`);
   f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
     VALUES ('op-pool-a', 1, ${now + 5}, 'github', '1234', 'apply', 'drain', 'retirement-started')`);
   // As the engine records it: the step's time is the operation's latest activity.
   f.observe.run(`UPDATE operations SET phase = 'done', finished_at = ${now + 5}, activity_at = ${now + 5} WHERE id = 'op-pool-a'`);
   // Steps in a pool the caller can't see don't take its place either.
-  for (let n = 1; n <= 2_001; n++) {
-    f.observe.run(`INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
-      VALUES ('op-pool-b', ${n}, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending')`);
-  }
+  f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2001)
+    INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)
+    SELECT 'op-pool-b', i, ${now}, 'github', '1234', 'apply', 'apply', 'readback-pending' FROM n`);
   // Nor do over five thousand newer submissions in a pool the caller can't see.
-  for (let n = 0; n < 5_001; n++) {
-    f.observe.run(`INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
-        initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
-      VALUES ('op-b-${n}', 'pool-b', 'k-b-${n}', 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, ${now + 10})`);
-  }
+  f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+    INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind, affects_capacity, target_json,
+      initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at)
+    SELECT 'op-b-' || i, 'pool-b', 'k-b-' || i, 'h', 0, 'pause-agent', 0, '{}', 'github', '1234', 'manual', 0, 'done', 1, 1, ${now + 10} FROM n`);
   // And over twenty thousand newer steps there.
   f.observe.run(`WITH RECURSIVE n (i) AS (SELECT 2002 UNION ALL SELECT i + 1 FROM n WHERE i < 22100)
     INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code)

@@ -104,12 +104,14 @@ const sortValues: Record<SortField, (row: ContainerRow) => number | string | nul
   release: (row) => row.runner.release,
 };
 
+const numericCollator = new Intl.Collator(undefined, { numeric: true });
+
 function compare(first: number | string | null, second: number | string | null, direction: SortDirection): number {
   if (first === null) return second === null ? 0 : 1;
   if (second === null) return -1;
   const ascending = typeof first === "number" && typeof second === "number"
     ? first - second
-    : String(first).localeCompare(String(second), undefined, { numeric: true });
+    : numericCollator.compare(String(first), String(second));
 
   return direction === "ascending" ? ascending : -ascending;
 }

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { SqliteControlStore } from "./sqlite.ts";
 import { GuardFailedError } from "./batch.ts";
 import { commitOperationStep, createPool, setFleetCapacity } from "./operations.ts";
-import { clearBudgetHold, readBudgets, recordBudgetEvaluations, setBudgetPolicy } from "./budget.ts";
+import { clearBudgetHold, readBudgetEventsForScopes, readBudgets, recordBudgetEvaluations, setBudgetPolicy } from "./budget.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -79,4 +79,16 @@ test("a hold is cleared only at the generation, version and policy revision that
   expect(await release({ expectedPolicyRevision: 2 })).toBe(false);
   expect(await release({})).toBe(true);
   expect(await release({ expectedVersion: held.version + 1 })).toBe(false);
+});
+
+test("readBudgetEventsForScopes returns partitioned events for fleet and pool scopes in one query", async () => {
+  const f = await fixture();
+  await f.policy(0, 1_000);
+  await setBudgetPolicy(f.store, {
+    scope: { kind: "pool", id: "pool-a" }, expectedRevision: 0, mode: "warn", limitMicrodollars: 500,
+    reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0, actorId: "1", now: f.now + 10,
+  });
+  const byScope = await readBudgetEventsForScopes(f.store, [{ kind: "fleet", id: "*" }, { kind: "pool", id: "pool-a" }]);
+  expect(byScope.get("fleet:*")).toHaveLength(1);
+  expect(byScope.get("pool:pool-a")).toHaveLength(1);
 });

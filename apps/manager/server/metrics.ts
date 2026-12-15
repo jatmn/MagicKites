@@ -37,7 +37,12 @@ function combine(rows: readonly BucketRow[], width: number, from: number, to: nu
   const byBucket = new Map<number, BucketRow[]>();
   for (const row of rows) {
     const start = Math.floor(row.bucketStart / width) * width;
-    byBucket.set(start, [...byBucket.get(start) ?? [], row]);
+    let list = byBucket.get(start);
+    if (!list) {
+      list = [];
+      byBucket.set(start, list);
+    }
+    list.push(row);
   }
   const points: SeriesPoint[] = [];
   for (let start = Math.floor(from / width) * width; start < to; start += width) {
@@ -53,7 +58,14 @@ function combine(rows: readonly BucketRow[], width: number, from: number, to: nu
       // only when every pool measured every expected minute; otherwise it stays
       // unknown. Peaks can't be summed across pools, so they stay unknown.
       const perBucket = new Map<number, BucketRow[]>();
-      for (const row of members) perBucket.set(row.bucketStart, [...perBucket.get(row.bucketStart) ?? [], row]);
+      for (const row of members) {
+        let list = perBucket.get(row.bucketStart);
+        if (!list) {
+          list = [];
+          perBucket.set(row.bucketStart, list);
+        }
+        list.push(row);
+      }
       const sums = [...perBucket.values()].map((group) => {
         const full = group.every(({ average, completeMinutes, expectedMinutes }) => average !== null && completeMinutes === expectedMinutes);
         const expected = Math.max(...group.map(({ expectedMinutes }) => expectedMinutes));
@@ -100,7 +112,12 @@ function mergeSpans(points: readonly SeriesPoint[], width: number, from: number,
   const byStart = new Map<number, SeriesPoint[]>();
   for (const point of points) {
     if (point.bucketStart + width <= from || point.bucketStart >= to) continue;
-    byStart.set(point.bucketStart, [...byStart.get(point.bucketStart) ?? [], point]);
+    let list = byStart.get(point.bucketStart);
+    if (!list) {
+      list = [];
+      byStart.set(point.bucketStart, list);
+    }
+    list.push(point);
   }
   return [...byStart].sort(([a], [b]) => a - b).map(([bucketStart, members]) => {
     if (members.length === 1) return members[0]!;
@@ -169,43 +186,49 @@ export function createMetricsRoutes(options: MetricsRoutesOptions) {
         scope = { kind: "pool", poolId: scopeId };
       } else if (scopeKind === "pod") {
         // A pod's pool comes from the store, and must be in the grant.
-        const { pods } = await readPodMinutes(options.store, { poolIds, metric, from: range.from, to: time });
-        const pod = pods.find(({ podId }) => podId === scopeId);
+        const [podRows] = await options.store.runBatch([{
+          sql: `SELECT runners.pool_id AS poolId FROM pods JOIN runners ON runners.runner_id = pods.runner_id
+            WHERE pods.pod_id = $podId
+              AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))
+            LIMIT 1`,
+          args: { $podId: scopeId, $all: poolIds === "*" ? 1 : 0, $poolIds: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+        }]);
+        const pod = podRows![0];
         if (!pod) return reply({ error: "not-found" }, 404);
-        poolIds = [pod.poolId];
+        poolIds = [String(pod.poolId)];
         scope = { kind: "pod", podId: scopeId };
       } else if (scopeKind !== "fleet") {
         return reply({ error: "invalid-field", field: "scope" }, 400);
       }
 
-      const points: SeriesPoint[] = [];
-      for (const span of planMetricsReads(range, time)) {
+      const spanResults = await Promise.all(planMetricsReads(range, time).map(async (span): Promise<SeriesPoint[]> => {
         if (span.readTier === null) {
-          points.push(...combine([], range.bucketMilliseconds, span.from, span.to, false));
-        } else if (span.readTier === "minute" || span.readTier === "live") {
+          return combine([], range.bucketMilliseconds, span.from, span.to, false);
+        }
+        if (span.readTier === "minute" || span.readTier === "live") {
           const { pods, rows } = await readPodMinutes(options.store, { poolIds, metric, from: span.from, to: span.to });
           const { points: rolled } = rollupMinuteSeries({
             metric, scope, allowedPoolIds: new Set(pods.map(({ poolId }) => poolId)), pods,
             samples: rows.map((row) => ({ ...row, source: "bunny-minute" as const })),
             from: span.from, to: span.to, now: time, bucketMilliseconds: range.bucketMilliseconds,
           });
-          points.push(...rolled.map((point) => ({
+          return rolled.map((point) => ({
             bucketStart: point.bucketStart, average: point.average, peak: point.peak, total: point.total,
             expectedMinutes: point.expectedMinutes, completeMinutes: point.completeMinutes,
-          })));
-        } else {
-          const restrictedFleet = scope.kind === "fleet" && !allPools;
-          // A caller with one pool sees that pool's rows as they are; only several pools are summed.
-          const summed = restrictedFleet && (poolIds as string[]).length > 1;
-          const rows = await readBuckets(options.store, {
-            tier: span.readTier,
-            scopeKind: restrictedFleet ? "pool" : scope.kind,
-            scopeIds: restrictedFleet ? poolIds as string[] : [scope.kind === "pool" ? scope.poolId : scope.kind === "pod" ? scope.podId : "*"],
-            metric, from: span.from, to: span.to,
-          });
-          points.push(...combine(rows, range.bucketMilliseconds, span.from, span.to, summed));
+          }));
         }
-      }
+        const restrictedFleet = scope.kind === "fleet" && !allPools;
+        // A caller with one pool sees that pool's rows as they are; only several pools are summed.
+        const summed = restrictedFleet && (poolIds as string[]).length > 1;
+        const rows = await readBuckets(options.store, {
+          tier: span.readTier,
+          scopeKind: restrictedFleet ? "pool" : scope.kind,
+          scopeIds: restrictedFleet ? poolIds as string[] : [scope.kind === "pool" ? scope.poolId : scope.kind === "pod" ? scope.podId : "*"],
+          metric, from: span.from, to: span.to,
+        });
+        return combine(rows, range.bucketMilliseconds, span.from, span.to, summed);
+      }));
+      const points = spanResults.flat();
       return reply({
         metric, unit: metricDefinitions[metric].unit, scope: { kind: scope.kind, id: scopeKind === "fleet" ? null : scopeId },
         from: range.from, to: range.to, bucketMilliseconds: range.bucketMilliseconds,

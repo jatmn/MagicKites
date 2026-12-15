@@ -422,14 +422,14 @@ test("stalled session operations time out without reporting success", async () =
     return new Promise<never>(() => {});
   };
   const unavailable = new GitHubAuth({
-    ...options, sessions: {
+    ...options, sessionStoreTimeoutMs: 50, sessions: {
       ...options.sessions,
       create(_record, signal?: AbortSignal) { return stall(signal); },
       find(_key, signal?: AbortSignal) { return stall(signal); },
     },
   });
   const unavailableLogout = new GitHubAuth({
-    ...options, sessions: {
+    ...options, sessionStoreTimeoutMs: 50, sessions: {
       ...options.sessions,
       revoke(_key, _at, signal?: AbortSignal) { return stall(signal); },
     },
@@ -440,7 +440,7 @@ test("stalled session operations time out without reporting success", async () =
   });
 
   const deadline = Promise.withResolvers<null>();
-  const timer = setTimeout(() => deadline.resolve(null), 6_500);
+  const timer = setTimeout(() => deadline.resolve(null), 1_000);
   try {
     const requests = Promise.all([
       unavailable.handle(callback(attempt.state, attempt.transaction)),

@@ -38,7 +38,10 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   }
   return <section className="dialog-section">
     <h3>Logs</h3>
-    <Button onClick={() => void readLogs()}>Show recent logs</Button>
+    <div className="dashboard-page-actions">
+      <Button onClick={() => void readLogs()}>{logs === null ? "Show recent logs" : "Refresh logs"}</Button>
+      {logs && <Button type="button" onClick={() => void navigator.clipboard?.writeText(logs).then(() => setMessage("Copied logs.")).catch(() => {})}>Copy logs</Button>}
+    </div>
     {message && <p className="muted" role="status">{message}</p>}
     {logs !== null && <pre className="logs">{logs}</pre>}
   </section>;
@@ -51,21 +54,13 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
   const { cpu, ram } = runnerResourceReadings(row);
 
   const sections = [
-    section("Container", [
-      ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
-      ["Runner ID", runner.id], ["Pod ID", pod.id], ["Container", container.name], ["Container ID", container.id],
-      ["Pod state", pod.status], ["Container status", container.status ?? (container.ready ? "Ready" : "Unready")],
-      ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
-      ["First seen", <LocalTime value={pod.firstSeenAt} />], ["Pool last observed", <LocalTime value={pool.lastObservedAt} />],
-      ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
-    ]),
     section("Buildkite agent", [
       ["Status", <Badge label={agentState} tone={stateStyles[agentState]} />],
-      ["Agent ID", agent?.id ?? "Unknown"],
       ["Activity", agent?.activity === "busy" ? "Busy" : agent?.activity === "idle" ? "Idle" : "Unknown"],
-      ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
       ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "idle" ? "No current job" : "Unknown"],
       ["Job started", <LocalTime value={currentJob?.startedAt ?? null} />],
+      ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
+      ["Agent ID", agent?.id ?? "Unknown"],
     ]),
     section("Pod resources", [
       ["CPU used / Bunny ceiling", formatUsage(cpu.used, cpu.ceiling, cores)],
@@ -74,6 +69,14 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Configured RAM", ram.configured],
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
       ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
+    ]),
+    section("Container", [
+      ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
+      ["Pod state", pod.status], ["Container status", container.status ?? (container.ready ? "Ready" : "Unready")],
+      ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
+      ["First seen", <LocalTime value={pod.firstSeenAt} />], ["Pool last observed", <LocalTime value={pool.lastObservedAt} />],
+      ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
+      ["Runner ID", runner.id], ["Pod ID", pod.id], ["Container", container.name], ["Container ID", container.id],
     ]),
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
     ...(pod.reported ? [section("Reported by the runner", [
