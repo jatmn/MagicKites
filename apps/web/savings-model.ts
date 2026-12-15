@@ -1,6 +1,8 @@
 import type { AnalyticsDashboardResponse, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import type { PoolScalingMode } from "../../packages/control/store/policy.ts";
-import type { PoolJobInsightsView } from "./usage-model.ts";
+import {
+  formatMicrodollars, regionalEgress, regionalEgressForCode, type PoolJobInsightsView,
+} from "./usage-model.ts";
 
 export function measured(report?: AnalyticsResponse) {
   return report?.current.flatMap(series => series.points.filter(p => p.value !== null && p.samples > 0)) ?? [];
@@ -576,4 +578,318 @@ export function suggestedCooldown(report?: AnalyticsResponse) {
   const middle = Math.floor(gaps.length / 2);
   const median = gaps.length % 2 ? gaps[middle]! : (gaps[middle - 1]! + gaps[middle]!) / 2;
   return Math.min(30, Math.ceil(median + 5));
+}
+
+/** Threshold below which outbound transfer shows a compact low-traffic state (1 MB in decimal GB). */
+export const LOW_TRANSFER_THRESHOLD_GB = 0.001;
+
+const gbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const gbCoarse = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const mbFine = new Intl.NumberFormat("en-US", { maximumFractionDigits: 1 });
+const wholeNumber = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
+const centsUsd = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+export interface FormattedTransferCost {
+  /** Readable inline display: "$0.00", "< $0.01", or "$X.XX". */
+  text: string;
+  /** Exact microdollar-precision string for hover tooltip, e.g. "$0.0005" or "$0.124". */
+  exact: string;
+  /** True when cost is nonzero and below one cent ($0.01). */
+  subCent: boolean;
+}
+
+export interface FormattedTransferCostDelta {
+  /** Signed inline display string, e.g. "+$0.25", "-$0.12", "+< $0.01", "-< $0.01". */
+  text: string;
+  /** Signed exact string for hover tooltip, e.g. "+$0.248", "+$0.001". */
+  exact: string;
+  subCent: boolean;
+}
+
+export interface RegionalTransferSlice {
+  zone: string;
+  egressGb: number;
+  formattedVolume: string;
+  sharePercent: number;
+  shareLabel: string;
+  regions: string[];
+  rateMicrodollarsPerGb: number | null;
+  estimatedCost: FormattedTransferCost | null;
+  seriesIndex: number;
+}
+
+export interface RegionalRateComparisonRow {
+  id: string;
+  label: string;
+  rateMicrodollarsPerGb: number;
+  formattedRate: string;
+  /** True when this row represents the installation's active saved egress rate. */
+  isCurrentRate: boolean;
+  /** True when this row is the comparison baseline (active saved rate, or lowest Bunny tier when unsaved). */
+  isBaseline: boolean;
+  /** Difference in microdollars/GB relative to the comparison baseline. */
+  diffMicrodollarsPerGb: number;
+  diffPerGbLabel: string;
+  diffTone: "neutral" | "higher" | "lower";
+  estimatedCost: FormattedTransferCost;
+  diffCostToDate: FormattedTransferCostDelta | null;
+  /** Relative bar width 0..100 scaled to the highest compared rate. */
+  barPercent: number;
+  /** Palette index matching the donut chart zone, or null for a custom saved rate row. */
+  seriesIndex: number | null;
+}
+
+export interface RegionalTransferInput {
+  totalEgressGb: number;
+  regions?: ReadonlyArray<{ region: string; egressGb: number }>;
+  savedEgressMicrodollarsPerGb?: number | null;
+}
+
+export interface RegionalTransferComparison {
+  state: "empty" | "low" | "active";
+  totalEgressGb: number;
+  formattedTotal: string;
+  savedRateMicrodollarsPerGb: number | null;
+  baselineKind: "saved" | "lowest-tier";
+  baselineRateMicrodollarsPerGb: number;
+  currentEstimatedCost: FormattedTransferCost | null;
+  trafficSlices: RegionalTransferSlice[];
+  rateComparisons: RegionalRateComparisonRow[];
+}
+
+/** Format outbound transfer volume (in decimal GB) with adaptive KB/MB/GB units. Never renders "0.00 GB" for nonzero traffic. */
+export function formatTransferGb(egressGb: number): string {
+  if (!Number.isFinite(egressGb) || egressGb <= 0) return "0 MB";
+  const kb = egressGb * 1_000_000;
+  if (kb < 1) return "< 1 KB";
+  if (kb < 10) return `${mbFine.format(kb)} KB`;
+  const roundedKb = Math.round(kb);
+  if (roundedKb < 1_000) return `${wholeNumber.format(roundedKb)} KB`;
+
+  const mb = egressGb * 1_000;
+  if (mb < 100) {
+    const roundedMb = Math.round(mb * 10) / 10;
+    if (roundedMb < 100) return `${mbFine.format(roundedMb)} MB`;
+  }
+  const roundedMb = Math.round(mb);
+  if (roundedMb < 1_000) return `${wholeNumber.format(roundedMb)} MB`;
+
+  if (egressGb < 10) return `${gbFine.format(egressGb)} GB`;
+  if (egressGb < 100) return `${gbCoarse.format(egressGb)} GB`;
+  return `${wholeNumber.format(Math.round(egressGb))} GB`;
+}
+
+/** Format a transfer cost in microdollars at readable precision. Below one cent shows "< $0.01" with exact value for hover. */
+export function formatTransferCost(microdollars: number): FormattedTransferCost {
+  if (!Number.isFinite(microdollars) || microdollars <= 0) {
+    return { text: "$0.00", exact: "$0.00", subCent: false };
+  }
+  const rounded = Math.round(microdollars);
+  if (rounded < 10_000) {
+    const exact = rounded < 1 ? "< $0.000001" : formatMicrodollars(rounded);
+    return { text: "< $0.01", exact, subCent: true };
+  }
+  return {
+    text: centsUsd.format(rounded / 1_000_000),
+    exact: formatMicrodollars(rounded),
+    subCent: false,
+  };
+}
+
+function formatSignedTransferCostDelta(deltaMicrodollars: number): FormattedTransferCostDelta | null {
+  if (!Number.isFinite(deltaMicrodollars) || deltaMicrodollars === 0) return null;
+  const sign = deltaMicrodollars > 0 ? "+" : "-";
+  const magnitude = formatTransferCost(Math.abs(deltaMicrodollars));
+  return {
+    text: `${sign}${magnitude.text}`,
+    exact: `${sign}${magnitude.exact}`,
+    subCent: magnitude.subCent,
+  };
+}
+
+const regionalTierEntries = Object.entries(regionalEgress.microdollarsPerGb) as Array<
+  [keyof typeof regionalEgress.microdollarsPerGb, number]
+>;
+const regionalTierIndex = new Map<string, number>(regionalTierEntries.map(([zone], index) => [zone, index]));
+const otherZoneSeriesIndex = regionalTierEntries.length;
+
+/** Build the pure view model for the Savings regional transfer comparison card. */
+export function buildRegionalTransferComparison(input: RegionalTransferInput): RegionalTransferComparison {
+  const totalEgressGb = Number.isFinite(input.totalEgressGb) && input.totalEgressGb > 0 ? input.totalEgressGb : 0;
+  const state: RegionalTransferComparison["state"] = totalEgressGb <= 0
+    ? "empty"
+    : totalEgressGb < LOW_TRANSFER_THRESHOLD_GB
+      ? "low"
+      : "active";
+  const formattedTotal = formatTransferGb(totalEgressGb);
+
+  const savedRate = input.savedEgressMicrodollarsPerGb != null &&
+    Number.isFinite(input.savedEgressMicrodollarsPerGb) &&
+    input.savedEgressMicrodollarsPerGb >= 0
+    ? input.savedEgressMicrodollarsPerGb
+    : null;
+  const lowestTierRate = Math.min(...regionalTierEntries.map(([, rate]) => rate));
+  const baselineKind: RegionalTransferComparison["baselineKind"] = savedRate !== null ? "saved" : "lowest-tier";
+  const baselineRate = savedRate !== null ? savedRate : lowestTierRate;
+  const currentEstimatedCost = savedRate !== null ? formatTransferCost(totalEgressGb * savedRate) : null;
+
+  const savedMatchesTier = savedRate !== null && regionalTierEntries.some(([, rate]) => rate === savedRate);
+  const rawRows: Array<{
+    id: string;
+    label: string;
+    rateMicrodollarsPerGb: number;
+    isCurrentRate: boolean;
+    isBaseline: boolean;
+    seriesIndex: number | null;
+  }> = [];
+
+  if (savedRate !== null && !savedMatchesTier) {
+    rawRows.push({
+      id: "saved-rate",
+      label: "Current saved rate",
+      rateMicrodollarsPerGb: savedRate,
+      isCurrentRate: true,
+      isBaseline: true,
+      seriesIndex: null,
+    });
+  }
+  for (const [zone, rate] of regionalTierEntries) {
+    const isCurrentRate = savedRate !== null && rate === savedRate;
+    const isBaseline = savedRate !== null ? isCurrentRate : rate === lowestTierRate;
+    rawRows.push({
+      id: zone,
+      label: zone,
+      rateMicrodollarsPerGb: rate,
+      isCurrentRate,
+      isBaseline,
+      seriesIndex: regionalTierIndex.get(zone) ?? null,
+    });
+  }
+
+  const maxRate = rawRows.reduce((max, row) => Math.max(max, row.rateMicrodollarsPerGb), 0);
+  const rateComparisons: RegionalRateComparisonRow[] = rawRows.map((row) => {
+    const diffMicrodollarsPerGb = row.rateMicrodollarsPerGb - baselineRate;
+    const diffPerGbLabel = row.isCurrentRate
+      ? "Current rate"
+      : row.isBaseline
+        ? "Lowest tier"
+        : diffMicrodollarsPerGb === 0
+          ? "Same rate"
+          : diffMicrodollarsPerGb > 0
+            ? `+${formatMicrodollars(diffMicrodollarsPerGb)}/GB`
+            : `-${formatMicrodollars(-diffMicrodollarsPerGb)}/GB`;
+    const diffTone: RegionalRateComparisonRow["diffTone"] = diffMicrodollarsPerGb > 0
+      ? "higher"
+      : diffMicrodollarsPerGb < 0
+        ? "lower"
+        : "neutral";
+    return {
+      ...row,
+      formattedRate: `${formatMicrodollars(row.rateMicrodollarsPerGb)}/GB`,
+      diffMicrodollarsPerGb,
+      diffPerGbLabel,
+      diffTone,
+      estimatedCost: formatTransferCost(totalEgressGb * row.rateMicrodollarsPerGb),
+      diffCostToDate: totalEgressGb > 0 && diffMicrodollarsPerGb !== 0
+        ? formatSignedTransferCostDelta(totalEgressGb * diffMicrodollarsPerGb)
+        : null,
+      barPercent: maxRate > 0 ? Math.round((row.rateMicrodollarsPerGb / maxRate) * 100) : 0,
+    };
+  });
+
+  const trafficSlices: RegionalTransferSlice[] = [];
+  if (state === "active") {
+    const grouped = new Map<string, {
+      zone: string;
+      egressGb: number;
+      regions: Set<string>;
+      rateMicrodollarsPerGb: number | null;
+      seriesIndex: number;
+    }>();
+
+    let groupedSum = 0;
+    for (const entry of input.regions ?? []) {
+      if (!Number.isFinite(entry.egressGb) || entry.egressGb <= 0) continue;
+      const code = entry.region.trim().toUpperCase();
+      const tier = code ? regionalEgressForCode(code) : null;
+      const zone = tier ? tier.zone : "Other regions";
+      const seriesIndex = tier ? (regionalTierIndex.get(tier.zone) ?? otherZoneSeriesIndex) : otherZoneSeriesIndex;
+      const existing = grouped.get(zone);
+      if (existing) {
+        existing.egressGb += entry.egressGb;
+        if (code) existing.regions.add(code);
+      } else {
+        grouped.set(zone, {
+          zone,
+          egressGb: entry.egressGb,
+          regions: code ? new Set([code]) : new Set(),
+          rateMicrodollarsPerGb: tier ? tier.microdollarsPerGb : null,
+          seriesIndex,
+        });
+      }
+      groupedSum += entry.egressGb;
+    }
+
+    if (grouped.size === 0) {
+      grouped.set("All measured regions", {
+        zone: "All measured regions",
+        egressGb: totalEgressGb,
+        regions: new Set(),
+        rateMicrodollarsPerGb: null,
+        seriesIndex: 0,
+      });
+      groupedSum = totalEgressGb;
+    } else if (totalEgressGb - groupedSum > 0.0005) {
+      const remainder = totalEgressGb - groupedSum;
+      const existingOther = grouped.get("Other regions");
+      if (existingOther) {
+        existingOther.egressGb += remainder;
+      } else {
+        grouped.set("Other regions", {
+          zone: "Other regions",
+          egressGb: remainder,
+          regions: new Set(),
+          rateMicrodollarsPerGb: null,
+          seriesIndex: otherZoneSeriesIndex,
+        });
+      }
+      groupedSum += remainder;
+    }
+
+    const sliceTotal = groupedSum > 0 ? groupedSum : totalEgressGb;
+    for (const bucket of grouped.values()) {
+      const sharePercent = sliceTotal > 0 ? (bucket.egressGb / sliceTotal) * 100 : 0;
+      const shareLabel = sharePercent > 0 && sharePercent < 1 ? "< 1%" : `${Math.round(sharePercent)}%`;
+      const sliceRate = bucket.rateMicrodollarsPerGb ?? savedRate;
+      trafficSlices.push({
+        zone: bucket.zone,
+        egressGb: bucket.egressGb,
+        formattedVolume: formatTransferGb(bucket.egressGb),
+        sharePercent,
+        shareLabel,
+        regions: [...bucket.regions].sort(),
+        rateMicrodollarsPerGb: bucket.rateMicrodollarsPerGb,
+        estimatedCost: sliceRate !== null ? formatTransferCost(bucket.egressGb * sliceRate) : null,
+        seriesIndex: bucket.seriesIndex,
+      });
+    }
+    trafficSlices.sort((a, b) => b.egressGb - a.egressGb || a.zone.localeCompare(b.zone));
+  }
+
+  return {
+    state,
+    totalEgressGb,
+    formattedTotal,
+    savedRateMicrodollarsPerGb: savedRate,
+    baselineKind,
+    baselineRateMicrodollarsPerGb: baselineRate,
+    currentEstimatedCost,
+    trafficSlices,
+    rateComparisons,
+  };
 }

@@ -1,4 +1,7 @@
-import { BarChart, LineChart, ScatterChart, type BarSeriesOption, type LineSeriesOption, type ScatterSeriesOption } from "echarts/charts";
+import {
+  BarChart, LineChart, PieChart, ScatterChart,
+  type BarSeriesOption, type LineSeriesOption, type PieSeriesOption, type ScatterSeriesOption,
+} from "echarts/charts";
 import {
   DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent,
   type DataZoomComponentOption, type GridComponentOption, type LegendComponentOption, type ToolboxComponentOption, type TooltipComponentOption,
@@ -13,11 +16,12 @@ import { Button } from "./ui/button.tsx";
 
 export { analyticsDate, analyticsNumber };
 
-use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
+use([BarChart, LineChart, PieChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
 type Options = ComposeOption<
   BarSeriesOption | LineSeriesOption | ScatterSeriesOption | DataZoomComponentOption | GridComponentOption |
   LegendComponentOption | ToolboxComponentOption | TooltipComponentOption
 >;
+type DonutOptions = ComposeOption<PieSeriesOption | TooltipComponentOption>;
 
 const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
 
@@ -28,6 +32,7 @@ export interface ChartPalette {
   text: string;
   ink: string;
   paper: string;
+  surface?: string;
   border: string;
   fieldBorder: string;
   brush: string;
@@ -110,6 +115,7 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
     text: resolveCssColor(style.color, dark, muted),
     ink: readVar("--ink", dark ? "#f1f6ff" : "#101b2e"),
     paper: readVar("--paper", dark ? "#151e2c" : "#ffffff"),
+    surface: readVar("--surface", dark ? "#223045" : "#e6ecf5"),
     border: readVar("--border", dark ? "#788cac" : "#6a7a91"),
     fieldBorder: readVar("--field-border", dark ? "#92a7c7" : "#52627a"),
     brush: readVar("--analytics-brush", dark ? "#60a5fa44" : "#2563eb38"),
@@ -315,4 +321,134 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       {empty && <p className="analytics-chart-empty">No measurements for this range</p>}
     </div>
   </>;
+}
+
+export interface TransferDonutSlice {
+  zone: string;
+  egressGb: number;
+  formattedVolume: string;
+  shareLabel: string;
+  regions: readonly string[];
+  seriesIndex: number;
+}
+
+export function buildTransferDonutOptions({
+  slices,
+  palette,
+}: {
+  slices: readonly TransferDonutSlice[];
+  palette: ChartPalette;
+}): DonutOptions {
+  const gapBorderColor = palette.surface ?? palette.paper;
+  return {
+    animation: false,
+    tooltip: {
+      trigger: "item",
+      renderMode: "richText",
+      confine: true,
+      backgroundColor: palette.paper,
+      borderColor: palette.fieldBorder,
+      textStyle: { color: palette.ink },
+      formatter: (input) => {
+        const item = Array.isArray(input) ? input[0] : input;
+        const slice = (item?.data as { slice?: TransferDonutSlice } | undefined)?.slice;
+        if (!slice) return "";
+        const codes = slice.regions.length > 0 ? ` (${slice.regions.join(", ")})` : "";
+        return `${slice.zone}${codes}\n${slice.formattedVolume} · ${slice.shareLabel}`.replace(/[{}]/g, "");
+      },
+    },
+    series: [{
+      name: "Outbound transfer",
+      type: "pie",
+      radius: ["58%", "86%"],
+      center: ["50%", "50%"],
+      avoidLabelOverlap: true,
+      padAngle: slices.length > 1 ? 2 : 0,
+      itemStyle: {
+        borderColor: gapBorderColor,
+        borderWidth: slices.length > 1 ? 2 : 0,
+        borderRadius: 4,
+      },
+      label: { show: false },
+      labelLine: { show: false },
+      emphasis: {
+        scale: true,
+        scaleSize: 4,
+      },
+      data: slices.map((slice) => ({
+        name: slice.zone,
+        value: slice.egressGb,
+        slice,
+        itemStyle: {
+          color: palette.series[slice.seriesIndex % palette.series.length]!,
+        },
+      })),
+    }],
+  };
+}
+
+export function RegionalTransferDonut({
+  slices,
+  totalLabel,
+}: {
+  slices: readonly TransferDonutSlice[];
+  totalLabel: string;
+}) {
+  const element = useRef<HTMLDivElement>(null);
+  const chart = useRef<EChartsType>(null);
+  const paletteRef = useRef<ChartPalette | null>(null);
+  const [themeRevision, setThemeRevision] = useState(0);
+
+  useEffect(() => {
+    const host = element.current;
+    if (!host) return;
+    const instance = init(host, undefined, { renderer: "canvas" });
+    chart.current = instance;
+    paletteRef.current = resolveChartPalette(host);
+
+    const unsubscribeTheme = subscribeTheme(() => {
+      paletteRef.current = resolveChartPalette(host);
+      setThemeRevision((n) => n + 1);
+    });
+
+    let rafId = 0;
+    const size = new ResizeObserver(() => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        instance.resize();
+      });
+    });
+    size.observe(host);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      size.disconnect();
+      unsubscribeTheme();
+      instance.dispose();
+      chart.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const instance = chart.current;
+    const host = element.current;
+    if (!instance || !host) return;
+    const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
+    instance.setOption(buildTransferDonutOptions({ slices, palette }), { replaceMerge: ["series"] });
+  }, [slices, themeRevision]);
+
+  const ariaSummary = slices.map((slice) => `${slice.zone} ${slice.formattedVolume} (${slice.shareLabel})`).join(", ");
+  return <div className="transfer-donut-frame">
+    <div
+      className="transfer-donut-chart"
+      ref={element}
+      role="img"
+      aria-label={`Outbound transfer by pricing region: ${totalLabel} total. ${ariaSummary}`}
+    />
+    <div className="transfer-donut-center" aria-hidden="true">
+      <strong>{totalLabel}</strong>
+      <span>outbound</span>
+    </div>
+  </div>;
 }

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import {
-  buildPoolLeaderboard, costPerPass, evaluateRightSizing, evaluateScaleToZeroAction, idleSpend, sizing, suggestedCooldown,
+  buildPoolLeaderboard, buildRegionalTransferComparison, costPerPass, evaluateRightSizing,
+  evaluateScaleToZeroAction, formatTransferCost, formatTransferGb, idleSpend, sizing, suggestedCooldown,
 } from "./savings-model.ts";
 import { activeRateCard } from "./usage-model.ts";
 
@@ -271,4 +272,146 @@ test("evaluateRightSizing vetoes over-provisioned shrink and savings when runner
   expect(advice.ram.status).toBe("advisory-only");
   expect(advice.ram.recommendedMiB).toBeGreaterThanOrEqual(3072);
   expect(advice.estimatedMonthlySavingsMicrodollars).toBeNull();
+});
+
+test("formatTransferGb adapts between KB, MB, and GB and never formats nonzero traffic as 0.00 GB", () => {
+  expect(formatTransferGb(0)).toBe("0 MB");
+  expect(formatTransferGb(-2)).toBe("0 MB");
+  expect(formatTransferGb(Number.NaN)).toBe("0 MB");
+  expect(formatTransferGb(0.0000004)).toBe("< 1 KB");
+  expect(formatTransferGb(0.0000025)).toBe("2.5 KB");
+  expect(formatTransferGb(0.0002)).toBe("200 KB");
+  expect(formatTransferGb(0.0009996)).toBe("1 MB");
+  expect(formatTransferGb(0.001)).toBe("1 MB");
+  expect(formatTransferGb(0.005)).toBe("5 MB");
+  expect(formatTransferGb(0.0125)).toBe("12.5 MB");
+  expect(formatTransferGb(0.1284)).toBe("128 MB");
+  expect(formatTransferGb(0.9996)).toBe("1 GB");
+  expect(formatTransferGb(1)).toBe("1 GB");
+  expect(formatTransferGb(1.25)).toBe("1.25 GB");
+  expect(formatTransferGb(12.4)).toBe("12.4 GB");
+  expect(formatTransferGb(125.4)).toBe("125 GB");
+  expect(formatTransferGb(1250)).toBe("1,250 GB");
+  for (const tiny of [1e-9, 0.00001, 0.0002, 0.004, 0.009]) {
+    expect(formatTransferGb(tiny)).not.toContain("0.00 GB");
+  }
+});
+
+test("formatTransferCost displays < $0.01 with exact hover precision below one cent and two decimals at or above one cent", () => {
+  expect(formatTransferCost(0)).toEqual({ text: "$0.00", exact: "$0.00", subCent: false });
+  expect(formatTransferCost(-100)).toEqual({ text: "$0.00", exact: "$0.00", subCent: false });
+  expect(formatTransferCost(0.4)).toEqual({ text: "< $0.01", exact: "< $0.000001", subCent: true });
+  expect(formatTransferCost(2)).toEqual({ text: "< $0.01", exact: "$0.000002", subCent: true });
+  expect(formatTransferCost(500)).toEqual({ text: "< $0.01", exact: "$0.0005", subCent: true });
+  expect(formatTransferCost(9_999)).toEqual({ text: "< $0.01", exact: "$0.009999", subCent: true });
+  expect(formatTransferCost(9_999.6)).toEqual({ text: "$0.01", exact: "$0.01", subCent: false });
+  expect(formatTransferCost(10_000)).toEqual({ text: "$0.01", exact: "$0.01", subCent: false });
+  expect(formatTransferCost(15_000)).toEqual({ text: "$0.02", exact: "$0.015", subCent: false });
+  expect(formatTransferCost(124_000)).toEqual({ text: "$0.12", exact: "$0.124", subCent: false });
+  expect(formatTransferCost(1_250_000)).toEqual({ text: "$1.25", exact: "$1.25", subCent: false });
+});
+
+test("buildRegionalTransferComparison handles empty, low-traffic, multi-region, custom-rate, and unsaved states", () => {
+  // Zero traffic -> compact empty state.
+  const empty = buildRegionalTransferComparison({ totalEgressGb: 0, savedEgressMicrodollarsPerGb: 10_000 });
+  expect(empty.state).toBe("empty");
+  expect(empty.formattedTotal).toBe("0 MB");
+  expect(empty.trafficSlices).toEqual([]);
+  expect(empty.currentEstimatedCost).toEqual({ text: "$0.00", exact: "$0.00", subCent: false });
+
+  // Sub-1 MB traffic -> compact low-traffic state with readable KB and < $0.01 hover precision.
+  const low = buildRegionalTransferComparison({
+    totalEgressGb: 0.0002,
+    regions: [{ region: "DE", egressGb: 0.0002 }],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  expect(low.state).toBe("low");
+  expect(low.formattedTotal).toBe("200 KB");
+  expect(low.trafficSlices).toEqual([]);
+  expect(low.currentEstimatedCost).toEqual({ text: "< $0.01", exact: "$0.000002", subCent: true });
+
+  // Active multi-region traffic with saved rate matching a Bunny tier highlights that tier without duplication.
+  const active = buildRegionalTransferComparison({
+    totalEgressGb: 12.4,
+    regions: [
+      { region: "DE", egressGb: 6.2 },
+      { region: "NY", egressGb: 3.8 },
+      { region: "SG", egressGb: 2.4 },
+      { region: "BR", egressGb: 0 },
+    ],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  expect(active.state).toBe("active");
+  expect(active.formattedTotal).toBe("12.4 GB");
+  expect(active.baselineKind).toBe("saved");
+  expect(active.trafficSlices.map((s) => ({
+    zone: s.zone, formattedVolume: s.formattedVolume, shareLabel: s.shareLabel, regions: s.regions, seriesIndex: s.seriesIndex,
+  }))).toEqual([
+    { zone: "Europe and North America", formattedVolume: "10 GB", shareLabel: "81%", regions: ["DE", "NY"], seriesIndex: 0 },
+    { zone: "Asia and Oceania", formattedVolume: "2.4 GB", shareLabel: "19%", regions: ["SG"], seriesIndex: 1 },
+  ]);
+  expect(active.rateComparisons).toHaveLength(4);
+  expect(active.rateComparisons[0]).toMatchObject({
+    label: "Europe and North America",
+    formattedRate: "$0.01/GB",
+    isCurrentRate: true,
+    diffPerGbLabel: "Current rate",
+    diffCostToDate: null,
+    estimatedCost: { text: "$0.12", exact: "$0.124", subCent: false },
+    barPercent: 17,
+  });
+  expect(active.rateComparisons[1]).toMatchObject({
+    label: "Asia and Oceania",
+    formattedRate: "$0.03/GB",
+    isCurrentRate: false,
+    diffPerGbLabel: "+$0.02/GB",
+    diffTone: "higher",
+    diffCostToDate: { text: "+$0.25", exact: "+$0.248", subCent: false },
+    estimatedCost: { text: "$0.37", exact: "$0.372", subCent: false },
+    barPercent: 50,
+  });
+  expect(active.rateComparisons[3]).toMatchObject({
+    label: "Middle East and Africa",
+    formattedRate: "$0.06/GB",
+    diffPerGbLabel: "+$0.05/GB",
+    estimatedCost: { text: "$0.74", exact: "$0.744", subCent: false },
+    barPercent: 100,
+  });
+
+  // Custom saved rate not matching a Bunny tier prepends a highlighted Current saved rate row with signed diffs.
+  const custom = buildRegionalTransferComparison({
+    totalEgressGb: 10,
+    savedEgressMicrodollarsPerGb: 25_000,
+  });
+  expect(custom.trafficSlices).toEqual([
+    expect.objectContaining({ zone: "All measured regions", formattedVolume: "10 GB", shareLabel: "100%", regions: [] }),
+  ]);
+  expect(custom.rateComparisons).toHaveLength(5);
+  expect(custom.rateComparisons[0]).toMatchObject({
+    id: "saved-rate", label: "Current saved rate", formattedRate: "$0.025/GB", isCurrentRate: true, diffPerGbLabel: "Current rate",
+  });
+  expect(custom.rateComparisons[1]).toMatchObject({
+    label: "Europe and North America", diffPerGbLabel: "-$0.015/GB", diffTone: "lower",
+    diffCostToDate: { text: "-$0.15", exact: "-$0.15", subCent: false },
+  });
+  expect(custom.rateComparisons[2]).toMatchObject({
+    label: "Asia and Oceania", diffPerGbLabel: "+$0.005/GB", diffTone: "higher",
+    diffCostToDate: { text: "+$0.05", exact: "+$0.05", subCent: false },
+  });
+
+  // Unsaved rate card compares against the lowest Bunny tier without claiming a saved rate.
+  const unsaved = buildRegionalTransferComparison({
+    totalEgressGb: 0.05,
+    regions: [{ region: "ZZ", egressGb: 0.03 }],
+    savedEgressMicrodollarsPerGb: null,
+  });
+  expect(unsaved.baselineKind).toBe("lowest-tier");
+  expect(unsaved.rateComparisons.some((r) => r.isCurrentRate)).toBe(false);
+  expect(unsaved.rateComparisons[0]).toMatchObject({
+    label: "Europe and North America", isBaseline: true, diffPerGbLabel: "Lowest tier",
+    estimatedCost: { text: "< $0.01", exact: "$0.0005", subCent: true },
+  });
+  expect(unsaved.trafficSlices).toEqual([
+    expect.objectContaining({ zone: "Other regions", formattedVolume: "50 MB", shareLabel: "100%", regions: ["ZZ"] }),
+  ]);
 });

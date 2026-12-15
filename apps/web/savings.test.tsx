@@ -1,13 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { buildTransferDonutOptions, RegionalTransferDonut, type ChartPalette } from "./analytics-chart.tsx";
 import type { Pool } from "./fleet-model.ts";
 import { queries } from "./queries.ts";
 import Savings, {
-  PoolEfficiencyLeaderboard, RunnerSizing, planSavingsRefresh, projectMonthlyRunnerHours, runScaleToZeroApply,
+  PoolEfficiencyLeaderboard, RegionalTransferCard, RunnerSizing,
+  planSavingsRefresh, projectMonthlyRunnerHours, runScaleToZeroApply,
 } from "./savings.tsx";
-import { buildPoolLeaderboard } from "./savings-model.ts";
+import {
+  LOW_TRANSFER_THRESHOLD_GB, buildPoolLeaderboard, buildRegionalTransferComparison, formatTransferGb,
+} from "./savings-model.ts";
 import type { UsageResponse } from "./usage.tsx";
-import type { PoolJobInsightsView } from "./usage-model.ts";
+import { regionalEgress, type PoolJobInsightsView } from "./usage-model.ts";
 
 const queryKey = ["savings", "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=pool-a"];
 const empty = { reports: {}, seriesLimited: [], events: [], moreEvents: false };
@@ -256,4 +260,208 @@ test("runScaleToZeroApply catches rejections and planSavingsRefresh avoids disab
     ...baseUsage,
     estimate: { ...baseUsage.estimate, forecastUnavailable: "insufficient-coverage" },
   }, "pool-a")).toBeNull();
+});
+
+test("buildTransferDonutOptions uses theme palette tokens for donut slices and tooltips in light and dark themes", () => {
+  const comparison = buildRegionalTransferComparison({
+    totalEgressGb: 12.4,
+    regions: [{ region: "DE", egressGb: 10 }, { region: "SG", egressGb: 2.4 }],
+    savedEgressMicrodollarsPerGb: 10_000,
+  });
+  const lightPalette: ChartPalette = {
+    text: "#43536a", ink: "#101b2e", paper: "#ffffff", surface: "#e6ecf5",
+    border: "#6a7a91", fieldBorder: "#52627a", brush: "#2563eb38",
+    series: ["#0a6e4c", "#1d58c4", "#a84c08", "#a32d6b", "#6f5c08", "#5e3ec2", "#0d6b85", "#b8293d"],
+    events: { scale: "#0d6b85", upgrade: "#5e3ec2", pause: "#a84c08", drain: "#43536a", error: "#b8293d" },
+  };
+  const darkPalette: ChartPalette = {
+    text: "#b4c4dc", ink: "#f1f6ff", paper: "#151e2c", surface: "#223045",
+    border: "#788cac", fieldBorder: "#92a7c7", brush: "#60a5fa44",
+    series: ["#5ee3b3", "#8cb8ff", "#ffb366", "#ff99cc", "#ebd367", "#c4a6ff", "#6bd1ee", "#ff8f9e"],
+    events: { scale: "#6bd1ee", upgrade: "#c4a6ff", pause: "#ffb366", drain: "#b4c4dc", error: "#ff8f9e" },
+  };
+
+  for (const palette of [lightPalette, darkPalette]) {
+    const options = buildTransferDonutOptions({ slices: comparison.trafficSlices, palette });
+    const series = (Array.isArray(options.series) ? options.series[0] : options.series) as {
+      type: string;
+      radius: [string, string];
+      itemStyle: { borderColor: string };
+      data: Array<{ name: string; value: number; itemStyle: { color: string }; slice: unknown }>;
+    };
+    expect(series.type).toBe("pie");
+    expect(series.radius).toEqual(["58%", "86%"]);
+    expect(series.itemStyle.borderColor).toBe(palette.surface!);
+    expect(series.data).toHaveLength(2);
+    expect(series.data[0]!.itemStyle.color).toBe(palette.series[0]);
+    expect(series.data[1]!.itemStyle.color).toBe(palette.series[1]);
+
+    const tooltip = options.tooltip as {
+      backgroundColor: string;
+      borderColor: string;
+      textStyle: { color: string };
+      formatter: (item: { data: unknown }) => string;
+    };
+    expect(tooltip.backgroundColor).toBe(palette.paper);
+    expect(tooltip.borderColor).toBe(palette.fieldBorder);
+    expect(tooltip.textStyle.color).toBe(palette.ink);
+    expect(tooltip.formatter({ data: series.data[0]! })).toBe("Europe and North America (DE)\n10 GB · 81%");
+  }
+
+  const donutHtml = renderToStaticMarkup(
+    <RegionalTransferDonut slices={comparison.trafficSlices} totalLabel={comparison.formattedTotal} />,
+  );
+  expect(donutHtml).toContain('class="transfer-donut-chart"');
+  expect(donutHtml).toContain('role="img"');
+  expect(donutHtml).toContain('aria-label="Outbound transfer by pricing region: 12.4 GB total. Europe and North America 10 GB (81%), Asia and Oceania 2.4 GB (19%)"');
+  expect(donutHtml).toContain("<strong>12.4 GB</strong>");
+});
+
+test("RegionalTransferCard renders compact empty and low-traffic states with dynamic threshold and accessible exact values", () => {
+  const threshold = formatTransferGb(LOW_TRANSFER_THRESHOLD_GB);
+  const emptyHtml = renderToStaticMarkup(
+    <RegionalTransferCard comparison={buildRegionalTransferComparison({
+      totalEgressGb: 0,
+      savedEgressMicrodollarsPerGb: null,
+    })} />,
+  );
+  expect(emptyHtml).toContain("Regional transfer comparison");
+  expect(emptyHtml).toContain('data-state="empty"');
+  expect(emptyHtml).toContain("0 MB");
+  expect(emptyHtml).toContain("No outbound transfer recorded this month yet.");
+  expect(emptyHtml).toContain("Using built-in Bunny regional egress rates.");
+  expect(emptyHtml).not.toContain("transfer-donut-chart");
+  expect(emptyHtml).not.toContain("Loading chart");
+  expect(emptyHtml).not.toContain("transfer-rates-table");
+  expect(emptyHtml).toContain(regionalEgress.source);
+  expect(emptyHtml).toContain(`checked ${regionalEgress.checked}`);
+
+  const lowHtml = renderToStaticMarkup(
+    <RegionalTransferCard comparison={buildRegionalTransferComparison({
+      totalEgressGb: 0.0002,
+      regions: [{ region: "DE", egressGb: 0.0002 }],
+      savedEgressMicrodollarsPerGb: 10_000,
+    })} />,
+  );
+  expect(lowHtml).toContain('data-state="low"');
+  expect(lowHtml).toContain("200 KB");
+  expect(lowHtml).toContain(`under ${threshold}`);
+  expect(lowHtml).toContain(`reaches ${threshold}`);
+  expect(lowHtml).toContain("&lt; $0.01");
+  expect(lowHtml).toContain('tabindex="0"');
+  expect(lowHtml).toContain('title="Exact: $0.000002"');
+  expect(lowHtml).toContain('data-exact="Exact: $0.000002"');
+  expect(lowHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.000002)"');
+  expect(lowHtml).not.toContain("0.00 GB");
+  expect(lowHtml).not.toContain("transfer-donut-chart");
+  expect(lowHtml).not.toContain("Loading chart");
+  expect(lowHtml).toContain(regionalEgress.source);
+  expect(lowHtml).toContain(`checked ${regionalEgress.checked}`);
+});
+
+test("RegionalTransferCard renders month-to-date labels, lazy donut slot, keyboard-accessible sub-cent costs, and source footnote", () => {
+  // Small active transfer (5 MB): adaptive MB unit + keyboard-focusable < $0.01 with exact detail.
+  const subCentHtml = renderToStaticMarkup(
+    <RegionalTransferCard comparison={buildRegionalTransferComparison({
+      totalEgressGb: 0.005,
+      regions: [{ region: "DE", egressGb: 0.005 }],
+      savedEgressMicrodollarsPerGb: 10_000,
+    })} />,
+  );
+  expect(subCentHtml).toContain("5 MB");
+  expect(subCentHtml).not.toContain("0.00 GB");
+  expect(subCentHtml).toContain("&lt; $0.01");
+  expect(subCentHtml).toContain('tabindex="0"');
+  expect(subCentHtml).toContain('title="Exact: $0.00005"');
+  expect(subCentHtml).toContain('aria-label="&lt; $0.01 (Exact: $0.00005)"');
+  expect(subCentHtml).toContain('class="transfer-donut-chart"');
+  expect(subCentHtml).toContain("Current rate");
+  expect(subCentHtml).toContain("Est. cost to date");
+  expect(subCentHtml).not.toContain("Est. month cost");
+  expect(subCentHtml).not.toContain("/mo");
+
+  // Multi-region active transfer renders both pricing zones, highlights current rate, shows to-date diffs, and keeps footnote.
+  const multiHtml = renderToStaticMarkup(
+    <RegionalTransferCard comparison={buildRegionalTransferComparison({
+      totalEgressGb: 12.4,
+      regions: [
+        { region: "DE", egressGb: 6.2 },
+        { region: "NY", egressGb: 3.8 },
+        { region: "SG", egressGb: 2.4 },
+      ],
+      savedEgressMicrodollarsPerGb: 10_000,
+    })} />,
+  );
+  expect(multiHtml).toContain("12.4 GB");
+  expect(multiHtml).toContain("outbound so far");
+  expect(multiHtml).toContain("Outbound traffic by region");
+  expect(multiHtml).toContain("(DE, NY)");
+  expect(multiHtml).toContain("(SG)");
+  expect(multiHtml).toContain("Per-region rate comparison");
+  expect(multiHtml).toContain("Est. cost to date");
+  expect(multiHtml).not.toContain("Est. month cost");
+  expect(multiHtml).not.toContain("/mo");
+  expect(multiHtml).toContain("+$0.25 to date");
+  expect(multiHtml).toContain('title="Exact difference to date: +$0.248"');
+  expect(multiHtml).toContain('data-current="true"');
+  expect(multiHtml).toContain("Current rate");
+  expect(multiHtml).toContain("+$0.02/GB");
+  expect(multiHtml).toContain("+$0.035/GB");
+  expect(multiHtml).toContain("+$0.05/GB");
+  expect(multiHtml).toContain("$0.12");
+  expect(multiHtml).toContain("$0.37");
+  expect(multiHtml).toContain("$0.56");
+  expect(multiHtml).toContain("$0.74");
+  expect(multiHtml).toContain(regionalEgress.source);
+  expect(multiHtml).toContain(`checked ${regionalEgress.checked}`);
+  expect(multiHtml.toLowerCase()).not.toContain("ceiling");
+});
+
+test("Savings page wires regional transfer card from usage data for both zero and multi-region traffic", () => {
+  const usageKey = ["savings", "/v1/usage?"];
+  const makeTotals = (egressGb: number) => ({
+    coreHours: 1, ramBlockHours: 16, ramGbHours: 1, egressGb, runnerHours: 1,
+    expectedPodMinutes: 60, completePodMinutes: 60, unpricedPodMinutes: 0,
+    pricedMinutes: { cpu: 60, ram: 60, egress: 60, any: 60 },
+    cost: { cpu: 20_000, ram: 16_000, egress: Math.round(egressGb * 10_000), total: 36_000 + Math.round(egressGb * 10_000) },
+  });
+  const baseUsage = (egressGb: number, regions: Array<{ region: string; egressGb: number }>) => ({
+    period: { start: Date.UTC(2026, 11, 1), end: Date.UTC(2027, 0, 1), current: true },
+    estimate: {
+      through: Date.UTC(2026, 11, 10),
+      totals: makeTotals(egressGb),
+      pools: [],
+      regions: regions.map((r) => ({ region: r.region, ...makeTotals(r.egressGb) })),
+      complete: true,
+      forecast: null,
+      forecastUnavailable: "too-early" as const,
+      source: "validated-estimate" as const,
+      measured: true,
+      lastCollectedAt: Date.UTC(2026, 11, 10),
+    },
+    rateCards: [{ effectiveFrom: 0, cpuCoreHour: 20_000, ramBlockHour: 1_000, egressGb: 10_000 }],
+    provider: { monthlyCost: null, apps: 0, observedAt: null, note: "" },
+    assumptions: [],
+  }) as unknown as UsageResponse;
+
+  try {
+    queries.setQueryData(usageKey, baseUsage(0, []));
+    const zeroHtml = renderToStaticMarkup(<Savings pools={[]} />);
+    expect(zeroHtml).toContain("Regional transfer comparison");
+    expect(zeroHtml).toContain('data-state="empty"');
+    expect(zeroHtml).toContain("0 MB");
+
+    queries.setQueryData(usageKey, baseUsage(4.5, [
+      { region: "DE", egressGb: 3.5 },
+      { region: "BR", egressGb: 1.0 },
+    ]));
+    const activeHtml = renderToStaticMarkup(<Savings pools={[]} />);
+    expect(activeHtml).toContain("4.5 GB");
+    expect(activeHtml).toContain("Europe and North America");
+    expect(activeHtml).toContain("South America");
+    expect(activeHtml).toContain('class="transfer-donut-chart"');
+    expect(activeHtml).toContain("+$0.035/GB");
+  } finally {
+    queries.removeQueries({ queryKey: usageKey, exact: true });
+  }
 });
