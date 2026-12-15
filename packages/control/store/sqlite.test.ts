@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
+import { recordJobResources } from "./telemetry";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
 } from "./contracts";
 import {
   ControlStoreBusyError,
+  parameterNames,
   SqliteControlStore,
   type OperationSubmission,
   type OperationSubmissionResult,
@@ -125,7 +127,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }]);
   });
 });
 
@@ -139,7 +141,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }]);
   });
 });
 
@@ -490,7 +492,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -656,5 +658,77 @@ test("a statement given a parameter it doesn't use is refused, as Bunny Database
     await expect(first.runBatch([{ sql: "SELECT '$b' AS a -- $c", args: { $b: 1 } }])).rejects.toThrow("no parameter $b");
     await expect(first.runBatch([{ sql: "SELECT 1 AS a /* $c */", args: { $c: 1 } }])).rejects.toThrow("no parameter $c");
     expect(await first.runBatch([{ sql: "SELECT $scope::name(tag) AS a", args: { "$scope::name(tag)": 3 } }])).toEqual([[{ a: 3 }]]);
+  });
+});
+
+test("migration 019 creates composite hot-query indexes and parameterNames evicts oldest key only", () => {
+  return withStore(({ first, observe }) => {
+    expect(first.applyMigrations(first.claimLease("manager", 100)!)).toBe(true);
+    const indexes = new Set(
+      (observe.query("SELECT name FROM sqlite_schema WHERE type = 'index'").all() as Array<{ name: string }>)
+        .map(({ name }) => name),
+    );
+    for (const expected of [
+      "metric_buckets_usage",
+      "capacity_policy_changed",
+      "budget_events_occurred",
+      "pool_events_occurred",
+      "pods_runner_seen",
+    ]) {
+      expect(indexes.has(expected)).toBe(true);
+    }
+
+    const prefix = `SELECT $p FROM t_${crypto.randomUUID().replaceAll("-", "")}_`;
+    const firstSql = `${prefix}0`;
+    const firstSet = parameterNames(firstSql);
+    let recentSql = "";
+    let recentSet: Set<string> | null = null;
+    for (let i = 1; i <= 520; i++) {
+      const sql = `${prefix}${i}`;
+      const parsed = parameterNames(sql);
+      if (i === 510) {
+        recentSql = sql;
+        recentSet = parsed;
+      }
+    }
+    // Single-entry eviction keeps recent entries cached while evicting the oldest.
+    expect(parameterNames(recentSql)).toBe(recentSet!);
+    expect(parameterNames(firstSql)).not.toBe(firstSet);
+  });
+});
+
+test("recordJobResources throttles 400-day pruning to once per hour per store", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 100)!;
+    first.applyMigrations(lease);
+    seedPools(observe);
+    addRunner(observe, "one", "pool-a", 1, "app-a");
+    const day = 86_400_000;
+    const base = 500 * day;
+    const job = (id: string, reportedAt: number) => ({
+      jobId: id, runnerId: "one", poolId: "pool-a", podId: "pod-1", startedAt: 1, finishedAt: 2,
+      peakMemoryBytes: 100, cpuSeconds: 1, diskGrowthBytes: 0, oomKills: 0, throttledSeconds: 0,
+      checkoutSeconds: 0, artifactSeconds: 0, reportedAt,
+    });
+    const deleteCounts: number[] = [];
+    const tracked = {
+      runBatch(statements: Parameters<typeof first.runBatch>[0]) {
+        deleteCounts.push(statements.filter(({ sql }) => sql.startsWith("DELETE FROM job_resources")).length);
+        return first.runBatch(statements);
+      },
+    };
+    const id1 = "00000000-0000-4000-8000-000000000001";
+    const id2 = "00000000-0000-4000-8000-000000000002";
+    const id3 = "00000000-0000-4000-8000-000000000003";
+    const idOld = "00000000-0000-4000-8000-000000000099";
+    observe.run(`INSERT INTO job_resources (job_id, runner_id, pool_id, pod_id, started_at, finished_at, reported_at)
+      VALUES ('${idOld}', 'one', 'pool-a', 'pod-1', 1, 2, ${base - 401 * day})`);
+    await recordJobResources(tracked, [job(id1, base)], base);
+    await recordJobResources(tracked, [job(id2, base + 60_000)], base + 60_000);
+    await recordJobResources(tracked, [job(id3, base + 60 * 60_000)], base + 60 * 60_000);
+    expect(deleteCounts).toEqual([1, 0, 1]);
+    expect(observe.query("SELECT job_id FROM job_resources ORDER BY job_id").all()).toEqual([
+      { job_id: id1 }, { job_id: id2 }, { job_id: id3 },
+    ]);
   });
 });

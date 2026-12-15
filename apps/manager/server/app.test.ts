@@ -146,3 +146,98 @@ test("stopping the control loop waits for a stuck pass only as long as it is tol
     await loop.stop();
   }
 });
+
+test("small known-length JSON responses skip gzip while preserving private no-store", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { loadAssets } = await import("./app.ts");
+  const dir = mkdtempSync(join(tmpdir(), "app-gzip-skip-"));
+  try {
+    const html = `<!doctype html><html><body>${"index ".repeat(100)}</body></html>`;
+    writeFileSync(join(dir, "index.html"), html);
+    const assets = await loadAssets(dir);
+    const smallJson = JSON.stringify({ ok: true });
+    const smallHandler = async () => new Response(smallJson, {
+      headers: { "Content-Type": "application/json", "Content-Length": String(smallJson.length) },
+    });
+    const fetch = createManagerApp({
+      publicUrl: "https://ci-admin.example.test",
+      auth: smallHandler, fleet: smallHandler, operations: smallHandler, policies: smallHandler,
+      metrics: smallHandler, usage: smallHandler, budgets: smallHandler, telemetry: smallHandler,
+      activity: smallHandler, stream: smallHandler, releases: smallHandler,
+      assets, ready: () => true,
+      limits: { login: new RateLimiter(30, 60_000), denied: new RateLimiter(120, 60_000) },
+    });
+    const send = (path: string, extraHeaders: Record<string, string> = {}) => fetch(new Request(`http://10.0.0.5:3000${path}`, {
+      headers: { Host: "ci-admin.example.test", ...extraHeaders },
+    }), "peer");
+
+    const index = await send("/");
+    expect(index.status).toBe(200);
+    expect(index.headers.get("Cache-Control")).toBe("private, no-store");
+
+    const smallApi = await send("/v1/fleet", { "Accept-Encoding": "gzip" });
+    expect(smallApi.headers.get("Content-Encoding")).toBeNull();
+    expect(smallApi.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await smallApi.text()).toBe(smallJson);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createFleetReader caps concurrent Bunny getOverview calls at 6 across overlapping batches", async () => {
+  const { createFleetReader } = await import("./observe.ts");
+  let active = 0;
+  let peak = 0;
+  let completed = 0;
+  let triggeredSecondWave = false;
+  const makeRunners = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => ({
+    runnerId: `${prefix}-runner-${i}`, slot: i + 1, plannedName: `${prefix}-${i}`, appId: `${prefix}-app-${i}`,
+    releaseDigest: "sha256:fixture", state: "ready",
+  }));
+  const poolA = {
+    poolId: "pool-a", revision: 1, queueId: "q-1", queueKey: "ci-a", region: "DE",
+    namePattern: "a-%d", desiredVersion: "0.2.0", runners: makeRunners("a", 12),
+  };
+  const poolB = {
+    poolId: "pool-b", revision: 1, queueId: "q-2", queueKey: "ci-b", region: "DE",
+    namePattern: "b-%d", desiredVersion: "0.2.0", runners: makeRunners("b", 12),
+  };
+  let secondWave: Promise<Awaited<ReturnType<typeof readPools>>> | undefined;
+  const readPools = createFleetReader({
+    store: {
+      listPools: (selection) => selection === "*"
+        ? [poolA, poolB]
+        : [poolA, poolB].filter(({ poolId }) => selection.includes(poolId)),
+    },
+    bunny: {
+      getOverview: async () => {
+        peak = Math.max(peak, ++active);
+        await Bun.sleep(2);
+        active--;
+        completed++;
+        // Trigger a second pool refresh right as tasks complete to exercise slot handoff races.
+        if (!triggeredSecondWave && completed === 1) {
+          triggeredSecondWave = true;
+          secondWave = readPools({ poolIds: ["pool-b"] });
+        }
+        return {
+          status: "active", activeInstances: 1, desiredInstances: 1,
+          limits: { cpuCores: 2, ramBytes: 1024, outboundBytesPerSecond: null }, regions: [],
+        };
+      },
+    },
+    buildkite: {
+      listAgents: async () => [],
+      getAgent: async () => { throw new Error("unused"); },
+      getAgentStatus: async () => { throw new Error("unused"); },
+    },
+  });
+  const [a] = await readPools({ poolIds: ["pool-a"] });
+  expect(secondWave).toBeDefined();
+  const [b] = await secondWave!;
+  expect(a?.current?.runners).toHaveLength(12);
+  expect(b?.current?.runners).toHaveLength(12);
+  expect(peak).toBe(6);
+});

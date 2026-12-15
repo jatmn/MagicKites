@@ -1,6 +1,6 @@
 import type { BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
-import { loadLoopState } from "../store/loop.ts";
+import { listActiveRunnerApps } from "../store/loop.ts";
 import {
   lastCostSnapshotAttempt, readUsagePeriodInputs, recordCostSnapshots, type CostSnapshot, type RateCard,
 } from "../store/usage.ts";
@@ -61,16 +61,13 @@ export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ a
   // The interval counts from the last attempt, so a round where every read failed isn't retried every pass.
   const last = await lastCostSnapshotAttempt(deps.store);
   if (last !== null && now - last < snapshotIntervalMs && now >= last) return null;
-  const state = await loadLoopState(deps.store);
-  const targets = state.pools.flatMap((pool) =>
-    pool.runners.filter((runner) => runner.appId).map((runner) => ({ poolId: pool.poolId, runner })),
-  );
+  const targets = await listActiveRunnerApps(deps.store);
   const snapshots: CostSnapshot[] = [];
   let failed = 0;
   const failedPools = new Set<string>();
   for (let offset = 0; offset < targets.length; offset += snapshotConcurrency) {
-    await Promise.all(targets.slice(offset, offset + snapshotConcurrency).map(async ({ poolId, runner }) => {
-      const appId = runner.appId!;
+    await Promise.all(targets.slice(offset, offset + snapshotConcurrency).map(async (runner) => {
+      const { poolId, appId } = runner;
       try {
         const { monthlyCost } = await deps.bunny.getSummary(appId);
         snapshots.push({ appId, poolId, observedAt: now, monthlyCost });

@@ -312,3 +312,25 @@ esac
   expect(result.exitCode).toBe(0);
   expect(f.payloads().map(({ sample }) => sample.throttledSeconds)).toEqual([1.5, 4.5, 1.5]);
 });
+
+test("leftovers deduplicates and caps at 10 unique names in pure POSIX sh without sort or head", () => {
+  const f = fixture();
+  // Create 12 unique leftover executables plus duplicates; block sort and head to prove zero forks to them.
+  for (let i = 1; i <= 12; i++) {
+    mkdirSync(join(f.proc, `${100 + i}`));
+    writeFileSync(join(f.proc, `${100 + i}`, "comm"), `worker-${i}\n`);
+  }
+  mkdirSync(join(f.proc, "200"));
+  writeFileSync(join(f.proc, "200", "comm"), "worker-1\n");
+  mkdirSync(join(f.proc, "201"));
+  writeFileSync(join(f.proc, "201", "comm"), "node\n");
+  for (const tool of ["sort", "head"]) {
+    writeFileSync(join(f.bin, tool), `#!/bin/sh\necho "unexpected ${tool} invocation" >&2\nexit 99\n`, { mode: 0o755 });
+  }
+  const result = f.run();
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).not.toContain("unexpected");
+  const [{ sample }] = f.payloads();
+  expect(sample.leftovers).toHaveLength(10);
+  expect(new Set(sample.leftovers).size).toBe(10);
+});

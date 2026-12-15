@@ -21,6 +21,8 @@ const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const podPattern = /^[A-Za-z0-9._-]{1,128}$/;
 const jobPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const executablePattern = /^[A-Za-z0-9._+-]{1,32}$/;
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
 
 /** What a runner reported about its pod. Every value is the runner's own claim. */
 export interface ReportedDetail {
@@ -143,7 +145,7 @@ async function readBody(request: Request): Promise<string> {
     }
     chunks.push(value);
   }
-  return new TextDecoder().decode(Buffer.concat(chunks));
+  return textDecoder.decode(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks));
 }
 
 /**
@@ -192,7 +194,7 @@ export function createTelemetryRoute(options: {
       if (!tokenPattern.test(token)) throw new Refused(401, "invalid-token");
       if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
       const text = await readBody(request);
-      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+      const hash = new Uint8Array(new Bun.CryptoHasher("sha256").update(textEncoder.encode(token)).digest());
       const key = Buffer.from(hash).toString("hex");
       let runner = options.telemetry.known(key);
       if (!runner) {

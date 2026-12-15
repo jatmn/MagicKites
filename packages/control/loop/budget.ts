@@ -36,6 +36,109 @@ const zeroTotals: UsageTotals = {
   unpricedPodMinutes: 0, pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 }, cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
 };
 
+const lastEvaluationKey = new WeakMap<object, string>();
+
+interface BudgetInputStamp {
+  fiveMinuteMark: number | null;
+  hourlyMark: number | null;
+  rateCount: number;
+  rateMaxChanged: number | null;
+  collectedCount: number;
+  collectedMax: number;
+  collectedSum: number;
+  unmeasuredByPool: string;
+  podCount: number;
+  podMaxLastSeen: number;
+  activePodRunners: number;
+  bucketMaxFetched: number;
+}
+
+async function readBudgetInputStamp(store: BatchRunner, periodStartMs: number, now: number): Promise<BudgetInputStamp> {
+  const [watermarks, rates, collected, unmeasured, pods, buckets] = await store.runBatch([
+    { sql: "SELECT name, position FROM metric_watermarks WHERE name IN ('rollup:five-minute', 'rollup:hourly')" },
+    { sql: "SELECT count(*) AS count, max(changed_at) AS maxChanged FROM rate_cards" },
+    {
+      sql: `SELECT count(*) AS count, coalesce(max(position), -1) AS maxPos, coalesce(sum(position), 0) AS sumPos
+        FROM metric_watermarks WHERE name >= 'collected:' AND name < 'collected;'`,
+    },
+    {
+      sql: `SELECT pool_id AS poolId, count(*) AS count FROM runners
+        WHERE deleted_at IS NULL AND app_id IS NOT NULL AND state IN ('starting', 'ready', 'draining')
+          AND created_at < $settled
+          AND NOT EXISTS (SELECT 1 FROM metric_watermarks WHERE name = 'collected:' || app_id)
+        GROUP BY pool_id
+        ORDER BY pool_id`,
+      args: { $settled: now - 5 * 60_000 },
+    },
+    {
+      sql: `SELECT count(*) AS count, coalesce(max(p.last_seen_at), -1) AS maxLastSeen,
+          coalesce(sum(CASE WHEN r.state IN ('starting', 'ready', 'draining') THEN 1 ELSE 0 END), 0) AS activeRunners
+        FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id`,
+    },
+    {
+      sql: `SELECT coalesce(max(fetched_at), -1) AS maxFetched FROM metric_buckets
+        WHERE scope_kind = 'pod' AND tier IN ('five-minute', 'hourly') AND bucket_start >= $periodStart`,
+      args: { $periodStart: periodStartMs },
+    },
+  ]);
+  const marks = new Map(watermarks!.map((row) => [String(row.name), Number(row.position)]));
+  const optNum = (value: unknown) => value === null || value === undefined ? null : Number(value);
+  return {
+    fiveMinuteMark: marks.get("rollup:five-minute") ?? null,
+    hourlyMark: marks.get("rollup:hourly") ?? null,
+    rateCount: Number(rates![0]?.count ?? 0),
+    rateMaxChanged: optNum(rates![0]?.maxChanged),
+    collectedCount: Number(collected![0]?.count ?? 0),
+    collectedMax: Number(collected![0]?.maxPos ?? -1),
+    collectedSum: Number(collected![0]?.sumPos ?? 0),
+    unmeasuredByPool: unmeasured!.map((row) => `${String(row.poolId)}=${Number(row.count)}`).join(","),
+    podCount: Number(pods![0]?.count ?? 0),
+    podMaxLastSeen: Number(pods![0]?.maxLastSeen ?? -1),
+    activePodRunners: Number(pods![0]?.activeRunners ?? 0),
+    bucketMaxFetched: Number(buckets![0]?.maxFetched ?? -1),
+  };
+}
+
+function budgetScopeSignature(
+  stored: StoredBudget,
+  override?: { version: number; holdGeneration: number; hasHold: boolean; evaluated: boolean },
+): string {
+  const { policy } = stored;
+  const version = override?.version ?? stored.version;
+  const holdGeneration = override?.holdGeneration ?? stored.holdGeneration;
+  const hasHold = override ? override.hasHold : stored.hold !== null;
+  const evaluated = override ? override.evaluated : stored.evaluatedAt !== null;
+  return [
+    stored.scope.id, policy.revision, policy.changedAt ?? "", policy.mode, policy.limitMicrodollars ?? "",
+    policy.reserveMicrodollars, policy.warningMicrodollars ?? "", policy.runnerAllowanceMicrodollars,
+    version, holdGeneration, hasHold ? 1 : 0, evaluated ? 1 : 0,
+  ].join(":");
+}
+
+function buildEvaluationKey(
+  stamp: BudgetInputStamp,
+  periodStartMs: number,
+  through: number,
+  verified: boolean,
+  fleet: StoredBudget,
+  pools: ReadonlyMap<string, StoredBudget>,
+  overrides?: ReadonlyMap<string, { version: number; holdGeneration: number; hasHold: boolean; evaluated: boolean }>,
+): string {
+  const poolSigs = [...pools.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, stored]) => budgetScopeSignature(stored, overrides?.get(`pool:${id}`)));
+  return [
+    periodStartMs, through, verified ? 1 : 0,
+    stamp.fiveMinuteMark ?? "", stamp.hourlyMark ?? "",
+    stamp.rateCount, stamp.rateMaxChanged ?? "",
+    stamp.collectedCount, stamp.collectedMax, stamp.collectedSum,
+    stamp.unmeasuredByPool,
+    stamp.podCount, stamp.podMaxLastSeen, stamp.activePodRunners, stamp.bucketMaxFetched,
+    budgetScopeSignature(fleet, overrides?.get("fleet:*")),
+    ...poolSigs,
+  ].join("|");
+}
+
 /**
  * Evaluate the fleet's and every pool's budget against this month's usage,
  * persist latched holds and the usage they were judged with, and say what
@@ -70,7 +173,57 @@ export async function evaluateBudgets(
     return result;
   };
 
+  // When no scope has a limit or an active hold, budgets allow growth without scanning usage.
+  const anyLimitOrHold = fleet.policy.limitMicrodollars !== null || fleet.hold !== null ||
+    [...pools.values()].some((pool) => pool.policy.limitMicrodollars !== null || pool.hold !== null);
+  if (!anyLimitOrHold) {
+    for (const [poolId, pool] of pools) {
+      result.set(poolId, {
+        mayGrow: true,
+        shutdown: false,
+        reason: null,
+        targetBudgets: { fleet: targetBudgetState(fleet), pool: targetBudgetState(pool) },
+      });
+    }
+    return result;
+  }
+
   const period = utcBudgetPeriod(now);
+  const verified = deps.verified.has("usage-estimate");
+  const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };
+
+  let stamp: BudgetInputStamp;
+  try {
+    stamp = await readBudgetInputStamp(deps.store, period.startMs, now);
+  } catch (error) {
+    deps.log?.("budget-usage-measurement-error", { error: providerErrorKind(error) });
+    return fallback();
+  }
+  const expectedThrough = Math.max(period.startMs, Math.min(stamp.fiveMinuteMark ?? period.startMs, period.endMs, now));
+  const inputKey = buildEvaluationKey(stamp, period.startMs, expectedThrough, verified, fleet, pools);
+  const allHaveStoredUsage = fleet.evaluatedAt !== null && fleet.usage !== null &&
+    [...pools.values()].every((pool) => pool.evaluatedAt !== null && pool.usage !== null);
+  if (allHaveStoredUsage && lastEvaluationKey.get(deps.store) === inputKey) {
+    let wouldLatch = false;
+    for (const [poolId, stored] of pools) {
+      const decision = evaluatePoolBudgets(budgetStateOf(fleet), budgetStateOf(stored), clock, null);
+      if (decision.fleet.holdGeneration !== fleet.holdGeneration || decision.pool.holdGeneration !== stored.holdGeneration) {
+        wouldLatch = true;
+        break;
+      }
+      const growth = admitRunner(fleet, stored, now);
+      const denial = growth.decision.fleet.denial ?? growth.decision.pool.denial;
+      result.set(poolId, {
+        mayGrow: growth.admission !== null,
+        shutdown: decision.requestShutdown,
+        reason: denial ? `budget-${denial}` : null,
+        targetBudgets: { fleet: targetBudgetState(fleet, decision.fleet), pool: targetBudgetState(stored, decision.pool) },
+      });
+    }
+    if (!wouldLatch) return result;
+    result.clear();
+  }
+
   let measured;
   try {
     measured = await measurePeriod(deps.store, { poolIds: "*", period, now });
@@ -78,16 +231,15 @@ export async function evaluateBudgets(
     deps.log?.("budget-usage-measurement-error", { error: providerErrorKind(error) });
     return fallback();
   }
-  const verified = deps.verified.has("usage-estimate");
   // A live runner whose app has never been collected has unknown usage, so its scope isn't complete.
   const unmeasured = measured.unmeasured;
   const usageOf = (totals: UsageTotals, complete: boolean): BudgetUsage =>
     budgetUsageOf(totals, period, measured.estimate.through, measured.measured && complete, verified);
   const fleetUsage = usageOf(measured.estimate.totals, unmeasured.size === 0);
   const poolUsage = new Map(measured.estimate.pools.map(({ poolId, ...totals }) => [poolId, usageOf(totals, !unmeasured.has(poolId))]));
-  const clock = { nowMs: now, maxUsageAgeMs: budgetUsageMaxAgeMs };
 
   const evaluations: BudgetEvaluation[] = [];
+  const writtenOverrides = new Map<string, { version: number; holdGeneration: number; hasHold: boolean; evaluated: boolean }>();
   const sameJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
   const record = (stored: StoredBudget, decision: BudgetDecision, usage: BudgetUsage) => {
     const unchanged = stored.evaluatedAt !== null &&
@@ -98,6 +250,12 @@ export async function evaluateBudgets(
     evaluations.push({
       scope: stored.scope, expectedVersion: stored.version, hold: decision.hold, holdGeneration: decision.holdGeneration,
       usage, latched: decision.holdGeneration > stored.holdGeneration,
+    });
+    writtenOverrides.set(`${stored.scope.kind}:${stored.scope.id}`, {
+      version: stored.version + 1,
+      holdGeneration: decision.holdGeneration,
+      hasHold: decision.hold !== null,
+      evaluated: true,
     });
   };
   let fleetDecision: BudgetDecision | null = null;
@@ -126,6 +284,7 @@ export async function evaluateBudgets(
     try {
       await recordBudgetEvaluations(deps.store, lease, evaluations, now);
     } catch (error) {
+      lastEvaluationKey.delete(deps.store);
       deps.log?.("budget-evaluation-write-error", { error: providerErrorKind(error) });
       // A release or policy edit raced this pass, so these decisions may be stale: act only on the holds as
       // stored, and evaluate again next pass. A shutdown never starts from a hold that wasn't saved.
@@ -133,5 +292,9 @@ export async function evaluateBudgets(
       return fallback();
     }
   }
+  lastEvaluationKey.set(
+    deps.store,
+    buildEvaluationKey(stamp, period.startMs, measured.estimate.through, verified, fleet, pools, writtenOverrides),
+  );
   return result;
 }

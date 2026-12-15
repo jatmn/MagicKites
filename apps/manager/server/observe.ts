@@ -80,6 +80,26 @@ const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lo
 // A refresh can outlive an HTTP response and span several provider requests.
 const observationLifetimeMs = 60_000;
 const queueStatusBatchSize = 8;
+const overviewConcurrency = 6;
+
+function createLimiter(limit: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async function run<T>(task: () => Promise<T>): Promise<T> {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => { waiting.push(resolve); });
+    } else {
+      active++;
+    }
+    try {
+      return await task();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
 
 /** Bunny pod and container observations both report live workloads as ready. */
 export function isBunnyReadyStatus(status: string): boolean {
@@ -164,6 +184,7 @@ export function createFleetReader(sources: FleetSources) {
   const responseReserveMs = sources.responseReserveMs ?? 1_000;
   const observations = new Map<string, PoolObservation>();
   const queueReads = new Map<string, QueueRead>();
+  const limitOverview = createLimiter(overviewConcurrency);
   const queueIdentity = (pool: PoolRecord) => JSON.stringify([pool.queueId, pool.queueKey]);
   const pendingStoreReads = new Set<number>();
   const scopedAbsences = new Map<string, number>();
@@ -249,15 +270,25 @@ export function createFleetReader(sources: FleetSources) {
   ) {
     // Show every runner that is not yet deleted, including one being deleted.
     const live = pool.runners;
+    let poolFailed = false;
     const [registrations, overviews] = await Promise.all([
       queue.listed,
-      Promise.all(live.map((runner) => runner.appId === null ? null : sources.bunny.getOverview(runner.appId)
-        // A missing app has no pods. Other failures leave the pool unobserved.
-        .catch((error: unknown) => {
-          if (error instanceof ProviderError && error.kind === "not-found") return null;
-          logReadFailure("fleet-bunny-overview-error", error);
-          throw error;
-        }))),
+      Promise.all(live.map((runner) => {
+        const appId = runner.appId;
+        if (appId === null) return null;
+        return limitOverview(async () => {
+          if (poolFailed) return null;
+          try {
+            return await sources.bunny.getOverview(appId);
+          } catch (error) {
+            // A missing app has no pods. Other failures leave the pool unobserved.
+            if (error instanceof ProviderError && error.kind === "not-found") return null;
+            poolFailed = true;
+            logReadFailure("fleet-bunny-overview-error", error);
+            throw error;
+          }
+        });
+      })),
     ]);
     const known = observation.registrations;
     const keep = new Map<string, string>();
