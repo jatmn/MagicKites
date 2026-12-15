@@ -58,7 +58,9 @@ export async function collectAnalyticsJobs({ store, lease, now, buildkite, log }
       }
       if (leaseHeld) {
         if (loopFailed) {
-          await recordAnalyticsJobsBatch(store, held, collected).catch(() => {});
+          await recordAnalyticsJobsBatch(store, held, collected).catch((flushError) => {
+            log?.("analytics-job-flush-error", { error: providerErrorKind(flushError) });
+          });
         } else {
           await recordAnalyticsJobsBatch(store, held, collected);
         }

@@ -140,8 +140,21 @@ async function drainBody(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", cancelReader);
-    await cancelPromise;
-    reader.releaseLock();
+    if (cancelPromise) {
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        cancelPromise,
+        new Promise<void>((resolve) => {
+          cancelTimer = setTimeout(resolve, 50);
+        }),
+      ]);
+      clearTimeout(cancelTimer);
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // A stalled cancel leaves the reader locked; drop the reference without extending the request budget.
+    }
   }
 }
 

@@ -77,7 +77,8 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       // pool-ok: complete current-period spend (100k) + active reservation (50k) against 500k limit, no hold.
       stateStatement("pool", "pool-ok", null,
         { periodStartMs: febStart, coveredThroughMs: now - 60_000, spendMicrodollars: 100_000, complete: true, source: "validated-estimate" }),
-      // pool-reserve: warn-mode pool with 150k reserve and 100k spend against 500k limit -> 250k spendable remaining.
+      // pool-reserve: warn-mode pool with 150k reserve and 100k spend against 500k limit -> 400k remaining
+      // (warn mode applies no reserve headroom during admission).
       stateStatement("pool", "pool-reserve", null,
         { periodStartMs: febStart, coveredThroughMs: now - 60_000, spendMicrodollars: 100_000, complete: true, source: "validated-estimate" }),
       // pool-incomplete: incomplete usage (complete: false) must not report 0% used / 100% remaining.
@@ -138,7 +139,7 @@ test("GET /v1/budgets derives utilizationRatio, remainingMicrodollars, and holdF
       utilizationRatio: 0.3, remainingMicrodollars: 350_000, holdFromPriorPeriod: false,
     });
     expect(byKey.get("pool-reserve")).toMatchObject({
-      utilizationRatio: 0.2, remainingMicrodollars: 250_000, holdFromPriorPeriod: false,
+      utilizationRatio: 0.2, remainingMicrodollars: 400_000, holdFromPriorPeriod: false,
     });
     expect(byKey.get("pool-incomplete")).toMatchObject({
       utilizationRatio: null, remainingMicrodollars: null, holdFromPriorPeriod: false,

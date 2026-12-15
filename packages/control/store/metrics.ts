@@ -192,6 +192,25 @@ function parsePodMinuteRows(rows: readonly BatchRow[]): PodMinuteRow[] {
   }));
 }
 
+function buildPodsStatement(
+  pools: { $all: number; $poolIds: string; $from: number; $to: number },
+  includeWorkerName: boolean,
+): BatchStatement {
+  const workerNameColumn = includeWorkerName
+    ? `,
+          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
+            ORDER BY last_seen_at DESC LIMIT 1) AS workerName`
+    : "";
+  return {
+    sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
+        pods.last_seen_at AS lastSeenAt, ${unconfirmedPodSql} AS unconfirmed${workerNameColumn}
+      FROM pods JOIN runners ON runners.runner_id = pods.runner_id
+      WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodSql}) AND pods.first_seen_at < $to
+        AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
+    args: { ...pools, $confirm: confirmAfterMs },
+  };
+}
+
 /** Build the two statements that read pod lifetimes and stored minutes for one metric. */
 export function buildPodMinutesStatements(
   query: { poolIds: "*" | readonly string[]; metric: StoredMetric; from: number; to: number },
@@ -202,16 +221,7 @@ export function buildPodMinutesStatements(
     $from: query.from, $to: query.to,
   };
   return [
-    {
-      sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmedPodSql} AS unconfirmed,
-          (SELECT agent_name FROM pod_registrations WHERE pod_registrations.pod_id = pods.pod_id
-            ORDER BY last_seen_at DESC LIMIT 1) AS workerName
-        FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodSql}) AND pods.first_seen_at < $to
-          AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
-      args: { ...pools, $confirm: confirmAfterMs },
-    },
+    buildPodsStatement(pools, true),
     {
       sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
           fetched_at AS fetchedAt
@@ -260,15 +270,8 @@ export async function readAllPodMinutes(
     $from: query.from, $to: query.to,
   };
   const [pods, rows] = await store.runBatch([
-    {
-      // Used strictly by rollupTiers, which discards workerName and only stores aggregate metric_buckets.
-      sql: `SELECT pods.pod_id AS podId, runners.pool_id AS poolId, pods.region, pods.first_seen_at AS firstSeenAt,
-          pods.last_seen_at AS lastSeenAt, ${unconfirmedPodSql} AS unconfirmed
-        FROM pods JOIN runners ON runners.runner_id = pods.runner_id
-        WHERE (pods.last_seen_at >= $from - 60000 OR ${unconfirmedPodSql}) AND pods.first_seen_at < $to
-          AND ($all = 1 OR runners.pool_id IN (SELECT value FROM json_each($poolIds)))`,
-      args: { ...pools, $confirm: confirmAfterMs },
-    },
+    // Used strictly by rollupTiers, which discards workerName and only stores aggregate metric_buckets.
+    buildPodsStatement(pools, false),
     {
       sql: `SELECT pod_id AS podId, pool_id AS poolId, metric, minute_start AS minuteStart, value, partial,
           fetched_at AS fetchedAt
