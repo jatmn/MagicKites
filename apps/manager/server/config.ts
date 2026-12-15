@@ -8,6 +8,8 @@ export interface ManagerConfig {
   githubClientId: string;
   githubClientSecret: string;
   sessionKey: string;
+  sessionIdleTimeoutSeconds: number;
+  sessionMaxLifetimeSeconds: number;
   secretsKey: string;
   grants: GitHubGrants;
   bunnyApiKey: string;
@@ -142,6 +144,20 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   const port = Number(rawPort);
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
 
+  const rawSessionIdle = environment.SESSION_IDLE_TIMEOUT_SECONDS?.trim() || "604800";
+  const sessionIdleTimeoutSeconds = Number(rawSessionIdle);
+  const validSessionIdle = /^\d+$/.test(rawSessionIdle) && Number.isSafeInteger(sessionIdleTimeoutSeconds) &&
+    sessionIdleTimeoutSeconds >= 900 && sessionIdleTimeoutSeconds <= 2_592_000;
+  if (!validSessionIdle) invalid.push("SESSION_IDLE_TIMEOUT_SECONDS");
+
+  const rawSessionMax = environment.SESSION_MAX_LIFETIME_SECONDS?.trim() || "2592000";
+  const sessionMaxLifetimeSeconds = Number(rawSessionMax);
+  const minSessionMax = validSessionIdle ? sessionIdleTimeoutSeconds : 900;
+  if (!/^\d+$/.test(rawSessionMax) || !Number.isSafeInteger(sessionMaxLifetimeSeconds) ||
+      sessionMaxLifetimeSeconds < minSessionMax || sessionMaxLifetimeSeconds > 7_776_000) {
+    invalid.push("SESSION_MAX_LIFETIME_SECONDS");
+  }
+
   let grants: GitHubGrants | undefined;
   if (environment.BK_BUNNY_GRANTS !== undefined) {
     try {
@@ -158,6 +174,8 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     githubClientId: value("GITHUB_CLIENT_ID"),
     githubClientSecret: value("GITHUB_CLIENT_SECRET"),
     sessionKey: value("SESSION_KEY"),
+    sessionIdleTimeoutSeconds,
+    sessionMaxLifetimeSeconds,
     secretsKey: value("SECRETS_KEY"),
     grants,
     bunnyApiKey: value("BUNNY_API_KEY"),

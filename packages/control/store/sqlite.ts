@@ -22,6 +22,8 @@ import {
   sessionDigest,
   submissionStateArgs,
   submissionStateSql,
+  touchSessionArgs,
+  touchSessionSql,
   type LeaseIdentity,
   type ManagerLease,
   type OperationSubmission,
@@ -233,6 +235,11 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   async find(tokenHash: string): Promise<SessionRecord | null> {
     const row = this.#db.query<SessionRow, [Uint8Array]>(findSessionSql).get(sessionDigest(tokenHash));
     return readSession(row);
+  }
+
+  async touch(tokenHash: string, expiresAt: number): Promise<void> {
+    const args = touchSessionArgs(tokenHash, expiresAt);
+    immediate(this.#db, () => this.#db.query(touchSessionSql).run(...args));
   }
 
   async revoke(tokenHash: string, revokedAt: number): Promise<void> {

@@ -25,6 +25,7 @@ import migration018 from "../migrations/018.sql" with { type: "text" };
 import migration019 from "../migrations/019.sql" with { type: "text" };
 import migration020 from "../migrations/020.sql" with { type: "text" };
 import migration021 from "../migrations/021.sql" with { type: "text" };
+import migration022 from "../migrations/022.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -48,6 +49,7 @@ export const migrations = [
   { version: 19, sql: migration019 },
   { version: 20, sql: migration020 },
   { version: 21, sql: migration021 },
+  { version: 22, sql: migration022 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -82,12 +84,14 @@ export interface SessionRecord {
   login: string;
   csrfVerifier: string;
   expiresAt: number;
+  absoluteExpiresAt: number;
   revokedAt: number | null;
 }
 
 export interface SessionStore {
   create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
   find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
+  touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void>;
   revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
 }
 
@@ -97,14 +101,21 @@ export type SessionRow = Omit<SessionRecord, "tokenHash" | "csrfVerifier"> & {
 };
 
 export const insertSessionSql = `
-  INSERT INTO web_sessions (token_hash, github_user_id, github_login, csrf_verifier, expires_at, revoked_at)
-  VALUES (?, ?, ?, ?, ?, ?)
+  INSERT INTO web_sessions (
+    token_hash, github_user_id, github_login, csrf_verifier, expires_at, absolute_expires_at, revoked_at
+  )
+  VALUES (?, ?, ?, ?, ?, ?, ?)
 `;
 
 export const findSessionSql = `
   SELECT token_hash AS tokenHash, github_user_id AS githubUserId, github_login AS login,
-    csrf_verifier AS csrfVerifier, expires_at AS expiresAt, revoked_at AS revokedAt
+    csrf_verifier AS csrfVerifier, expires_at AS expiresAt, absolute_expires_at AS absoluteExpiresAt,
+    revoked_at AS revokedAt
   FROM web_sessions WHERE token_hash = ?
+`;
+
+export const touchSessionSql = `
+  UPDATE web_sessions SET expires_at = ? WHERE token_hash = ? AND revoked_at IS NULL
 `;
 
 export const revokeSessionSql = `
@@ -135,8 +146,13 @@ export function insertSessionArgs(record: SessionRecord) {
     record.login,
     sessionDigest(record.csrfVerifier),
     sessionTime(record.expiresAt),
+    sessionTime(record.absoluteExpiresAt),
     record.revokedAt === null ? null : sessionTime(record.revokedAt),
   ] as const;
+}
+
+export function touchSessionArgs(tokenHash: string, expiresAt: number) {
+  return [sessionTime(expiresAt), sessionDigest(tokenHash)] as const;
 }
 
 export function revokeSessionArgs(tokenHash: string, revokedAt: number) {
@@ -154,6 +170,7 @@ export function readSession(row: SessionRow | undefined | null): SessionRecord |
     login: row.login,
     csrfVerifier: Buffer.from(row.csrfVerifier).toString("base64url"),
     expiresAt: sessionTime(row.expiresAt),
+    absoluteExpiresAt: sessionTime(row.absoluteExpiresAt),
     revokedAt: row.revokedAt === null ? null : sessionTime(row.revokedAt),
   };
 }

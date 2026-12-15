@@ -10,7 +10,9 @@ const transactionCookies = [
 ];
 const sessionCookie = "__Host-bk-bunny-session";
 const transactionSeconds = 5 * 60;
-const sessionSeconds = 60 * 60;
+const defaultIdleSeconds = 7 * 24 * 60 * 60;
+const defaultMaxSeconds = 30 * 24 * 60 * 60;
+const touchThrottleMs = 60 * 60 * 1_000;
 const sessionStoreTimeoutMs = 5_000;
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const transactionCookiePattern = /^[A-Za-z0-9_-]{39,1024}$/;
@@ -29,6 +31,8 @@ export interface SessionRecord {
   csrfVerifier: string;
   /** Unix epoch milliseconds. */
   expiresAt: number;
+  /** Unix epoch milliseconds. */
+  absoluteExpiresAt: number;
   revokedAt: number | null;
 }
 
@@ -36,6 +40,7 @@ export interface SessionRecord {
 export interface SessionStore {
   create(record: SessionRecord, signal?: AbortSignal): Promise<void>;
   find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null>;
+  touch(tokenHash: string, expiresAt: number, signal?: AbortSignal): Promise<void>;
   revoke(tokenHash: string, revokedAt: number, signal?: AbortSignal): Promise<void>;
 }
 
@@ -47,6 +52,8 @@ interface GitHubAuthOptions {
   sessionKey: string;
   grants: GitHubGrants;
   sessions: SessionStore;
+  idleSeconds?: number;
+  maxSeconds?: number;
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
   sessionStoreTimeoutMs?: number;
@@ -174,15 +181,19 @@ export class GitHubAuth {
   readonly #callbackUrl: string;
   readonly #callbackUrlBytes: Uint8Array<ArrayBuffer>;
   readonly #key: Promise<CryptoKey>;
-  readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now" | "sessionStoreTimeoutMs">;
+  readonly #config: Omit<GitHubAuthOptions, "sessionKey" | "publicUrl" | "fetch" | "now" | "sessionStoreTimeoutMs" | "idleSeconds" | "maxSeconds">;
   readonly #fetch: NonNullable<GitHubAuthOptions["fetch"]>;
   readonly #now: () => number;
   readonly #storeTimeoutMs: number;
+  readonly #idleMs: number;
+  readonly #maxMs: number;
+  readonly #touchThrottleMs: number;
   #nextTransactionSlot = 0;
 
   constructor({
     publicUrl, sessionKey, fetch = globalThis.fetch, now = Date.now,
-    sessionStoreTimeoutMs: storeTimeoutMs = sessionStoreTimeoutMs, ...config
+    sessionStoreTimeoutMs: storeTimeoutMs = sessionStoreTimeoutMs,
+    idleSeconds = defaultIdleSeconds, maxSeconds = defaultMaxSeconds, ...config
   }: GitHubAuthOptions) {
     this.#origin = originFrom(publicUrl);
     this.#originPrefix = `${this.#origin.origin}/`;
@@ -192,11 +203,20 @@ export class GitHubAuth {
     const key = Uint8Array.from(Buffer.from(sessionKey, "base64url"));
     if (key.byteLength !== 32 || encode(key) !== sessionKey) throw new Error("Invalid SESSION_KEY");
     if (!config.clientId.trim() || !config.clientSecret.trim()) throw new Error("Missing GitHub OAuth credentials");
+    if (!Number.isSafeInteger(idleSeconds) || idleSeconds < 1 || !Number.isSafeInteger(idleSeconds * 1000)) {
+      throw new RangeError("Invalid SESSION_IDLE_TIMEOUT_SECONDS");
+    }
+    if (!Number.isSafeInteger(maxSeconds) || maxSeconds < idleSeconds || !Number.isSafeInteger(maxSeconds * 1000)) {
+      throw new RangeError("Invalid SESSION_MAX_LIFETIME_SECONDS");
+    }
     this.#key = crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt", "decrypt"]);
     this.#config = config;
     this.#fetch = fetch;
     this.#now = now;
     this.#storeTimeoutMs = storeTimeoutMs;
+    this.#idleMs = idleSeconds * 1000;
+    this.#maxMs = maxSeconds * 1000;
+    this.#touchThrottleMs = Math.min(touchThrottleMs, Math.floor(this.#idleMs / 2));
   }
 
   #isCanonicalHost(request: Request): boolean {
@@ -254,7 +274,9 @@ export class GitHubAuth {
     }
     const { githubUserId, login } = session.record;
     const role = this.#config.grants.roleFor(githubUserId);
-    return role ? { githubUserId, login, role } : null;
+    if (!role) return null;
+    await this.#touchSession(session.record, session.now);
+    return { githubUserId, login, role };
   }
 
   #csrfHeader(request: Request): string | null {
@@ -366,16 +388,21 @@ export class GitHubAuth {
 
     try {
       const sessionToken = randomToken();
+      const now = this.#now();
+      const expiresAt = now + this.#idleMs;
+      const absoluteExpiresAt = now + this.#maxMs;
       const record: SessionRecord = {
         tokenHash: digest(sessionToken),
         githubUserId: identity.id,
         login: identity.login,
         csrfVerifier: digest(csrfFor(sessionToken)),
-        expiresAt: this.#now() + sessionSeconds * 1000,
+        expiresAt,
+        absoluteExpiresAt,
         revokedAt: null,
       };
       await withStoreDeadline((signal) => this.#config.sessions.create(record, signal), this.#storeTimeoutMs);
-      headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, sessionSeconds));
+      const maxAge = Math.max(0, Math.floor((Math.min(expiresAt, absoluteExpiresAt) - now) / 1000));
+      headers.append("Set-Cookie", cookiesFor(sessionCookie, sessionToken, maxAge));
       return redirect("/", headers);
     } catch {
       return fail(503, "authentication-unavailable", headers);
@@ -427,22 +454,41 @@ export class GitHubAuth {
     if (!token) return null;
     const key = digest(token);
     const record = await withStoreDeadline((signal) => this.#config.sessions.find(key, signal), this.#storeTimeoutMs);
+    const now = this.#now();
     if (!record || record.tokenHash !== key || record.revokedAt !== null ||
-        !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= this.#now()) return null;
+        !Number.isSafeInteger(record.expiresAt) || record.expiresAt <= now ||
+        !Number.isSafeInteger(record.absoluteExpiresAt) || record.absoluteExpiresAt <= now) return null;
 
-    return { record, token };
+    return { record, token, now };
+  }
+
+  async #touchSession(record: SessionRecord, now: number): Promise<number> {
+    const unclampedExpiresAt = now + this.#idleMs;
+    const targetExpiresAt = Math.min(unclampedExpiresAt, record.absoluteExpiresAt);
+    if (targetExpiresAt > record.expiresAt && unclampedExpiresAt - record.expiresAt > this.#touchThrottleMs) {
+      await withStoreDeadline(
+        (signal) => this.#config.sessions.touch(record.tokenHash, targetExpiresAt, signal),
+        this.#storeTimeoutMs,
+      );
+      return targetExpiresAt;
+    }
+    return Math.min(record.expiresAt, record.absoluteExpiresAt);
   }
 
   async #session(request: Request): Promise<Response> {
     const session = await this.#readSession(readSessionToken(request));
     if (!session) return fail(401, "authentication-required");
-    const { githubUserId, login, expiresAt } = session.record;
+    const { githubUserId, login } = session.record;
     const grant = this.#config.grants.summarize(githubUserId);
     if (!grant) return fail(401, "authentication-required");
 
+    const expiresAt = await this.#touchSession(session.record, session.now);
+    const headers = noStoreHeaders();
+    const maxAge = Math.max(0, Math.floor((expiresAt - session.now) / 1000));
+    headers.append("Set-Cookie", cookiesFor(sessionCookie, session.token, maxAge));
     return Response.json(
       { githubUserId, login, expiresAt, ...grant, csrfToken: csrfFor(session.token) },
-      { headers: noStoreHeaders() },
+      { headers },
     );
   }
 

@@ -117,7 +117,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await observer.prepare("DROP TABLE runners").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
   expect(await first.applyMigrations(takeover)).toBe(true);
-  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }, { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }, { version: 21 }]);
+  expect(await observer.prepare("SELECT version FROM schema_migrations").all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }, { version: 4 }, { version: 5 }, { version: 6 }, { version: 7 }, { version: 8 }, { version: 9 }, { version: 10 }, { version: 11 }, { version: 12 }, { version: 13 }, { version: 14 }, { version: 15 }, { version: 16 }, { version: 17 }, { version: 18 }, { version: 19 }, { version: 20 }, { version: 21 }, { version: 22 }]);
   // A newer manager's additive version doesn't stop this one.
   await observer.prepare("INSERT INTO schema_migrations (version, applied_at) VALUES (99, 0)").run();
   expect(await second.applyMigrations(takeover)).toBe(true);
@@ -234,6 +234,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     login: "display-name",
     csrfVerifier: createHash("sha256").update(rawCsrf).digest("base64url"),
     expiresAt: 4_102_444_800_457,
+    absoluteExpiresAt: 4_105_036_800_457,
     revokedAt: null,
   };
   await first.create(session);
@@ -249,10 +250,14 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
     csrfType: "blob",
     csrf: Buffer.from(session.csrfVerifier, "base64url").toString("hex").toUpperCase(),
   });
+  const touchedExpiresAt = session.expiresAt + 86_400_000;
+  await second.touch(session.tokenHash, touchedExpiresAt);
+  expect(await first.find(session.tokenHash)).toEqual({ ...session, expiresAt: touchedExpiresAt });
   const revokedAt = session.expiresAt - 123;
   await second.revoke(session.tokenHash, revokedAt);
   await first.revoke(session.tokenHash, revokedAt + 1);
-  expect(await first.find(session.tokenHash)).toEqual({ ...session, revokedAt });
+  await first.touch(session.tokenHash, touchedExpiresAt + 86_400_000);
+  expect(await first.find(session.tokenHash)).toEqual({ ...session, expiresAt: touchedExpiresAt, revokedAt });
 
   const active = { ...session, tokenHash: Buffer.alloc(32, 10).toString("base64url") };
   const expired = { ...session, tokenHash: Buffer.alloc(32, 11).toString("base64url"), expiresAt: 2 };
@@ -289,6 +294,7 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   for (const operation of [
     (signal: AbortSignal) => cancellable.create(session, signal),
     (signal: AbortSignal) => cancellable.find(active.tokenHash, signal),
+    (signal: AbortSignal) => cancellable.touch(active.tokenHash, active.expiresAt + 1, signal),
     (signal: AbortSignal) => cancellable.revoke(active.tokenHash, revokedAt, signal),
   ]) {
     stalledRequest = Promise.withResolvers<AbortSignal | null>();
