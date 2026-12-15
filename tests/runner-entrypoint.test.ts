@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const wrapperSource = new URL("../runner/entrypoint.sh", import.meta.url);
 const bootstrapSource = new URL("../runner/bootstrap.sh", import.meta.url);
+const markSource = new URL("../runner/telemetry-mark.sh", import.meta.url);
+const hooksDir = new URL("../runner/hooks/", import.meta.url).pathname;
 let fixtureDir: string;
 let wrapper: string;
 
@@ -12,14 +14,14 @@ beforeAll(() => {
   fixtureDir = mkdtempSync(join(tmpdir(), "runner-entrypoint-"));
   wrapper = join(fixtureDir, "entrypoint");
   const original = readFileSync(wrapperSource, "utf8");
-  expect(original).toContain("$(</etc/buildkite-agent/runner-release)");
+  expect(original).toContain("< /etc/buildkite-agent/runner-release");
   expect(original).toContain("exec /usr/local/bin/buildkite-agent-entrypoint");
 
   // Substitute image-owned paths so the same wrapper can run on a host without Docker.
   writeFileSync(
     wrapper,
     original
-      .replace("$(</etc/buildkite-agent/runner-release)", '$(<"$TEST_RUNNER_RELEASE_FILE")')
+      .replace("< /etc/buildkite-agent/runner-release", '< "$TEST_RUNNER_RELEASE_FILE"')
       .replace("exec /usr/local/bin/buildkite-agent-entrypoint", 'exec "$TEST_UPSTREAM_ENTRYPOINT"')
       .replace("/usr/local/bin/bunny-telemetry-reporter", '"$TEST_REPORTER"')
       .replace("mount=/sys/fs/cgroup", 'mount="$TEST_CGROUP_MOUNT"')
@@ -309,4 +311,176 @@ test("rejects malformed resource settings and skips enforcement for help", () =>
   expect(help.code).toBe(0);
   expect(help.error).toBe("");
   expect(help.out).toContain("arg=--help\n");
+});
+
+test("telemetry-mark records unsupervised and supervised lifecycles without grep or cat forks", async () => {
+  const root = mkdtempSync(join(fixtureDir, "mark-"));
+  const state = join(root, "state");
+  const jobsDir = join(state, "jobs");
+  const cgroup = join(root, "cgroup");
+  const leaf = join(cgroup, "job");
+  const minimalBin = join(root, "minimal-bin");
+  mkdirSync(jobsDir, { recursive: true });
+  mkdirSync(leaf, { recursive: true });
+  mkdirSync(minimalBin);
+  writeFileSync(join(state, "curl.conf"), "");
+  writeFileSync(join(cgroup, "cpu.stat"), "usage_usec 5000000\nuser_usec 4000000\nthrottled_usec 1500000\n");
+  writeFileSync(join(cgroup, "memory.events"), "low 0\noom_kill 2\n");
+  writeFileSync(join(leaf, "cpu.stat"), "throttled_usec 7500000\n");
+  writeFileSync(join(leaf, "memory.events"), "oom_kill 3\n");
+
+  // Provide only date, mv, and rm in PATH; grep and cat are absent and trapped.
+  for (const tool of ["date", "mv", "rm"]) {
+    const resolved = Bun.which(tool);
+    expect(resolved).toBeTruthy();
+    symlinkSync(resolved!, join(minimalBin, tool));
+  }
+  for (const forbidden of ["grep", "cat"]) {
+    writeFileSync(join(minimalBin, forbidden), `#!/bin/sh\nprintf 'unexpected external fork: %s\\n' "${forbidden}" >&2\nexit 99\n`, { mode: 0o755 });
+  }
+
+  const runMark = (args: string[], env: Record<string, string> = {}, pathDir = minimalBin) =>
+    Bun.spawnSync(["/bin/sh", markSource.pathname, ...args], {
+      env: {
+        PATH: pathDir,
+        BK_BUNNY_TELEMETRY_STATE: state,
+        BK_BUNNY_TELEMETRY_CGROUP: cgroup,
+        ...env,
+      },
+    });
+
+  // Unsupervised job: single-pass cpu.stat + current cleanup + reporter wakeup without grep/cat.
+  const job1 = "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  expect(runMark(["job-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
+  expect(runMark(["checkout-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
+  expect(runMark(["checkout-end"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
+  expect(runMark(["artifact-start"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
+  expect(runMark(["artifact-end"], { BUILDKITE_JOB_ID: job1 }).exitCode).toBe(0);
+  const reporterProc = Bun.spawn(
+    ["/bin/sh", "-c", 'sleep 5 & pid=$!; trap \'kill "$pid" 2>/dev/null; exit 42\' USR1; printf "%s\\n" "$$" > "$1"; wait "$pid"', "--", join(state, "reporter.pid")],
+    { env: { PATH: process.env.PATH } },
+  );
+  try {
+    for (let n = 0; n < 100 && (!existsSync(join(state, "reporter.pid")) || !readFileSync(join(state, "reporter.pid"), "utf8").endsWith("\n")); n++) {
+      await Bun.sleep(10);
+    }
+    const finished1 = runMark(["finished"], { BUILDKITE_JOB_ID: job1 });
+    expect(finished1.exitCode).toBe(0);
+    expect(finished1.stderr.toString()).toBe("");
+    expect(await reporterProc.exited).toBe(42);
+  } finally {
+    reporterProc.kill();
+  }
+  rmSync(join(state, "reporter.pid"), { force: true });
+  const lines1 = readFileSync(join(jobsDir, job1), "utf8").trim().split("\n");
+  expect(lines1.map((line) => line.split("=")[0])).toEqual([
+    "started", "checkout-start", "checkout-end", "artifact-start", "artifact-end",
+    "cpu-usec", "oom-kill", "throttled-usec", "finished",
+  ]);
+  expect(lines1.slice(5, 8)).toEqual(["cpu-usec=5000000", "oom-kill=2", "throttled-usec=1500000"]);
+  expect(existsSync(join(state, "current"))).toBe(false);
+
+  // Supervised job: pre-exit skips without even invoking date/grep/cat; supervisor finishes cleanly.
+  const job2 = "1f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f";
+  expect(runMark(["job-start"], {
+    BUILDKITE_JOB_ID: job2,
+    BK_BUNNY_JOB_CPU_CGROUP: leaf,
+    BK_BUNNY_JOB_MEMORY_CGROUP: leaf,
+  }).exitCode).toBe(0);
+
+  const emptyBin = join(root, "empty-bin");
+  mkdirSync(emptyBin);
+  const preExitSkip = runMark(["finished"], { BUILDKITE_JOB_ID: job2 }, emptyBin);
+  expect(preExitSkip.exitCode).toBe(0);
+  expect(readFileSync(join(jobsDir, job2), "utf8")).not.toContain("finished=");
+
+  writeFileSync(join(leaf, "memory.events"), "oom_kill 5\n");
+  const supervisorFinish = runMark(["finished", leaf], { BUILDKITE_JOB_ID: job2 });
+  expect(supervisorFinish.exitCode).toBe(0);
+  expect(supervisorFinish.stderr.toString()).toBe("");
+  const record2 = readFileSync(join(jobsDir, job2), "utf8");
+  expect(record2).toContain("job-cpu-quota=1\n");
+  expect(record2).toContain("job-oom-start=3\n");
+  expect(record2).toContain("cpu-usec=5000000\noom-kill=2\nthrottled-usec=7500000\njob-oom-end=5\n");
+  expect(record2).toContain("finished=");
+  expect(existsSync(join(state, "current"))).toBe(false);
+});
+
+test("global hooks fast-path when telemetry is off and never fail a job when telemetry fails", () => {
+  const root = mkdtempSync(join(fixtureDir, "hooks-"));
+  const state = join(root, "state");
+  mkdirSync(state);
+  const callsLog = join(root, "calls.log");
+  const fakeMark = join(root, "fake-mark");
+  writeFileSync(
+    fakeMark,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${callsLog}"\nexit "\${FAKE_MARK_EXIT:-0}"\n`,
+    { mode: 0o755 },
+  );
+
+  const hookPhases: Record<string, string> = {
+    environment: "job-start",
+    "pre-checkout": "checkout-start",
+    "post-checkout": "checkout-end",
+    "pre-artifact": "artifact-start",
+    "post-artifact": "artifact-end",
+    "pre-exit": "finished",
+  };
+
+  const expectedCalls: string[] = [];
+  for (const [hookName, phase] of Object.entries(hookPhases)) {
+    const hookCopy = join(root, hookName);
+    const original = readFileSync(join(hooksDir, hookName), "utf8");
+    expect(original).toContain("/usr/local/bin/bunny-telemetry-mark");
+    writeFileSync(hookCopy, original.replace("/usr/local/bin/bunny-telemetry-mark", fakeMark), { mode: 0o755 });
+
+    // Telemetry off: neither executed nor sourced hook spawns bunny-telemetry-mark, and sourcing preserves the shell.
+    const offExec = Bun.spawnSync(["sh", hookCopy], {
+      env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: state },
+    });
+    expect(offExec.exitCode).toBe(0);
+    expect(offExec.stderr.toString()).toBe("");
+
+    const offSource = Bun.spawnSync(["bash", "-e", "-c", `. "$1"; printf 'survived\\n'`, "--", hookCopy], {
+      env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: state },
+    });
+    expect(offSource.exitCode).toBe(0);
+    expect(offSource.stdout.toString()).toBe("survived\n");
+    expect(offSource.stderr.toString()).toBe("");
+    const loggedBefore = existsSync(callsLog) ? readFileSync(callsLog, "utf8").trim().split("\n").filter(Boolean) : [];
+    expect(loggedBefore).toEqual(expectedCalls);
+
+    // Telemetry on with failing mark: warning is emitted, exit stays 0, sourced shell survives under set -e.
+    writeFileSync(join(state, "curl.conf"), "");
+    const failSource = Bun.spawnSync(["bash", "-e", "-c", `. "$1"; printf 'survived\\n'`, "--", hookCopy], {
+      env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: state, FAKE_MARK_EXIT: "1" },
+    });
+    expect(failSource.exitCode).toBe(0);
+    expect(failSource.stdout.toString()).toBe("survived\n");
+    expect(failSource.stderr.toString()).toBe(`Runner telemetry could not record ${phase}.\n`);
+    rmSync(join(state, "curl.conf"));
+    expectedCalls.push(phase);
+  }
+
+  expect(readFileSync(callsLog, "utf8").trim().split("\n")).toEqual(expectedCalls);
+});
+
+test("bootstrap clears leftover read-only directories from previous jobs before creating TMPDIR", () => {
+  const jobTmp = mkdtempSync(join(fixtureDir, "job-tmp-"));
+  const readonlyDir = join(jobTmp, "job", "locked");
+  mkdirSync(readonlyDir, { recursive: true });
+  writeFileSync(join(readonlyDir, "leftover"), "stale");
+  chmodSync(readonlyDir, 0o500);
+
+  const result = Bun.spawnSync(["bash", join(fixtureDir, "bootstrap"), "fixture-arg"], {
+    env: {
+      PATH: process.env.PATH,
+      TEST_JOB_TMP: jobTmp,
+      TEST_JOB_PAYLOAD: join(fixtureDir, "job-payload"),
+    },
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toBe("");
+  expect(result.stdout.toString()).toContain("job-arg=bootstrap\njob-arg=fixture-arg\n");
+  expect(existsSync(readonlyDir)).toBe(false);
 });
