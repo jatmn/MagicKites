@@ -101,7 +101,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
               { field: `overrideSlot${key}` });
           }
           slots.add(slot);
-          const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot));
+          const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot), { defaultMemoryForCpu: false });
           if (Object.keys(override).length === 0) {
             throw Object.assign(new Error("Set at least one limit for each runner override."), { field: `override${key}Cpu` });
           }
@@ -211,7 +211,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       </fieldset>
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner resource limits</legend>
-        <p className="muted">Leave either pool limit blank to use Bunny's per-pod maximum for that resource.</p>
+        <p className="muted">Pick a runner size preset or enter custom limits. Leave both blank to use Bunny's per-pod maximum; enter CPU alone to default memory to 4 GiB per vCPU.</p>
         <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
           prefix="poolLimit" errors={errors} maxRunners={maxRunners} onLimitsChange={setPoolLimits} /></div>
         <p className="muted">Overrides apply to the slot number in the runner name. A blank override field inherits the pool limit.</p>

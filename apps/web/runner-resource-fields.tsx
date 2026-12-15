@@ -3,158 +3,34 @@ import {
   bytesPerMiB, invalidRunnerLimit,
   type PodResourceCeiling, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import {
+  computeResourceEnvelope, defaultMemoryMiBForCpu, formatMemoryMiB, parseCpuCores, parseMemoryMiB, runnerSizePresets,
+  type ResourceEnvelopeSummary, type ResourcePreset,
+} from "./runner-presets.ts";
 import { Button } from "./ui/button.tsx";
+
+export {
+  computeResourceEnvelope, formatMemoryMiB, runnerSizePresets,
+  type ResourceEnvelopeSummary, type ResourcePreset,
+};
 
 /** A limit the form refused, naming the input to mark beside its message. */
 export type LimitError = Error & { field?: string };
 
-export interface ResourcePreset {
-  id: "small" | "standard" | "heavy";
-  name: string;
-  cpuMillis: number;
-  memoryMiB: number;
-  clamped: boolean;
-  label: string;
-}
-
-export interface ResourceEnvelopeSummary {
-  effectiveCpuCores: number | null;
-  effectiveMemoryMiB: number | null;
-  cpuInherited: boolean;
-  memoryInherited: boolean;
-  cpuSource: "explicit" | "pool" | "ceiling";
-  memorySource: "explicit" | "pool" | "ceiling";
-  /** Bunny bills/allocates memory in 64 MiB increments. */
-  memoryBlocks64MiB: number | null;
-  ceilingCpuCores: number;
-  ceilingMemoryMiB: number;
-  cpuCeilingPercent: number | null;
-  memoryCeilingPercent: number | null;
-  sizing: "right-sized" | "near-ceiling" | "above-ceiling" | "invalid";
-  poolMaxRunners: number | null;
-  poolMaxCpuCores: number | null;
-  poolMaxMemoryMiB: number | null;
-  poolMaxMemoryBlocks64MiB: number | null;
-}
-
-const rawPresets: ReadonlyArray<{ id: ResourcePreset["id"]; name: string; cpuMillis: number; memoryMiB: number }> = [
-  { id: "small", name: "Small", cpuMillis: 1_000, memoryMiB: 1_024 },
-  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 4_096 },
-  { id: "heavy", name: "Heavy", cpuMillis: 4_000, memoryMiB: 8_192 },
-];
-
-function formatCores(cores: number): string {
-  const rounded = Math.round(cores * 1_000) / 1_000;
-  return `${rounded} vCPU`;
-}
-
-export function formatMemoryMiB(mib: number): string {
-  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GiB`;
-  if (mib >= 1_024) return `${mib} MiB (${(mib / 1_024).toFixed(1)} GiB)`;
-  return `${mib} MiB`;
-}
-
-function parseCpuCores(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed === "") return null;
-  const cores = Number(trimmed);
-  const millis = Math.round(cores * 1_000);
-  return Number.isFinite(cores) && cores > 0 && Number.isSafeInteger(millis) && millis >= 1 && millis / 1_000 === cores
-    ? cores : null;
-}
-
-function parseMemoryMiB(text: string): number | null {
-  const trimmed = text.trim();
-  if (trimmed === "") return null;
-  const mib = Number(trimmed);
-  return Number.isSafeInteger(mib) && mib >= 1 ? mib : null;
-}
-
-function liveLimitsFromText(cpuText: string, memoryText: string): RunnerResourceLimits {
+function liveLimitsFromText(
+  cpuText: string,
+  memoryText: string,
+  ceiling: PodResourceCeiling,
+  defaultMemoryForCpu: boolean,
+): RunnerResourceLimits {
   const cpuCores = parseCpuCores(cpuText);
-  const memoryMiB = parseMemoryMiB(memoryText);
+  const explicitMemoryMiB = parseMemoryMiB(memoryText);
+  const memoryMiB = explicitMemoryMiB ?? (defaultMemoryForCpu && cpuCores !== null
+    ? defaultMemoryMiBForCpu(cpuCores, ceiling)?.memoryMiB ?? null
+    : null);
   return {
     ...(cpuCores !== null ? { cpuMillis: Math.round(cpuCores * 1_000) } : {}),
     ...(memoryMiB !== null ? { memoryMiB } : {}),
-  };
-}
-
-/** Return quick-preset chips clamped to the live Bunny pod ceiling so presets never exceed account limits. */
-export function clampedResourcePresets(ceiling: PodResourceCeiling): ResourcePreset[] {
-  const ceilingMemoryMiB = Math.max(1, Math.floor(ceiling.memoryBytes / bytesPerMiB));
-  const ceilingCpuMillis = Math.max(1, ceiling.cpuMillis);
-  return rawPresets.map((preset) => {
-    const cpuMillis = Math.min(preset.cpuMillis, ceilingCpuMillis);
-    const memoryMiB = Math.min(preset.memoryMiB, ceilingMemoryMiB);
-    const clamped = cpuMillis < preset.cpuMillis || memoryMiB < preset.memoryMiB;
-    const label = `${preset.name} ${formatCores(cpuMillis / 1_000)} / ${formatMemoryMiB(memoryMiB)}${clamped ? " (clamped)" : ""}`;
-    return { id: preset.id, name: preset.name, cpuMillis, memoryMiB, clamped, label };
-  });
-}
-
-/** Compute the live per-runner and pool-wide provisioned resource envelope from current form values. */
-export function computeResourceEnvelope(
-  input: { cpuText: string; memoryText: string },
-  ceiling: PodResourceCeiling,
-  maxRunners?: number | null,
-  inheritedLimits?: RunnerResourceLimits | null,
-): ResourceEnvelopeSummary {
-  const ceilingCpuCores = ceiling.cpuMillis / 1_000;
-  const ceilingMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
-
-  const cpuTrimmed = input.cpuText.trim();
-  const cpuInherited = cpuTrimmed === "";
-  const cpuSource: ResourceEnvelopeSummary["cpuSource"] = !cpuInherited ? "explicit"
-    : inheritedLimits?.cpuMillis !== undefined ? "pool" : "ceiling";
-  const effectiveCpuCores = !cpuInherited ? parseCpuCores(cpuTrimmed)
-    : inheritedLimits?.cpuMillis !== undefined ? inheritedLimits.cpuMillis / 1_000 : ceilingCpuCores;
-
-  const memTrimmed = input.memoryText.trim();
-  const memoryInherited = memTrimmed === "";
-  const memorySource: ResourceEnvelopeSummary["memorySource"] = !memoryInherited ? "explicit"
-    : inheritedLimits?.memoryMiB !== undefined ? "pool" : "ceiling";
-  const effectiveMemoryMiB = !memoryInherited ? parseMemoryMiB(memTrimmed)
-    : inheritedLimits?.memoryMiB !== undefined ? inheritedLimits.memoryMiB : ceilingMemoryMiB;
-
-  const memoryBlocks64MiB = effectiveMemoryMiB !== null ? Math.ceil(effectiveMemoryMiB / 64) : null;
-  const cpuCeilingPercent = effectiveCpuCores !== null && ceilingCpuCores > 0
-    ? Math.round((effectiveCpuCores / ceilingCpuCores) * 100) : null;
-  const memoryCeilingPercent = effectiveMemoryMiB !== null && ceilingMemoryMiB > 0
-    ? Math.round((effectiveMemoryMiB / ceilingMemoryMiB) * 100) : null;
-
-  const invalid = effectiveCpuCores === null || effectiveMemoryMiB === null;
-  const overCeiling = !invalid && (effectiveCpuCores > ceilingCpuCores || effectiveMemoryMiB > ceilingMemoryMiB);
-  const nearCeiling = !invalid && ((cpuCeilingPercent !== null && cpuCeilingPercent >= 85)
-    || (memoryCeilingPercent !== null && memoryCeilingPercent >= 85));
-  const sizing: ResourceEnvelopeSummary["sizing"] = invalid ? "invalid"
-    : overCeiling ? "above-ceiling"
-    : nearCeiling ? "near-ceiling" : "right-sized";
-
-  const poolMaxRunners = maxRunners != null && Number.isSafeInteger(maxRunners) && maxRunners > 0 ? maxRunners : null;
-  const poolMaxCpuCores = poolMaxRunners !== null && effectiveCpuCores !== null
-    ? Math.round(effectiveCpuCores * poolMaxRunners * 1_000) / 1_000 : null;
-  const poolMaxMemoryMiB = poolMaxRunners !== null && effectiveMemoryMiB !== null
-    ? Math.round(effectiveMemoryMiB * poolMaxRunners) : null;
-  const poolMaxMemoryBlocks64MiB = poolMaxRunners !== null && memoryBlocks64MiB !== null
-    ? memoryBlocks64MiB * poolMaxRunners : null;
-
-  return {
-    effectiveCpuCores,
-    effectiveMemoryMiB,
-    cpuInherited,
-    memoryInherited,
-    cpuSource,
-    memorySource,
-    memoryBlocks64MiB,
-    ceilingCpuCores,
-    ceilingMemoryMiB,
-    cpuCeilingPercent,
-    memoryCeilingPercent,
-    sizing,
-    poolMaxRunners,
-    poolMaxCpuCores,
-    poolMaxMemoryMiB,
-    poolMaxMemoryBlocks64MiB,
   };
 }
 
@@ -180,12 +56,21 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
   const updateValues = (nextCpu: string, nextMemory: string) => {
     setCpuText(nextCpu);
     setMemoryText(nextMemory);
-    onLimitsChange?.(liveLimitsFromText(nextCpu, nextMemory));
+    onLimitsChange?.(liveLimitsFromText(nextCpu, nextMemory, ceiling, !isOverride));
   };
   const cpuMax = Math.max(ceiling.cpuMillis, limits?.cpuMillis ?? 0) / 1_000;
   const memoryMax = Math.max(Math.floor(ceiling.memoryBytes / bytesPerMiB), limits?.memoryMiB ?? 0);
-  const presets = clampedResourcePresets(ceiling);
+  const presets = runnerSizePresets(ceiling);
   const envelope = computeResourceEnvelope({ cpuText, memoryText }, ceiling, maxRunners, isOverride ? inheritedLimits : null);
+  const parsedCpu = parseCpuCores(cpuText);
+  const cpuMemoryDefault = !isOverride && parsedCpu !== null && memoryText.trim() === ""
+    ? defaultMemoryMiBForCpu(parsedCpu, ceiling)
+    : null;
+  const memoryPlaceholder = isOverride
+    ? "Inherit pool limit"
+    : cpuMemoryDefault
+      ? `${cpuMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
+      : "4 GiB/vCPU if CPU set";
   const emptyOverride = isOverride && cpuText.trim() === "" && memoryText.trim() === "";
   const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: "Invalid limit" }
     : emptyOverride ? { tone: "attention", label: "Set at least one limit" }
@@ -195,6 +80,8 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
   const cpuOrigin = envelope.cpuSource === "pool" ? " (inherited from pool)"
     : envelope.cpuSource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
   const memoryOrigin = envelope.memorySource === "pool" ? " (inherited from pool)"
+    : envelope.memorySource === "cpu-default"
+      ? (envelope.memoryDefaultCapped ? " (4 GiB/vCPU, capped to pod maximum)" : " (default 4 GiB/vCPU)")
     : envelope.memorySource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
 
   return <>
@@ -204,6 +91,7 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
     </label>
     <label className="field">Maximum memory (MiB)
       <LimitInput name={`${prefix}Memory`} error={errors[`${prefix}Memory`]} type="number" min={1} max={memoryMax} step={1}
+        placeholder={memoryPlaceholder}
         value={memoryText} onChange={(event) => updateValues(cpuText, event.target.value)} />
     </label>
     <div className="col-span-full grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3 text-xs">
@@ -213,11 +101,21 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
       </div>
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Quick resource presets">
         {presets.map((preset) => {
-          const active = cpuText === String(preset.cpuMillis / 1_000) && memoryText === String(preset.memoryMiB);
+          const active = preset.available && cpuText === String(preset.cpuMillis / 1_000) && memoryText === String(preset.memoryMiB);
           return <Button key={preset.id} variant={active ? "default" : "outline"}
-            className="!min-h-7 !px-2.5 !py-1 !text-xs"
-            onClick={() => updateValues(String(preset.cpuMillis / 1_000), String(preset.memoryMiB))}>
-            {preset.label}
+            disabled={!preset.available}
+            title={preset.unavailableReason ?? preset.githubLabel}
+            aria-label={preset.label}
+            className="!min-h-7 !px-2.5 !py-1 !text-xs !h-auto !text-left"
+            onClick={() => {
+              if (!preset.available) return;
+              updateValues(String(preset.cpuMillis / 1_000), String(preset.memoryMiB));
+            }}>
+            <span>
+              {preset.name} · {preset.specLabel}{" "}
+              <span className={active ? "font-normal opacity-90" : "muted font-normal"}>({preset.githubLabel})</span>
+              {preset.unavailableReason && <span className="muted font-normal"> — {preset.unavailableReason}</span>}
+            </span>
           </Button>;
         })}
         {!isOverride && (cpuText !== "" || memoryText !== "") && <Button variant="outline"
@@ -254,17 +152,32 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
 }
 
 export function readResourceLimits(
-  fields: FormData, prefix: string, ceiling: PodResourceCeiling, saved?: RunnerResourceLimits,
+  fields: FormData,
+  prefix: string,
+  ceiling: PodResourceCeiling,
+  saved?: RunnerResourceLimits,
+  options: { defaultMemoryForCpu?: boolean } = {},
 ): RunnerResourceLimits {
-  const cpu = fields.get(`${prefix}Cpu`);
-  const memory = fields.get(`${prefix}Memory`);
+  const cpu = String(fields.get(`${prefix}Cpu`) ?? "").trim();
+  const memory = String(fields.get(`${prefix}Memory`) ?? "").trim();
   const result: RunnerResourceLimits = {};
   if (cpu) {
     const cores = Number(cpu);
     const millis = Math.round(cores * 1_000);
     result.cpuMillis = millis / 1_000 === cores ? millis : NaN;
   }
-  if (memory) result.memoryMiB = Number(memory);
+  if (memory) {
+    result.memoryMiB = Number(memory);
+  } else if (
+    options.defaultMemoryForCpu !== false
+    && result.cpuMillis !== undefined
+    && Number.isSafeInteger(result.cpuMillis)
+    && result.cpuMillis >= 1
+    && !(saved && saved.memoryMiB === undefined && saved.cpuMillis === result.cpuMillis)
+  ) {
+    const defaulted = defaultMemoryMiBForCpu(result.cpuMillis / 1_000, ceiling);
+    if (defaulted) result.memoryMiB = defaulted.memoryMiB;
+  }
   const invalid = invalidRunnerLimit(result, ceiling, saved);
   if (invalid === "cpuMillis") {
     throw Object.assign(new Error(`Enter CPU in increments of 0.001 cores, up to ${ceiling.cpuMillis / 1_000} cores.`), { field: `${prefix}Cpu` });

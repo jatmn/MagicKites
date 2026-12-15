@@ -10,11 +10,13 @@ import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../pack
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { describeBunnyRegionCode, formatBunnyRegion, groupBunnyRegions } from "./bunny-regions.ts";
 import {
-  buildCreatePoolPayload, defaultRunnerSize, filterPickerChoices, imageDigestPath,
+  buildCreatePoolPayload, defaultRunnerSize, defaultRunnerSizeForCeiling, filterPickerChoices, imageDigestPath,
   imageRepositoriesPath, imageTagsPath, queueDefaults, resolveCreateResourceLimits,
   summarizePoolCreate, validatePoolCreateField,
 } from "./pool-create-model.ts";
 import { CreatePool, SearchablePicker, type SetupOptions } from "./pool-create.tsx";
+import { runnerSizePresets } from "./runner-presets.ts";
+import { ResourceLimitFields } from "./runner-resource-fields.tsx";
 import { policyFromFields } from "./settings-model.ts";
 
 const cleanup: Array<() => void> = [];
@@ -85,7 +87,7 @@ test("groups Bunny regions by geography with city, country and code and avoids b
   expect(describeBunnyRegionCode("LA", sampleChoices.regions)).toBe("Los Angeles, US (LA)");
 });
 
-test("CreatePool renders picker-driven dropdowns, grouped regions, Small default size, summary, and zero ceiling wording or helper buttons", () => {
+test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-matched default size, disabled unavailable presets, summary, and zero ceiling wording", () => {
   const html = renderToStaticMarkup(
     <CreatePool
       dialog={fakeDialog}
@@ -115,14 +117,16 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Small default
   expect(html).toContain("Singapore, SG (SG) — capacity unavailable");
   expect(html).not.toContain("LA (LA)");
 
-  // Runner size dropdown defaults to Small preset (explicit limits, never silent pod maximum).
+  // Runner size dropdown uses shared GitHub-matched presets and defaults to Slim.
   expect(html).toContain('name="runnerSize"');
-  expect(html).toMatch(/<option value="small" selected="">Small 1 vCPU \/ 1 GiB \(default\)<\/option>/);
-  expect(html).toContain('<option value="standard">Standard 2 vCPU / 4 GiB</option>');
-  expect(html).toContain('<option value="heavy">Heavy 4 vCPU / 8 GiB</option>');
+  expect(html).toMatch(/<option value="slim" selected="">Slim · 1 vCPU \/ 5 GiB \(like ubuntu-slim\) \(default\)<\/option>/);
+  expect(html).toContain('<option value="standard">Standard · 2 vCPU / 8 GiB (like ubuntu-latest (private))</option>');
+  expect(html).toContain('<option value="large">Large · 4 vCPU / 16 GiB (like ubuntu-latest (public) / 4-core)</option>');
+  expect(html).toContain('<option value="xl">XL · 8 vCPU / 32 GiB (like 8-core larger)</option>');
+  expect(html).toContain('<option value="2xl" disabled="">2XL · 16 vCPU / 64 GiB (like 16-core larger) — Exceeds pod maximum (8 vCPU / 32 GiB)</option>');
   expect(html).toContain('<option value="custom">Custom CPU and memory…</option>');
-  expect(html).toContain("1 vCPU · 1 GiB per runner");
-  expect(html).toContain("Pool maximum (2 runners): 2 vCPU · 2 GiB");
+  expect(html).toContain("1 vCPU · 5 GiB per runner · like ubuntu-slim");
+  expect(html).toContain("Pool maximum (2 runners): 2 vCPU · 10 GiB");
   // Custom CPU/memory inputs stay hidden until Custom is selected.
   expect(html).not.toContain('name="poolLimitCpu"');
   expect(html).not.toContain('name="poolLimitMemory"');
@@ -140,6 +144,39 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Small default
   expect(summaryIdx).toBeGreaterThan(-1);
   expect(submitIdx).toBeGreaterThan(summaryIdx);
   expect(html).toContain('aria-label="Pool summary"');
+
+  // When pod maximum is below Slim (1 vCPU / 4 GiB trial), all 5 presets disable with reasons and Custom is selected with 4 GiB/vCPU default.
+  const trialHtml = renderToStaticMarkup(
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={{ ...sampleChoices, podCeiling: minimumPodResourceCeiling }}
+    />,
+  );
+  for (const preset of runnerSizePresets(minimumPodResourceCeiling)) {
+    expect(trialHtml).toContain(`<option value="${preset.id}" disabled="">`);
+  }
+  expect(trialHtml).toMatch(/<option value="custom" selected="">Custom CPU and memory…<\/option>/);
+  expect(trialHtml).toContain('name="poolLimitCpu"');
+  expect(trialHtml).toContain('name="poolLimitMemory"');
+  expect(trialHtml).toContain('placeholder="4096 (4 GiB/vCPU default)"');
+  expect(trialHtml).toContain("1 vCPU · 4 GiB per runner · default 4 GiB/vCPU");
+
+  // On a 16 vCPU / 64 GiB account, 2XL is selectable alongside Slim..XL.
+  const largeAccountHtml = renderToStaticMarkup(
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={{ ...sampleChoices, podCeiling: { cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 } }}
+    />,
+  );
+  expect(largeAccountHtml).toContain('<option value="2xl">2XL · 16 vCPU / 64 GiB (like 16-core larger)</option>');
 });
 
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
@@ -167,26 +204,58 @@ test("SearchablePicker supports filtering without requiring typing to see option
   expect(pickerHtml).toContain('aria-label="Show image repository options"');
 });
 
-test("runner size defaults to Small and never silently inherits the pod maximum in Custom mode", () => {
-  expect(defaultRunnerSize).toBe("small");
+test("runner size defaults to Slim, rejects unavailable presets, and defaults Custom memory to 4 GiB/vCPU when only CPU is entered", () => {
+  expect(defaultRunnerSize).toBe("slim");
+  expect(defaultRunnerSizeForCeiling(defaultPodResourceCeiling)).toBe("slim");
+  expect(defaultRunnerSizeForCeiling(minimumPodResourceCeiling)).toBe("custom");
 
-  // Default Small preset resolves explicit 1 vCPU / 1 GiB limits.
+  // Default Slim, Large (16 GiB), and XL (32 GiB) presets resolve exact GitHub-matched limits.
   expect(resolveCreateResourceLimits({ size: defaultRunnerSize, customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 1_024 }, label: "Small 1 vCPU / 1 GiB" });
+    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 5_120 }, label: "Slim · 1 vCPU / 5 GiB (like ubuntu-slim)" });
+  expect(resolveCreateResourceLimits({ size: "large", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
+    .toEqual({ value: { cpuMillis: 4_000, memoryMiB: 16_384 }, label: "Large · 4 vCPU / 16 GiB (like ubuntu-latest (public) / 4-core)" });
+  expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
+    .toEqual({ value: { cpuMillis: 8_000, memoryMiB: 32_768 }, label: "XL · 8 vCPU / 32 GiB (like 8-core larger)" });
 
-  // Presets clamp cleanly on smaller accounts.
-  expect(resolveCreateResourceLimits({ size: "heavy", customCpu: "", customMemory: "" }, minimumPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 4_096 }, label: "Heavy 1 vCPU / 4 GiB (clamped)" });
+  // Unavailable presets are refused with a clear reason instead of silently clamping.
+  expect(resolveCreateResourceLimits({ size: "2xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
+    .toEqual({
+      field: "runnerSize",
+      error: "2XL (16 vCPU / 64 GiB) is unavailable: Exceeds pod maximum (8 vCPU / 32 GiB).",
+    });
+  expect(resolveCreateResourceLimits({ size: "2xl", customCpu: "", customMemory: "" }, { cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 }))
+    .toEqual({ value: { cpuMillis: 16_000, memoryMiB: 65_536 }, label: "2XL · 16 vCPU / 64 GiB (like 16-core larger)" });
+  expect(resolveCreateResourceLimits({ size: "slim", customCpu: "", customMemory: "" }, minimumPodResourceCeiling))
+    .toMatchObject({ field: "runnerSize" });
 
-  // Custom mode refuses blank CPU or memory so Create pool never silently falls back to the pod maximum.
+  // Custom mode requires CPU; blank memory defaults to 4 GiB per vCPU (capped to pod maximum memory if needed).
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "", customMemory: "2048" }, defaultPodResourceCeiling))
     .toMatchObject({ field: "poolLimitCpu" });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "2", customMemory: "" }, defaultPodResourceCeiling))
-    .toMatchObject({ field: "poolLimitMemory" });
+    .toEqual({
+      value: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      label: "Custom (2 vCPU / 8 GiB, 4 GiB/vCPU default)",
+      memoryDefaulted: true,
+      memoryCapped: false,
+    });
+  expect(resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 }))
+    .toEqual({
+      value: { cpuMillis: 4_000, memoryMiB: 8_192 },
+      label: "Custom (4 vCPU / 8 GiB, capped to pod maximum)",
+      memoryDefaulted: true,
+      memoryCapped: true,
+    });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "16", customMemory: "2048" }, defaultPodResourceCeiling))
     .toMatchObject({ field: "poolLimitCpu" });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "1.5", customMemory: "2048" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 1_500, memoryMiB: 2_048 }, label: "Custom (1.5 vCPU / 2 GiB)" });
+    .toEqual({
+      value: { cpuMillis: 1_500, memoryMiB: 2_048 },
+      label: "Custom (1.5 vCPU / 2 GiB)",
+      memoryDefaulted: false,
+      memoryCapped: false,
+    });
+  expect(validatePoolCreateField("poolLimitMemory", "", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
+  expect(validatePoolCreateField("poolLimitMemory", "1.5", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toContain("whole MiB");
 });
 
 test("inline validation and pre-create summary track readiness accurately", () => {
@@ -213,7 +282,7 @@ test("inline validation and pre-create summary track readiness accurately", () =
     digestLoading: false,
     region: "",
     regions: sampleChoices.regions,
-    size: "small",
+    size: "slim",
     customCpu: "",
     customMemory: "",
     podCeiling: defaultPodResourceCeiling,
@@ -245,7 +314,7 @@ test("inline validation and pre-create summary track readiness accurately", () =
     digestLoading: false,
     region: "LA",
     regions: sampleChoices.regions,
-    size: "small",
+    size: "slim",
     customCpu: "",
     customMemory: "",
     podCeiling: defaultPodResourceCeiling,
@@ -260,13 +329,13 @@ test("inline validation and pre-create summary track readiness accurately", () =
   expect(ready.ready).toBe(true);
   expect(ready.missing).toEqual([]);
   expect(ready.regionText).toBe("Los Angeles, US (LA)");
-  expect(ready.sizeText).toBe("Small 1 vCPU / 1 GiB");
-  expect(ready.capacityText).toBe("Up to 2 runners (2 vCPU / 2 GiB max)");
+  expect(ready.sizeText).toBe("Slim · 1 vCPU / 5 GiB (like ubuntu-slim)");
+  expect(ready.capacityText).toBe("Up to 2 runners (2 vCPU / 10 GiB max)");
   expect(ready.imageText).toBe("jatmn/runner:0.4.0 · Org Container Registry");
   expect(ready.digestText).toContain("Verified");
 });
 
-test("end-to-end picker-driven Create pool flow discovers options, picks dropdowns without typing, and creates a pool with Small preset limits", async () => {
+test("end-to-end picker-driven Create pool flow discovers options, picks dropdowns without typing, and creates a pool with Slim preset limits", async () => {
   const directory = mkdtempSync(join(tmpdir(), "pool-create-e2e-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
@@ -337,7 +406,7 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   )).json() as { digest: string; platform: string };
   expect(digestPreview).toEqual({ digest, platform: "linux/amd64" });
 
-  // 6. Default runner size resolves to Small (1 vCPU / 1 GiB), never blank / full pod ceiling.
+  // 6. Default runner size resolves to Slim (1 vCPU / 5 GiB), never blank / full pod ceiling.
   const limits = resolveCreateResourceLimits({ size: defaultRunnerSize, customCpu: "", customMemory: "" }, options.podCeiling);
   if ("error" in limits) throw new Error(limits.error);
   const scaling = policyFromFields({
@@ -362,7 +431,7 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
     scalingPolicy: scaling.value,
   });
 
-  // 7. Submit POST /v1/pools and verify the created pool in SQLite has explicit Small limits and region LA.
+  // 7. Submit POST /v1/pools and verify the created pool in SQLite has explicit Slim limits and region LA.
   const created = await routes(new Request("https://example.invalid/v1/pools", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -378,5 +447,122 @@ test("end-to-end picker-driven Create pool flow discovers options, picks dropdow
   expect(stored.queueKey).toBe("ci-linux");
   expect(stored.namePattern).toBe("ci-linux-%02d");
   expect(stored.desiredVersion).toBe("0.4.0");
-  expect(stored.runnerResources).toEqual({ limits: { cpuMillis: 1_000, memoryMiB: 1_024 }, overrides: [] });
+  expect(stored.runnerResources).toEqual({ limits: { cpuMillis: 1_000, memoryMiB: 5_120 }, overrides: [] });
+});
+
+test("end-to-end Create pool persists XL (32 GiB) preset and CPU-only Custom (4 GiB/vCPU default) limits in SQLite", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "pool-create-xl-e2e-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
+  cleanup.push(() => store.close());
+  store.applyMigrations(store.claimLease("pool-create-xl-e2e", 60_000)!);
+
+  const clusterId = "11111111-1111-4111-8111-111111111111";
+  const digest = `sha256:${"d".repeat(64)}`;
+  const queueKeys = new Map([
+    ["22222222-2222-4222-8222-222222222222", "ci-xl"],
+    ["33333333-3333-4333-8333-333333333333", "ci-custom"],
+  ]);
+  const routes = createOperationRoutes({
+    readPrincipal: async () => admin,
+    grants,
+    store,
+    writesEnabled: true,
+    verified: new Set(),
+    organization: "org",
+    secrets: new SecretBox(Buffer.alloc(32, 8).toString("base64url")),
+    listApps: async () => [],
+    preflightAgentToken: async () => ({ status: "verified", warnings: [], warningDetails: [] }),
+    queueKey: async (_clusterId, queueId) => queueKeys.get(queueId) ?? "ci-unknown",
+    readPodCeiling: async () => defaultPodResourceCeiling,
+  });
+
+  const xlLimits = resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling);
+  if ("error" in xlLimits) throw new Error(xlLimits.error);
+  const xlRes = await routes(new Request("https://example.invalid/v1/pools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(buildCreatePoolPayload({
+      id: "ci-xl",
+      clusterId,
+      queueId: "22222222-2222-4222-8222-222222222222",
+      queueKey: "ci-xl",
+      generateAgentToken: false,
+      agentToken: "bkua_xl_token",
+      namePattern: "ci-xl-%02d",
+      region: "LA",
+      registryId: "42",
+      image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+      adminCeiling: 2,
+      limits: xlLimits.value,
+    })),
+  }));
+  expect(xlRes.status).toBe(201);
+  expect(store.listPools("*").find((pool) => pool.poolId === "ci-xl")?.runnerResources).toEqual({
+    limits: { cpuMillis: 8_000, memoryMiB: 32_768 },
+    overrides: [],
+  });
+
+  const customLimits = resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, defaultPodResourceCeiling);
+  if ("error" in customLimits) throw new Error(customLimits.error);
+  const customRes = await routes(new Request("https://example.invalid/v1/pools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(buildCreatePoolPayload({
+      id: "ci-custom",
+      clusterId,
+      queueId: "33333333-3333-4333-8333-333333333333",
+      queueKey: "ci-custom",
+      generateAgentToken: false,
+      agentToken: "bkua_custom_token",
+      namePattern: "ci-custom-%02d",
+      region: "DE",
+      registryId: "42",
+      image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest },
+      adminCeiling: 2,
+      limits: customLimits.value,
+    })),
+  }));
+  expect(customRes.status).toBe(201);
+  expect(store.listPools("*").find((pool) => pool.poolId === "ci-custom")?.runnerResources).toEqual({
+    limits: { cpuMillis: 4_000, memoryMiB: 16_384 },
+    overrides: [],
+  });
+});
+
+test("Create pool and Pool settings share identical preset lists, GitHub labels, and unavailable reasons", () => {
+  const cpuConstrained = { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 };
+  const presets = runnerSizePresets(cpuConstrained);
+  const createHtml = renderToStaticMarkup(
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={{ ...sampleChoices, podCeiling: cpuConstrained }}
+    />,
+  );
+  const settingsHtml = renderToStaticMarkup(
+    <ResourceLimitFields ceiling={cpuConstrained} prefix="poolLimit" />,
+  );
+
+  for (const preset of presets) {
+    expect(createHtml).toContain(preset.name);
+    expect(createHtml).toContain(preset.specLabel);
+    expect(createHtml).toContain(preset.githubLabel);
+    expect(settingsHtml).toContain(preset.name);
+    expect(settingsHtml).toContain(preset.specLabel);
+    expect(settingsHtml).toContain(preset.githubLabel);
+    if (!preset.available) {
+      expect(preset.unavailableReason).toBeTruthy();
+      expect(createHtml).toContain(`<option value="${preset.id}" disabled="">`);
+      expect(createHtml).toContain(preset.unavailableReason!);
+      expect(settingsHtml).toContain(preset.unavailableReason!);
+      expect(settingsHtml).toContain(`aria-label="${preset.label}"`);
+    } else {
+      expect(createHtml).toContain(`<option value="${preset.id}"`);
+      expect(createHtml).not.toContain(`<option value="${preset.id}" disabled="">`);
+    }
+  }
 });

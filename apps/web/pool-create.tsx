@@ -12,15 +12,17 @@ import {
 } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
-  bytesPerMiB, minimumPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits,
+  bytesPerMiB, defaultPodResourceCeiling, minimumPodResourceCeiling,
+  type PodResourceCeiling, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import {
-  clampedResourcePresets, computeResourceEnvelope, formatMemoryMiB,
-} from "./runner-resource-fields.tsx";
+  computeResourceEnvelope, defaultMemoryMiBForCpu, firstAvailablePreset, formatCores, formatMemoryMiB,
+  parseCpuCores, runnerSizePresets,
+} from "./runner-presets.ts";
 import { policyFromFields, queueScalingHint } from "./settings-model.ts";
 import { groupBunnyRegions } from "./bunny-regions.ts";
 import {
-  buildCreatePoolPayload, defaultRunnerSize, digestPattern, filterPickerChoices, imageDigestPath,
+  buildCreatePoolPayload, defaultRunnerSizeForCeiling, digestPattern, filterPickerChoices, imageDigestPath,
   imagePartPattern, imagePrefixPattern, imageRepositoriesPath, imageTagsPath, isPublicRegistry,
   parseRepository, presetForSize, queueDefaults, resolveCreateResourceLimits, summarizePoolCreate,
   tagLookupLimit, validatePoolCreateField, type RunnerSizeChoice,
@@ -265,7 +267,12 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [dirty, setDirty] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const [choices, setChoices] = useState<SetupOptions | null | undefined>(initialChoices);
-  const podCeiling = choices?.podCeiling ?? minimumPodResourceCeiling;
+  const initialPodCeiling = initialChoices === undefined
+    ? defaultPodResourceCeiling
+    : (initialChoices?.podCeiling ?? minimumPodResourceCeiling);
+  const podCeiling = choices === undefined
+    ? defaultPodResourceCeiling
+    : (choices?.podCeiling ?? minimumPodResourceCeiling);
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
   const [queue, setQueue] = useState(() => ({
     ...emptyQueue,
@@ -301,8 +308,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [generationUnconfirmed, setGenerationUnconfirmed] = useState(false);
   const [advancedImageOpen, setAdvancedImageOpen] = useState(false);
   const [pin, setPin] = useState<ImagePin>();
-  const [runnerSize, setRunnerSize] = useState<RunnerSizeChoice>(defaultRunnerSize);
-  const [customCpu, setCustomCpu] = useState("");
+  const [runnerSize, setRunnerSize] = useState<RunnerSizeChoice>(() => defaultRunnerSizeForCeiling(initialPodCeiling));
+  const runnerSizeTouched = useRef(false);
+  const [customCpu, setCustomCpu] = useState(() =>
+    defaultRunnerSizeForCeiling(initialPodCeiling) === "custom" ? String(initialPodCeiling.cpuMillis / 1_000) : "",
+  );
   const [customMemory, setCustomMemory] = useState("");
   const [adminCeiling, setAdminCeiling] = useState("2");
   const [initialPolicy, setInitialPolicy] = useState(true);
@@ -344,10 +354,14 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const discoverRegion = !manualRegion && flatRegions.length > 0 && (!region || flatRegions.some(({ value }) => value === region));
   const discoverRegistry = !manualRegistry && (!registryId || registries.some(({ value }) => value === registryId));
   const publicRegistry = isPublicRegistry(registryId);
-  const presets = clampedResourcePresets(podCeiling);
+  const presets = runnerSizePresets(podCeiling);
+  const defaultAvailablePreset = presets.find((preset) => preset.available) ?? null;
+  const unavailablePresets = presets.filter((preset) => !preset.available);
   const activePreset = runnerSize === "custom" ? null : presetForSize(runnerSize, podCeiling);
   const effectiveCpuText = activePreset ? String(activePreset.cpuMillis / 1_000) : customCpu;
   const effectiveMemoryText = activePreset ? String(activePreset.memoryMiB) : customMemory;
+  const parsedCustomCpu = runnerSize === "custom" ? parseCpuCores(customCpu) : null;
+  const customMemoryDefault = parsedCustomCpu !== null ? defaultMemoryMiBForCpu(parsedCustomCpu, podCeiling) : null;
   const envelope = computeResourceEnvelope({ cpuText: effectiveCpuText, memoryText: effectiveMemoryText }, podCeiling, maxRunners);
   const registryLabel = registries.find(({ value }) => value === registryId)?.label ?? registryId.trim();
 
@@ -367,7 +381,27 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       const defaultRegistry = options.releaseRegistryId ?? (options.registries?.length === 1 ? options.registries[0]!.id : "");
       if (defaultRegistry) setRegistryId((previous) => previous || defaultRegistry);
       if (options.canGenerateAgentToken) setGenerateToken(true);
-    }, () => { if (!controller.signal.aborted && active()) setChoices(null); });
+      if (!runnerSizeTouched.current) {
+        const nextDefault = defaultRunnerSizeForCeiling(options.podCeiling);
+        setRunnerSize(nextDefault);
+        if (nextDefault === "custom") {
+          setCustomCpu(String(options.podCeiling.cpuMillis / 1_000));
+          setCustomMemory("");
+        }
+      }
+    }, () => {
+      if (!controller.signal.aborted && active()) {
+        setChoices(null);
+        if (!runnerSizeTouched.current) {
+          const nextDefault = defaultRunnerSizeForCeiling(minimumPodResourceCeiling);
+          setRunnerSize(nextDefault);
+          if (nextDefault === "custom") {
+            setCustomCpu(String(minimumPodResourceCeiling.cpuMillis / 1_000));
+            setCustomMemory("");
+          }
+        }
+      }
+    });
     return () => controller.abort();
   }, [active, initialChoices]);
 
@@ -583,12 +617,19 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
 
   function changeRunnerSize(nextSize: RunnerSizeChoice) {
     setDirty(true);
+    runnerSizeTouched.current = true;
     if (nextSize === "custom" && !customCpu && !customMemory) {
-      const seed = activePreset ?? presetForSize("small", podCeiling);
-      setCustomCpu(String(seed.cpuMillis / 1_000));
-      setCustomMemory(String(seed.memoryMiB));
+      const seed = (activePreset?.available ? activePreset : null) ?? firstAvailablePreset(podCeiling);
+      if (seed) {
+        setCustomCpu(String(seed.cpuMillis / 1_000));
+        setCustomMemory(String(seed.memoryMiB));
+      } else {
+        setCustomCpu(String(podCeiling.cpuMillis / 1_000));
+        setCustomMemory("");
+      }
     }
     setRunnerSize(nextSize);
+    setFieldError("runnerSize", undefined);
     setFieldError("poolLimitCpu", undefined);
     setFieldError("poolLimitMemory", undefined);
   }
@@ -1115,14 +1156,24 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               id="create-pool-runnerSize"
               name="runnerSize"
               value={runnerSize}
+              aria-invalid={errors.runnerSize ? true : undefined}
+              aria-describedby={errors.runnerSize ? "create-pool-runnerSize-hint create-pool-runnerSize-error" : "create-pool-runnerSize-hint"}
               onChange={(event) => changeRunnerSize(event.target.value as RunnerSizeChoice)}
             >
-              {presets.map((preset) => <option key={preset.id} value={preset.id}>
-                {preset.id === "small" ? `${preset.label} (default)` : preset.label}
+              {presets.map((preset) => <option key={preset.id} value={preset.id} disabled={!preset.available}>
+                {preset.id === defaultAvailablePreset?.id ? `${preset.label} (default)` : preset.label}
               </option>)}
               <option value="custom">Custom CPU and memory…</option>
             </select>
-            <p className="muted field-hint">Sets explicit maximum CPU and maximum memory for each runner.</p>
+            <p className="muted field-hint" id="create-pool-runnerSize-hint">
+              Sets explicit maximum CPU and maximum memory for each runner.
+              {unavailablePresets.length === presets.length
+                ? ` All standard presets exceed this account's pod maximum (${formatCores(podCeiling.cpuMillis / 1_000)} / ${formatMemoryMiB(Math.floor(podCeiling.memoryBytes / bytesPerMiB))}); using Custom.`
+                : unavailablePresets.length > 0
+                  ? ` Unavailable: ${unavailablePresets.map((preset) => `${preset.name} (${preset.unavailableReason})`).join("; ")}.`
+                  : ""}
+            </p>
+            {errors.runnerSize && <p className="field-error" id="create-pool-runnerSize-error">{errors.runnerSize}</p>}
           </div>
 
           {runnerSize === "custom" && <>
@@ -1145,6 +1196,10 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               min: 1,
               max: Math.floor(podCeiling.memoryBytes / bytesPerMiB),
               step: 1,
+              required: false,
+              placeholder: customMemoryDefault
+                ? `${customMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
+                : "4 GiB per vCPU default",
               value: customMemory,
               onChange: (event) => {
                 setDirty(true);
@@ -1152,7 +1207,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 validateField("poolLimitMemory", event.target.value);
               },
               onBlur: (event) => validateField("poolLimitMemory", event.target.value),
-              hint: `Per-runner maximum memory, up to ${Math.floor(podCeiling.memoryBytes / bytesPerMiB)} MiB.`,
+              hint: customMemoryDefault && !customMemory.trim()
+                ? customMemoryDefault.capped
+                  ? `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MiB, capped to pod maximum from 4 GiB per vCPU).`
+                  : `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MiB · 4 GiB per vCPU).`
+                : `Optional — leave blank to default to 4 GiB per vCPU, up to ${Math.floor(podCeiling.memoryBytes / bytesPerMiB)} MiB.`,
             })}
           </>}
 
@@ -1197,6 +1256,9 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               {envelope.effectiveCpuCores !== null && envelope.effectiveMemoryMiB !== null
                 ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} vCPU · ${formatMemoryMiB(envelope.effectiveMemoryMiB)} per runner`
                 : "Enter valid custom CPU and memory"}
+              {activePreset && ` · ${activePreset.githubLabel}`}
+              {runnerSize === "custom" && envelope.memorySource === "cpu-default" &&
+                (envelope.memoryDefaultCapped ? " · 4 GiB/vCPU capped to pod maximum" : " · default 4 GiB/vCPU")}
               {envelope.memoryBlocks64MiB !== null && ` (${envelope.memoryBlocks64MiB} × 64 MiB blocks)`}
             </span>
             <span className={`badge ${sizingBadge.tone}`}>{sizingBadge.label}</span>
