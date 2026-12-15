@@ -21,6 +21,7 @@ import {
 import { send } from "./settings.ts";
 import { createActivity, createAlerts } from "./activity.tsx";
 import type { ActivityView, AlertsPayload } from "./activity-model.ts";
+import type { JobsResponse, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
 
 type FleetAccess = FleetResponse["access"];
 type Session = FleetAccess & {
@@ -34,6 +35,7 @@ type DialogControls = ReturnType<typeof openDialog>;
 type HistoryView = ReturnType<typeof import("./history.tsx").createHistory>;
 type UsageView = ReturnType<typeof import("./usage.tsx").createUsage>;
 type ReleasesView = ReturnType<typeof import("./releases.tsx").createReleases>;
+type JobsView = ReturnType<typeof import("./jobs.tsx").createJobs>;
 type FleetCapacityView = ReturnType<typeof import("./fleet-capacity.tsx").createFleetCapacity>;
 type FleetMaintenanceView = ReturnType<typeof import("./fleet-maintenance.tsx").createFleetMaintenance>;
 type RunnerDetailBundle = {
@@ -182,6 +184,8 @@ export function startDashboard(options?: StartDashboardOptions) {
   let historyView: HistoryView | null = null;
   let usageView: UsageView | null = null;
   let releasesView: ReleasesView | null = null;
+  let jobsView: JobsView | null = null;
+  let jobsData: JobsResponse | undefined;
   let fleetCapacityView: FleetCapacityView | null = null;
   let maintenanceView: FleetMaintenanceView | null = null;
   let runnerDetailBundle: RunnerDetailBundle | null = null;
@@ -204,6 +208,39 @@ export function startDashboard(options?: StartDashboardOptions) {
     const { createReleases } = await import("./releases.tsx");
     releasesView = createReleases(byId("releases"));
     return releasesView;
+  });
+  const loadJobs = lazyModule(async () => {
+    const container = document.getElementById("jobs");
+    if (!container) return null;
+    const { createJobs } = await import("./jobs.tsx");
+    jobsView = createJobs(container, {
+      ...(options?.createContainerRoot ? { createContainerRoot: makeRoot } : {}),
+      onMutated: () => {
+        void poll(true);
+        activity.refresh();
+        alerts.refresh();
+      },
+      onSelectPool: (poolId) => {
+        const nextHash = dashboardHref(poolId ? { section: "jobs", poolId } : { section: "jobs" });
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(window.history.state, "", nextHash);
+          route = parseDashboardRoute(nextHash);
+        }
+      },
+      onData: (next) => {
+        jobsData = next;
+        historyView?.setQueueSummaries(next?.pools);
+        if (fleetData && !signedOut) {
+          renderPools();
+          if (route.section === "pools" || route.section === "fleet") renderPage();
+          if (detail.open && detailKey) {
+            const row = ensureRows().find((c) => c.key === detailKey);
+            if (row) renderDetail(row);
+          }
+        }
+      },
+    });
+    return jobsView;
   });
   const loadFleetCapacityView = lazyModule(async () => {
     const { createFleetCapacity } = await import("./fleet-capacity.tsx");
@@ -249,6 +286,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   function syncHistoryPools(session: Session) {
     if (!historyView || !historyChoicesState) return;
     const canUsage = hasUsageAccess(session);
+    historyView.setQueueSummaries(jobsData?.pools);
     if (historyShownPools === historyPools && historyShownUsage === canUsage) return;
     historyShownPools = historyPools;
     historyShownUsage = canUsage;
@@ -302,6 +340,37 @@ export function startDashboard(options?: StartDashboardOptions) {
         renderNotice("Could not load Releases. Reload the page to retry.", "error");
       }
     });
+  }
+
+  function ensureJobs(visible: boolean) {
+    const generation = fleetAccessGeneration;
+    void loadJobs().then((view) => {
+      if (!view || generation !== fleetAccessGeneration || !currentSession) return;
+      view.setSession(currentSession);
+      view.setPoolFilter(route.section === "jobs" ? (route.poolId ?? "") : "");
+      view.activate();
+      view.setVisible(activeSection() === "jobs" && visible);
+    }).catch(() => {
+      if (generation === fleetAccessGeneration && activeSection() === "jobs") {
+        renderNotice("Could not load Jobs. Reload the page to retry.", "error");
+      }
+    });
+  }
+
+  function poolQueueSummaries(): ReadonlyMap<string, PoolQueueSummaryView> | undefined {
+    if (!jobsData) return undefined;
+    return new Map(jobsData.pools.map((entry) => [entry.poolId, entry]));
+  }
+
+  function findLiveJobForRow(row: ContainerRow): RunningJobView | undefined {
+    if (!jobsData) return undefined;
+    const agentId = row.agent?.id;
+    const jobId = row.agent?.job?.id;
+    return jobsData.running.find((job) =>
+      (job.runnerId && job.runnerId === row.runner.id) ||
+      (agentId && job.agentId === agentId) ||
+      (jobId && job.id === jobId),
+    );
   }
 
   function ensureRows(): ContainerRow[] {
@@ -410,6 +479,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         streamedFleet = { data, at: Date.now() };
         // Render live updates right away instead of waiting for the next 10s poll tick.
         renderFleet(data);
+        jobsView?.refresh();
         watch();
       } catch {
         fallback();
@@ -510,6 +580,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     usageView?.hide();
     alerts.hide();
     activity.hide();
+    jobsView?.hide();
+    jobsData = undefined;
     releasesView?.hide();
     historyPools = "";
     historyChoicesState = null;
@@ -675,6 +747,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     const caps = session.capabilities;
     poolsMounted = true;
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
+      queueSummary={poolQueueSummaries()?.get(pool.id)}
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
       deleting: deletingPools,
       power: poolPowerControls(session, data),
@@ -790,6 +863,18 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (releasesView) releasesView.show(session);
       else ensureReleases();
     }
+    if (section && session && (section === "jobs" || section === "pools" || section === "fleet" || section === "history") && document.getElementById("jobs")) {
+      if (jobsView) {
+        jobsView.setSession(session);
+        if (section === "jobs") jobsView.setPoolFilter(route.section === "jobs" ? (route.poolId ?? "") : "");
+        jobsView.activate();
+        jobsView.setVisible(section === "jobs");
+      } else {
+        ensureJobs(section === "jobs");
+      }
+    } else if (jobsView) {
+      jobsView.setVisible(false);
+    }
     navigation.hidden = !section;
     const navKey = section ? `${section}\0${poolId ?? ""}\0${canCreate ? 1 : 0}\0${canSeeUsage ? 1 : 0}` : "";
     if (navKey !== lastNavKey) {
@@ -829,12 +914,14 @@ export function startDashboard(options?: StartDashboardOptions) {
       lead = <>
         <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
         {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
+          queueSummaries={poolQueueSummaries()}
           power={powerControls}
           settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "fleet") : undefined} />}
       </>;
     } else if (section === "pools" && data && !pool) {
       lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory
         pools={data.pools} title="Runner pools" canCreate={canCreate}
+        queueSummaries={poolQueueSummaries()}
         power={powerControls}
         settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "pools") : undefined}
       />;
@@ -1019,7 +1106,12 @@ export function startDashboard(options?: StartDashboardOptions) {
     actions.update(row, currentSession, runnerActionGates);
     detailHeading.textContent = row.worker;
     detailMounted = true;
-    detailContent.render(<RunnerDetail key={row.key} row={row} viewLogs={currentSession?.capabilities.pool.includes("view-logs") === true} />);
+    detailContent.render(<RunnerDetail
+      key={row.key}
+      row={row}
+      liveJob={findLiveJobForRow(row)}
+      viewLogs={currentSession?.capabilities.pool.includes("view-logs") === true}
+    />);
   }
 
   function renderFleet(data: FleetResponse) {
@@ -1208,6 +1300,8 @@ export function startDashboard(options?: StartDashboardOptions) {
         historyShownUsage = false;
         alerts.hide();
         activity.hide();
+        jobsView?.hide();
+        jobsData = undefined;
         releasesView?.hide();
         historyPools = "";
         historyChoicesState = null;
@@ -1351,6 +1445,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     alerts.refresh();
     activity.refresh();
+    jobsView?.refresh();
     if (route.section === "releases") releasesView?.refresh();
   }
 

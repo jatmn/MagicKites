@@ -10,12 +10,14 @@ import {
 import {
   Badge, MetricTrack, PoolObservation, PoolPowerFeedback, PoolPowerSwitch, useSecondClock, type PowerControls,
 } from "./fleet-view.tsx";
+import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
 const navIcons = {
   fleet: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  jobs: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   pools: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
   setup: "M12 5v14M5 12h14M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0",
   activity: "M2 12h5l3-9 4 18 3-9h5",
@@ -435,8 +437,9 @@ function poolNeedsAttention(pool: Pool): boolean {
   return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
 }
 
-export function PoolDirectory({ pools, settings, power, canCreate = false, title }: {
+export function PoolDirectory({ pools, settings, power, canCreate = false, title, queueSummaries }: {
   pools: readonly Pool[]; settings?: (pool: Pool) => void; power?: PowerControls; canCreate?: boolean; title?: string;
+  queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView>;
 }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>("all");
@@ -493,9 +496,27 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
         const overview = poolOverview(pool);
         const agents = poolAgentCounts(pool);
         const enforcement = poolLimitEnforcement(pool);
+        const queueSummary = queueSummaries?.get(pool.id);
+        const firstRunningJob = queueSummary?.currentJobs[0] ??
+          pool.runners?.flatMap((r) => r.pods)
+            .map((p) => (p.agent && p.agent !== "unknown" ? p.agent.job : null))
+            .find((j) => j !== null) ??
+          null;
         return <li key={pool.id} className="pool-directory-item">
           <div className="pool-directory-main">
-            <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
+            <div className="pool-directory-title-row">
+              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
+              <span className="pool-directory-job-pill">
+                {firstRunningJob
+                  ? <Badge label={`Running: ${firstRunningJob.label}`} tone="active" />
+                  : <Badge label="Idle" tone="good" />}
+                {queueSummary && queueSummary.queueDepth > 0 && <Badge
+                  label={`${count(queueSummary.queueDepth)} waiting${queueSummary.oldestWaitSeconds !== null ? ` · oldest ${formatWaitSeconds(queueSummary.oldestWaitSeconds)}` : ""}`}
+                  tone={queueSummary.waitThresholdExceeded ? "critical" : "attention"}
+                />}
+                {queueSummary?.intakePaused && <Badge label="Intake paused" tone="attention" />}
+              </span>
+            </div>
             <p className="muted">{pool.queue} · {pool.region} · {poolCountSummary(pool)}</p>
             <div className="pool-directory-metrics">
               <div className="mini-metric">
@@ -563,6 +584,9 @@ export function DashboardPageSlots() {
     </div>
     <div data-dashboard-section="pools" hidden>
       <div id="pools-panel"></div>
+    </div>
+    <div data-dashboard-section="jobs" hidden>
+      <section id="jobs" className="panel" aria-label="Jobs and queue" hidden></section>
     </div>
     <div id="fleet" hidden>
       <div id="runner-table"></div>

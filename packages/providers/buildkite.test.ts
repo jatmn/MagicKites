@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BuildkiteReadClient } from "./buildkite.ts";
+import { BuildkiteReadClient, BuildkiteWriteClient } from "./buildkite.ts";
 import type { ProviderFetch } from "./http.ts";
 
 const organization = "runner-pilot";
@@ -852,4 +852,332 @@ test("listAgents defaults to complete pagination for control-loop/engine callers
     expect(all).toHaveLength(totalPages);
   });
   expect(pagesSeen).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});
+
+async function withWriteFixture(
+  handler: (request: Request) => Response | Promise<Response>,
+  exercise: (client: BuildkiteWriteClient) => Promise<void>,
+) {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
+  const fetch: ProviderFetch = (upstream, init) => {
+    const headers = new Headers(init.headers);
+    headers.set("X-Fixture-Origin", upstream.origin);
+    const local = new URL(server.url);
+    local.pathname = upstream.pathname;
+    local.search = upstream.search;
+    return globalThis.fetch(local, { ...init, headers });
+  };
+  try {
+    await exercise(new BuildkiteWriteClient({ organization, token, fetch }));
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("listLiveJobs returns running, priority-sorted waiting, and recent failed/canceled jobs", async () => {
+  const buildA = "00000000-0000-4000-8000-000000000101";
+  const buildB = "00000000-0000-4000-8000-000000000102";
+  const runningId = "00000000-0000-4000-8000-000000000201";
+  const waitLowId = "00000000-0000-4000-8000-000000000202";
+  const waitHighId = "00000000-0000-4000-8000-000000000203";
+  const failedId = "00000000-0000-4000-8000-000000000204";
+  const canceledId = "00000000-0000-4000-8000-000000000205";
+
+  await withFixture((request) => {
+    const url = new URL(request.url);
+    const states = url.searchParams.getAll("state[]");
+    if (states.includes("running")) {
+      return Response.json([{
+        id: buildA,
+        number: 42,
+        web_url: "https://buildkite.com/runner-pilot/app/builds/42",
+        pipeline: {
+          slug: "app",
+          name: "App CI",
+          repository: "https://token-secret@github.com/acme/app.git",
+        },
+        jobs: [
+          {
+            id: runningId,
+            graphql_id: "Job---running",
+            type: "script",
+            name: ":test_tube: Unit tests",
+            state: "running",
+            web_url: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
+            agent_query_rules: ["queue=ci-linux", "arch=amd64"],
+            priority: 0,
+            runnable_at: "2026-12-15T10:00:00Z",
+            started_at: "2026-12-15T10:00:10Z",
+            agent: { id: firstId, name: "ci-linux-01" },
+          },
+          {
+            id: "00000000-0000-4000-8000-000000000299",
+            type: "waiter",
+            state: "waiting",
+          },
+        ],
+      }]);
+    }
+    if (states.includes("scheduled")) {
+      return Response.json([{
+        id: buildA,
+        number: 42,
+        web_url: "https://buildkite.com/runner-pilot/app/builds/42",
+        pipeline: {
+          slug: "app",
+          name: "App CI",
+          repository: "https://token-secret@github.com/acme/app.git",
+        },
+        jobs: [
+          {
+            id: waitLowId,
+            type: "script",
+            name: "Lint",
+            state: "scheduled",
+            agent_query_rules: ["queue=ci-linux"],
+            priority: 0,
+            runnable_at: "2026-12-15T10:01:00Z",
+          },
+          {
+            id: waitHighId,
+            type: "script",
+            name: "Deploy preview",
+            state: "scheduled",
+            agent_query_rules: ["queue=ci-linux"],
+            priority: 10,
+            runnable_at: "2026-12-15T10:02:00Z",
+          },
+        ],
+      }]);
+    }
+    return Response.json([{
+      id: buildB,
+      number: 41,
+      web_url: "https://buildkite.com/runner-pilot/app/builds/41",
+      pipeline: {
+        slug: "app",
+        name: "App CI",
+        repository: "git@github.com:acme/app.git",
+      },
+      jobs: [
+        {
+          id: failedId,
+          type: "script",
+          name: "Integration",
+          state: "failed",
+          exit_status: 137,
+          agent_query_rules: ["queue=ci-linux"],
+          finished_at: "2026-12-15T09:50:00Z",
+        },
+        {
+          id: canceledId,
+          type: "script",
+          name: "E2E",
+          state: "canceled",
+          agent_query_rules: ["queue=ci-linux"],
+          canceled_at: "2026-12-15T09:55:00Z",
+        },
+      ],
+    }]);
+  }, async (client) => {
+    const snapshot = await client.listLiveJobs();
+    expect(snapshot.running).toHaveLength(1);
+    expect(snapshot.running[0]).toMatchObject({
+      id: runningId,
+      buildNumber: 42,
+      pipelineSlug: "app",
+      pipelineName: "App CI",
+      repository: "acme/app",
+      label: ":test_tube: Unit tests",
+      queue: "ci-linux",
+      agentId: firstId,
+      agentName: "ci-linux-01",
+      webUrl: `https://buildkite.com/runner-pilot/app/builds/42#${runningId}`,
+    });
+    expect(snapshot.waiting.map((j) => j.id)).toEqual([waitHighId, waitLowId]);
+    expect(snapshot.recentFailed.map((j) => ({ id: j.id, reason: j.failureReason }))).toEqual([
+      { id: canceledId, reason: "Canceled" },
+      { id: failedId, reason: "Exited with status 137 (killed / out of memory)" },
+    ]);
+  });
+});
+
+test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls back to cancel+requeue when allowed", async () => {
+  const newJobId = "00000000-0000-4000-8000-000000000399";
+  const calls: Array<{ method: string; path: string; body: unknown }> = [];
+  let inPlaceSupported = true;
+
+  await withWriteFixture(async (request) => {
+    const url = new URL(request.url);
+    const text = await request.text();
+    const body = text ? JSON.parse(text) : null;
+    calls.push({ method: request.method, path: url.pathname, body });
+
+    if (url.pathname.endsWith("/priority")) {
+      if (inPlaceSupported) return Response.json({ id: jobId, priority: (body as { priority: number }).priority });
+      return Response.json({ message: "Not supported" }, { status: 404 });
+    }
+    if (url.pathname.endsWith("/cancel")) {
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith("/retry")) {
+      return Response.json({
+        id: newJobId,
+        web_url: `https://buildkite.com/runner-pilot/app/builds/42#${newJobId}`,
+      });
+    }
+    return new Response("unexpected", { status: 500 });
+  }, async (client) => {
+    const inPlace = await client.reprioritizeJob({
+      pipelineSlug: "app", buildNumber: 42, jobId, priority: 25,
+    });
+    expect(inPlace).toEqual({ status: "reprioritized", priority: 25, fallbackUsed: false });
+
+    inPlaceSupported = false;
+    const needsConfirm = await client.reprioritizeJob({
+      pipelineSlug: "app", buildNumber: 42, jobId, priority: 50,
+    });
+    expect(needsConfirm).toMatchObject({ status: "unsupported-in-place", priority: 50, fallbackUsed: false });
+
+    const fallback = await client.reprioritizeJob({
+      pipelineSlug: "app", buildNumber: 42, jobId, priority: 50, allowFallback: true,
+    });
+    expect(fallback).toEqual({
+      status: "reprioritized",
+      priority: 50,
+      fallbackUsed: true,
+      newJobId,
+      newJobUrl: `https://buildkite.com/runner-pilot/app/builds/42#${newJobId}`,
+    });
+  });
+
+  expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/priority`,
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/cancel`,
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/42/jobs/${jobId}/retry`,
+  ]);
+  expect(calls.at(-1)?.body).toEqual({ priority: 50 });
+});
+
+test("cancelJob falls back to GraphQL mutation when REST cancel returns 404", async () => {
+  const seen: string[] = [];
+  await withWriteFixture(async (request) => {
+    const url = new URL(request.url);
+    seen.push(`${request.method} ${url.pathname}`);
+    if (url.pathname.endsWith("/cancel")) return new Response(null, { status: 404 });
+    if (url.pathname === "/v1") {
+      return Response.json({ data: { jobTypeCommandCancel: { jobTypeCommand: { uuid: jobId, state: "CANCELED" } } } });
+    }
+    return new Response(null, { status: 500 });
+  }, async (client) => {
+    await client.cancelJob({ pipelineSlug: "app", buildNumber: 7, jobId, graphqlId: "Job---gql" });
+  });
+  expect(seen).toEqual([
+    `PUT /v2/organizations/${organization}/pipelines/app/builds/7/jobs/${jobId}/cancel`,
+    "POST /v1",
+  ]);
+});
+
+test("retryJob and retryFailedJobsInBuild support normal and high priority retries", async () => {
+  const secondJob = "00000000-0000-4000-8000-000000000402";
+  const retriedA = "00000000-0000-4000-8000-000000000501";
+  const retriedB = "00000000-0000-4000-8000-000000000502";
+  const bodies: unknown[] = [];
+
+  await withWriteFixture(async (request) => {
+    const url = new URL(request.url);
+    const text = await request.text();
+    bodies.push(text ? JSON.parse(text) : null);
+    if (url.pathname.includes(jobId)) {
+      return Response.json({ id: retriedA, web_url: `https://buildkite.com/runner-pilot/app/builds/9#${retriedA}` });
+    }
+    if (url.pathname.includes(secondJob)) {
+      return Response.json({ id: retriedB, web_url: `https://buildkite.com/runner-pilot/app/builds/9#${retriedB}` });
+    }
+    return new Response(null, { status: 404 });
+  }, async (client) => {
+    const single = await client.retryJob({ pipelineSlug: "app", buildNumber: 9, jobId, highPriority: true });
+    expect(single).toEqual({
+      jobId: retriedA,
+      originalJobId: jobId,
+      buildNumber: 9,
+      pipelineSlug: "app",
+      webUrl: `https://buildkite.com/runner-pilot/app/builds/9#${retriedA}`,
+      priority: 100,
+      highPriority: true,
+    });
+
+    const batch = await client.retryFailedJobsInBuild({
+      pipelineSlug: "app",
+      buildNumber: 9,
+      jobIds: [jobId, secondJob],
+      highPriority: false,
+    });
+    expect(batch.retried.map((r) => r.jobId)).toEqual([retriedA, retriedB]);
+    expect(batch.failed).toEqual([]);
+  });
+
+  expect(bodies).toEqual([{ priority: 100 }, null, null]);
+});
+
+test("listLiveJobs paginates scheduled builds to find the true oldest waiting job", async () => {
+  const build1 = "00000000-0000-4000-8000-000000000601";
+  const build2 = "00000000-0000-4000-8000-000000000602";
+  const newerJob = "00000000-0000-4000-8000-000000000701";
+  const oldestJob = "00000000-0000-4000-8000-000000000702";
+  const scheduledPages: string[] = [];
+
+  await withFixture((request) => {
+    const url = new URL(request.url);
+    const states = url.searchParams.getAll("state[]");
+    if (!states.includes("scheduled")) return Response.json([]);
+    const page = url.searchParams.get("page") ?? "1";
+    scheduledPages.push(page);
+    if (page === "1") {
+      const nextUrl = `${restOrigin}/v2/organizations/${organization}/builds?state[]=scheduled&per_page=100&page=2`;
+      return Response.json([{
+        id: build1, number: 100, web_url: "https://buildkite.com/runner-pilot/app/builds/100",
+        pipeline: { slug: "app", name: "App CI" },
+        jobs: [{
+          id: newerJob, type: "script", name: "Newer queued", state: "scheduled",
+          agent_query_rules: ["queue=ci-linux"], priority: 0, runnable_at: "2026-12-15T10:10:00Z",
+        }],
+      }], { headers: { Link: `<${nextUrl}>; rel="next"` } });
+    }
+    return Response.json([{
+      id: build2, number: 99, web_url: "https://buildkite.com/runner-pilot/app/builds/99",
+      pipeline: { slug: "app", name: "App CI" },
+      jobs: [{
+        id: oldestJob, type: "script", name: "Oldest queued", state: "scheduled",
+        agent_query_rules: ["queue=ci-linux"], priority: 0, runnable_at: "2026-12-15T09:00:00Z",
+      }],
+    }]);
+  }, async (client) => {
+    const snapshot = await client.listLiveJobs();
+    expect(scheduledPages).toEqual(["1", "2"]);
+    expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
+  });
+});
+
+test("reprioritizeJob returns structured requeue-failed status when fallback cancel succeeds but retry fails", async () => {
+  await withWriteFixture((request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/priority")) return Response.json({ message: "Not found" }, { status: 404 });
+    if (url.pathname.endsWith("/cancel")) return new Response(null, { status: 204 });
+    if (url.pathname.endsWith("/retry")) return Response.json({ message: "Unprocessable" }, { status: 422 });
+    return new Response(null, { status: 500 });
+  }, async (client) => {
+    const result = await client.reprioritizeJob({
+      pipelineSlug: "app", buildNumber: 42, jobId, priority: 20, allowFallback: true,
+    });
+    expect(result).toEqual({
+      status: "requeue-failed",
+      priority: 20,
+      fallbackUsed: true,
+      canceled: true,
+      reason: "conflict",
+    });
+  });
 });

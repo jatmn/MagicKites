@@ -14,6 +14,7 @@ import {
   type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
+import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
@@ -354,7 +355,40 @@ function SettingsNotice({ open, children }: { open?: () => void; children: React
   </div>;
 }
 
-function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
+function poolRunningJobsFromFleet(pool: Pool): Array<{ id: string; label: string; webUrl: string | null; startedAt: number | null; runnerName: string | null }> {
+  const seen = new Set<string>();
+  const jobs: Array<{ id: string; label: string; webUrl: string | null; startedAt: number | null; runnerName: string | null }> = [];
+  for (const runner of pool.runners ?? []) {
+    for (const pod of runner.pods) {
+      const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
+      if (agent?.job && !seen.has(agent.job.id)) {
+        seen.add(agent.job.id);
+        jobs.push({
+          id: agent.job.id,
+          label: agent.job.label,
+          webUrl: agent.job.webUrl,
+          startedAt: agent.job.startedAt,
+          runnerName: runner.name,
+        });
+      }
+    }
+  }
+  for (const agent of pool.queueAgents ?? []) {
+    if (agent.job && !seen.has(agent.job.id)) {
+      seen.add(agent.job.id);
+      jobs.push({
+        id: agent.job.id,
+        label: agent.job.label,
+        webUrl: agent.job.webUrl,
+        startedAt: agent.job.startedAt,
+        runnerName: agent.name,
+      });
+    }
+  }
+  return jobs;
+}
+
+function PoolCard({ pool, actions, queueSummary }: { pool: Pool; actions: PoolActions; queueSummary?: PoolQueueSummaryView }) {
   const overview = poolOverview(pool);
   const enforcement = poolLimitEnforcement(pool);
   const { settings } = actions;
@@ -363,8 +397,34 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   const connected = agents?.length ?? null;
   const busy = agents && agents.every(({ activity }) => activity !== "unknown")
     ? agents.filter(({ activity }) => activity === "busy").length : null;
+  const activeJobs = queueSummary ? queueSummary.currentJobs : poolRunningJobsFromFleet(pool);
+  const leadJob = activeJobs[0] ?? null;
   return <li className="pool-card">
     <div className="pool-heading"><h3>{pool.queue} · {pool.region}</h3><PoolObservation pool={pool} /></div>
+    <div className="pool-current-job" aria-label="Current job and queue">
+      <div className="pool-current-job-main">
+        <span className="pool-current-job-label">Current job:</span>
+        {leadJob ? <>
+          <JobLink job={{ id: leadJob.id, label: leadJob.label, startedAt: leadJob.startedAt, webUrl: leadJob.webUrl }} />
+          {leadJob.startedAt !== null && <LiveElapsed since={leadJob.startedAt} />}
+          {activeJobs.length > 1 && <Badge label={`+${activeJobs.length - 1} more`} tone="active" />}
+        </> : <Badge label="Idle" tone="good" />}
+      </div>
+      <div className="pool-current-job-queue">
+        {queueSummary && <>
+          <Badge
+            label={`Queue: ${count(queueSummary.queueDepth)}`}
+            tone={queueSummary.queueDepth > 0 ? "attention" : undefined}
+          />
+          {queueSummary.oldestWaitSeconds !== null && <Badge
+            label={`Oldest wait ${formatWaitSeconds(queueSummary.oldestWaitSeconds)}`}
+            tone={queueSummary.waitThresholdExceeded ? "critical" : undefined}
+          />}
+          {queueSummary.intakePaused && <Badge label="Intake paused" tone="attention" />}
+        </>}
+        <a href={dashboardHref({ section: "jobs", poolId: pool.id })}>Manage jobs →</a>
+      </div>
+    </div>
     <dl className="pool-details">
       <Stat label={fleetSummaryLabels.targetRunners}>{count(pool.desired)}</Stat>
       <Stat label={fleetSummaryLabels.startingOrStopping}>{count(pool.inFlight)}</Stat>
@@ -427,8 +487,8 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   </li>;
 }
 
-export function PoolsPanel({ pool, actions, writesEnabled, status }: {
-  pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string;
+export function PoolsPanel({ pool, actions, writesEnabled, status, queueSummary }: {
+  pool: Pool; actions: PoolActions; writesEnabled?: boolean; status: string; queueSummary?: PoolQueueSummaryView;
 }) {
   return <Card aria-labelledby="pools-heading">
     <div className="section-heading">
@@ -437,7 +497,7 @@ export function PoolsPanel({ pool, actions, writesEnabled, status }: {
       {writesEnabled === false && <p className="muted">Provider writes are off</p>}
     </div>
     <p className="notice" role="status">{status}</p>
-    <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} /></ul>
+    <ul className="pools"><PoolCard key={pool.id} pool={pool} actions={actions} queueSummary={queueSummary} /></ul>
   </Card>;
 }
 

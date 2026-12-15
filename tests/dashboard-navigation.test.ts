@@ -127,6 +127,7 @@ describe("operator keyboard shortcuts", () => {
     const valid = new Set(dashboardSections.map(({ id }) => id));
     expect(navigationShortcuts.map(({ key, section }) => [key, section])).toEqual([
       ["f", "fleet"],
+      ["j", "jobs"],
       ["p", "pools"],
       ["a", "activity"],
       ["h", "history"],

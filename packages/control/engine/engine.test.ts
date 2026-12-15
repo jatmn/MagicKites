@@ -79,8 +79,8 @@ async function fixture(options: { quota?: number; fleetCeiling?: number; poolCei
       apps.push(app);
       return Promise.resolve({ id: app.id });
     },
-    pause: (id: string, request: { note: string; timeoutInMinutes: number }): Promise<void> => {
-      Object.assign(agentState(id), { paused: true, note: request.note, pausedAt: new Date(now).toISOString(), timeout: request.timeoutInMinutes });
+    pause: (id: string, request: { note: string; timeoutInMinutes?: number }): Promise<void> => {
+      Object.assign(agentState(id), { paused: true, note: request.note, pausedAt: new Date(now).toISOString(), timeout: request.timeoutInMinutes ?? null });
       return Promise.resolve();
     },
     remove: (appId: string): Promise<void> => {

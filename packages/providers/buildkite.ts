@@ -14,6 +14,10 @@ const pageSize = 100;
 const tokenReadTimeoutMs = 2_000;
 export const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
+const pipelineSlugPattern = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
+const minJobPriority = -10_000;
+const maxJobPriority = 10_000;
+const defaultHighPriority = 100;
 
 // A slug scopes the lookup to the configured organization. The returned IDs
 // must also agree with the registration observed through the REST API.
@@ -63,6 +67,93 @@ export interface BuildkiteAgentJobs {
   jobs: BuildkiteJobFact[];
   /** This page represents the whole connection, so absence is usable evidence. */
   complete: boolean;
+}
+
+export type BuildkiteLiveJobState =
+  | "running"
+  | "scheduled"
+  | "assigned"
+  | "accepted"
+  | "waiting"
+  | "failed"
+  | "canceled"
+  | "timed_out";
+
+export interface BuildkiteLiveJob {
+  id: string;
+  graphqlId: string | null;
+  buildId: string;
+  buildNumber: number;
+  pipelineSlug: string;
+  pipelineName: string;
+  repository: string | null;
+  label: string;
+  state: BuildkiteLiveJobState;
+  webUrl: string | null;
+  queue: string | null;
+  agentQueryRules: readonly string[];
+  priority: number;
+  queuedAt: number | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+  agentId: string | null;
+  agentName: string | null;
+  exitStatus: number | null;
+  failureReason: string | null;
+  retriedInJobId: string | null;
+  retriedInJobUrl: string | null;
+  stepKey: string | null;
+}
+
+export interface BuildkiteLiveJobsSnapshot {
+  running: BuildkiteLiveJob[];
+  waiting: BuildkiteLiveJob[];
+  recentFailed: BuildkiteLiveJob[];
+}
+
+export interface BuildkiteJobRef {
+  pipelineSlug: string;
+  buildNumber: number;
+  jobId: string;
+  graphqlId?: string | null;
+}
+
+export interface BuildkiteReprioritizeRequest extends BuildkiteJobRef {
+  priority: number;
+  allowFallback?: boolean;
+}
+
+export interface BuildkiteReprioritizeResult {
+  status: "reprioritized" | "unsupported-in-place" | "requeue-failed";
+  priority: number;
+  fallbackUsed: boolean;
+  canceled?: boolean;
+  newJobId?: string;
+  newJobUrl?: string | null;
+  reason?: string;
+}
+
+export interface BuildkiteRetryRequest extends BuildkiteJobRef {
+  priority?: number;
+  highPriority?: boolean;
+}
+
+export interface BuildkiteRetryResult {
+  jobId: string;
+  originalJobId: string;
+  buildNumber: number;
+  pipelineSlug: string;
+  webUrl: string | null;
+  priority: number;
+  highPriority: boolean;
+}
+
+export interface BuildkiteRetryBuildResult {
+  pipelineSlug: string;
+  buildNumber: number;
+  highPriority: boolean;
+  retried: BuildkiteRetryResult[];
+  failed: Array<{ jobId: string; error: string }>;
 }
 
 export type ConnectionState =
@@ -165,6 +256,171 @@ function runnerTag(tags: string[], key: string): string | null {
 function deriveAgentGraphqlId(id: string): string {
   return Buffer.from(`Agent---${id}`, "utf8").toString("base64");
 }
+
+function safeBuildkiteUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
+      ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseRepositoryLabel(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  // Normalize git@host:owner/repo.git or https://host/owner/repo.git without exposing credentials.
+  const ssh = /^[^@\s]+@[^:\s]+:([^/\s]+\/[^/\s]+?)(?:\.git)?$/i.exec(trimmed);
+  if (ssh) return ssh[1]!;
+  try {
+    const url = new URL(trimmed);
+    const cleaned = url.pathname.replace(/^\/+/, "").replace(/\.git$/i, "");
+    return cleaned || null;
+  } catch {
+    return /^[\w.-]+\/[\w.-]+$/.test(trimmed) ? trimmed.replace(/\.git$/i, "") : null;
+  }
+}
+
+function parseOptionalTimestampMs(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function parseQueryRules(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+}
+
+function extractQueueFromRules(rules: readonly string[]): string | null {
+  for (const rule of rules) {
+    const match = /^queue=(.+)$/.exec(rule.trim());
+    if (match && match[1]) return match[1].trim();
+  }
+  return null;
+}
+
+function normalizeLiveJobState(raw: unknown): BuildkiteLiveJobState | null {
+  if (typeof raw !== "string") return null;
+  switch (raw.toLowerCase()) {
+    case "running":
+      return "running";
+    case "scheduled":
+    case "limited":
+      return "scheduled";
+    case "assigned":
+      return "assigned";
+    case "accepted":
+      return "accepted";
+    case "waiting":
+      return "waiting";
+    case "failed":
+    case "broken":
+      return "failed";
+    case "canceled":
+    case "canceling":
+      return "canceled";
+    case "timed_out":
+    case "expired":
+      return "timed_out";
+    default:
+      return null;
+  }
+}
+
+function describeFailureReason(job: Record<string, unknown>, state: BuildkiteLiveJobState, exitStatus: number | null): string | null {
+  if (state === "canceled") return "Canceled";
+  if (state === "timed_out") return "Timed out";
+  if (typeof job.failure_reason === "string" && job.failure_reason.trim()) {
+    return job.failure_reason.trim().slice(0, 200);
+  }
+  if (exitStatus !== null) {
+    if (exitStatus === 137) return "Exited with status 137 (killed / out of memory)";
+    if (exitStatus === 143) return "Exited with status 143 (terminated)";
+    return `Exited with status ${exitStatus}`;
+  }
+  if (job.soft_failed === true) return "Soft failed";
+  if (state === "failed") return "Job failed";
+  return null;
+}
+
+function parseLiveJob(
+  rawJob: unknown,
+  build: {
+    id: string;
+    number: number;
+    webUrl: string | null;
+    pipelineSlug: string;
+    pipelineName: string;
+    repository: string | null;
+  },
+): BuildkiteLiveJob | null {
+  if (typeof rawJob !== "object" || rawJob === null || Array.isArray(rawJob)) return null;
+  const job = rawJob as Record<string, unknown>;
+  const type = typeof job.type === "string" ? job.type.toLowerCase() : "script";
+  if (type !== "script" && type !== "command") return null;
+  const state = normalizeLiveJobState(job.state);
+  if (!state) return null;
+  const id = typeof job.id === "string" && uuidPattern.test(job.id) ? job.id : null;
+  if (!id) return null;
+
+  const rules = parseQueryRules(job.agent_query_rules);
+  const agent = typeof job.agent === "object" && job.agent !== null && !Array.isArray(job.agent)
+    ? job.agent as Record<string, unknown>
+    : null;
+  const agentId = agent && typeof agent.id === "string" && uuidPattern.test(agent.id) ? agent.id : null;
+  const agentName = agent && typeof agent.name === "string" && agent.name.trim() ? agent.name.trim() : null;
+  const exitStatus = typeof job.exit_status === "number" && Number.isSafeInteger(job.exit_status) ? job.exit_status : null;
+  const priority = typeof job.priority === "number" && Number.isSafeInteger(job.priority) ? job.priority : 0;
+  const rawLabel = typeof job.name === "string" && job.name.trim()
+    ? job.name.trim()
+    : typeof job.label === "string" && job.label.trim()
+      ? job.label.trim()
+      : typeof job.step_key === "string" && job.step_key.trim()
+        ? job.step_key.trim()
+        : `Job ${id.slice(0, 8)}`;
+  const retriedInJobId = typeof job.retried_in_job_id === "string" && uuidPattern.test(job.retried_in_job_id)
+    ? job.retried_in_job_id : null;
+  const webUrl = safeBuildkiteUrl(job.web_url) ?? (build.webUrl ? `${build.webUrl}#${id}` : null);
+  const retriedInJobUrl = retriedInJobId && build.webUrl ? `${build.webUrl}#${retriedInJobId}` : null;
+  const queuedAt = parseOptionalTimestampMs(job.runnable_at) ?? parseOptionalTimestampMs(job.created_at);
+  const startedAt = parseOptionalTimestampMs(job.started_at);
+  const finishedAt = parseOptionalTimestampMs(job.finished_at) ?? (state === "canceled" ? parseOptionalTimestampMs(job.canceled_at) : null);
+
+  return {
+    id,
+    graphqlId: typeof job.graphql_id === "string" && job.graphql_id.trim() ? job.graphql_id : null,
+    buildId: build.id,
+    buildNumber: build.number,
+    pipelineSlug: build.pipelineSlug,
+    pipelineName: build.pipelineName,
+    repository: build.repository,
+    label: rawLabel,
+    state,
+    webUrl,
+    queue: extractQueueFromRules(rules),
+    agentQueryRules: rules,
+    priority,
+    queuedAt,
+    startedAt,
+    finishedAt,
+    agentId,
+    agentName,
+    exitStatus,
+    failureReason: state === "failed" || state === "canceled" || state === "timed_out"
+      ? describeFailureReason(job, state, exitStatus)
+      : null,
+    retriedInJobId,
+    retriedInJobUrl,
+    stepKey: typeof job.step_key === "string" && job.step_key.trim() ? job.step_key.trim() : null,
+  };
+}
+
+const waitingJobStates = new Set<BuildkiteLiveJobState>(["scheduled", "assigned", "accepted", "waiting"]);
+const failedJobStates = new Set<BuildkiteLiveJobState>(["failed", "canceled", "timed_out"]);
 
 function parseRegistration(value: unknown): BuildkiteRegistration {
   const entry = object(value);
@@ -486,6 +742,131 @@ export class BuildkiteReadClient {
     }, signal);
     return queues.filter(({ key, hosted }) => !hosted && queueKeyPattern.test(key))
       .map(({ id, key }) => ({ id, key }));
+  }
+
+  /**
+   * Read active (running & waiting/scheduled) and recent failed/canceled command jobs
+   * using minimal `read_builds` REST scope without leaking deployment identifiers.
+   * Paginates bounded pages for scheduled & running builds so >30 scheduled builds
+   * still surface the true oldest waiting job.
+   */
+  async listLiveJobs(options: { signal?: AbortSignal; limit?: number; maxScheduledPages?: number } = {}): Promise<BuildkiteLiveJobsSnapshot> {
+    const limit = Math.max(1, Math.min(options.limit ?? pageSize, pageSize));
+    const maxScheduledPages = Math.max(1, Math.min(options.maxScheduledPages ?? 5, 10));
+    const nextBuildsPage = (link: string | null, request: URL, currentPage: number, maxPages: number): number | null => {
+      if (!link || currentPage >= maxPages) return null;
+      let nextHref: string | undefined;
+      const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+      for (const [, href, parameters] of links) {
+        const attributes = parameters.matchAll(/;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g);
+        const rel = [...attributes].find(([, name]) => name.toLowerCase() === "rel");
+        const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
+        if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
+        if (nextHref !== undefined) throw new ProviderError("invalid-response");
+        nextHref = href;
+      }
+      if (nextHref === undefined) return null;
+      let target: URL;
+      try {
+        target = new URL(nextHref, request);
+      } catch {
+        throw new ProviderError("invalid-response");
+      }
+      const pages = target.searchParams.getAll("page");
+      const page = Number(pages[0]);
+      if (
+        target.origin !== request.origin ||
+        target.pathname !== request.pathname ||
+        target.username || target.password || target.hash ||
+        pages.length !== 1 ||
+        page !== currentPage + 1 ||
+        page > maxPages
+      ) {
+        throw new ProviderError("invalid-response");
+      }
+      return page;
+    };
+
+    const readBuildsPaged = async (states: readonly string[], perPage: number, maxPages: number): Promise<unknown[]> => {
+      const url = new URL(`/v2/organizations/${this.#organization}/builds`, restOrigin);
+      for (const state of states) url.searchParams.append("state[]", state);
+      url.searchParams.set("per_page", String(perPage));
+      const all: unknown[] = [];
+      let page: number | null = 1;
+      while (page !== null) {
+        url.searchParams.set("page", String(page));
+        const { data, headers } = await readProviderResponse({
+          url,
+          headers: this.#headers,
+          fetch: this.#fetch,
+          signal: options.signal,
+          getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        });
+        if (!Array.isArray(data)) throw new ProviderError("invalid-response");
+        all.push(...data);
+        page = nextBuildsPage(headers.get("Link"), url, page, maxPages);
+      }
+      return all;
+    };
+
+    const [runningBuilds, scheduledBuilds, recentBuilds] = await Promise.all([
+      readBuildsPaged(["running"], limit, Math.min(maxScheduledPages, 3)),
+      readBuildsPaged(["scheduled"], limit, maxScheduledPages),
+      readBuildsPaged(["failed", "canceled"], Math.min(limit, 30), 1).catch(() => [] as unknown[]),
+    ]);
+
+    const seen = new Map<string, BuildkiteLiveJob>();
+    for (const rawBuild of [...runningBuilds, ...scheduledBuilds, ...recentBuilds]) {
+      if (typeof rawBuild !== "object" || rawBuild === null || Array.isArray(rawBuild)) continue;
+      const build = rawBuild as Record<string, unknown>;
+      const buildId = typeof build.id === "string" && uuidPattern.test(build.id) ? build.id : null;
+      const buildNumber = typeof build.number === "number" && Number.isSafeInteger(build.number) && build.number > 0
+        ? build.number : null;
+      const pipeline = typeof build.pipeline === "object" && build.pipeline !== null && !Array.isArray(build.pipeline)
+        ? build.pipeline as Record<string, unknown> : null;
+      const pipelineSlug = pipeline && typeof pipeline.slug === "string" && pipelineSlugPattern.test(pipeline.slug)
+        ? pipeline.slug : null;
+      if (!buildId || !buildNumber || !pipelineSlug || !Array.isArray(build.jobs)) continue;
+      const pipelineName = typeof pipeline?.name === "string" && pipeline.name.trim() ? pipeline.name.trim() : pipelineSlug;
+      const repository = parseRepositoryLabel(pipeline?.repository);
+      const buildWebUrl = safeBuildkiteUrl(build.web_url);
+
+      for (const rawJob of build.jobs) {
+        const parsed = parseLiveJob(rawJob, {
+          id: buildId,
+          number: buildNumber,
+          webUrl: buildWebUrl,
+          pipelineSlug,
+          pipelineName,
+          repository,
+        });
+        if (!parsed) continue;
+        if (!seen.has(parsed.id)) seen.set(parsed.id, parsed);
+      }
+    }
+
+    const running: BuildkiteLiveJob[] = [];
+    const waiting: BuildkiteLiveJob[] = [];
+    const recentFailed: BuildkiteLiveJob[] = [];
+    for (const job of seen.values()) {
+      if (job.state === "running") running.push(job);
+      else if (waitingJobStates.has(job.state)) waiting.push(job);
+      else if (failedJobStates.has(job.state)) recentFailed.push(job);
+    }
+
+    running.sort((a, b) => (a.startedAt ?? Number.MAX_SAFE_INTEGER) - (b.startedAt ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
+    waiting.sort((a, b) =>
+      b.priority - a.priority ||
+      (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
+      a.id.localeCompare(b.id),
+    );
+    recentFailed.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || a.id.localeCompare(b.id));
+
+    return {
+      running,
+      waiting,
+      recentFailed: recentFailed.slice(0, 50),
+    };
   }
 
   /** Check a pasted agent token without registering an agent or using the manager's credentials on the Agent API. */
@@ -915,11 +1296,18 @@ export class BuildkiteReadClient {
   }
 }
 
+/** Buildkite's documented maximum pause timeout: 7 days (10,080 minutes). */
+export const MAX_PAUSE_TIMEOUT_MINUTES = 10_080;
+
 export interface PauseRequest {
   /** Identifies the owning operation so a later read can attribute the pause. */
   note: string;
-  /** Buildkite accepts 1 to 10,080 minutes and defaults to 5. Always send one. */
-  timeoutInMinutes: number;
+  /**
+   * Buildkite accepts 1 to 10,080 minutes (7 days).
+   * Omitting `timeoutInMinutes` retains the agent's existing pause timeout (which defaults to 5 minutes);
+   * pass `MAX_PAUSE_TIMEOUT_MINUTES` and renew before expiry to hold an operator intake pause indefinitely.
+   */
+  timeoutInMinutes?: number;
 }
 
 /**
@@ -983,14 +1371,226 @@ export class BuildkiteWriteClient {
   async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
     if (
       typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
-      !Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > 10_080
+      (timeoutInMinutes !== undefined && (!Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > MAX_PAUSE_TIMEOUT_MINUTES))
     ) {
       throw invalidWrite();
     }
-    await this.#send(agentId, "pause", { note, timeout_in_minutes: timeoutInMinutes });
+    const body = timeoutInMinutes === undefined ? { note } : { note, timeout_in_minutes: timeoutInMinutes };
+    await this.#send(agentId, "pause", body);
   }
 
   async resumeAgent(agentId: string): Promise<void> {
     await this.#send(agentId, "resume");
+  }
+
+  #validateJobRef(ref: BuildkiteJobRef): void {
+    if (
+      typeof ref.pipelineSlug !== "string" || !pipelineSlugPattern.test(ref.pipelineSlug) ||
+      typeof ref.buildNumber !== "number" || !Number.isSafeInteger(ref.buildNumber) || ref.buildNumber < 1 ||
+      typeof ref.jobId !== "string" || !uuidPattern.test(ref.jobId)
+    ) {
+      throw invalidWrite();
+    }
+  }
+
+  #jobUrl(ref: BuildkiteJobRef, suffix: string): URL {
+    return new URL(
+      `/v2/organizations/${this.#organization}/pipelines/${ref.pipelineSlug}/builds/${ref.buildNumber}/jobs/${ref.jobId}/${suffix}`,
+      restOrigin,
+    );
+  }
+
+  /** Cancel a running or waiting job. Uses REST cancel with GraphQL fallback when available. */
+  async cancelJob(ref: BuildkiteJobRef, signal?: AbortSignal): Promise<void> {
+    this.#validateJobRef(ref);
+    try {
+      await sendProviderWrite({
+        url: this.#jobUrl(ref, "cancel"),
+        method: "PUT",
+        fetch: this.#fetch,
+        headers: this.#headers,
+        signal,
+        classify: (status) => status === 422 ? "conflict" : undefined,
+      });
+    } catch (error) {
+      if (
+        error instanceof ProviderWriteError &&
+        (error.status === 404 || error.status === 405) &&
+        typeof ref.graphqlId === "string" &&
+        ref.graphqlId.trim().length > 0
+      ) {
+        const { status, data } = await sendProviderWrite({
+          url: new URL(graphQLEndpoint),
+          method: "POST",
+          fetch: this.#fetch,
+          headers: this.#headers,
+          signal,
+          body: {
+            query: `mutation CancelCommandJob($id: ID!) {
+              jobTypeCommandCancel(input: { id: $id }) {
+                jobTypeCommand { uuid state }
+              }
+            }`,
+            variables: { id: ref.graphqlId },
+          },
+        });
+        const envelope = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+        if (status !== 200 || !envelope || envelope.errors !== undefined) {
+          throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+        }
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /** Retry a failed or canceled job at normal or high priority, returning the new job ID & link. */
+  async retryJob(request: BuildkiteRetryRequest, signal?: AbortSignal): Promise<BuildkiteRetryResult> {
+    this.#validateJobRef(request);
+    const highPriority = Boolean(request.highPriority);
+    const priority = request.priority ?? (highPriority ? defaultHighPriority : 0);
+    if (!Number.isSafeInteger(priority) || priority < minJobPriority || priority > maxJobPriority) {
+      throw invalidWrite();
+    }
+    const { status, data } = await sendProviderWrite({
+      url: this.#jobUrl(request, "retry"),
+      method: "PUT",
+      fetch: this.#fetch,
+      headers: this.#headers,
+      signal,
+      body: request.priority !== undefined || highPriority ? { priority } : undefined,
+      classify: (httpStatus) => httpStatus === 422 ? "conflict" : undefined,
+    });
+    const result = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+    const newJobId = result && typeof result.id === "string" && uuidPattern.test(result.id) ? result.id : null;
+    if (!newJobId) {
+      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+    }
+    return {
+      jobId: newJobId,
+      originalJobId: request.jobId,
+      buildNumber: request.buildNumber,
+      pipelineSlug: request.pipelineSlug,
+      webUrl: safeBuildkiteUrl(result?.web_url),
+      priority,
+      highPriority,
+    };
+  }
+
+  /**
+   * Update the priority of a waiting job in place when supported.
+   * When Buildkite rejects in-place reprioritization (HTTP 404/405/422/501), returns
+   * `unsupported-in-place` unless `allowFallback: true`, in which case it cancels
+   * and requeues the job at the requested priority.
+   */
+  async reprioritizeJob(request: BuildkiteReprioritizeRequest, signal?: AbortSignal): Promise<BuildkiteReprioritizeResult> {
+    this.#validateJobRef(request);
+    if (!Number.isSafeInteger(request.priority) || request.priority < minJobPriority || request.priority > maxJobPriority) {
+      throw invalidWrite();
+    }
+    try {
+      await sendProviderWrite({
+        url: this.#jobUrl(request, "priority"),
+        method: "PUT",
+        fetch: this.#fetch,
+        headers: this.#headers,
+        signal,
+        body: { priority: request.priority },
+        classify: (status) => (status === 404 || status === 405 || status === 422 || status === 501) ? "conflict" : undefined,
+      });
+      return {
+        status: "reprioritized",
+        priority: request.priority,
+        fallbackUsed: false,
+      };
+    } catch (error) {
+      if (
+        error instanceof ProviderWriteError &&
+        (error.status === 404 || error.status === 405 || error.status === 422 || error.status === 501)
+      ) {
+        if (!request.allowFallback) {
+          return {
+            status: "unsupported-in-place",
+            priority: request.priority,
+            fallbackUsed: false,
+            reason: "Buildkite does not support changing priority of an already-queued job in place.",
+          };
+        }
+        await this.cancelJob(request, signal);
+        try {
+          const requeued = await this.retryJob({
+            pipelineSlug: request.pipelineSlug,
+            buildNumber: request.buildNumber,
+            jobId: request.jobId,
+            priority: request.priority,
+            highPriority: request.priority > 0,
+          }, signal);
+          return {
+            status: "reprioritized",
+            priority: request.priority,
+            fallbackUsed: true,
+            newJobId: requeued.jobId,
+            newJobUrl: requeued.webUrl,
+          };
+        } catch (requeueError) {
+          return {
+            status: "requeue-failed",
+            priority: request.priority,
+            fallbackUsed: true,
+            canceled: true,
+            reason: requeueError instanceof ProviderWriteError ? requeueError.kind : "requeue-failed",
+          };
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** Retry all specified failed/canceled jobs in a build at normal or high priority. */
+  async retryFailedJobsInBuild(
+    request: {
+      pipelineSlug: string;
+      buildNumber: number;
+      jobIds: readonly string[];
+      priority?: number;
+      highPriority?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<BuildkiteRetryBuildResult> {
+    if (
+      typeof request.pipelineSlug !== "string" || !pipelineSlugPattern.test(request.pipelineSlug) ||
+      typeof request.buildNumber !== "number" || !Number.isSafeInteger(request.buildNumber) || request.buildNumber < 1 ||
+      !Array.isArray(request.jobIds) || request.jobIds.length === 0 || request.jobIds.length > 50 ||
+      request.jobIds.some((id) => typeof id !== "string" || !uuidPattern.test(id))
+    ) {
+      throw invalidWrite();
+    }
+    const uniqueIds = [...new Set(request.jobIds)];
+    const highPriority = Boolean(request.highPriority);
+    const retried: BuildkiteRetryResult[] = [];
+    const failed: Array<{ jobId: string; error: string }> = [];
+    for (const jobId of uniqueIds) {
+      try {
+        retried.push(await this.retryJob({
+          pipelineSlug: request.pipelineSlug,
+          buildNumber: request.buildNumber,
+          jobId,
+          priority: request.priority,
+          highPriority,
+        }, signal));
+      } catch (error) {
+        failed.push({
+          jobId,
+          error: error instanceof ProviderWriteError ? error.kind : "retry-failed",
+        });
+      }
+    }
+    return {
+      pipelineSlug: request.pipelineSlug,
+      buildNumber: request.buildNumber,
+      highPriority,
+      retried,
+      failed,
+    };
   }
 }

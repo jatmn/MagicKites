@@ -5,6 +5,7 @@ import {
   runnerLimitEnforcement, type ContainerRow,
 } from "./fleet-model.ts";
 import { fetchJson } from "./queries.ts";
+import type { RunningJobView } from "./jobs-model.ts";
 import { Button } from "./ui/button.tsx";
 
 const logWindows = [
@@ -229,13 +230,29 @@ function formatLimitEnforcement(mode: "cgroup-v2" | "supervisor" | "none"): stri
   }
 }
 
-export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: boolean }) {
+export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; viewLogs: boolean; liveJob?: RunningJobView }) {
   const { pool, runner, pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const agent = displayAgent(row);
-  const currentJob = agent?.job;
+  const currentJob = liveJob
+    ? { id: liveJob.id, label: liveJob.label, startedAt: liveJob.startedAt, webUrl: liveJob.webUrl }
+    : agent?.job ?? null;
   const { cpu, ram } = runnerResourceReadings(row);
   const enforcement = runnerLimitEnforcement(row);
+
+  const currentJobBanner = <section className="runner-current-job" aria-label="Current job">
+    <div className="runner-current-job-head">
+      <span className="pool-current-job-label">Current job</span>
+      {currentJob
+        ? <Badge label="Running job" tone="active" />
+        : <Badge label="Idle" tone="good" />}
+    </div>
+    {currentJob ? <div className="runner-current-job-body">
+      <strong><JobLink job={currentJob} /></strong>
+      {liveJob && <span className="muted"> · {liveJob.pipelineName}{liveJob.buildNumber ? ` #${liveJob.buildNumber}` : ""}{liveJob.repository ? ` (${liveJob.repository})` : ""}</span>}
+      {currentJob.startedAt !== null && <span className="muted"> · Started <LocalTime value={currentJob.startedAt} /> ({formatDuration(Math.max(0, Date.now() - currentJob.startedAt))})</span>}
+    </div> : <p className="muted runner-current-job-idle">Idle — waiting for the next Buildkite job.</p>}
+  </section>;
 
   const sections = [
     section("Lifecycle & Buildkite agent", [
@@ -245,7 +262,7 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
         ? [["Last observed state", <LocalTime value={lifecycle.lastSeenAt} />] as [string, ReactNode]] : []),
       ["Manager state", runner.state],
       ["Activity", agent?.activity === "busy" ? "Running job" : agent?.activity === "idle" ? "Idle" : lifecycle.state === "Unknown" ? "Unknown" : "Not active"],
-      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "busy" ? "Job details unavailable" : lifecycle.state === "Unknown" ? "Unknown" : "No current job"],
+      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "busy" ? "Job details unavailable" : lifecycle.state === "Unknown" ? "Unknown" : "Idle"],
       ["Job started", currentJob?.startedAt ? <><LocalTime value={currentJob.startedAt} /> ({formatDuration(Date.now() - currentJob.startedAt)})</> : <LocalTime value={null} />],
       ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
       ["Agent ID", agent?.id ?? "Not registered"],
@@ -297,5 +314,5 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   ];
-  return <>{sections}{viewLogs && pod.id !== "" && <RunnerLogs runnerId={runner.id} pod={pod.id} container={container.name} />}</>;
+  return <>{currentJobBanner}{sections}{viewLogs && pod.id !== "" && <RunnerLogs runnerId={runner.id} pod={pod.id} container={container.name} />}</>;
 }

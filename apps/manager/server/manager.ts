@@ -42,6 +42,7 @@ import { createUsageRoutes } from "./usage.ts";
 import { createBudgetRoutes } from "./budgets.ts";
 import { createTelemetryRoute, TelemetryStore } from "./telemetry.ts";
 import { createActivityRoutes } from "./activity.ts";
+import { createJobsRoutes } from "./jobs.ts";
 import { createReleaseRoutes, ReleaseWatcher, type ReleaseSource } from "./releases.ts";
 import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
 import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
@@ -59,10 +60,11 @@ export interface ManagerParts {
     Partial<Pick<import("../../../packages/providers/bunny.ts").BunnyClient, "listRegistries" | "listRegions" | "listImageRepositories" | "listImageTags" | "resolveImageDigest" | "getPodLimits">>;
   buildkite: FleetSources["buildkite"] & EngineDependencies["buildkite"] &
     Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "preflightAgentToken"> &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues">>;
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteReadClient, "getQueueKey" | "getAgentJobs" | "listClusters" | "listQueues" | "listLiveJobs">>;
   bunnyWrite: EngineDependencies["bunnyWrite"];
   buildkiteWrite: EngineDependencies["buildkiteWrite"] &
-    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteWriteClient, "createQueueAgentToken">>;
+    Partial<Pick<import("../../../packages/providers/buildkite.ts").BuildkiteWriteClient, "createQueueAgentToken" | "cancelJob" | "reprioritizeJob" | "retryJob" | "retryFailedJobsInBuild">>;
+  oldestWaitAlertThresholdSeconds?: number;
   upgradeSmoke?: EngineDependencies["upgradeSmoke"];
   assets: ReadonlyMap<string, StaticAsset>;
   holderId: string;
@@ -350,6 +352,7 @@ export function createManager(parts: ManagerParts) {
   const logoutReads = new RateLimiter(120, 60_000, parts.now);
   const secrets = new SecretBox(config.secretsKey);
   let invalidateActivity = () => {};
+  let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
   const bunnyRotationRunbookPath = "docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
@@ -496,6 +499,7 @@ export function createManager(parts: ManagerParts) {
     } : undefined,
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
+    onPass: () => syncPausedIntake(),
     onStatisticsObservation: (observation) => {
       updatePermissionFromLive(
         observation.check,
@@ -634,9 +638,26 @@ export function createManager(parts: ManagerParts) {
   async function checkInventoryAtStartup(): Promise<void> {
     await runPermissionProbe({ isStartup: true });
   }
+  const jobs = createJobsRoutes({
+    readPrincipal: (request) => auth.readPrincipal(request),
+    grants: config.grants,
+    store: parts.store,
+    readPools,
+    reported: (podId) => telemetry.latest(podId),
+    buildkite: parts.buildkite,
+    buildkiteWrite: parts.buildkiteWrite,
+    writesEnabled: config.writesEnabled,
+    verified: config.verified,
+    oldestWaitAlertThresholdSeconds: parts.oldestWaitAlertThresholdSeconds,
+    now,
+    onSubmitted: () => { invalidateActivity(); pump.kick(); },
+    onChanged: () => { invalidateActivity(); },
+    log: parts.log,
+  });
+  syncPausedIntake = async () => { await jobs.syncPausedIntake(); };
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-    readPools, readPodCeiling, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
+    readPools, readPodCeiling, readQueueSummaries: jobs.readQueueSummaries, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
     statisticsPermissionMissing: () => bunnyPermissions?.missingPermissions.includes("Statistics") ?? false,
     collectionFailures: () => loop.collectionFailures(),
   });
@@ -654,6 +675,7 @@ export function createManager(parts: ManagerParts) {
     metrics,
     usage,
     budgets,
+    jobs,
     queueEvent: config.webhookSecret ? queueWebhook(config.webhookSecret, now, () => loop.wake()) : undefined,
     telemetry: createTelemetryRoute({
       store: parts.store, telemetry, now, log: parts.log,
