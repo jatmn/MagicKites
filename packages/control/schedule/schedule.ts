@@ -30,17 +30,37 @@ function requiredInteger(
   return value;
 }
 
+const timeZonePattern = /^[a-z][a-z0-9/_+-]*$/i;
+const maxCacheEntries = 256;
+const canonicalTimeZones = new Map<string, string>();
+const evaluatedSchedules = new Map<string, ScheduleState>();
+
+function setBounded<K, V>(cache: Map<K, V>, key: K, value: V): void {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= maxCacheEntries) {
+    cache.delete(cache.keys().next().value!);
+  }
+  cache.set(key, value);
+}
+
 export function parseSchedule(value: unknown): WeeklySchedule {
   const input = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const { timeZone, weekdays } = input;
-  if (typeof timeZone !== "string" || !/^[a-z][a-z0-9/_+-]*$/i.test(timeZone)) {
+  if (typeof timeZone !== "string" || !timeZonePattern.test(timeZone)) {
     throw new ScheduleFieldError("timeZone", "Enter an IANA time zone.");
   }
-  let canonicalZone: string;
-  try {
-    canonicalZone = new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone;
-  } catch {
-    throw new ScheduleFieldError("timeZone", "Enter an IANA time zone.");
+  let canonicalZone = canonicalTimeZones.get(timeZone);
+  if (canonicalZone !== undefined) {
+    canonicalTimeZones.delete(timeZone);
+    canonicalTimeZones.set(timeZone, canonicalZone);
+  } else {
+    try {
+      canonicalZone = new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone;
+    } catch {
+      throw new ScheduleFieldError("timeZone", "Enter an IANA time zone.");
+    }
+    setBounded(canonicalTimeZones, timeZone, canonicalZone);
   }
   if (!Array.isArray(weekdays) || weekdays.length < 1 || weekdays.length > 7) {
     throw new ScheduleFieldError("weekdays", "Select one or more working days.");
@@ -98,7 +118,24 @@ function boundary(
   return { kind, at: zoned.epochMilliseconds, key: `${date.toString()}:${kind}` };
 }
 
+function scheduleCacheKey(schedule: WeeklySchedule): string {
+  return `${schedule.timeZone}|${schedule.weekdays.join(",")}|${schedule.startMinute}|${schedule.endMinute}|${schedule.openingTarget}`;
+}
+
 export function evaluateSchedule(schedule: WeeklySchedule, now: number): ScheduleState {
+  const key = scheduleCacheKey(schedule);
+  const cached = evaluatedSchedules.get(key);
+  if (
+    cached !== undefined &&
+    Number.isInteger(now) &&
+    now >= cached.currentTransition.at &&
+    now < cached.nextTransition.at
+  ) {
+    evaluatedSchedules.delete(key);
+    evaluatedSchedules.set(key, cached);
+    return cached;
+  }
+
   const today = Temporal.Instant.fromEpochMilliseconds(now).toZonedDateTimeISO(schedule.timeZone).toPlainDate();
   const windows: { open: ScheduleTransition; close: ScheduleTransition }[] = [];
 
@@ -129,7 +166,14 @@ export function evaluateSchedule(schedule: WeeklySchedule, now: number): Schedul
   if (!current || !next) throw new RangeError("No schedule transition in the surrounding weeks.");
 
   const open = current.kind === "open";
-  return { open, openingTarget: open ? schedule.openingTarget : null, currentTransition: current, nextTransition: next };
+  const state: ScheduleState = Object.freeze({
+    open,
+    openingTarget: open ? schedule.openingTarget : null,
+    currentTransition: Object.freeze(current),
+    nextTransition: Object.freeze(next),
+  });
+  setBounded(evaluatedSchedules, key, state);
+  return state;
 }
 
 export type ManualOverride =
