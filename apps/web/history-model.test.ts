@@ -100,6 +100,6 @@ test("exports structured JSON report preserving runnerReported metadata", () => 
     reports: { oomKills: report, cpuCores: report },
   }));
   expect(parsed.exportedAt).toBe("2026-01-01T00:00:00.000Z");
-  expect(parsed.reports.oomKills).toMatchObject({ label: "OOM kills", unit: "kills", runnerReported: true });
+  expect(parsed.reports.oomKills).toMatchObject({ label: "Jobs stopped for running out of memory", unit: "kills", runnerReported: true });
   expect(parsed.reports.cpuCores).toMatchObject({ label: "CPU average", unit: "cores", runnerReported: false });
 });

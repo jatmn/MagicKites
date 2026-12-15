@@ -189,7 +189,7 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   const loadHistory = lazyModule(async () => {
     const { createHistory } = await import("./history.tsx");
-    historyView = createHistory(byId("history"));
+    historyView = createHistory(byId("history"), options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
     return historyView;
   });
   const loadUsage = lazyModule(async () => {
@@ -265,6 +265,8 @@ export function startDashboard(options?: StartDashboardOptions) {
     void loadHistory().then((view) => {
       if (generation !== fleetAccessGeneration || !currentSession) return;
       syncHistoryPools(currentSession);
+      view.setFleet(fleetData);
+      view.setTab(route.section === "history" ? (route.tab ?? "overview") : "overview");
       view.setActive(activeSection() === "history");
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "history") {
@@ -547,6 +549,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       lastTotalsData = null;
     }
     renderCommandStrip();
+    historyView?.setFleet(null);
     renderStreamStatus();
     renderPage();
   }
@@ -748,8 +751,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     const canSeeUsage = hasUsageAccess(session);
     if (section === "history") {
+      const analyticsTab = route.section === "history" ? (route.tab ?? "overview") : "overview";
       if (historyView) {
         if (session) syncHistoryPools(session);
+        historyView.setFleet(data);
+        historyView.setTab(analyticsTab);
         historyView.setActive(true);
       } else ensureHistory();
     } else {
@@ -1022,6 +1028,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     lastFleetUpdateAt = Date.now();
     poolEditors.retain(new Set([...data.pools.map(({ id }) => id), "fleet", "pools", "savings", "settings"]));
     renderCommandStrip();
+    historyView?.setFleet(data);
     renderStreamStatus();
 
     const section = activeSection();
@@ -1235,7 +1242,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       detail.close();
     }
     const intraUsageTab = previousSection === "usage" && route.section === "usage";
-    renderPage(!intraUsageTab);
+    const intraHistoryTab = previousSection === "history" && route.section === "history";
+    renderPage(!(intraUsageTab || intraHistoryTab));
   };
   window.addEventListener("hashchange", onHashChange);
   function triggerRefresh() {

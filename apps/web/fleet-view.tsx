@@ -2,6 +2,7 @@ import { bytesPerMiB } from "../../packages/control/store/runner-resources.ts";
 import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
+import { fleetSummaryLabels } from "./analytics-labels.ts";
 import {
   bytes, containerStatusLabel, cores, count, displayAgent, downloadTextFile, formatDuration,
   formatStaleLifecycleLabel, metricFraction, poolLimitEnforcement, poolOverview, resolveRowLifecycle,
@@ -101,28 +102,32 @@ function TotalCard({ title, value, details, chart }: {
 }
 
 export function FleetTotals({ values }: { values: FleetResponse["totals"] }) {
+  const dashCount = (value: number | null) => value === null ? "—" : count(value);
+  const dashCores = (value: number | null) => value === null ? "—" : cores(value);
+  const dashBytes = (value: number | null) => value === null ? "—" : bytes(value);
   return <>
-    <TotalCard title="Ready pods" value={count(values.readyPods)} details={{
-      "Desired runners": count(values.desiredRunners),
-      "In flight": count(values.inFlightRunners),
+    <TotalCard title={fleetSummaryLabels.readyRunners} value={dashCount(values.readyPods)} details={{
+      [fleetSummaryLabels.targetRunners]: dashCount(values.desiredRunners),
+      [fleetSummaryLabels.startingOrStopping]: dashCount(values.inFlightRunners),
       ...(values.desiredRunners !== null && values.desiredRunners !== values.inFlightRunners
         ? { Capacity: values.inFlightRunners < values.desiredRunners ? "Below target" : "Above target" } : {}),
-      ...(values.observedRunners !== values.inFlightRunners ? { "Observed runners": count(values.observedRunners) } : {}),
-      ...(values.drainingRunners !== 0 ? { Draining: count(values.drainingRunners) } : {}),
+      ...(values.observedRunners !== values.inFlightRunners ? { [fleetSummaryLabels.runnersSeen]: dashCount(values.observedRunners) } : {}),
+      ...(values.drainingRunners !== 0 ? { [fleetSummaryLabels.shuttingDown]: dashCount(values.drainingRunners) } : {}),
     }} />
-    <TotalCard title="Connected agents" value={count(values.connectedAgents)}
-      chart={<MetricTrack metric="jobs" label="Busy share of connected agents" value={values.busyAgents}
+    <TotalCard title={fleetSummaryLabels.connectedRunners} value={dashCount(values.connectedAgents)}
+      chart={<MetricTrack metric="jobs" label="Busy share of connected runners" value={values.busyAgents}
         limit={values.connectedAgents} format={count} />} details={{
-      Busy: count(values.busyAgents), Idle: count(values.idleAgents),
-      ...(values.pausedAgents !== 0 ? { Paused: count(values.pausedAgents) } : {}),
-      ...(values.unregisteredPods !== 0 ? { "Unregistered pods": count(values.unregisteredPods) } : {}),
+      [fleetSummaryLabels.busy]: dashCount(values.busyAgents),
+      [fleetSummaryLabels.idle]: dashCount(values.idleAgents),
+      ...(values.pausedAgents !== 0 ? { [fleetSummaryLabels.paused]: dashCount(values.pausedAgents) } : {}),
+      ...(values.unregisteredPods !== 0 ? { [fleetSummaryLabels.waitingForBuildkite]: dashCount(values.unregisteredPods) } : {}),
     }} />
-    <TotalCard title="CPU in use" value={cores(values.cpuCores)}
+    <TotalCard title={fleetSummaryLabels.cpuInUse} value={dashCores(values.cpuCores)}
       chart={<MetricTrack metric="cpu" label="Fleet CPU utilization" value={values.cpuCores} limit={values.cpuLimitCores} format={cores} />}
-      details={{ "Allocated": cores(values.cpuLimitCores) }} />
-    <TotalCard title="Memory in use" value={bytes(values.ramBytes)}
+      details={{ [fleetSummaryLabels.allocated]: dashCores(values.cpuLimitCores) }} />
+    <TotalCard title={fleetSummaryLabels.memoryInUse} value={dashBytes(values.ramBytes)}
       chart={<MetricTrack metric="ram" label="Fleet memory utilization" value={values.ramBytes} limit={values.ramLimitBytes} format={bytes} />}
-      details={{ "Allocated": bytes(values.ramLimitBytes) }} />
+      details={{ [fleetSummaryLabels.allocated]: dashBytes(values.ramLimitBytes) }} />
   </>;
 }
 
@@ -354,9 +359,9 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
   return <li className="pool-card">
     <div className="pool-heading"><h3>{pool.queue} · {pool.region}</h3><PoolObservation pool={pool} /></div>
     <dl className="pool-details">
-      <Stat label="Desired runners">{count(pool.desired)}</Stat>
-      <Stat label="In-flight runners">{count(pool.inFlight)}</Stat>
-      <Stat label="Observed runners">{count(pool.observed)}</Stat>
+      <Stat label={fleetSummaryLabels.targetRunners}>{count(pool.desired)}</Stat>
+      <Stat label={fleetSummaryLabels.startingOrStopping}>{count(pool.inFlight)}</Stat>
+      <Stat label={fleetSummaryLabels.runnersSeen}>{count(pool.observed)}</Stat>
       <Stat label="Queue agents busy / connected"><div className="pool-metric">
         {count(busy)} / {count(connected)}
         <MetricTrack metric="jobs" label="Busy share of this queue’s connected agents" value={busy} limit={connected} format={count} />

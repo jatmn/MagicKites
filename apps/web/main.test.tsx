@@ -427,7 +427,7 @@ test("signed-in admin keeps navigation, identity, Settings, and Setup usable whi
   // Navigate back to Fleet and allow /v1/fleet to succeed: the page recovers on its own.
   harness.navigate("#/fleet");
   fleetAvailable = true;
-  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Ready pods"));
+  await waitFor(() => harness.elements.get("notice")!.textContent === "" && harness.html("totals").includes("Ready runners"));
   expect(harness.elements.get("command-strip")!.hidden).toBe(false);
   expect(harness.elements.get("fleet")!.hidden).toBe(false);
   expect(harness.html("runner-table")).toContain("ci-01");
@@ -808,4 +808,83 @@ test("header and nav alert badges count only open unacknowledged non-info alerts
     csrf: "csrf-token",
     body: { keys: ["pod-failing:pool-a:pod-1"] },
   });
+});
+
+test("Analytics tabs persist in the URL across reloads, keep focus on tab switches, collapse Filters by default, and place Job health and Custom metric inside Resources", async () => {
+  const harness = createDashboardHarness("#/analytics/resources");
+  const from = Date.UTC(2026, 11, 14, 0, 0);
+  const to = Date.UTC(2026, 11, 15, 0, 0);
+  const sampleSeries = {
+    from, to, width: 300_000, source: "stored",
+    current: [{ id: "*", label: "Visible fleet", points: [{ at: from + 300_000, to: from + 600_000, value: 1, samples: 1 }] }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  };
+  const makeFetch = () => (url: string) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(healthyFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url.startsWith("/v1/analytics?")) {
+      const params = new URLSearchParams(url.slice("/v1/analytics?".length));
+      if (params.get("options") === "1") {
+        return Response.json({ pool: [{ id: "pool-a", label: "Linux AMD64" }], runner: [], region: [{ id: "DE", label: "DE" }], release: [] });
+      }
+      if (params.get("summary") === "1") {
+        return Response.json({
+          containers: 1, todayCost: 0.5, todayCostIncomplete: false, monthCost: 5.0, monthCostIncomplete: false,
+          totalJobs: 2, passedJobs: 2, failedJobs: 0, timedOutJobs: 0, canceledJobs: 0,
+          successRate: 100, averageJobSeconds: 30, durationP50Seconds: 25, durationP95Seconds: 35,
+          queueWaitP50Seconds: 2, queueWaitP95Seconds: 4, registrationP50Seconds: 5, registrationP95Seconds: 8,
+          idleShare: 0.2, oomKills: 0, throttledSeconds: 0,
+        });
+      }
+      if (params.get("containers") === "1") {
+        return Response.json({ observedRunnerHours: 3, lifetimeCounts: [1, 0, 0, 0, 0], containersList: [], moreContainers: false });
+      }
+      if (params.has("metric")) return Response.json(sampleSeries);
+      const metrics = (params.get("metrics") ?? "").split(",").filter(Boolean);
+      const reports = Object.fromEntries(metrics.map((m) => [m, sampleSeries]));
+      return Response.json({ reports, seriesLimited: [], events: [], moreEvents: false });
+    }
+    return new Response("not found", { status: 404 });
+  };
+  harness.setFetch(makeFetch());
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  cleanup.push(() => dashboard.stop());
+
+  // 1. Direct load on #/analytics/resources activates Resources tab with Job health + Custom metric sections and collapsed Filters.
+  await waitFor(() => harness.html("history").includes('id="analytics-tab-resources"'));
+  const resourcesHtml = harness.html("history");
+  expect(resourcesHtml).toContain('role="tablist"');
+  expect(resourcesHtml).toContain('id="analytics-tab-resources" role="tab" class="analytics-tab" href="#/analytics/resources" aria-selected="true"');
+  expect(resourcesHtml).toContain('id="analytics-panel-resources"');
+  expect(resourcesHtml).toContain("<h3>Custom metric</h3>");
+  expect(resourcesHtml).toContain('aria-expanded="false"');
+  expect(resourcesHtml).not.toContain('class="analytics-filter-bar"');
+  expect(resourcesHtml).toContain("Full range");
+
+  // 2. Intra-Analytics tab switching to Overview does not yank focus to #dashboard-page-heading.
+  const headingFocusBefore = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  harness.navigate("#/analytics/overview");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBefore);
+  const overviewHtml = harness.html("history");
+  expect(overviewHtml).toContain('id="analytics-tab-overview" role="tab" class="analytics-tab" href="#/analytics/overview" aria-selected="true"');
+  expect(overviewHtml).toContain("Fleet health");
+  expect(overviewHtml).toContain("Needs attention");
+  expect(overviewHtml).toContain('class="analytics-spark-tile"');
+  expect(overviewHtml).not.toContain("Unknown");
+
+  // 3. Reloading on #/analytics/jobs restores the Jobs tab from the URL hash.
+  harness.navigate("#/analytics/jobs");
+  const persistedHash = window.location.hash;
+  expect(persistedHash).toBe("#/analytics/jobs");
+  dashboard.stop();
+  for (const step of cleanup.splice(0).reverse()) step();
+
+  const reloaded = createDashboardHarness(persistedHash);
+  reloaded.setFetch(makeFetch());
+  const reloadedDash = startDashboard({ createContainerRoot: reloaded.createContainerRoot, retryDelayMs: 1_000 });
+  cleanup.push(() => reloadedDash.stop());
+
+  await waitFor(() => reloaded.html("history").includes('id="analytics-panel-jobs"'));
+  expect(reloaded.html("history")).toContain('id="analytics-tab-jobs" role="tab" class="analytics-tab" href="#/analytics/jobs" aria-selected="true"');
 });

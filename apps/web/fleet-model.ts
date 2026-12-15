@@ -1,4 +1,5 @@
 import type { FleetResponse } from "../manager/fleet/routes.ts";
+import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
 
 export { csvCell };
@@ -712,7 +713,7 @@ export function runnersToCsv(rows: readonly ContainerRow[]): string {
   const header = [
     "Worker", "Pool", "Pool ID", "Region", "State", "Job", "Job Started",
     "Pod ID", "Runner ID", "Release", "CPU Cores", "CPU Limit", "RAM Bytes", "RAM Limit",
-    "Restarts", "OOM Kills", "Memory Pressure %", "Ephemeral Bytes", "Ephemeral Limit",
+    "Restarts", "OOM Kills", "Memory Pressure %", runnerCsvDiskLabels.tempDiskUsed, runnerCsvDiskLabels.tempDiskLimit,
   ];
   const lines = [header.join(",")];
   for (const row of rows) {

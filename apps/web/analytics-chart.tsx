@@ -10,6 +10,7 @@ import { connect, disconnect, init, use, type ComposeOption, type EChartsType } 
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
 import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import { analyticsMetaLabels, displayUnit } from "./analytics-labels.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { analyticsDate, analyticsNumber, hasMeasurements } from "./analytics-model.ts";
 import { Button } from "./ui/button.tsx";
@@ -24,9 +25,17 @@ type Options = ComposeOption<
 type DonutOptions = ComposeOption<PieSeriesOption | TooltipComponentOption>;
 
 const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
+const timeOnlyTick = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+const dayTimeTick = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const dateOnlyTick = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const compactAxisNum = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const dollarCompact = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+const dollarFine = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 3 });
 
 const lightSeriesFallback = ["#0a6e4c", "#1d58c4", "#a84c08", "#a32d6b", "#6f5c08", "#5e3ec2", "#0d6b85", "#b8293d"];
 const darkSeriesFallback = ["#5ee3b3", "#8cb8ff", "#ffb366", "#ff99cc", "#ebd367", "#c4a6ff", "#6bd1ee", "#ff8f9e"];
+
+export type AnalyticsChartVariant = "full" | "spark";
 
 export interface ChartPalette {
   text: string;
@@ -130,43 +139,164 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
   };
 }
 
-export function buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow }: {
-  data: AnalyticsResponse; unit: string; stacked: boolean; palette: ChartPalette; isNarrow: boolean;
+/**
+ * Compute visible x-axis bounds: defaults to auto-fitting from the earliest measured
+ * timestamp (with a small leading margin) clamped to [data.from, data.to], unless
+ * `fullRange` is explicitly requested.
+ */
+export function computeChartXRange(data: AnalyticsResponse, fullRange: boolean): { min: number; max: number } {
+  if (fullRange || data.to <= data.from) return { min: data.from, max: data.to };
+  let earliest = Number.POSITIVE_INFINITY;
+  const shift = data.previous ? data.from - data.previous.from : 0;
+  for (const series of data.current) {
+    for (const point of series.points) {
+      if (point.value !== null) {
+        const at = Math.max(point.at, data.from);
+        if (at < earliest) earliest = at;
+      }
+    }
+  }
+  if (data.previous) {
+    for (const series of data.previous.series) {
+      for (const point of series.points) {
+        if (point.value !== null) {
+          const at = Math.max(point.at, data.previous.from) + shift;
+          if (at < earliest) earliest = at;
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(earliest)) {
+    for (const event of data.events) {
+      if (event.at >= data.from && event.at <= data.to && event.at < earliest) earliest = event.at;
+    }
+  }
+  if (!Number.isFinite(earliest) || earliest <= data.from) return { min: data.from, max: data.to };
+  const clamped = Math.min(earliest, data.to);
+  const remaining = Math.max(data.width, data.to - clamped);
+  const pad = Math.min(Math.max(data.width, 1), Math.max(data.width, Math.round(remaining * 0.05)));
+  const min = Math.max(data.from, Math.min(clamped - pad, data.to - Math.max(data.width, 1)));
+  return { min, max: data.to };
+}
+
+export function formatAdaptiveYAxisTick(value: number, unit: string, maxValue: number): string {
+  const shown = displayUnit(unit);
+  if (shown === "USD") {
+    return maxValue < 1 && maxValue > 0 ? dollarFine.format(value) : dollarCompact.format(value);
+  }
+  if (shown === "%") return `${compactAxisNum.format(value)}%`;
+  if (shown === "s") {
+    if (maxValue >= 3600) return `${compactAxisNum.format(value / 3600)} h`;
+    if (maxValue >= 120) return `${compactAxisNum.format(value / 60)} m`;
+    return `${compactAxisNum.format(value)} s`;
+  }
+  if (shown === "GiB") {
+    if (maxValue > 0 && maxValue < 1) return `${compactAxisNum.format(value * 1024)} MiB`;
+    return `${compactAxisNum.format(value)} GiB`;
+  }
+  if (shown === "GB") {
+    if (maxValue > 0 && maxValue < 1) return `${compactAxisNum.format(value * 1000)} MB`;
+    return `${compactAxisNum.format(value)} GB`;
+  }
+  return compactAxisNum.format(value);
+}
+
+function formatLocaleXAxisTick(value: number, spanMs: number): string {
+  if (spanMs <= 12 * 3_600_000) return timeOnlyTick.format(value);
+  if (spanMs <= 3 * 86_400_000) return dayTimeTick.format(value);
+  return dateOnlyTick.format(value);
+}
+
+function yAxisEmbeddedUnit(unit: string): boolean {
+  const shown = displayUnit(unit);
+  return shown === "USD" || shown === "%" || shown === "s" || shown === "GiB" || shown === "GB";
+}
+
+export function buildAnalyticsChartOptions({
+  data, unit, stacked, palette, isNarrow, fullRange = false, variant = "full",
+}: {
+  data: AnalyticsResponse;
+  unit: string;
+  stacked: boolean;
+  palette: ChartPalette;
+  isNarrow: boolean;
+  fullRange?: boolean;
+  variant?: AnalyticsChartVariant;
 }): Options {
+  const isSpark = variant === "spark";
   const textColor = palette.text;
+  const shownUnit = displayUnit(unit);
   const clock = data.width < 60_000 ? preciseDate : analyticsDate;
   const hasData = hasMeasurements(data);
-  const hasEvents = data.events.length > 0;
-  const interactive = hasData || hasEvents;
+  const hasEvents = !isSpark && data.events.length > 0;
+  const interactive = !isSpark && (hasData || hasEvents);
+  const xRange = computeChartXRange(data, fullRange);
+  const spanMs = Math.max(1, xRange.max - xRange.min);
+
   const groupIndex = new Map<string, number>();
   for (const { id } of [...data.current, ...(data.previous?.series ?? [])]) {
     if (!groupIndex.has(id)) groupIndex.set(id, groupIndex.size);
   }
   const all = [
     { from: data.from, lines: data.current, shift: 0, prior: false },
-    ...(data.previous ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }] : []),
+    ...(data.previous && !isSpark
+      ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }]
+      : []),
   ];
   const duplicate = new Map<string, Set<string>>();
   for (const { lines } of all) for (const { id, label: seriesLabel } of lines) {
     if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
     duplicate.get(seriesLabel)!.add(id);
   }
+
+  let maxValue = 0;
+  let hasNegative = false;
+  for (const { lines } of all) {
+    for (const { points } of lines) {
+      for (const { value } of points) {
+        if (value === null) continue;
+        if (value < 0) hasNegative = true;
+        if (Math.abs(value) > maxValue) maxValue = Math.abs(value);
+      }
+    }
+  }
+
   const series: Options["series"] = hasData ? all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
     const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " · prior" : "");
     const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
       const start = Math.max(at, from);
       return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
     });
+    const nonNullCount = points.filter(({ value }) => value !== null).length;
     const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
     const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
-    return stacked ? {
-      ...item, type: "bar" as const, stack: prior ? "prior" : "current",
-      itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
-    } : {
-      ...item, type: "line" as const, connectNulls: false, symbolSize: 5, showSymbol: points.filter(({ value }) => value !== null).length < 40,
-      lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: prior ? 1.5 : 2 },
+    if (stacked && !isSpark) {
+      return {
+        ...item, type: "bar" as const, stack: prior ? "prior" : "current",
+        itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
+      };
+    }
+    if (nonNullCount === 1) {
+      return {
+        ...item,
+        type: "scatter" as const,
+        symbol: "circle",
+        symbolSize: isSpark ? 5 : 8,
+      };
+    }
+    const sparse = nonNullCount <= 2;
+    return {
+      ...item,
+      type: "line" as const,
+      connectNulls: false,
+      symbol: "circle",
+      symbolSize: sparse ? (isSpark ? 5 : 8) : (isSpark ? 0 : 5),
+      showSymbol: isSpark ? sparse : (sparse || nonNullCount < 40),
+      lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: isSpark ? 1.75 : (prior ? 1.5 : 2) },
+      ...(isSpark ? { areaStyle: { opacity: 0.14 } } : {}),
     };
   })) : [];
+
   if (hasEvents) series.push({
     id: "events", name: "Activity", type: "scatter", symbol: "triangle", symbolSize: 10, z: 5,
     tooltip: {
@@ -178,14 +308,37 @@ export function buildAnalyticsChartOptions({ data, unit, stacked, palette, isNar
     },
     data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
   });
-  const hasNegative = [...data.current, ...(data.previous?.series ?? [])]
-    .some(({ points }) => points.some(({ value }) => value !== null && value < 0));
+
+  if (isSpark) {
+    return {
+      animation: false,
+      grid: { left: 4, right: 4, top: 8, bottom: 8 },
+      legend: { show: false },
+      tooltip: { show: false },
+      xAxis: { type: "time", min: xRange.min, max: xRange.max, show: false },
+      yAxis: { type: "value", min: hasNegative ? undefined : 0, show: false },
+      dataZoom: [],
+      toolbox: { show: false },
+      series,
+    };
+  }
+
+  const showLegend = interactive && series.length > 0;
+  const yAxisName = yAxisEmbeddedUnit(unit) ? "" : shownUnit;
+  const gridTop = (showLegend ? 38 : 12) + (yAxisName ? 22 : 6);
+
   return {
     animation: false,
-    grid: { left: 62, right: 20, top: hasData ? 44 : 36, bottom: interactive ? 58 : 34 },
+    grid: { left: 66, right: 18, top: gridTop, bottom: 32 },
     legend: {
-      show: interactive,
-      type: "scroll", top: 6, right: 22, textStyle: { color: textColor }, pageTextStyle: { color: textColor },
+      show: showLegend,
+      type: "scroll",
+      top: 4,
+      left: 4,
+      right: 4,
+      itemGap: 14,
+      textStyle: { color: textColor, fontSize: 12 },
+      pageTextStyle: { color: textColor },
     },
     tooltip: {
       show: interactive,
@@ -198,37 +351,61 @@ export function buildAnalyticsChartOptions({ data, unit, stacked, palette, isNar
           const [, metric, at, to, sourceFrom, sourceTo] = value as [number, number, number, number, number | null, number | null];
           const bounds = sourceFrom !== null && sourceTo !== null && (sourceFrom !== at || sourceTo !== to)
             ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}` : "";
-          return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${analyticsNumber.format(metric)} ${unit}${bounds}`.replace(/[{}]/g, "");
+          const formatted = yAxisEmbeddedUnit(unit)
+            ? formatAdaptiveYAxisTick(metric, unit, Math.max(maxValue, Math.abs(metric)))
+            : `${analyticsNumber.format(metric)} ${shownUnit}`;
+          return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${formatted}${bounds}`.replace(/[{}]/g, "");
         }).join("\n");
       },
     },
     xAxis: {
-      type: "time", min: data.from, max: data.to, splitNumber: isNarrow ? 3 : 6,
-      axisLabel: { color: textColor, hideOverlap: true },
+      type: "time",
+      min: xRange.min,
+      max: xRange.max,
+      splitNumber: isNarrow ? 3 : 5,
+      axisLabel: {
+        color: textColor,
+        hideOverlap: true,
+        formatter: (value: number) => formatLocaleXAxisTick(value, spanMs),
+      },
       axisLine: { lineStyle: { color: palette.border } },
       splitLine: { show: false },
     },
     yAxis: {
-      type: "value", name: unit, min: hasNegative ? undefined : 0,
+      type: "value",
+      name: yAxisName,
+      nameGap: 10,
+      splitNumber: 4,
+      min: hasNegative ? undefined : 0,
       ...(hasData ? {} : { max: 1, interval: 1 }),
-      nameTextStyle: { color: textColor },
-      axisLabel: { color: textColor, hideOverlap: true },
+      nameTextStyle: { color: textColor, align: "left" },
+      axisLabel: {
+        color: textColor,
+        hideOverlap: true,
+        formatter: (value: number) => formatAdaptiveYAxisTick(value, unit, maxValue),
+      },
       splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
     },
     dataZoom: interactive ? [
-      { type: "inside", filterMode: "none" },
-      { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor }, borderColor: palette.border },
+      { id: "analytics-inside", type: "inside", filterMode: "none" },
     ] : [],
     toolbox: {
       show: interactive,
+      itemSize: 0,
       feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: palette.brush } } },
     },
     series,
   };
 }
 
-export function AnalyticsChart({ data, label, unit, stacked, link }: {
-  data: AnalyticsResponse; label: string; unit: string; stacked: boolean; link?: string;
+export function AnalyticsChart({ data, label, unit, stacked, link, fullRange = false, variant = "full" }: {
+  data: AnalyticsResponse;
+  label: string;
+  unit: string;
+  stacked: boolean;
+  link?: string;
+  fullRange?: boolean;
+  variant?: AnalyticsChartVariant;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
@@ -236,17 +413,22 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
   const [brush, setBrush] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
   const [isNarrow, setIsNarrow] = useState(false);
+  const isSpark = variant === "spark";
   const empty = !hasMeasurements(data);
-  const interactive = !empty || data.events.length > 0;
+  const hasEvents = !isSpark && data.events.length > 0;
+  const collapsedEmpty = empty && !hasEvents;
+  const interactive = !isSpark && !collapsedEmpty;
 
   useEffect(() => {
-    const host = element.current!;
+    if (collapsedEmpty) return;
+    const host = element.current;
+    if (!host) return;
     const instance = init(host, undefined, { renderer: "canvas" });
     chart.current = instance;
     paletteRef.current = resolveChartPalette(host);
 
     let releaseLink: (() => void) | null = null;
-    if (link) {
+    if (link && !isSpark) {
       instance.group = link;
       releaseLink = retainLinkGroup(link);
     }
@@ -273,10 +455,12 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
     });
     size.observe(host);
 
-    instance.on("click", { seriesId: "events" }, ({ data: pointData }) => {
-      const event = (pointData as { event: AnalyticsEvent }).event;
-      window.location.hash = analyticsEventHref(event);
-    });
+    if (!isSpark) {
+      instance.on("click", { seriesId: "events" }, ({ data: pointData }) => {
+        const event = (pointData as { event: AnalyticsEvent }).event;
+        window.location.hash = analyticsEventHref(event);
+      });
+    }
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
@@ -286,41 +470,59 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       instance.dispose();
       chart.current = null;
     };
-  }, [link]);
+  }, [link, isSpark, collapsedEmpty]);
 
   useEffect(() => {
+    if (collapsedEmpty) return;
     const instance = chart.current;
     const host = element.current;
     if (!instance || !host) return;
     const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
-    const options = buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow });
+    const options = buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow, fullRange, variant });
     instance.setOption(options, { replaceMerge: ["series", "dataZoom"] });
-  }, [data, unit, stacked, themeRevision, isNarrow]);
+  }, [data, unit, stacked, themeRevision, isNarrow, fullRange, variant, collapsedEmpty]);
 
   useEffect(() => {
     if (!interactive && brush) setBrush(false);
   }, [interactive, brush]);
 
+  if (collapsedEmpty) {
+    if (isSpark) {
+      return <div className="analytics-chart-spark analytics-chart-spark-empty" role="img"
+        aria-label={`${label}: no data in range`}>
+        <span className="muted">No data in range</span>
+      </div>;
+    }
+    return <p className="analytics-chart-empty-row" role="status">{analyticsMetaLabels.noMeasurements}</p>;
+  }
+
+  if (isSpark) {
+    return <div className="analytics-chart-frame analytics-chart-frame-spark">
+      <div className="analytics-chart analytics-chart-spark" ref={element} role="img"
+        aria-label={`${label} trend`} />
+    </div>;
+  }
+
   const applyBrush = (active: boolean) => {
     setBrush(active);
     chart.current?.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: active });
   };
-  return <>
-    {interactive && <div className="analytics-actions">
-      <Button aria-pressed={brush} onClick={() => applyBrush(!brush)}>Brush range</Button>
-      <Button onClick={() => {
+
+  return <div className="analytics-chart-wrap">
+    {interactive && <div className="analytics-chart-toolbar">
+      {brush && <span className="muted analytics-brush-hint">Drag across the chart to zoom</span>}
+      <Button type="button" className="analytics-tool-button" aria-pressed={brush} onClick={() => applyBrush(!brush)}>Brush</Button>
+      <Button type="button" className="analytics-tool-button" onClick={() => {
         applyBrush(false);
         chart.current?.dispatchAction({ type: "hideTip" });
-        chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-slider", start: 0, end: 100 });
-      }}>Reset zoom</Button>
-      {brush && <span className="muted">Drag across the chart to zoom to a time range.</span>}
+        chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-inside", start: 0, end: 100 });
+      }}>Reset</Button>
     </div>}
-    <div className="analytics-chart-frame" data-empty={empty ? "true" : undefined}>
+    <div className="analytics-chart-frame">
       <div className="history-chart analytics-chart" ref={element} role="img"
-        aria-label={empty ? `${label} by time: no measurements for this range` : `${label} by time`} />
-      {empty && <p className="analytics-chart-empty">No measurements for this range</p>}
+        aria-label={`${label} by time`} />
     </div>
-  </>;
+  </div>;
 }
 
 export interface TransferDonutSlice {

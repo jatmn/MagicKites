@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
 import { dashboardHref, usageTabs, type UsageTab } from "./dashboard-navigation.ts";
@@ -14,6 +14,7 @@ import {
   type RateCardHistoryView, type SpendAnomaly,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
+import { TabBar } from "./ui/tabs.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
@@ -870,42 +871,16 @@ export function UsageTabs({ activeTab, onSelectTab }: {
   activeTab: UsageTab;
   onSelectTab: (tab: UsageTab) => void;
 }) {
-  function onKeyDown(event: KeyboardEvent<HTMLAnchorElement>, index: number) {
-    let nextIndex: number | null = null;
-    if (event.key === "ArrowRight") nextIndex = (index + 1) % usageTabs.length;
-    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + usageTabs.length) % usageTabs.length;
-    else if (event.key === "Home") nextIndex = 0;
-    else if (event.key === "End") nextIndex = usageTabs.length - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const next = usageTabs[nextIndex]!.id;
-    onSelectTab(next);
-    if (typeof document !== "undefined") document.getElementById(`usage-tab-${next}`)?.focus();
-  }
-
-  return <div className="usage-tabs" role="tablist" aria-label="Usage sections">
-    {usageTabs.map(({ id, label }, index) => {
-      const selected = activeTab === id;
-      return <a
-        key={id}
-        id={`usage-tab-${id}`}
-        role="tab"
-        className="usage-tab"
-        href={dashboardHref({ section: "usage", tab: id })}
-        aria-selected={selected}
-        aria-controls={`usage-panel-${id}`}
-        tabIndex={selected ? 0 : -1}
-        onKeyDown={(event) => onKeyDown(event, index)}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-          event.preventDefault();
-          onSelectTab(id);
-        }}
-      >
-        {label}
-      </a>;
-    })}
-  </div>;
+  return <TabBar
+    tabs={usageTabs}
+    activeTab={activeTab}
+    onSelectTab={onSelectTab}
+    hrefFor={(id) => dashboardHref({ section: "usage", tab: id })}
+    idPrefix="usage"
+    ariaLabel="Usage sections"
+    className="usage-tabs"
+    tabClassName="usage-tab"
+  />;
 }
 
 function CostOverTimeDisclosure({ pools, billing }: {

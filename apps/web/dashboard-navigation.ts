@@ -22,12 +22,25 @@ export const usageTabs = [
 
 export type UsageTab = typeof usageTabs[number]["id"];
 
+export const analyticsTabs = [
+  { id: "overview", label: "Overview" },
+  { id: "jobs", label: "Jobs" },
+  { id: "resources", label: "Resources" },
+  { id: "runners", label: "Runners" },
+  { id: "cost", label: "Cost" },
+  { id: "regions", label: "Regions" },
+  { id: "operations", label: "Operations" },
+] as const;
+
+export type AnalyticsTab = typeof analyticsTabs[number]["id"];
+
 export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage"> }
+  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage" | "history"> }
   | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string }
-  | { section: "usage"; tab?: UsageTab };
+  | { section: "usage"; tab?: UsageTab }
+  | { section: "history"; tab?: AnalyticsTab };
 
 type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
 
@@ -48,6 +61,12 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   }
   const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
   if (section) return { section: section.id };
+  if (fragment === "#/analytics") return { section: "history" };
+  const analyticsTab = /^#\/(?:analytics|history)\/([a-z-]+)$/.exec(fragment);
+  if (analyticsTab) {
+    const tab = analyticsTabs.find(({ id }) => id === analyticsTab[1]);
+    if (tab) return { section: "history", tab: tab.id };
+  }
   const usageTab = /^#\/usage\/([a-z-]+)$/.exec(fragment);
   if (usageTab) {
     const tab = usageTabs.find(({ id }) => id === usageTab[1]);
@@ -71,6 +90,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 export function dashboardHref(route: DashboardRoute): string {
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;
+  if (route.section === "history" && route.tab !== undefined) return `#/analytics/${route.tab}`;
   const suffix = route.section === "pools" && route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
   return `#/${route.section}${suffix}`;
 }

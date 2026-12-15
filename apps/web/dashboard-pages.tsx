@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
+import { commandStripLabels } from "./analytics-labels.ts";
 import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
 import {
   bytes, cores, count, formatDuration, metricFraction, poolLimitEnforcement, poolOverview, type FleetResponse, type Pool,
@@ -81,8 +82,140 @@ export function StreamStatusPill({ mode, updatedAt }: { mode: StreamMode; update
   </div>;
 }
 
+export function useAlertsSnapshot() {
+  return useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
+}
+
+export interface FleetHealthSummary {
+  label: "Healthy" | "Attention" | "Critical";
+  tone: "good" | "attention" | "critical";
+  detail: string;
+  attentionPools: number;
+  unavailablePools: number;
+}
+
+export interface AttentionItem {
+  id: string;
+  severity: "critical" | "attention";
+  label: string;
+  detail?: string;
+  href: string;
+}
+
+export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPayload | undefined): FleetHealthSummary {
+  const { totals, pools } = data;
+  const unavailablePools = Math.max(0, totals.totalPools - totals.observedPools);
+  const warningPools = pools.filter((pool) =>
+    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped)).length;
+  const inventoryFailures = pools.filter((pool) => Boolean(pool.control?.inventoryFailure)).length;
+  const attentionPools = Math.max(unavailablePools, warningPools);
+  const { open, critical } = countOpenAlerts(alertData);
+
+  if (critical > 0 || inventoryFailures > 0) {
+    const reasons: string[] = [];
+    if (critical > 0) reasons.push(`${critical} critical ${critical === 1 ? "alert" : "alerts"}`);
+    if (inventoryFailures > 0) reasons.push(`${inventoryFailures} ${inventoryFailures === 1 ? "pool" : "pools"} failed refresh`);
+    return { label: "Critical", tone: "critical", detail: reasons.join(" · "), attentionPools, unavailablePools };
+  }
+  if (open > 0 || attentionPools > 0 || data.runnerActions?.writesEnabled === false) {
+    const reasons: string[] = [];
+    if (open > 0) reasons.push(`${open} open ${open === 1 ? "alert" : "alerts"}`);
+    if (attentionPools > 0) reasons.push(`${attentionPools} ${attentionPools === 1 ? "pool needs" : "pools need"} attention`);
+    if (data.runnerActions?.writesEnabled === false) reasons.push("writes off");
+    return { label: "Attention", tone: "attention", detail: reasons.join(" · "), attentionPools, unavailablePools };
+  }
+  return {
+    label: "Healthy",
+    tone: "good",
+    detail: pools.length === 0 ? "No pools configured" : `All ${pools.length} ${pools.length === 1 ? "pool" : "pools"} healthy`,
+    attentionPools,
+    unavailablePools,
+  };
+}
+
+export function collectFleetAttentionItems(data: FleetResponse | null | undefined, alertData: AlertsPayload | undefined): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  if (alertData) {
+    const openAlerts = alertData.alerts
+      .filter((alert) => alert.status === "open" && alert.severity !== "info")
+      .sort((a, b) => (a.severity === "critical" ? 0 : 1) - (b.severity === "critical" ? 0 : 1) || (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0))
+      .slice(0, 4);
+    for (const alert of openAlerts) {
+      items.push({
+        id: `alert:${alert.key ?? alert.message}`,
+        severity: alert.severity === "critical" ? "critical" : "attention",
+        label: alert.message,
+        detail: alert.poolName ?? alert.poolId ?? "Alert",
+        href: alert.link ?? dashboardHref({ section: "activity" }),
+      });
+    }
+  }
+  if (data) {
+    for (const pool of data.pools) {
+      const href = dashboardHref({ section: "pools", poolId: pool.id });
+      if (pool.control?.inventoryFailure) {
+        items.push({
+          id: `pool-inv:${pool.id}`,
+          severity: "critical",
+          label: `${pool.name}: Bunny refresh failed`,
+          detail: pool.region,
+          href,
+        });
+      } else if (pool.status !== "observed") {
+        items.push({
+          id: `pool-status:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: container status unavailable`,
+          detail: pool.region,
+          href,
+        });
+      } else if (pool.control?.policyNotice) {
+        items.push({
+          id: `pool-policy:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: scaling settings need review`,
+          detail: pool.region,
+          href,
+        });
+      } else if (pool.capped) {
+        items.push({
+          id: `pool-capped:${pool.id}`,
+          severity: "attention",
+          label: `${pool.name}: capped at ${pool.capped.maximum} of ${pool.capped.requested} requested runners`,
+          detail: pool.region,
+          href,
+        });
+      }
+    }
+    if (data.runnerActions?.writesEnabled === false) {
+      items.push({
+        id: "writes-disabled",
+        severity: "attention",
+        label: "Provider writes are turned off",
+        detail: "Settings",
+        href: dashboardHref({ section: "settings" }),
+      });
+    }
+    if ((data.totals.drainingRunners ?? 0) > 0) {
+      const n = data.totals.drainingRunners!;
+      items.push({
+        id: "shutting-down",
+        severity: "attention",
+        label: `${n} ${n === 1 ? "runner is" : "runners are"} shutting down`,
+        detail: "Fleet",
+        href: dashboardHref({ section: "fleet" }),
+      });
+    }
+  }
+  return items;
+}
+
+export function formatDashCount(value: number | null | undefined): string {
+  return value == null ? "—" : count(value);
+}
+
 function CommandStripAlerts() {
-  const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
+  const state = useAlertsSnapshot();
   const data = state?.data;
   const { open, critical } = countOpenAlerts(data);
   const label = data
@@ -101,38 +234,58 @@ function formatPercent(value: number | null, limit: number | null): string {
 }
 
 export function CommandStrip({ data }: { data: FleetResponse }) {
-  const { totals, pools } = data;
-  const unavailablePools = totals.totalPools - totals.observedPools;
-  const warningPools = pools.filter((pool) =>
-    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped)).length;
-  const attentionPools = Math.max(unavailablePools, warningPools);
+  const { totals } = data;
+  const alertState = useAlertsSnapshot();
+  const health = summarizeFleetHealth(data, alertState?.data);
+  const runnersAllMissing = totals.busyAgents === null && totals.idleAgents === null && totals.connectedAgents === null;
+  const runnersValue = runnersAllMissing
+    ? "—"
+    : `${formatDashCount(totals.busyAgents)} / ${formatDashCount(totals.idleAgents)} / ${formatDashCount(totals.connectedAgents)}`;
+  const runnersTitle = runnersAllMissing
+    ? commandStripLabels.unavailableRunnersTooltip
+    : "Busy / Idle / Connected runners";
+  const cpuText = formatPercent(totals.cpuCores, totals.cpuLimitCores);
+  const ramText = formatPercent(totals.ramBytes, totals.ramLimitBytes);
+  const shuttingDownValue = formatDashCount(totals.drainingRunners);
+
   return <div className="command-strip" role="region" aria-label="Fleet status summary">
     <div className="command-kpi">
-      <span className="command-kpi-label">Agents</span>
-      <strong className="command-kpi-value" title="Busy / Idle / Connected">
-        {count(totals.busyAgents)} / {count(totals.idleAgents)} / {count(totals.connectedAgents)}
+      <span className="command-kpi-label">{commandStripLabels.health}</span>
+      <Badge tone={health.tone} label={health.label} title={health.detail} />
+    </div>
+    <div className="command-kpi">
+      <span className="command-kpi-label">{commandStripLabels.runners}</span>
+      <strong className={`command-kpi-value${runnersAllMissing ? " command-kpi-empty" : ""}`} title={runnersTitle}>
+        {runnersValue}
       </strong>
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">Fleet CPU</span>
-      <strong className="command-kpi-value">{formatPercent(totals.cpuCores, totals.cpuLimitCores)}</strong>
+      <span className="command-kpi-label">{commandStripLabels.fleetCpu}</span>
+      <strong className={`command-kpi-value${cpuText === "—" ? " command-kpi-empty" : ""}`}
+        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : undefined}>
+        {cpuText}
+      </strong>
       <MetricTrack metric="cpu" label="Fleet CPU utilization" value={totals.cpuCores} limit={totals.cpuLimitCores} format={cores} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">Fleet RAM</span>
-      <strong className="command-kpi-value">{formatPercent(totals.ramBytes, totals.ramLimitBytes)}</strong>
+      <span className="command-kpi-label">{commandStripLabels.fleetRam}</span>
+      <strong className={`command-kpi-value${ramText === "—" ? " command-kpi-empty" : ""}`}
+        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : undefined}>
+        {ramText}
+      </strong>
       <MetricTrack metric="ram" label="Fleet RAM utilization" value={totals.ramBytes} limit={totals.ramLimitBytes} format={bytes} />
     </div>
     <div className="command-kpi">
-      <span className="command-kpi-label">Draining</span>
-      <strong className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : ""}`}>
-        {count(totals.drainingRunners)}
+      <span className="command-kpi-label">{commandStripLabels.shuttingDown}</span>
+      <strong className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : shuttingDownValue === "—" ? " command-kpi-empty" : ""}`}
+        title={shuttingDownValue === "—" ? commandStripLabels.unavailableShuttingDownTooltip : undefined}>
+        {shuttingDownValue}
       </strong>
     </div>
-    {attentionPools > 0 && <div className="command-kpi">
-      <span className="command-kpi-label">Pool attention</span>
+    {health.attentionPools > 0 && <div className="command-kpi">
+      <span className="command-kpi-label">{commandStripLabels.poolsNeedingAttention}</span>
       <strong className="command-kpi-value kpi-attention">
-        {count(attentionPools)} {attentionPools === 1 ? "pool" : "pools"}
+        {formatDashCount(health.attentionPools)} {health.attentionPools === 1 ? "pool" : "pools"}
       </strong>
     </div>}
     <CommandStripAlerts />
