@@ -626,6 +626,15 @@ export class BuildkiteReadClient {
       ? { signal: signalOrOptions }
       : (signalOrOptions ?? {});
     const callerSignal = options.signal;
+    const bounded =
+      options.firstPageTimeoutMs !== undefined ||
+      options.totalBudgetMs !== undefined ||
+      options.maxPages !== undefined ||
+      options.onBackgroundComplete !== undefined;
+    // Control-loop and engine callers opt out of tight interactive budgets so pause/resume
+    // readback always receives complete queue pagination with the standard transport timeout.
+    if (!bounded) return this.#list(url, parseRegistration, callerSignal);
+
     const firstPageTimeoutMs = options.firstPageTimeoutMs ?? defaultFirstPageTimeoutMs;
     const totalBudgetMs = options.totalBudgetMs ?? defaultListTotalBudgetMs;
     const interactiveMaxPages = options.maxPages ?? (options.onBackgroundComplete ? defaultInteractiveListPages : maxListPages);

@@ -3,7 +3,7 @@ import { BunnyControlStore } from "../../../packages/control/store/bunny.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import { BuildkiteUpgradeSmoke } from "../../../packages/providers/upgrade-smoke.ts";
 import { BunnyClient, BunnyWriteClient } from "../../../packages/providers/bunny.ts";
-import { bootstrapWithBackoff, createStartingHandler, loadAssets } from "./app.ts";
+import { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler, loadAssets } from "./app.ts";
 import { ConfigError, readConfig, type ManagerConfig } from "./config.ts";
 import { createManager } from "./manager.ts";
 
@@ -43,17 +43,37 @@ log("listening", { port: config.port, writes: config.writesEnabled ? "on" : "off
 const assets = await loadAssets(config.assetsDirectory);
 const bootstrapAbort = new AbortController();
 
+const rawMaxWaitMs = process.env.BUNNY_BOOTSTRAP_MAX_WAIT_MS?.trim();
+const parsedMaxWaitMs = rawMaxWaitMs && /^\d+$/.test(rawMaxWaitMs) ? Number(rawMaxWaitMs) : undefined;
+const maxBootstrapWaitMs = parsedMaxWaitMs && Number.isSafeInteger(parsedMaxWaitMs) && parsedMaxWaitMs >= 1_000
+  ? parsedMaxWaitMs
+  : 10 * 60 * 1_000;
+
 void (async () => {
-  const store = await bootstrapWithBackoff(
-    () => BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken }),
-    {
-      signal: bootstrapAbort.signal,
-      onRetry: (attempt, delayMs) => {
-        // Database errors can carry connection details, so report only the attempt and backoff.
-        log("database-unavailable", { level: "warn", attempt, retryInMs: delayMs });
+  let store: BunnyControlStore | null;
+  try {
+    store = await bootstrapWithBackoff(
+      () => BunnyControlStore.open({ url: config.databaseUrl, authToken: config.databaseAuthToken }),
+      {
+        signal: bootstrapAbort.signal,
+        maxWaitMs: maxBootstrapWaitMs,
+        onRetry: (attempt, delayMs) => {
+          // Database errors can carry connection details, so report only the attempt and backoff.
+          log("database-unavailable", { level: "warn", attempt, retryInMs: delayMs });
+        },
       },
-    },
-  );
+    );
+  } catch (error) {
+    if (bootstrapAbort.signal.aborted) return;
+    log("database-unavailable", {
+      level: "error",
+      reason: "bootstrap-timeout",
+      attempts: error instanceof BootstrapExhaustedError ? error.attempts : 0,
+      maxWaitMs: maxBootstrapWaitMs,
+    });
+    await server.stop(true).catch(() => {});
+    process.exit(1);
+  }
   if (!store || bootstrapAbort.signal.aborted) return;
 
   const buildkiteCredentials = { organization: config.buildkiteOrg, token: config.buildkiteApiToken };

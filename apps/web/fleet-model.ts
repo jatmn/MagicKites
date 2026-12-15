@@ -902,6 +902,14 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
         tone: "loading",
         retry: true,
       };
+    case "internal":
+      return {
+        message: info.hasExistingFleet
+          ? "Live refresh failed because the manager hit an unexpected error. Showing last known fleet state."
+          : "Fleet could not load because the manager hit an unexpected error. Use Refresh to retry.",
+        tone: "error",
+        retry: true,
+      };
     default:
       break;
   }

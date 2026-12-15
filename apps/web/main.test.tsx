@@ -909,6 +909,10 @@ test("describeFleetLoadError maps every structured 503 reason, timeout, network,
     .toEqual({ message: "The manager is starting up. Retrying…", tone: "loading", retry: true });
   expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "budget", hasExistingFleet: false }))
     .toEqual({ message: "Fleet observations are still loading. Retrying…", tone: "loading", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: false }))
+    .toEqual({ message: "Fleet could not load because the manager hit an unexpected error. Use Refresh to retry.", tone: "error", retry: true });
+  expect(describeFleetLoadError({ kind: "http", target: "fleet", status: 503, reason: "internal", hasExistingFleet: true }))
+    .toEqual({ message: "Live refresh failed because the manager hit an unexpected error. Showing last known fleet state.", tone: "error", retry: true });
   expect(describeFleetLoadError({ kind: "timeout", target: "fleet", hasExistingFleet: false }))
     .toEqual({ message: "The manager did not answer in time. Retrying…", tone: "warning", retry: true });
   expect(describeFleetLoadError({ kind: "network", target: "fleet", hasExistingFleet: false }))

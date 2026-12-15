@@ -140,7 +140,9 @@ async function fixture(options: {
       revoke: (tokenHash, revokedAt) => store.revoke(tokenHash, revokedAt),
       find: (tokenHash) => {
         providers.slowSession();
-        return providers.sessionFailure ? Promise.reject(new Error("store unavailable")) : store.find(tokenHash);
+        return providers.sessionFailure
+          ? Promise.reject(Object.assign(new Error("store unavailable"), { name: "ControlStoreBusyError" }))
+          : store.find(tokenHash);
       },
     },
     bunny: {
@@ -1338,11 +1340,11 @@ test("a session store failure answers 503 and leaves the viewer signed in", asyn
   expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(503);
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "store-unavailable", error: "Error" },
+    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "store-unavailable", error: "ControlStoreBusyError" },
   });
   expect(logged).toContainEqual({
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/stream", stage: "authorize", reason: "store-unavailable", error: "Error" },
+    detail: { level: "warn", path: "/v1/stream", stage: "authorize", reason: "store-unavailable", error: "ControlStoreBusyError" },
   });
   providers.sessionFailure = false;
   expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);

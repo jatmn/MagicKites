@@ -108,7 +108,7 @@ test("read-only batches use BEGIN DEFERRED, writes use BEGIN IMMEDIATE, and sess
     await store.runBatch([{ sql: "SELECT 1 AS ok" }]);
     // listPools -> BEGIN DEFERRED
     await store.listPools("*");
-    // find with AbortSignal -> BEGIN DEFERRED, reusing the same Database client
+    // find with AbortSignal -> BEGIN IMMEDIATE (reads primary for revocation visibility), reusing the same Database client
     const c1 = new AbortController();
     await store.find(Buffer.alloc(32, 1).toString("base64url"), c1.signal);
     // write batch -> BEGIN IMMEDIATE
@@ -123,7 +123,7 @@ test("read-only batches use BEGIN DEFERRED, writes use BEGIN IMMEDIATE, and sess
     expect(beginSqls).toEqual([
       "BEGIN DEFERRED",
       "BEGIN DEFERRED",
-      "BEGIN DEFERRED",
+      "BEGIN IMMEDIATE",
       "BEGIN IMMEDIATE",
       "BEGIN IMMEDIATE",
       "BEGIN IMMEDIATE",

@@ -8,7 +8,8 @@ export type FleetUnavailableReason =
   | "provider-auth"
   | "rate-limited"
   | "starting"
-  | "budget";
+  | "budget"
+  | "internal";
 
 export class FleetUnavailableError extends Error {
   constructor(
@@ -30,6 +31,8 @@ export interface ObservationStaleInfo {
   readonly ageMs: number;
   readonly refreshing?: boolean;
 }
+
+const knownStoreErrorNames = new Set(["ControlStoreBusyError", "DatabaseError", "SQLiteError"]);
 
 export function classifyFleetError(error: unknown): { reason: FleetUnavailableReason; retryAfterSeconds: number } {
   if (error instanceof FleetUnavailableError) {
@@ -55,11 +58,14 @@ export function classifyFleetError(error: unknown): { reason: FleetUnavailableRe
       }
       return { reason: "store-unavailable", retryAfterSeconds: 5 };
     }
+    if (knownStoreErrorNames.has(error.name)) {
+      return { reason: "store-unavailable", retryAfterSeconds: 5 };
+    }
     if (error.name === "TimeoutError" || error.name === "AbortError" || error.message === "Session store operation timed out") {
       return { reason: "store-timeout", retryAfterSeconds: 5 };
     }
   }
-  return { reason: "store-unavailable", retryAfterSeconds: 5 };
+  return { reason: "internal", retryAfterSeconds: 5 };
 }
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };

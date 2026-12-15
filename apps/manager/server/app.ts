@@ -191,7 +191,7 @@ export function createStartingHandler(publicUrl: string) {
       return Response.json({ error: "invalid-host" }, { status: 421, headers: baseHeaders });
     }
     const { pathname } = new URL(request.url);
-    const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/");
+    const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/") || pathname === "/readyz";
     if (isApi) {
       const isFleet = pathname === "/v1/fleet" || pathname === "/v1/pools" || /^\/v1\/pools\/[^/]+$/.test(pathname);
       return Response.json(
@@ -218,18 +218,39 @@ export function createStartingHandler(publicUrl: string) {
   };
 }
 
-/** Retry database bootstrap with bounded exponential backoff until it succeeds or aborts. */
+export class BootstrapExhaustedError extends Error {
+  constructor(
+    readonly attempts: number,
+    readonly elapsedMs: number,
+  ) {
+    super(`Database bootstrap exhausted after ${attempts} attempts`);
+    this.name = "BootstrapExhaustedError";
+  }
+}
+
+const defaultMaxBootstrapWaitMs = 10 * 60 * 1_000;
+
+/**
+ * Retry database bootstrap with bounded exponential backoff until it succeeds,
+ * aborts (returns null), or exhausts its wait/attempt cap (throws BootstrapExhaustedError).
+ */
 export async function bootstrapWithBackoff<T>(
   open: () => Promise<T>,
   options: {
     signal?: AbortSignal;
     initialDelayMs?: number;
     maxDelayMs?: number;
+    maxWaitMs?: number;
+    maxAttempts?: number;
+    now?: () => number;
     onRetry?: (attempt: number, delayMs: number) => void;
   } = {},
 ): Promise<T | null> {
   const initialDelayMs = options.initialDelayMs ?? 1_000;
   const maxDelayMs = options.maxDelayMs ?? 15_000;
+  const maxWaitMs = options.maxWaitMs ?? defaultMaxBootstrapWaitMs;
+  const now = options.now ?? Date.now;
+  const startedAt = now();
   let attempt = 0;
   while (!options.signal?.aborted) {
     attempt++;
@@ -237,7 +258,15 @@ export async function bootstrapWithBackoff<T>(
       return await open();
     } catch {
       if (options.signal?.aborted) return null;
-      const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(attempt - 1, 5));
+      const elapsedMs = Math.max(0, now() - startedAt);
+      if (
+        (options.maxAttempts !== undefined && attempt >= options.maxAttempts) ||
+        elapsedMs >= maxWaitMs
+      ) {
+        throw new BootstrapExhaustedError(attempt, elapsedMs);
+      }
+      const remainingMs = Math.max(1, maxWaitMs - elapsedMs);
+      const delayMs = Math.min(maxDelayMs, initialDelayMs * 2 ** Math.min(attempt - 1, 5), remainingMs);
       options.onRetry?.(attempt, delayMs);
       if (options.signal?.aborted) return null;
       await new Promise<void>((resolve) => {

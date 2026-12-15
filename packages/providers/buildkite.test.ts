@@ -835,3 +835,21 @@ test("listAgents stops at interactive maxPages and continues remaining pages in 
   });
   expect(pagesSeen).toEqual(["1", "2"]);
 });
+
+test("listAgents defaults to complete pagination for control-loop/engine callers without opt-in interactive budgets", async () => {
+  const totalPages = 7;
+  const pagesSeen: number[] = [];
+  await withFixture((request) => {
+    const page = Number(new URL(request.url).searchParams.get("page") ?? "1");
+    pagesSeen.push(page);
+    const id = `00000000-0000-4000-8000-${String(page).padStart(12, "0")}`;
+    const headers: Record<string, string> = page < totalPages
+      ? { Link: `<${restOrigin}${agentsPath}?page=${page + 1}>; rel="next"` }
+      : {};
+    return Response.json([{ ...firstRegistration(), id, name: `ci-linux-${page}` }], { headers });
+  }, async (client) => {
+    const all = await client.listAgents(queueId);
+    expect(all).toHaveLength(totalPages);
+  });
+  expect(pagesSeen).toEqual([1, 2, 3, 4, 5, 6, 7]);
+});

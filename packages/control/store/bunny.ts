@@ -102,6 +102,26 @@ function isReadOnlyBatch(statements: readonly BatchStatement[]): boolean {
   return statements.every((statement) => !statement.guard && !writeSqlPattern.test(statement.sql));
 }
 
+async function immediateRead<T extends readonly Statement<unknown>[]>(
+  database: Database,
+  ...statements: T
+): Promise<BatchResults<T>> {
+  try {
+    // Primary snapshot read without a foreign-key check (pure SELECTs cannot violate FKs).
+    const results = await database.batch([...statements], { mode: "immediate" });
+    return results as BatchResults<T>;
+  } catch (error) {
+    if (error instanceof DatabaseError) {
+      if (error.code?.startsWith("SQLITE_BUSY")) throw new ControlStoreBusyError();
+      if (error.code?.startsWith("SQLITE_CONSTRAINT")) {
+        throw new BunnyControlStoreError("constraint", error.batchIndex);
+      }
+      throw new BunnyControlStoreError("database", error.batchIndex, safeErrorCode(error.code));
+    }
+    throw new BunnyControlStoreError("database");
+  }
+}
+
 async function deferredRead<T extends readonly Statement<unknown>[]>(
   database: Database,
   ...statements: T
@@ -289,7 +309,8 @@ export class BunnyControlStore implements SessionStore, BatchRunner {
   }
 
   async find(tokenHash: string, signal?: AbortSignal): Promise<SessionRecord | null> {
-    const [result] = await this.#withSignal(signal, () => deferredRead(
+    // BEGIN IMMEDIATE reads the primary, where a completed revocation is immediately visible.
+    const [result] = await this.#withSignal(signal, () => immediateRead(
       this.database,
       this.database.prepare<SessionRow>(findSessionSql).bind(sessionDigest(tokenHash)),
     ));

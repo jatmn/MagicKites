@@ -218,12 +218,12 @@ test("returns private empty and sanitized error responses", async () => {
   });
   const response = await deniedBackEnd(new Request("https://ci.example.test/v1/pools"));
   isPrivate(response, 503);
-  expect(await response.json()).toEqual({ error: "fleet-unavailable", reason: "store-unavailable" });
+  expect(await response.json()).toEqual({ error: "fleet-unavailable", reason: "internal" });
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Server-Timing")).toContain("total;dur=");
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/pools", stage: "read-pools", reason: "store-unavailable", error: "Error" },
+    detail: { level: "warn", path: "/v1/pools", stage: "read-pools", reason: "internal", error: "Error" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("private provider body");
 
@@ -232,7 +232,7 @@ test("returns private empty and sanitized error responses", async () => {
   isPrivate(detailResponse, 503);
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/pools/:id", stage: "read-pools", reason: "store-unavailable", error: "Error" },
+    detail: { level: "warn", path: "/v1/pools/:id", stage: "read-pools", reason: "internal", error: "Error" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("pool-a");
 
@@ -245,10 +245,10 @@ test("returns private empty and sanitized error responses", async () => {
   });
   const authFailed = await brokenAuth(new Request("https://ci.example.test/v1/fleet"));
   isPrivate(authFailed, 503);
-  expect(await authFailed.json()).toEqual({ error: "fleet-unavailable", reason: "store-unavailable" });
+  expect(await authFailed.json()).toEqual({ error: "fleet-unavailable", reason: "internal" });
   expect(logged).toEqual([{
     event: "fleet-unavailable",
-    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "store-unavailable", error: "TypeError" },
+    detail: { level: "warn", path: "/v1/fleet", stage: "authorize", reason: "internal", error: "TypeError" },
   }]);
   expect(JSON.stringify(logged)).not.toContain("secret session token");
 });
@@ -469,6 +469,12 @@ test("classifies every structured 503 reason without leaking secrets, URLs, or r
       label: "budget",
       error: new FleetUnavailableError("budget"),
       expectedReason: "budget",
+      expectedRetryAfter: "5",
+    },
+    {
+      label: "internal",
+      error: new TypeError("Cannot read properties of undefined (reading 'secret-db.internal')"),
+      expectedReason: "internal",
       expectedRetryAfter: "5",
     },
   ];

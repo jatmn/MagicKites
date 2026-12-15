@@ -204,7 +204,7 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
 });
 
 test("startup readiness serves 503 starting for API calls and auto-retrying HTML for browsers, and recovers via backoff", async () => {
-  const { bootstrapWithBackoff, createStartingHandler } = await import("./app.ts");
+  const { BootstrapExhaustedError, bootstrapWithBackoff, createStartingHandler } = await import("./app.ts");
   const starting = createStartingHandler("https://ci-admin.example.test");
 
   // Rejects foreign Host even while booting.
@@ -222,7 +222,7 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   expect(html).toContain("Starting…");
   expect(html).toContain('http-equiv="refresh"');
 
-  // API calls get structured 503 starting JSON.
+  // API calls and /readyz get structured 503 starting JSON.
   const fleetRes = await starting(new Request("http://10.0.0.5:3000/v1/fleet", {
     headers: { Host: "ci-admin.example.test" },
   }));
@@ -230,11 +230,13 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   expect(fleetRes.headers.get("Retry-After")).toBe("5");
   expect(await fleetRes.json()).toEqual({ error: "fleet-unavailable", reason: "starting" });
 
-  const sessionRes = await starting(new Request("http://10.0.0.5:3000/v1/session", {
-    headers: { Host: "ci-admin.example.test" },
-  }));
-  expect(sessionRes.status).toBe(503);
-  expect(await sessionRes.json()).toEqual({ error: "starting", reason: "starting" });
+  for (const path of ["/v1/session", "/readyz"]) {
+    const res = await starting(new Request(`http://10.0.0.5:3000${path}`, {
+      headers: { Host: "ci-admin.example.test" },
+    }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "starting", reason: "starting" });
+  }
 
   // bootstrapWithBackoff retries initial failures with backoff and returns once DB opens.
   let attempts = 0;
@@ -251,6 +253,29 @@ test("startup readiness serves 503 starting for API calls and auto-retrying HTML
   expect(opened).toEqual({ ready: true });
   expect(attempts).toBe(3);
   expect(retries).toEqual([{ attempt: 1, delayMs: 10 }, { attempt: 2, delayMs: 20 }]);
+
+  // Permanent failure hits the bounded cap instead of looping forever.
+  let boundedAttempts = 0;
+  await expect(bootstrapWithBackoff(async () => {
+    boundedAttempts++;
+    throw new Error("permanent database misconfiguration");
+  }, {
+    initialDelayMs: 5,
+    maxDelayMs: 10,
+    maxAttempts: 3,
+  })).rejects.toBeInstanceOf(BootstrapExhaustedError);
+  expect(boundedAttempts).toBe(3);
+
+  // Elapsed wait cap also stops retries cleanly.
+  let clock = 0;
+  await expect(bootstrapWithBackoff(async () => {
+    clock += 60;
+    throw new Error("still down");
+  }, {
+    initialDelayMs: 5,
+    maxWaitMs: 50,
+    now: () => clock,
+  })).rejects.toBeInstanceOf(BootstrapExhaustedError);
 
   // Aborting stops bootstrap retries cleanly.
   const abort = new AbortController();
