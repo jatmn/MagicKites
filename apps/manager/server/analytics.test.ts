@@ -479,10 +479,7 @@ test("AnalyticsLive streams outboundBytes egress, leaves oomKills to stored job_
         }],
       },
     };
-    live.record([withEgress], t, true, () => ({
-      receivedAt: t, memoryBytes: null, memoryPressure: null, oomKills: 2,
-      throttledSeconds: null, buildsBytes: null, leftovers: [], job: null,
-    }));
+    live.record([withEgress], t, true);
   }
   const batch = live.readMany(
     { pools: "*", group: "fleet", filters: {} },

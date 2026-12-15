@@ -2,7 +2,7 @@ import type { AnalyticsMetric } from "../../../packages/metrics/analytics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { AnalyticsValue } from "../../../packages/control/store/analytics.ts";
 import { isBunnyReadyStatus } from "./observe.ts";
-import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
+import type { PoolSnapshot } from "../fleet/routes.ts";
 
 export const liveAnalyticsBucket = 10_000;
 const retentionMs = 12 * 60_000;
@@ -22,8 +22,6 @@ interface LiveRunner {
   ram: number | null;
   ephemeral: number | null;
   outbound: number | null;
-  restarts: number | null;
-  oomKills: number | null;
 }
 
 interface LivePool { runners: LiveRunner[] | null }
@@ -59,10 +57,7 @@ function addKnown(values: readonly (number | null)[]) {
 export class AnalyticsLive {
   readonly #samples = new Map<number, LiveSample>();
 
-  record(
-    pools: readonly PoolSnapshot[], now: number, allPools = false,
-    reported?: (podId: string) => ReportedSnapshot | null,
-  ): void {
+  record(pools: readonly PoolSnapshot[], now: number, allPools = false): void {
     const at = Math.floor(now / liveAnalyticsBucket) * liveAnalyticsBucket;
     const evict = () => {
       for (const key of this.#samples.keys()) {
@@ -98,13 +93,6 @@ export class AnalyticsLive {
           agent?.connection === "connected" ? agent.activity === "busy" ? "busy" : agent.paused ? "paused" : "idle" : "offline");
         const onlyRegion = new Set(runner.pods.map(({ region }) => region));
         const [region] = onlyRegion;
-        const containerRestarts = runner.pods.flatMap((pod) => pod.containers.map(({ restarts }) => restarts));
-        const reportedOoms = reported ? runner.pods.map((pod) => reported(pod.id)?.oomKills ?? null) : null;
-        const exit137Count = runner.pods.reduce((sum, pod) =>
-          sum + pod.containers.filter(({ exitCode }) => exitCode === 137).length, 0);
-        const oomKills = reportedOoms && runner.pods.length && !reportedOoms.includes(null)
-          ? addKnown(reportedOoms)
-          : exit137Count > 0 ? exit137Count : null;
         return {
           id: runner.id, region: onlyRegion.size === 1 ? region! : onlyRegion.size === 0 ? pool.region : "", release: runner.release || runner.digest || "",
           state: runner.state,
@@ -119,8 +107,6 @@ export class AnalyticsLive {
           outbound: runner.pods.length
             ? addKnown(runner.pods.map(({ egressBytesPerSecond }) => egressBytesPerSecond === null ? null : egressBytesPerSecond * bucketSeconds))
             : null,
-          restarts: containerRestarts.length ? addKnown(containerRestarts) : null,
-          oomKills,
         };
       });
       frame.pools.set(pool.id, { runners });

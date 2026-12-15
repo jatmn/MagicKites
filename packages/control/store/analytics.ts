@@ -524,16 +524,6 @@ export async function readAnalyticsContainerTimes(store: BatchRunner, selection:
   };
 }
 
-export async function readAnalyticsJobMean(store: BatchRunner, selection: AnalyticsSelection, from: number, to: number): Promise<number | null> {
-  const scope = analyticFilter(selection, runnerRegion);
-  const [rows] = await store.runBatch([{
-    sql: `SELECT avg((finished_at - started_at) / 1000.0) AS average
-      FROM analytics_jobs AS a JOIN runners AS r USING (runner_id) WHERE finished_at >= $from AND finished_at < $to AND ${scope.sql}`,
-    args: { ...scope.args, $from: from, $to: to },
-  }]);
-  return typeof rows![0]?.average === "number" ? rows![0]!.average as number : null;
-}
-
 /** Build the 4 compact statements needed to compute executive KPIs + exact p50/p95 percentiles over [from, to). */
 export function buildAnalyticsSummaryQueries(selection: AnalyticsSelection, from: number, to: number): BatchStatement[] {
   const jobScope = analyticFilter(selection, runnerRegion);
@@ -1079,16 +1069,6 @@ export function parseAnalyticsValueRows(rows: readonly Record<string, unknown>[]
 /** Build the spend summary statement so callers can batch it with other reads. */
 export function buildAnalyticsSpendQuery(selection: AnalyticsSelection, range: AnalyticsRange): BatchStatement {
   return costsMulti(selection, range, ["measuredSpend"]);
-}
-
-/** Build the job-mean statement so callers can batch it with other reads. */
-export function buildAnalyticsJobMeanQuery(selection: AnalyticsSelection, from: number, to: number): BatchStatement {
-  const scope = analyticFilter(selection, runnerRegion);
-  return {
-    sql: `SELECT avg((finished_at - started_at) / 1000.0) AS average
-      FROM analytics_jobs AS a JOIN runners AS r USING (runner_id) WHERE finished_at >= $from AND finished_at < $to AND ${scope.sql}`,
-    args: { ...scope.args, $from: from, $to: to },
-  };
 }
 
 /** Sum every priced measurement, retaining whether the stated period had gaps. */

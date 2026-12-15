@@ -415,9 +415,9 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     [data, showEvents],
   );
   const mergedPanels = useMemo(
-    () => panels.map((panel) => ({
+    () => panels.map((panel, index) => ({
       ...panel,
-      merged: mergeChartReports(panel.metrics, reports, visibleEvents),
+      merged: mergeChartReports(panel.metrics, reports, index === 0 ? visibleEvents : []),
       runnerReported: panel.metrics.some(isRunnerReportedMetric),
     })),
     [panels, reports, visibleEvents],
