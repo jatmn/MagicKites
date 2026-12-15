@@ -16,10 +16,12 @@ import { CardTitle } from "./ui/card.tsx";
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const refreshMs = 60_000;
 
+type PanelRoot = { render(node: ReactNode): void };
+
 function panel<T>(container: HTMLElement, title: string, path: string, render: (data: T) => {
   body: ReactNode; heading?: string;
-}, renderAbove?: () => ReactNode) {
-  const root = createRoot(container);
+}, renderAbove?: () => ReactNode, createContainerRoot?: (container: HTMLElement) => PanelRoot) {
+  const root = (createContainerRoot ?? createRoot)(container);
   const queryKey = ["manager-panel", path] as const;
   let sseActive = false;
   let visible = false;
@@ -116,7 +118,7 @@ function panel<T>(container: HTMLElement, title: string, path: string, render: (
 }
 
 /** Alerts for the pools the session can see. */
-export function createAlerts(container: HTMLElement) {
+export function createAlerts(container: HTMLElement, options?: { createContainerRoot?: (container: HTMLElement) => PanelRoot }) {
   return panel<{ alerts: AlertView[] }>(container, "Alerts", "/v1/alerts", ({ alerts }) => {
     if (!alerts.length) return { body: <p className="muted">No alerts.</p> };
     return {
@@ -126,7 +128,7 @@ export function createAlerts(container: HTMLElement) {
           <strong>{alert.severity === "critical" ? "Critical" : "Warning"}</strong> {alert.message}
         </li>)}</ul>,
     };
-  });
+  }, undefined, options?.createContainerRoot);
 }
 
 function ActivityTable({ entries }: { entries: ActivityView[] }) {
@@ -229,11 +231,11 @@ function SelectedActivity({ target }: { target: ActivityTarget }) {
   </section>;
 }
 
-export function createActivity(container: HTMLElement) {
+export function createActivity(container: HTMLElement, options?: { createContainerRoot?: (container: HTMLElement) => PanelRoot }) {
   let selected: ActivityTarget | undefined;
   const activity = panel<{ activity: ActivityView[] }>(container, "Activity", "/v1/activity", ({ activity }) => ({
     body: <ActivityTable entries={activity} />,
-  }), () => selected && <SelectedActivity key={`${selected.id}:${selected.at}`} target={selected} />);
+  }), () => selected && <SelectedActivity key={`${selected.id}:${selected.at}`} target={selected} />, options?.createContainerRoot);
   return {
     ...activity,
     setEvent(next: ActivityTarget | undefined) {

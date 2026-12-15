@@ -1158,9 +1158,11 @@ test("slow session and pool reads end in a 503 within the request budget", async
   await f.lease.step();
   seed(f.observe);
   const session = await signIn(f.send);
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
   const slow = createManager({
     ...f.parts,
     fleetBudgetMs: 100,
+    log: (event, detail) => logged.push({ event, detail }),
     store: {
       ...f.parts.store,
       find: (tokenHash: string) => Bun.sleep(60).then(() => f.store.find(tokenHash)),
@@ -1179,6 +1181,10 @@ test("slow session and pool reads end in a 503 within the request budget", async
   expect(response.headers.get("Retry-After")).toBe("5");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   expect(performance.now() - started).toBeLessThan(250);
+  expect(logged).toContainEqual({
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/fleet", reason: "budget-exceeded", budgetMs: 100 },
+  });
   await slow.lease.stop();
 });
 
@@ -1216,13 +1222,25 @@ test("database reads that finish in time still leave room for a partial response
 });
 
 test("a session store failure answers 503 and leaves the viewer signed in", async () => {
-  const { send, lease, observe, providers } = await fixture();
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const { send, lease, observe, providers } = await fixture({
+    log: (event, detail) => logged.push({ event, detail }),
+  });
   await lease.step();
   seed(observe);
   const session = await signIn(send);
   providers.sessionFailure = true;
   expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(503);
+  expect((await send("/v1/stream?skipInitial=1", { headers: { Cookie: session } })).status).toBe(503);
   expect((await send("/v1/session", { headers: { Cookie: session } })).status).toBe(503);
+  expect(logged).toContainEqual({
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/fleet", reason: "authorize", error: "Error" },
+  });
+  expect(logged).toContainEqual({
+    event: "fleet-unavailable",
+    detail: { level: "warn", path: "/v1/stream", reason: "authorize", error: "Error" },
+  });
   providers.sessionFailure = false;
   expect((await send("/v1/fleet", { headers: { Cookie: session } })).status).toBe(200);
 });

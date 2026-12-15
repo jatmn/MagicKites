@@ -122,6 +122,7 @@ interface FleetRoutesOptions {
   archived?(pools: FleetAccess["pools"]): Promise<readonly string[]>;
   poolArchiveEnabled?: boolean;
   runnerActions?: RunnerActionGates;
+  log?: (event: string, detail?: Record<string, string | number>) => void;
 }
 
 export interface RunnerActionGates {
@@ -344,7 +345,7 @@ export type FleetResponse = ReturnType<typeof makeFleet> & {
   runnerActions?: RunnerActionGates;
 };
 
-export function createFleetRoutes({ authorize, readPools, readTargetLimit, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions }: FleetRoutesOptions) {
+export function createFleetRoutes({ authorize, readPools, readTargetLimit, readPodCeiling, reported, archived, poolArchiveEnabled, runnerActions, log }: FleetRoutesOptions) {
   return async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
     const detail = /^\/v1\/pools\/([^/]+)$/.exec(pathname);
@@ -353,6 +354,7 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
     }
     if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
 
+    let stage = "authorize";
     try {
       const authorized = await authorize(request);
       if (!authorized) return reply({ error: "authentication-required" }, 401);
@@ -361,12 +363,18 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
       const id = detail ? parsePoolId(detail[1]!) : null;
       if (detail && (!id || !allowed(scope, id))) return reply({ error: "not-found" }, 404);
       const query = id ? { poolIds: [id] } : scope;
+      const track = <T>(name: string, task: Promise<T>): Promise<T> => task.catch((error) => {
+        stage = name;
+        throw error;
+      });
+      stage = "read";
       const [snapshots, targetLimit, podCeiling, archivedPools] = await Promise.all([
-        "poolIds" in query && query.poolIds.length === 0 ? [] : readPools(query),
-        pathname === "/v1/fleet" && access.pools === "*" ? readTargetLimit() : null,
-        readPodCeiling?.() ?? defaultPodResourceCeiling,
-        pathname === "/v1/fleet" ? archived?.(access.pools) : undefined,
+        "poolIds" in query && query.poolIds.length === 0 ? [] : track("read-pools", readPools(query)),
+        pathname === "/v1/fleet" && access.pools === "*" ? track("read-target-limit", readTargetLimit()) : null,
+        readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
+        pathname === "/v1/fleet" && archived ? track("read-archived", archived(access.pools)) : undefined,
       ]);
+      stage = "project";
       const pools = snapshots.filter((pool) => allowed(query, pool.id));
 
       if (id) {
@@ -379,7 +387,13 @@ export function createFleetRoutes({ authorize, readPools, readTargetLimit, readP
         });
       }
       return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported)) });
-    } catch {
+    } catch (error) {
+      log?.("fleet-unavailable", {
+        level: "warn",
+        path: detail ? "/v1/pools/:id" : pathname,
+        reason: stage,
+        error: error instanceof Error ? error.name : "unknown",
+      });
       return reply({ error: "fleet-unavailable" }, 503);
     }
   };

@@ -81,32 +81,43 @@ function lazyModule<T>(load: () => Promise<T>): () => Promise<T> {
   };
 }
 
-export function startDashboard() {
+type DashboardRoot = { render(node: ReactNode): void; unmount(): void };
+export interface StartDashboardOptions {
+  createContainerRoot?: (container: HTMLElement) => DashboardRoot;
+  retryDelayMs?: number;
+}
+
+export function startDashboard(options?: StartDashboardOptions) {
+  const makeRoot = options?.createContainerRoot ?? createRoot;
+  const retryDelayMs = options?.retryDelayMs ?? 10_000;
+  const dialogOptions = options?.createContainerRoot
+    ? { createDialogRoot: options.createContainerRoot, sync: (fn: () => void) => fn() }
+    : undefined;
   const fleetLiveSections = new Set(["fleet", "pools", "settings", "savings"]);
   const identity = byId("identity");
   const accountName = byId("account-name");
   const accountRole = byId("account-role");
   const signOutButton = byId<HTMLButtonElement>("sign-out");
   const update = byId("fleet-update");
-  const updateRoot = createRoot(update);
+  const updateRoot = makeRoot(update);
   const commandStrip = byId("command-strip");
-  const commandStripRoot = createRoot(commandStrip);
+  const commandStripRoot = makeRoot(commandStrip);
   const shortcutsTrigger = byId<HTMLButtonElement>("shortcuts-trigger");
   const shortcutsDialog = byId<HTMLDialogElement>("shortcuts-dialog");
   const notice = byId("notice");
   const signIn = byId("sign-in");
   const fleet = byId("fleet");
-  const totals = createRoot(byId("totals"));
-  const pools = createRoot(byId("pools-panel"));
-  const table = createRoot(byId("runner-table"));
+  const totals = makeRoot(byId("totals"));
+  const pools = makeRoot(byId("pools-panel"));
+  const table = makeRoot(byId("runner-table"));
   const navigation = byId("dashboard-navigation");
   const intro = byId("dashboard-page-intro");
   const heading = byId("dashboard-page-heading");
   const alertsElement = byId("alerts");
   const activityElement = byId("activity");
   const sectionSlots = document.querySelectorAll<HTMLElement>("[data-dashboard-section]");
-  const navigationRoot = createRoot(navigation);
-  const introRoot = createRoot(intro);
+  const navigationRoot = makeRoot(navigation);
+  const introRoot = makeRoot(intro);
   let route = parseDashboardRoute(window.location.hash);
   const deletingPools = new Set<string>();
   const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
@@ -118,7 +129,7 @@ export function startDashboard() {
   const runnerTableStates = new Map<string | undefined, RunnerTableState>();
   const detail = byId<HTMLDialogElement>("details");
   const detailHeading = byId("detail-heading");
-  const detailContent = createRoot(byId("detail-content"));
+  const detailContent = makeRoot(byId("detail-content"));
 
   let completeCoverage = false;
   let rows: ContainerRow[] = [];
@@ -153,8 +164,8 @@ export function startDashboard() {
   let creationOpenSeq = 0;
   const poolEditors = createRouteDialogs(byId<HTMLDialogElement>("settings"));
   const maintenanceDialog = byId<HTMLDialogElement>("fleet-maintenance-dialog");
-  const alerts = createAlerts(alertsElement);
-  const activity = createActivity(activityElement);
+  const alerts = createAlerts(alertsElement, options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
+  const activity = createActivity(activityElement, options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
   let historyPools = "";
   let historyChoicesState: PoolChoice[] | null = null;
   let fleetStream: EventSource | null = null;
@@ -191,7 +202,7 @@ export function startDashboard() {
   });
   const loadFleetCapacityView = lazyModule(async () => {
     const { createFleetCapacity } = await import("./fleet-capacity.tsx");
-    fleetCapacityView = createFleetCapacity(byId("fleet-capacity"));
+    fleetCapacityView = createFleetCapacity(byId("fleet-capacity"), options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
     return fleetCapacityView;
   });
   const loadMaintenance = lazyModule(async () => {
@@ -199,7 +210,7 @@ export function startDashboard() {
     maintenanceView = createFleetMaintenance(byId("fleet-maintenance"), maintenanceDialog, () => {
       void poll(true);
       activity.refresh();
-    });
+    }, options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
     return maintenanceView;
   });
   const loadRunnerDetail = lazyModule(async () => {
@@ -215,7 +226,7 @@ export function startDashboard() {
   });
 
   function activeSection() {
-    return currentSession && (fleetData || sameAccess(displayedAccess, currentSession)) ? route.section : null;
+    return currentSession && !signedOut ? route.section : null;
   }
 
   function currentScopes() {
@@ -276,7 +287,7 @@ export function startDashboard() {
   function ensureReleases() {
     const generation = fleetAccessGeneration;
     void loadReleases().then((view) => {
-      if (generation !== fleetAccessGeneration || !currentSession || !fleetData) return;
+      if (generation !== fleetAccessGeneration || !currentSession) return;
       if (activeSection() === "releases") view.show(currentSession);
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "releases") {
@@ -489,12 +500,22 @@ export function startDashboard() {
     historyChoicesState = null;
   }
 
+  function renderIdentity() {
+    if (!currentSession || signedOut) {
+      identity.hidden = true;
+      accountName.replaceChildren();
+      accountRole.replaceChildren();
+      return;
+    }
+    accountName.textContent = currentSession.login;
+    accountRole.textContent = roleLabels[currentSession.role];
+    identity.hidden = false;
+  }
+
   /** Clear the fleet display. The account's access is kept, so a failed poll doesn't reset its editors. */
   function clearFleet() {
     maintenanceView?.clear();
-    identity.hidden = true;
-    accountName.replaceChildren();
-    accountRole.replaceChildren();
+    renderIdentity();
     if (detail.open) detail.close();
     detailKey = null;
     runnerDetailBundle?.actions.clear();
@@ -560,7 +581,7 @@ export function startDashboard() {
           void poll(true).then(() => {
             if (createdId && currentSession) window.location.hash = dashboardHref({ section: "pools", poolId: createdId });
           });
-        }, onDismiss));
+        }, onDismiss, dialogOptions));
     }).catch(() => {
       if (seq === creationOpenSeq && generation === fleetAccessGeneration) {
         autoOpenedSetup = false;
@@ -722,9 +743,9 @@ export function startDashboard() {
       alerts.hide();
     }
     activity.setEvent(route.section === "activity" ? route.event : undefined);
-    if (section === "activity" && data && activityElement.hidden) activity.show();
+    if (section === "activity" && activityElement.hidden) activity.show();
     else if (section !== "activity") activity.hide();
-    if (section === "releases" && session && data) {
+    if (section === "releases" && session) {
       if (releasesView) releasesView.show(session);
       else ensureReleases();
     }
@@ -957,6 +978,7 @@ export function startDashboard() {
   }
 
   function renderFleet(data: FleetResponse) {
+    const hadFleet = fleetData !== null;
     runnerActionGates = data.runnerActions;
     completeCoverage = data.totals.observedPools === data.totals.totalPools;
     fleetData = data;
@@ -967,7 +989,7 @@ export function startDashboard() {
     renderStreamStatus();
 
     const section = activeSection();
-    if (section !== lastRenderedSection || (section !== null && fleetLiveSections.has(section))) {
+    if (!hadFleet || section !== lastRenderedSection || (section !== null && fleetLiveSections.has(section))) {
       renderPage();
     } else if (section !== null) {
       alerts.activate();
@@ -1022,17 +1044,32 @@ export function startDashboard() {
       signIn.hidden = true;
       accountLoaded = true;
       const previous = currentSession;
-      const scopeChanged = !sameAccess(displayedAccess, session);
+      const scopeChanged = (previous !== null && !sameAccess(previous, session))
+        || (displayedAccess !== null && !sameAccess(displayedAccess, session));
       const grantsChanged = previous !== null && (previous.role !== session.role ||
         !sameCapabilities(previous.capabilities.pool, session.capabilities.pool) ||
         !sameCapabilities(previous.capabilities.installation, session.capabilities.installation));
       if (scopeChanged || grantsChanged) {
         resetAccountViews();
+        displayedAccess = null;
         clearFleet();
+        renderNotice("Loading fleet observations…", "loading");
+      } else if (previous === null) {
         renderNotice("Loading fleet observations…", "loading");
       }
       // Set after any reset, so the first render's pool cards offer Settings.
       currentSession = session;
+      const destination = takeDashboardDestination(window);
+      if (destination) {
+        window.history.replaceState(window.history.state, "", destination);
+        route = parseDashboardRoute(destination);
+      }
+      renderIdentity();
+      refresh.hidden = false;
+      shortcutsTrigger.hidden = false;
+      if (previous === null || scopeChanged || grantsChanged || destination) {
+        renderPage();
+      }
 
       let data: FleetResponse;
       if (useStreamed && streamedFleet) {
@@ -1055,7 +1092,6 @@ export function startDashboard() {
         displayedAccess = null;
         resetRouteViews();
         resetQueries();
-        clearFleet();
         // The chart belongs to the old access: hide it, and fetch it again on the next matching poll.
         fleetCapacityView?.hide();
         capacityLoadedGeneration = -1;
@@ -1070,12 +1106,8 @@ export function startDashboard() {
         releasesView?.hide();
         historyPools = "";
         historyChoicesState = null;
+        clearFleet();
         throw new Error("fleet-access-changed");
-      }
-      const destination = takeDashboardDestination(window);
-      if (destination) {
-        window.history.replaceState(window.history.state, "", destination);
-        route = parseDashboardRoute(destination);
       }
       // Refresh the history choices before rendering so a cold boot on #/history or #/usage has them immediately.
       const historyChoices = [...data.pools.map(({ id, name }) => ({ id, name })),
@@ -1101,9 +1133,7 @@ export function startDashboard() {
       }
       // After a fresh HTTP fleet read, tell SSE to skip the redundant initial fleet frame.
       openFleetStream(session, !useStreamed);
-      accountName.textContent = session.login;
-      accountRole.textContent = roleLabels[session.role];
-      identity.hidden = false;
+      renderIdentity();
       if (data.totals.observedPools < data.totals.totalPools) {
         renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
       } else renderNotice();
@@ -1123,7 +1153,7 @@ export function startDashboard() {
       refresh.removeAttribute("aria-disabled");
       const refreshNow = forceNextPoll || controller.signal.aborted;
       // When SSE is healthy, check session/access on a slower cadence instead of polling every 10s.
-      const nextDelay = refreshNow ? 0 : (fleetStream && (streamedFleet || streamMode === "sse") ? 60_000 : 10_000);
+      const nextDelay = refreshNow ? 0 : (fleetStream && (streamedFleet || streamMode === "sse") ? 60_000 : retryDelayMs);
       if (!document.hidden && !signedOut) schedule(nextDelay);
     }
   }
@@ -1155,7 +1185,7 @@ export function startDashboard() {
     if (!fleet.hidden && detailKey) restoreRowFocus(detailKey);
     detailKey = null;
   });
-  window.addEventListener("hashchange", () => {
+  const onHashChange = () => {
     editorOpenSeq++;
     creationOpenSeq++;
     route = parseDashboardRoute(window.location.hash);
@@ -1164,7 +1194,8 @@ export function startDashboard() {
       detail.close();
     }
     renderPage(true);
-  });
+  };
+  window.addEventListener("hashchange", onHashChange);
   function triggerRefresh() {
     void poll(true);
     usageView?.refresh();
@@ -1202,7 +1233,7 @@ export function startDashboard() {
     if (!shortcutsDialog.open) shortcutsDialog.showModal();
   });
 
-  document.addEventListener("keydown", (event) => {
+  const onKeyDown = (event: KeyboardEvent) => {
     if (!currentSession || signedOut || event.ctrlKey || event.metaKey || event.altKey) return;
     const openDialogElement = document.querySelector("dialog[open]");
     if (isShortcutIgnoredTarget(event.target as HTMLElement | null, Boolean(openDialogElement))) {
@@ -1239,10 +1270,11 @@ export function startDashboard() {
       event.preventDefault();
       if (!shortcutsDialog.open) shortcutsDialog.showModal();
     }
-  });
+  };
+  document.addEventListener("keydown", onKeyDown);
 
   refresh.addEventListener("click", triggerRefresh);
-  document.addEventListener("visibilitychange", () => {
+  const onVisibilityChange = () => {
     if (document.hidden) {
       closeFleetStream();
       clearTimeout(timer);
@@ -1250,6 +1282,20 @@ export function startDashboard() {
     } else {
       void poll();
     }
-  });
+  };
+  document.addEventListener("visibilitychange", onVisibilityChange);
   void poll();
+  return {
+    stop() {
+      signedOut = true;
+      clearTimeout(timer);
+      clearPendingGo();
+      inFlight?.abort();
+      closeFleetStream();
+      resetAccountViews();
+      window.removeEventListener("hashchange", onHashChange);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    },
+  };
 }

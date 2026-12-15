@@ -31,7 +31,7 @@ const subscribeToAlerts = (changed: () => void) => queries.getQueryCache().subsc
 const getAlertState = () => queries.getQueryState<{ alerts: AlertView[] }>(alertsKey);
 
 function NavAlertsBadge() {
-  const state = useSyncExternalStore(subscribeToAlerts, getAlertState);
+  const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
   const alerts = state?.data?.alerts;
   if (!alerts?.length) return null;
   const critical = alerts.some(({ severity }) => severity === "critical");
@@ -83,7 +83,7 @@ export function StreamStatusPill({ mode, updatedAt }: { mode: StreamMode; update
 }
 
 function CommandStripAlerts() {
-  const state = useSyncExternalStore(subscribeToAlerts, getAlertState);
+  const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
   const alerts = state?.data?.alerts;
   const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
   const label = alerts
@@ -141,7 +141,7 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
 }
 
 export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data: FleetResponse; canCreate: boolean; canSeeUsage?: boolean }) {
-  const state = useSyncExternalStore(subscribeToAlerts, getAlertState);
+  const state = useSyncExternalStore(subscribeToAlerts, getAlertState, getAlertState);
   const alerts = state?.data?.alerts;
   const critical = alerts?.filter(({ severity }) => severity === "critical").length ?? 0;
   const alertSummary = alerts

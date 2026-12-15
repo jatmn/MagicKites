@@ -170,6 +170,7 @@ export function createManager(parts: ManagerParts) {
     },
     readPools,
     readTargetLimit: async () => (await readFleetCapacity(parts.store)).fleetCeiling,
+    log: parts.log,
   });
   // The dashboard gives each request nine seconds. Answer within seven:
   // provider waits shrink to what the session lookup and pool read left, and
@@ -178,10 +179,16 @@ export function createManager(parts: ManagerParts) {
   const fleetBudgetMs = parts.fleetBudgetMs ?? 7_000;
   const fleet = async (request: Request): Promise<Response> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const { pathname } = new URL(request.url);
+    const path = pathname === "/v1/fleet" || pathname === "/v1/pools" ? pathname
+      : /^\/v1\/pools\/[^/]+$/.test(pathname) ? "/v1/pools/:id" : "other";
     const expired = new Promise<Response>((resolve) => {
-      timer = setTimeout(() => resolve(Response.json({ error: "fleet-unavailable" }, {
-        status: 503, headers: { "Retry-After": "5" },
-      })), fleetBudgetMs);
+      timer = setTimeout(() => {
+        parts.log?.("fleet-unavailable", { level: "warn", path, reason: "budget-exceeded", budgetMs: fleetBudgetMs });
+        resolve(Response.json({ error: "fleet-unavailable" }, {
+          status: 503, headers: { "Retry-After": "5" },
+        }));
+      }, fleetBudgetMs);
     });
     try {
       return await Promise.race([withFleetDeadline(now() + fleetBudgetMs, () => fleetRoutes(request)), expired]);
@@ -359,7 +366,13 @@ export function createManager(parts: ManagerParts) {
             return Response.json({ error: "authentication-required" }, { status: 401, headers: { "Cache-Control": "private, no-store" } });
           }
           return null;
-        } catch {
+        } catch (error) {
+          parts.log?.("fleet-unavailable", {
+            level: "warn",
+            path: "/v1/stream",
+            reason: "authorize",
+            error: error instanceof Error ? error.name : "unknown",
+          });
           return Response.json({ error: "fleet-unavailable" }, { status: 503, headers: { "Cache-Control": "private, no-store" } });
         }
       },

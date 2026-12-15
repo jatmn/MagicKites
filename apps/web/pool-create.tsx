@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ComponentProps, type FormEvent } from "react";
-import { DialogHeading, openDialog } from "./dialog-view.tsx";
+import { DialogHeading, openDialog, type OpenDialogOptions } from "./dialog-view.tsx";
 import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
 import { read } from "./queries.ts";
@@ -664,7 +664,13 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   </>;
 }
 
-export function openPoolCreation(dialog: HTMLDialogElement, session: EditorSession, refresh: (createdId?: string) => void, onDismiss: () => void) {
+export function openPoolCreation(
+  dialog: HTMLDialogElement,
+  session: EditorSession,
+  refresh: (createdId?: string) => void,
+  onDismiss: () => void,
+  options?: OpenDialogOptions,
+) {
   dialog.removeAttribute("closedby");
-  return openDialog(dialog, heading, (active, dismiss) => <CreatePool dialog={dialog} session={session} refresh={refresh} active={active} dismiss={dismiss} />, onDismiss);
+  return openDialog(dialog, heading, (active, dismiss) => <CreatePool dialog={dialog} session={session} refresh={refresh} active={active} dismiss={dismiss} />, onDismiss, options);
 }
