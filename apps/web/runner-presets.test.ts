@@ -3,70 +3,116 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   defaultPodResourceCeiling,
+  ephemeralStorageLimitGiB,
   minimumPodResourceCeiling,
+  validatePodLayout,
   type PodResourceCeiling,
 } from "../../packages/control/store/runner-resources.ts";
 import {
   computeResourceEnvelope,
   defaultMemoryMiBForCpu,
   firstAvailablePreset,
+  RUNNER_LAYOUT_TEMPLATES,
   RUNNER_SIZE_PRESETS,
   runnerSizePresets,
 } from "./runner-presets.ts";
 
-const sixteenCoreCeiling: PodResourceCeiling = { cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 };
 const fourCore32GiBCeiling: PodResourceCeiling = { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 };
 const fourCore8GiBCeiling: PodResourceCeiling = { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 };
 
-test("defines the 5 GitHub-matched runner size presets including 16 GiB and 32 GiB sizes", () => {
+test("defines the 4 GitHub-matched runner size presets within Bunny's standard per-pod maximum", () => {
   expect(RUNNER_SIZE_PRESETS).toEqual([
-    { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, githubLabel: "like ubuntu-slim" },
-    { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, githubLabel: "like ubuntu-latest (private)" },
-    { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, githubLabel: "like ubuntu-latest (public) / 4-core" },
-    { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, githubLabel: "like 8-core larger" },
-    { id: "2xl", name: "2XL", cpuMillis: 16_000, memoryMiB: 65_536, githubLabel: "like 16-core larger" },
+    { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-slim" },
+    { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (private)" },
+    { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (public) / 4-core" },
+    { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like 8-core larger" },
   ]);
 });
 
-test("evaluates preset availability and operator-facing reasons against the live Bunny pod maximum", () => {
-  // Default Bunny pod maximum (8 vCPU / 32 GiB): Slim..XL available, 2XL unavailable.
+test("CI guard: every built-in runner-size preset and layout template fits within defaultPodResourceCeiling and ships zero placeholder digests", () => {
+  expect(RUNNER_SIZE_PRESETS.length).toBeGreaterThan(0);
+  for (const preset of RUNNER_SIZE_PRESETS) {
+    const issues = validatePodLayout({
+      runnerLimits: { cpuMillis: preset.cpuMillis, memoryMiB: preset.memoryMiB },
+      runnerEphemeralGiB: preset.ephemeralGiB,
+    }, defaultPodResourceCeiling);
+    expect(issues, `Preset "${preset.id}" must fit defaultPodResourceCeiling`).toEqual([]);
+  }
+
+  expect(RUNNER_LAYOUT_TEMPLATES.length).toBeGreaterThan(0);
+  const resolvedTestDigest = `sha256:${"a".repeat(64)}`;
+  const syntheticHexPattern = /(?:01234567|0b0c0d0e|9a8b7c6d|deadbeef|cafebabe|12345678)/i;
+  for (const template of RUNNER_LAYOUT_TEMPLATES) {
+    for (const extra of template.extraContainers) {
+      // Built-in sidecar templates must never ship synthetic/hardcoded placeholder digests.
+      expect(extra.image.digest, `Template "${template.id}" container "${extra.name}" must require live digest resolution`).toBe("");
+      expect(extra.image.digest).not.toMatch(syntheticHexPattern);
+    }
+    if (template.extraContainers.length > 0) {
+      // Saving an unresolved template directly must fail validation until a digest is looked up or pasted.
+      const unresolvedIssues = validatePodLayout({
+        runnerLimits: template.runnerLimits,
+        runnerEphemeralGiB: template.runnerEphemeralGiB,
+        extraContainers: template.extraContainers,
+        volumes: template.volumes,
+      }, defaultPodResourceCeiling);
+      expect(unresolvedIssues).toContainEqual(expect.objectContaining({ code: "invalid-container-digest" }));
+    }
+    // Once a digest is resolved, every template's CPU, memory, ephemeral disk, and volumes fit defaultPodResourceCeiling.
+    const issues = validatePodLayout({
+      runnerLimits: template.runnerLimits,
+      runnerEphemeralGiB: template.runnerEphemeralGiB,
+      extraContainers: template.extraContainers.map((extra) => ({
+        ...extra,
+        image: { ...extra.image, digest: resolvedTestDigest },
+      })),
+      volumes: template.volumes,
+    }, defaultPodResourceCeiling);
+    expect(issues, `Layout template "${template.id}" must fit defaultPodResourceCeiling once digest is resolved`).toEqual([]);
+  }
+});
+
+test("evaluates preset availability and operator-facing reasons against the active Bunny pod maximum and sidecar headroom", () => {
+  // Default Bunny pod maximum (8 vCPU / 32 GiB): all 4 presets available.
   const standardAccount = runnerSizePresets(defaultPodResourceCeiling);
   expect(standardAccount.map((p) => [p.id, p.specLabel, p.available, p.unavailableReason])).toEqual([
     ["slim", "1 vCPU / 5 GiB", true, null],
     ["standard", "2 vCPU / 8 GiB", true, null],
     ["large", "4 vCPU / 16 GiB", true, null],
     ["xl", "8 vCPU / 32 GiB", true, null],
-    ["2xl", "16 vCPU / 64 GiB", false, "Exceeds pod maximum (8 vCPU / 32 GiB)"],
   ]);
   expect(firstAvailablePreset(defaultPodResourceCeiling)?.id).toBe("slim");
 
-  // 16 vCPU / 64 GiB pod maximum enables all 5 presets including 2XL.
-  const largeAccount = runnerSizePresets(sixteenCoreCeiling);
-  expect(largeAccount.every((p) => p.available && p.unavailableReason === null)).toBe(true);
-
-  // Trial account (1 vCPU / 4 GiB): Slim exceeds memory only; Standard..2XL exceed both CPU and memory.
+  // Trial account (1 vCPU / 4 GiB): Slim exceeds memory only; Standard..XL exceed both CPU and memory.
   const trialAccount = runnerSizePresets(minimumPodResourceCeiling);
   expect(trialAccount.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
     ["slim", false, "Exceeds pod maximum memory (4 GiB)"],
     ["standard", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
     ["large", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
     ["xl", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
-    ["2xl", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
   ]);
   expect(firstAvailablePreset(minimumPodResourceCeiling)).toBeNull();
 
-  // CPU-only limit exceeded (4 vCPU / 32 GiB): XL exceeds CPU only; 2XL exceeds both.
+  // CPU-only limit exceeded (4 vCPU / 32 GiB): XL exceeds CPU only.
   const cpuConstrained = runnerSizePresets(fourCore32GiBCeiling);
   expect(cpuConstrained.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
     ["slim", true, null],
     ["standard", true, null],
     ["large", true, null],
     ["xl", false, "Exceeds pod maximum CPU (4 vCPU)"],
-    ["2xl", false, "Exceeds pod maximum (4 vCPU / 32 GiB)"],
+  ]);
+
+  // Multi-container sidecar reservation (e.g. 2 vCPU / 4 GiB): XL exceeds remaining pod maximum (6 vCPU / 28 GiB).
+  const withSidecar = runnerSizePresets(defaultPodResourceCeiling, { cpuMillis: 2_000, memoryMiB: 4_096 });
+  expect(withSidecar.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
+    ["slim", true, null],
+    ["standard", true, null],
+    ["large", true, null],
+    ["xl", false, "Exceeds remaining pod maximum (6 vCPU / 28 GiB)"],
   ]);
 
   // Operator-facing labels and reasons never use "ceiling" wording.
-  for (const list of [standardAccount, largeAccount, trialAccount, cpuConstrained]) {
+  for (const list of [standardAccount, trialAccount, cpuConstrained, withSidecar]) {
     for (const preset of list) {
       expect(preset.label.toLowerCase()).not.toContain("ceiling");
       expect((preset.unavailableReason ?? "").toLowerCase()).not.toContain("ceiling");

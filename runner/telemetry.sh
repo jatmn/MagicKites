@@ -20,6 +20,7 @@ token=${BK_BUNNY_TELEMETRY_TOKEN-}
 pod=${BUNNYNET_MC_PODID-}
 state=${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}
 limit_file=${BK_BUNNY_TELEMETRY_LIMIT_FILE:-$state/supervisor.state}
+cleanup_file=${BK_BUNNY_CLEANUP_STATE:-$state/cleanup.state}
 limit_enforcement=${BK_BUNNY_LIMIT_ENFORCEMENT-}
 cgroup=${BK_BUNNY_TELEMETRY_CGROUP:-/sys/fs/cgroup}
 job_cpu_cgroup=${BK_BUNNY_JOB_CPU_CGROUP:-$cgroup}
@@ -89,6 +90,23 @@ read_cpu_stat() {
         esac
         [ "$cpu" != null ] && [ "$pod_throttled" != null ] && break
     done < "$1"
+}
+
+# Read post-job cleanup state (written by bunny-cleanup-job) in a single pass.
+read_cleanup_state() {
+    cleanup_outcome=
+    post_cleanup_bytes=null
+    ephemeral_used_bytes=null
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    while IFS='=' read -r _ck _cv || [ -n "$_ck" ]; do
+        case $_ck in
+            outcome)
+                case $_cv in ok|failed) cleanup_outcome=$_cv ;; esac
+                ;;
+            post_cleanup_bytes) whole_val "$_cv"; post_cleanup_bytes=$_ret ;;
+            ephemeral_used_bytes) whole_val "$_cv"; ephemeral_used_bytes=$_ret ;;
+        esac
+    done < "$1" 2>/dev/null
 }
 
 # Read per-job supervisor state (written by bunny-limit-job) in a single pass.
@@ -221,6 +239,7 @@ while :; do
     field_val "$cgroup/memory.events" oom_kill; oom=$_ret
     read_cpu_stat "$cgroup/cpu.stat"
     read_supervisor_state "$limit_file"
+    read_cleanup_state "$cleanup_file"
     enforcement=$limit_enforcement
     [ -z "$enforcement" ] && [ -n "$sup_enforcement" ] && enforcement=$sup_enforcement
     case $enforcement in cgroup-v2|supervisor|none) ;; *) enforcement= ;; esac
@@ -416,8 +435,18 @@ while :; do
     if [ -n "$enforcement" ]; then
         _enf_field=",\"limitEnforcement\":\"$enforcement\""
     fi
-    printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s%s},"job":%s,"finished":[%s]}' \
-        "$pod" "$memory" "$pressure" "$sample_oom" "$_sample_thr_s" "$size" "$left" "$_enf_field" "$job" "$finished_records" > "$state/report.json"
+    _cleanup_fields=
+    if [ -n "$cleanup_outcome" ]; then
+        _cleanup_fields="$_cleanup_fields,\"cleanupOutcome\":\"$cleanup_outcome\""
+    fi
+    if [ "$post_cleanup_bytes" != null ]; then
+        _cleanup_fields="$_cleanup_fields,\"postCleanupBytes\":$post_cleanup_bytes"
+    fi
+    if [ "$ephemeral_used_bytes" != null ]; then
+        _cleanup_fields="$_cleanup_fields,\"ephemeralUsedBytes\":$ephemeral_used_bytes"
+    fi
+    printf '{"pod":"%s","sample":{"memoryBytes":%s,"memoryPressure":%s,"oomKills":%s,"throttledSeconds":%s,"buildsBytes":%s,"leftovers":%s%s%s},"job":%s,"finished":[%s]}' \
+        "$pod" "$memory" "$pressure" "$sample_oom" "$_sample_thr_s" "$size" "$left" "$_enf_field" "$_cleanup_fields" "$job" "$finished_records" > "$state/report.json"
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.

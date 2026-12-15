@@ -1,5 +1,8 @@
 #!/bin/sh
-# Records the job phase for runner telemetry; never fails the job.
+# Guard ephemeral disk headroom before starting a job, then record job start for telemetry.
+if [ -x /usr/local/bin/bunny-cleanup-job ]; then
+    /usr/local/bin/bunny-cleanup-job --pre-job || exit 1
+fi
 if [ -f "${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}/curl.conf" ]; then
     /usr/local/bin/bunny-telemetry-mark job-start 2>/dev/null || printf '%s\n' 'Runner telemetry could not record job-start.' >&2
 fi

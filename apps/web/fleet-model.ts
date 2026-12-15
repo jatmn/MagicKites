@@ -40,7 +40,7 @@ export interface LifecycleInput {
   pool: Pick<Pool, "status" | "agentsReadable" | "lastObservedAt" | "power">;
   runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">;
   pod: Pick<Pod, "id" | "status" | "agent" | "agentAmbiguous" | "agentStatusUnavailable" | "lastKnownAgent" | "containers">;
-  container: Pick<Container, "id" | "status" | "ready" | "restarts" | "exitCode">;
+  container: Pick<Container, "id" | "name" | "status" | "ready" | "restarts" | "exitCode">;
   bunnyStaleAt?: number | null;
 }
 
@@ -83,8 +83,8 @@ function classifyFailureStatus(status: string | undefined): string | null {
 
 function describeFailure(
   runner: Pick<Runner, "state" | "upgradeRegistrationTimedOut">,
-  pod: Pick<Pod, "status">,
-  container: Pick<Container, "status" | "ready" | "exitCode">,
+  pod: Pick<Pod, "status" | "containers">,
+  container: Pick<Container, "id" | "name" | "status" | "ready" | "exitCode">,
 ): string | null {
   if (runner.upgradeRegistrationTimedOut) return "Buildkite registration timed out";
   if (runner.state === "deleted" || runner.state === "stopped") return null;
@@ -96,6 +96,14 @@ function describeFailure(
     return container.exitCode === 137
       ? "Exited with code 137 (OOM killed)"
       : `Exited with code ${container.exitCode}`;
+  }
+  for (const sibling of pod.containers) {
+    if (sibling.id === container.id && sibling.name === container.name) continue;
+    const siblingFailure = classifyFailureStatus(sibling.status);
+    if (siblingFailure) return `Container ${sibling.name}: ${siblingFailure}`;
+    if (!sibling.ready && sibling.exitCode !== null && sibling.exitCode !== 0) {
+      return `Container ${sibling.name}: exited with code ${sibling.exitCode}`;
+    }
   }
   return null;
 }
@@ -162,7 +170,14 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     tone = "inactive";
     detail = "Pool powered off";
   } else if (effectiveAgent?.connection === "connected") {
-    if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
+    const unreadySibling = pod.containers.find(
+      (sibling) => (sibling.id !== container.id || sibling.name !== container.name) && !sibling.ready,
+    );
+    if (runner.state === "ready" && unreadySibling) {
+      state = "Failed";
+      tone = "critical";
+      detail = `Container ${unreadySibling.name} is not ready${unreadySibling.status ? ` (${unreadySibling.status})` : ""}`;
+    } else if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
       state = "Running job";
       tone = "active";
       if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Buildkite status unavailable";
@@ -380,7 +395,7 @@ export interface Filters {
 }
 
 export interface HealthBadge {
-  kind: "restarts" | "oom" | "mem-pressure" | "disk";
+  kind: "restarts" | "oom" | "mem-pressure" | "disk" | "cleanup";
   label: string;
   tone: "attention" | "critical";
   title?: string;
@@ -528,14 +543,29 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
   const { ephemeralBytes, ephemeralLimitBytes } = row.pod;
   if (ephemeralBytes !== null && ephemeralLimitBytes !== null && ephemeralLimitBytes > 0) {
     const ratio = ephemeralBytes / ephemeralLimitBytes;
-    if (ratio >= 0.85) {
+    if (ratio >= 0.9) {
       badges.push({
         kind: "disk",
-        label: "Disk >85%",
-        tone: ratio >= 0.95 ? "critical" : "attention",
+        label: "Disk ≥90%",
+        tone: "critical",
+        title: `Ephemeral disk ${Math.round(ratio * 100)}% used`,
+      });
+    } else if (ratio >= 0.8) {
+      badges.push({
+        kind: "disk",
+        label: "Disk ≥80%",
+        tone: "attention",
         title: `Ephemeral disk ${Math.round(ratio * 100)}% used`,
       });
     }
+  }
+  if (row.pod.reported?.cleanupOutcome === "failed") {
+    badges.push({
+      kind: "cleanup",
+      label: "Cleanup failed",
+      tone: "attention",
+      title: "Post-job disk cleanup failed · Reported by runner",
+    });
   }
   return badges;
 }
@@ -684,6 +714,11 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.pod.lastKnownAgent?.agent.paused === b.pod.lastKnownAgent?.agent.paused &&
     a.pod.lastKnownAgent?.agent.job?.id === b.pod.lastKnownAgent?.agent.job?.id &&
     a.pod.containers.length === b.pod.containers.length &&
+    a.pod.containers.every((c, i) => {
+      const other = b.pod.containers[i];
+      return other !== undefined && c.id === other.id && c.name === other.name &&
+        c.ready === other.ready && c.status === other.status && c.restarts === other.restarts && c.exitCode === other.exitCode;
+    }) &&
     a.container.name === b.container.name &&
     a.container.ready === b.container.ready &&
     a.container.status === b.container.status &&
@@ -696,7 +731,10 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.agent?.job?.webUrl === b.agent?.job?.webUrl &&
     a.pod.reported?.oomKills === b.pod.reported?.oomKills &&
     a.pod.reported?.memoryPressure === b.pod.reported?.memoryPressure &&
-    a.pod.reported?.limitEnforcement === b.pod.reported?.limitEnforcement;
+    a.pod.reported?.limitEnforcement === b.pod.reported?.limitEnforcement &&
+    a.pod.reported?.cleanupOutcome === b.pod.reported?.cleanupOutcome &&
+    a.pod.reported?.postCleanupBytes === b.pod.reported?.postCleanupBytes &&
+    a.pod.reported?.ephemeralUsedBytes === b.pod.reported?.ephemeralUsedBytes;
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string) {

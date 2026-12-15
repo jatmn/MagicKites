@@ -1,6 +1,9 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
-import type { PoolRunnerResources, RunnerResourceLimits } from "./runner-resources.ts";
+import {
+  redactExtraContainers,
+  type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+} from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
@@ -87,6 +90,8 @@ export interface EnginePool {
   desiredVersion: string;
   powerOff: boolean;
   runnerResources?: PoolRunnerResources;
+  extraContainers?: PoolExtraContainer[];
+  volumes?: PoolVolume[];
   image: { namespace: string; name: string; digest: string } | null;
 }
 
@@ -223,7 +228,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
                 ELSE json_extract(operations.progress_json, '$.thenRetire') END
           ) AS operationRunnerAppMissing,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
-          image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson
+          image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
+          extra_containers_json AS extraContainersJson, volumes_json AS volumesJson
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
       args,
     },
@@ -272,6 +278,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       desiredVersion: text(pool.desiredVersion),
       powerOff: pool.powerOff === 1,
       ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: JSON.parse(pool.runnerResourcesJson) as PoolRunnerResources } : {}),
+      ...(typeof pool.extraContainersJson === "string" ? { extraContainers: JSON.parse(pool.extraContainersJson) as PoolExtraContainer[] } : {}),
+      ...(typeof pool.volumesJson === "string" ? { volumes: JSON.parse(pool.volumesJson) as PoolVolume[] } : {}),
       image: imageParts.every((part) => typeof part === "string")
         ? { namespace: text(pool.imageNamespace), name: text(pool.imageName), digest: text(pool.imageDigest) }
         : null,
@@ -710,6 +718,8 @@ export interface NewPool {
   image: { namespace: string; name: string; digest: string };
   adminCeiling: number;
   runnerResources?: PoolRunnerResources;
+  extraContainers?: PoolExtraContainer[];
+  volumes?: PoolVolume[];
   /** An initial scaling policy, already validated against the ceiling. */
   scalingJson?: string;
   actorId: string;
@@ -781,15 +791,18 @@ export async function createPool(
         WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`, claimArgs) : noClaim,
       {
         sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
-            name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest, runner_resources_json)
+            name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest,
+            runner_resources_json, extra_containers_json, volumes_json)
           VALUES ($poolId, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
-            $version, $namespace, $name, $digest, $runnerResources)`,
+            $version, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes)`,
         args: {
           ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
           $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
           $namespace: pool.image.namespace, $name: pool.image.name, $digest: pool.image.digest,
           $runnerResources: pool.runnerResources ? JSON.stringify(pool.runnerResources) : null,
+          $extraContainers: pool.extraContainers?.length ? JSON.stringify(pool.extraContainers) : null,
+          $volumes: pool.volumes?.length ? JSON.stringify(pool.volumes) : null,
         },
       },
       {
@@ -819,18 +832,31 @@ export async function createPool(
 export async function readPoolConfiguration(store: BatchRunner, poolId: string) {
   const [rows] = await store.runBatch([{
     sql: `SELECT revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
-      name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson
+      name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson,
+      extra_containers_json AS extraContainersJson, volumes_json AS volumesJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
     args: { $poolId: poolId },
   }]);
   const row = rows![0];
   if (!row) return null;
-  const { revision, runnerResourcesJson, ...configuration } = row;
+  const { revision, runnerResourcesJson, extraContainersJson, volumesJson, ...configuration } = row;
   return {
     ...configuration, revision: integer(revision),
     clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
     ...(typeof runnerResourcesJson === "string" ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
+    ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
+    ...(typeof volumesJson === "string" ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
   };
+}
+
+/** Read the raw stored extra containers (including sealedEnvironment ciphertext) for server-side merge on PUT. */
+export async function readStoredExtraContainers(store: BatchRunner, poolId: string): Promise<PoolExtraContainer[] | undefined> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT extra_containers_json AS extraContainersJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+    args: { $poolId: poolId },
+  }]);
+  const raw = rows![0]?.extraContainersJson;
+  return typeof raw === "string" ? JSON.parse(raw) as PoolExtraContainer[] : undefined;
 }
 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
@@ -843,6 +869,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   token?: Uint8Array;
   region?: string;
   runnerResources?: PoolRunnerResources;
+  extraContainers?: PoolExtraContainer[];
+  volumes?: PoolVolume[];
 }, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use"> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
@@ -872,12 +900,18 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
         sql: `UPDATE pools SET revision = revision + 1, name_pattern = coalesce($pattern, name_pattern),
           cluster_id = coalesce($cluster, cluster_id), queue_id = coalesce($queue, queue_id),
           queue_key = coalesce($queueKey, queue_key), encrypted_agent_token = coalesce($token, encrypted_agent_token),
-          region = coalesce($region, region), runner_resources_json = coalesce($runnerResources, runner_resources_json)
+          region = coalesce($region, region), runner_resources_json = coalesce($runnerResources, runner_resources_json),
+          extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
+          volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END
           WHERE pool_id = $poolId`,
         args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
           $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
           $token: change.token ?? null, $region: change.region ?? null,
-          $runnerResources: change.runnerResources ? JSON.stringify(change.runnerResources) : null },
+          $runnerResources: change.runnerResources ? JSON.stringify(change.runnerResources) : null,
+          $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
+          $extraContainers: change.extraContainers?.length ? JSON.stringify(change.extraContainers) : null,
+          $setVolumes: change.volumes !== undefined ? 1 : 0,
+          $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
@@ -886,7 +920,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
           $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region,
-            runnerResources: change.runnerResources, tokenRotated: !!change.token }) },
+            runnerResources: change.runnerResources, extraContainers: redactExtraContainers(change.extraContainers), volumes: change.volumes,
+            tokenRotated: !!change.token }) },
       },
     ]);
     return "saved";

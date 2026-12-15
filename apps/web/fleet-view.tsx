@@ -1,4 +1,6 @@
-import { bytesPerMiB } from "../../packages/control/store/runner-resources.ts";
+import {
+  bytesPerMiB, estimatePersistentVolumeMonthlyUsd, persistentVolumeThroughputMBps,
+} from "../../packages/control/store/runner-resources.ts";
 import { Component, createRef, memo, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import { describeInventoryFailure } from "./activity-model.ts";
@@ -303,6 +305,7 @@ export function PoolObservation({ pool, includeWarnings = false }: { pool: PoolW
     {pool.providerAuthErrors?.map((issue) => (
       <Badge key={`${issue.provider}-${issue.status}`} tone="critical" label={describeProviderAuthIssue(issue)} />
     ))}
+    {pool.podLimitsExceeded?.length ? <Badge tone="critical" label="Limits exceed pod maximum" /> : null}
     {includeWarnings && pool.control?.policyNotice && <Badge tone="attention" label="Scaling configuration needs attention" />}
     {includeWarnings && pool.control?.inventoryFailure && <Badge tone="critical" label="Bunny inventory read failed" />}
   </span>;
@@ -385,8 +388,21 @@ function PoolCard({ pool, actions }: { pool: Pool; actions: PoolActions }) {
       {enforcement && <Stat label="Limit enforcement">
         <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />
       </Stat>}
+      {pool.extraContainers?.length ? <Stat label="Pod containers">
+        {1 + pool.extraContainers.length} (runner, {pool.extraContainers.map((entry) => entry.name).join(", ")})
+      </Stat> : null}
+      {pool.volumes?.length ? <Stat label="Persistent volumes">
+        {pool.volumes.reduce((sum, entry) => sum + entry.sizeGb, 0)} GB ({pool.volumes.length} {pool.volumes.length === 1 ? "volume" : "volumes"} · ${estimatePersistentVolumeMonthlyUsd(pool.volumes).toFixed(2)}/mo per runner · {persistentVolumeThroughputMBps} MB/s)
+      </Stat> : null}
       <Stat label="Last observed"><LocalTime value={pool.lastObservedAt} /></Stat>
     </dl>
+    {pool.podLimitsExceeded?.length ? <div className="notice policy-notice" data-tone="error" role="alert">
+      <p>
+        <strong>Saved limits exceed the active per-pod maximum.</strong> New runners are blocked until Runner configuration is updated:{" "}
+        {pool.podLimitsExceeded[0]}
+      </p>
+      {actions.configure && <Button onClick={() => actions.configure?.(pool)}>Runner configuration</Button>}
+    </div> : null}
     {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
       ? "In-flight runner count is below the scaling target."
       : "In-flight runner count is above the scaling target."}</p>}

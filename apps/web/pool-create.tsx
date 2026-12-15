@@ -12,9 +12,10 @@ import {
 } from "./pool-token-warnings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
-  bytesPerMiB, defaultPodResourceCeiling, minimumPodResourceCeiling,
-  type PodResourceCeiling, type RunnerResourceLimits,
+  bytesPerMiB, defaultPodResourceCeiling, ephemeralStorageLimitGiB, minimumPodResourceCeiling, validatePodLayout,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
   computeResourceEnvelope, defaultMemoryMiBForCpu, firstAvailablePreset, formatCores, formatMemoryMiB,
   parseCpuCores, runnerSizePresets,
@@ -314,6 +315,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     defaultRunnerSizeForCeiling(initialPodCeiling) === "custom" ? String(initialPodCeiling.cpuMillis / 1_000) : "",
   );
   const [customMemory, setCustomMemory] = useState("");
+  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
+  const [volumes, setVolumes] = useState<PoolVolume[]>([]);
   const [adminCeiling, setAdminCeiling] = useState("2");
   const [initialPolicy, setInitialPolicy] = useState(true);
   const [scalingMode, setScalingMode] = useState("queue");
@@ -354,15 +357,21 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const discoverRegion = !manualRegion && flatRegions.length > 0 && (!region || flatRegions.some(({ value }) => value === region));
   const discoverRegistry = !manualRegistry && (!registryId || registries.some(({ value }) => value === registryId));
   const publicRegistry = isPublicRegistry(registryId);
-  const presets = runnerSizePresets(podCeiling);
+  const reservedCpuMillis = extraContainers.reduce((sum, entry) => sum + (Number.isFinite(entry.cpuMillis) && entry.cpuMillis > 0 ? entry.cpuMillis : 0), 0);
+  const reservedMemoryMiB = extraContainers.reduce((sum, entry) => sum + (Number.isFinite(entry.memoryMiB) && entry.memoryMiB > 0 ? entry.memoryMiB : 0), 0);
+  const presets = runnerSizePresets(podCeiling, { cpuMillis: reservedCpuMillis, memoryMiB: reservedMemoryMiB });
   const defaultAvailablePreset = presets.find((preset) => preset.available) ?? null;
   const unavailablePresets = presets.filter((preset) => !preset.available);
-  const activePreset = runnerSize === "custom" ? null : presetForSize(runnerSize, podCeiling);
+  const activePreset = runnerSize === "custom" ? null : presets.find((preset) => preset.id === runnerSize) ?? presetForSize(runnerSize, podCeiling);
   const effectiveCpuText = activePreset ? String(activePreset.cpuMillis / 1_000) : customCpu;
   const effectiveMemoryText = activePreset ? String(activePreset.memoryMiB) : customMemory;
   const parsedCustomCpu = runnerSize === "custom" ? parseCpuCores(customCpu) : null;
   const customMemoryDefault = parsedCustomCpu !== null ? defaultMemoryMiBForCpu(parsedCustomCpu, podCeiling) : null;
   const envelope = computeResourceEnvelope({ cpuText: effectiveCpuText, memoryText: effectiveMemoryText }, podCeiling, maxRunners);
+  const liveRunnerLimits: RunnerResourceLimits = {
+    ...(envelope.effectiveCpuCores !== null ? { cpuMillis: Math.round(envelope.effectiveCpuCores * 1_000) } : {}),
+    ...(envelope.effectiveMemoryMiB !== null ? { memoryMiB: envelope.effectiveMemoryMiB } : {}),
+  };
   const registryLabel = registries.find(({ value }) => value === registryId)?.label ?? registryId.trim();
 
   // Load initial setup options when the dialog opens.
@@ -724,6 +733,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       return;
     }
     const limits: RunnerResourceLimits = resolvedLimits.value;
+    const layoutIssues = validatePodLayout({ runnerLimits: limits, extraContainers, volumes }, podCeiling);
+    if (layoutIssues.length > 0) {
+      setStatus(layoutIssues[0]!.message);
+      return;
+    }
 
     let scalingPolicy: Record<string, unknown> | undefined;
     if (initialPolicy) {
@@ -768,6 +782,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         image: { ...imageRepository, tag: trimmedTag, digest: pinnedDigest },
         adminCeiling: maxRunners,
         limits,
+        extraContainers,
+        volumes,
         scalingPolicy,
       }));
       if (!active()) return;
@@ -864,6 +880,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     customCpu,
     customMemory,
     podCeiling,
+    extraContainers,
+    volumes,
     maxRunners,
     initialPolicy,
     scalingMode,
@@ -1271,7 +1289,29 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 ` · ${envelope.cpuCeilingPercent}% of pod maximum CPU, ${envelope.memoryCeilingPercent}% of pod maximum memory`}
             </p>
           )}
+          <p className="muted field-hint">
+            Temporary runner disk: {ephemeralStorageLimitGiB} GiB per container (fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default).
+          </p>
         </div>
+
+        <details className="advanced-settings">
+          <summary>
+            Multi-container sidecars &amp; persistent volumes (optional — {extraContainers.length === 0 && volumes.length === 0
+              ? "single container by default"
+              : `${extraContainers.length} extra ${extraContainers.length === 1 ? "container" : "containers"}, ${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`})
+          </summary>
+          <div className="advanced-stack">
+            <PoolLayoutFields
+              ceiling={podCeiling}
+              runnerLimits={liveRunnerLimits}
+              extraContainers={extraContainers}
+              volumes={volumes}
+              disabled={pending}
+              onExtraContainersChange={(next) => { setDirty(true); setExtraContainers(next); }}
+              onVolumesChange={(next) => { setDirty(true); setVolumes(next); }}
+            />
+          </div>
+        </details>
       </fieldset>
 
       <fieldset className="form-group" disabled={pending}>

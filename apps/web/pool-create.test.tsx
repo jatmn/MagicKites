@@ -123,10 +123,12 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
   expect(html).toContain('<option value="standard">Standard · 2 vCPU / 8 GiB (like ubuntu-latest (private))</option>');
   expect(html).toContain('<option value="large">Large · 4 vCPU / 16 GiB (like ubuntu-latest (public) / 4-core)</option>');
   expect(html).toContain('<option value="xl">XL · 8 vCPU / 32 GiB (like 8-core larger)</option>');
-  expect(html).toContain('<option value="2xl" disabled="">2XL · 16 vCPU / 64 GiB (like 16-core larger) — Exceeds pod maximum (8 vCPU / 32 GiB)</option>');
   expect(html).toContain('<option value="custom">Custom CPU and memory…</option>');
   expect(html).toContain("1 vCPU · 5 GiB per runner · like ubuntu-slim");
   expect(html).toContain("Pool maximum (2 runners): 2 vCPU · 10 GiB");
+  expect(html).toContain("10 GiB per container (fixed, wiped on replacement; smaller than GitHub&#x27;s 14 GB default)");
+  expect(html).toContain("10 MB/s read/write");
+  expect(html).toContain("$0.10/GB-month");
   // Custom CPU/memory inputs stay hidden until Custom is selected.
   expect(html).not.toContain('name="poolLimitCpu"');
   expect(html).not.toContain('name="poolLimitMemory"');
@@ -165,18 +167,18 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
   expect(trialHtml).toContain('placeholder="4096 (4 GiB/vCPU default)"');
   expect(trialHtml).toContain("1 vCPU · 4 GiB per runner · default 4 GiB/vCPU");
 
-  // On a 16 vCPU / 64 GiB account, 2XL is selectable alongside Slim..XL.
-  const largeAccountHtml = renderToStaticMarkup(
+  // On a 4 vCPU / 32 GiB account, XL is disabled while Slim..Large stay selectable.
+  const fourCoreHtml = renderToStaticMarkup(
     <CreatePool
       dialog={fakeDialog}
       session={session}
       refresh={() => {}}
       active={() => true}
       dismiss={() => {}}
-      initialChoices={{ ...sampleChoices, podCeiling: { cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 } }}
+      initialChoices={{ ...sampleChoices, podCeiling: { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 } }}
     />,
   );
-  expect(largeAccountHtml).toContain('<option value="2xl">2XL · 16 vCPU / 64 GiB (like 16-core larger)</option>');
+  expect(fourCoreHtml).toContain('<option value="xl" disabled="">XL · 8 vCPU / 32 GiB (like 8-core larger) — Exceeds pod maximum CPU (4 vCPU)</option>');
 });
 
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
@@ -218,13 +220,11 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
     .toEqual({ value: { cpuMillis: 8_000, memoryMiB: 32_768 }, label: "XL · 8 vCPU / 32 GiB (like 8-core larger)" });
 
   // Unavailable presets are refused with a clear reason instead of silently clamping.
-  expect(resolveCreateResourceLimits({ size: "2xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
+  expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }))
     .toEqual({
       field: "runnerSize",
-      error: "2XL (16 vCPU / 64 GiB) is unavailable: Exceeds pod maximum (8 vCPU / 32 GiB).",
+      error: "XL (8 vCPU / 32 GiB) is unavailable: Exceeds pod maximum CPU (4 vCPU).",
     });
-  expect(resolveCreateResourceLimits({ size: "2xl", customCpu: "", customMemory: "" }, { cpuMillis: 16_000, memoryBytes: 64 * 2 ** 30 }))
-    .toEqual({ value: { cpuMillis: 16_000, memoryMiB: 65_536 }, label: "2XL · 16 vCPU / 64 GiB (like 16-core larger)" });
   expect(resolveCreateResourceLimits({ size: "slim", customCpu: "", customMemory: "" }, minimumPodResourceCeiling))
     .toMatchObject({ field: "runnerSize" });
 

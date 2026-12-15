@@ -268,6 +268,14 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
       ["Runner ID", runner.id], ["Pod ID", pod.id || "Not assigned"], ["Container", container.name], ["Container ID", container.id || "Not assigned"],
     ]),
+    ...(pod.containers.length > 1 ? [section("Pod containers", pod.containers.map((entry) => [
+      entry.name,
+      <>
+        <Badge label={entry.ready ? "Ready" : (entry.status ?? "Unready")} tone={entry.ready ? "good" : "critical"} />
+        {" "}· Restarts: {count(entry.restarts)}
+        {entry.exitCode !== null ? ` · Exit ${entry.exitCode}` : ""}
+      </>,
+    ]))] : []),
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
     ...(pod.reported ? [section("Reported by the runner", [
       ["Reported", <LocalTime value={pod.reported.receivedAt} />],
@@ -280,6 +288,12 @@ export function RunnerDetail({ row, viewLogs }: { row: ContainerRow; viewLogs: b
       ["OOM kills", count(pod.reported.oomKills)],
       ["CPU throttled", pod.reported.throttledSeconds === null ? "Unknown" : `${pod.reported.throttledSeconds.toFixed(1)} s`],
       ["Builds directory", pod.reported.buildsBytes === null ? "Unknown" : bytes(pod.reported.buildsBytes)],
+      ...(pod.reported.cleanupOutcome
+        ? [["Post-job cleanup", pod.reported.cleanupOutcome === "ok" ? "Passed" : "Failed"] as [string, ReactNode]] : []),
+      ...(pod.reported.postCleanupBytes !== undefined && pod.reported.postCleanupBytes !== null
+        ? [["Post-cleanup disk", bytes(pod.reported.postCleanupBytes)] as [string, ReactNode]] : []),
+      ...(pod.reported.ephemeralUsedBytes !== undefined && pod.reported.ephemeralUsedBytes !== null
+        ? [["Ephemeral disk (runner)", bytes(pod.reported.ephemeralUsedBytes)] as [string, ReactNode]] : []),
       ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   ];

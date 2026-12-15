@@ -9,6 +9,9 @@ import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
+import { recordPodEviction } from "../store/activity.ts";
+import { ephemeralStorageCriticalRatio, ephemeralStorageLimitBytes } from "../store/runner-resources.ts";
+import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient } from "../../providers/bunny.ts";
 import {
   idleRecoveryRetriesExhausted,
   lastIntentAttempt,
@@ -35,6 +38,11 @@ const maxConsecutiveIdleRecoveryRetries = 6;
 /** A window opened within this long counts as opening, so Activity mode starts at its warm minimum. */
 const openingWindowMs = 2 * minute;
 const statusBatchSize = 8;
+const repeatedContainerRestarts = 3;
+const unhealthySidecarGraceMs = 2 * minute;
+const unhealthySidecarWindowMs = 30 * minute;
+const maxUnhealthySidecarReplacements = 3;
+const containerFailureStatusPattern = /\b(?:fail(?:ed)?|error|evicted|dead|unhealthy|backoff)\b|crashloop|oom|errimagepull|imagepullbackoff/i;
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -43,6 +51,8 @@ export interface LoopDependencies {
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
   buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
+  /** Optional Bunny read client used to record pod evictions, check sidecar health/digests, and replace failing runners. */
+  bunny?: Pick<BunnyClient, "getOverview"> & Partial<Pick<BunnyClient, "getApp">>;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
@@ -65,7 +75,12 @@ export interface PoolPassResult {
 }
 
 type PassDecision = PoolPassResult & { submittedRevision?: number };
-type StoredPoolActivity = PoolActivity & { policyNotice?: PoolPolicyNotice; queueIdleSince?: number; spares?: Spare[] };
+type StoredPoolActivity = PoolActivity & {
+  policyNotice?: PoolPolicyNotice;
+  queueIdleSince?: number;
+  spares?: Spare[];
+  unhealthyContainers?: Record<string, number>;
+};
 
 interface Observed {
   activity: PoolActivity;
@@ -77,6 +92,23 @@ interface Observed {
   idleRunners: Set<string>;
   /** Runners whose single registration is connected, readable and not paused: they take or run jobs. */
   workingRunners: Set<string>;
+  /** Ready runners whose pod ephemeral usage reached the critical replacement threshold (>= 90%). */
+  highDiskRunners: Array<{ runnerId: string; podId: string; ratio: number }>;
+  /** Ready runners with a failing, crash-looping, or persistently unready extra container. */
+  unhealthySidecarRunners: Array<{ runnerId: string; podId: string; containerName: string; reason: string }>;
+  /** First-seen timestamps of currently unready extra containers (for grace-window tracking). */
+  unhealthyContainers: Record<string, number>;
+  /** Ready runners whose live Bunny container digests no longer match the pool's pinned runner + sidecar digests. */
+  driftedRunners: Set<string>;
+}
+
+const evictedStatusPattern = /evict/i;
+
+type BunnyOverview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
+type BunnyApp = Awaited<ReturnType<BunnyClient["getApp"]>>;
+interface BunnyPassCache {
+  overviews: Map<string, Promise<BunnyOverview | null>>;
+  apps: Map<string, Promise<BunnyApp | null>>;
 }
 
 /**
@@ -87,8 +119,9 @@ interface Observed {
 async function observe(
   deps: LoopDependencies,
   pool: LoopPool,
-  previous: PoolActivity | null,
+  previous: StoredPoolActivity | null,
   queueAgentsCache?: Map<string, Promise<BuildkiteRegistration[]>>,
+  bunnyCache?: BunnyPassCache,
 ): Promise<Observed> {
   let registrations: BuildkiteRegistration[] | null = null;
   let readFailure: Observed["readFailure"];
@@ -211,7 +244,137 @@ async function observe(
   const activity = observePool(previous, {
     observedAt, complete, activeJobIds, hiddenActiveJob, latestFinish,
   }, poolObservationFreshnessMs);
-  return { activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics };
+  const highDiskRunners: Observed["highDiskRunners"] = [];
+  const unhealthySidecarRunners: Observed["unhealthySidecarRunners"] = [];
+  const unhealthyContainers: Record<string, number> = {};
+  const driftedRunners = new Set<string>();
+  const previousUnhealthy = previous?.unhealthyContainers ?? {};
+  if (deps.bunny) {
+    const bunny = deps.bunny;
+    const readOverview = (appId: string): Promise<BunnyOverview | null> => {
+      let pending = bunnyCache?.overviews.get(appId);
+      if (!pending) {
+        pending = bunny.getOverview(appId).catch(() => null);
+        bunnyCache?.overviews.set(appId, pending);
+      }
+      return pending;
+    };
+    const readApp = (appId: string): Promise<BunnyApp | null> => {
+      if (!bunny.getApp) return Promise.resolve(null);
+      let pending = bunnyCache?.apps.get(appId);
+      if (!pending) {
+        pending = bunny.getApp(appId).catch(() => null);
+        bunnyCache?.apps.set(appId, pending);
+      }
+      return pending;
+    };
+    const observableRunners = pool.runners.filter(
+      (runner): runner is typeof runner & { appId: string } =>
+        runner.appId !== null && (runner.state === "ready" || runner.state === "starting"),
+    );
+    const overviews = await Promise.all(observableRunners.map(async (runner) => ({
+      runner,
+      overview: await readOverview(runner.appId),
+    })));
+    for (const { runner, overview } of overviews) {
+      if (!overview) continue;
+      let runnerFlaggedSidecar = false;
+      for (const { pods } of overview.regions) {
+        for (const pod of pods) {
+          const evictedContainer = pod.containers.find((container) => evictedStatusPattern.test(container.status));
+          if (evictedStatusPattern.test(pod.status) || evictedContainer) {
+            const limitBytes = pod.ephemeralStorageLimitBytes || ephemeralStorageLimitBytes;
+            const diskEviction = pod.ephemeralStorageBytes !== null && limitBytes > 0 && pod.ephemeralStorageBytes >= limitBytes * ephemeralStorageCriticalRatio;
+            const reason = diskEviction ? "ephemeral-storage-evicted" : (evictedContainer?.status || pod.status || "pod-evicted");
+            await recordPodEviction(deps.store, {
+              podId: pod.name,
+              poolId: pool.poolId,
+              runnerId: runner.runnerId,
+              runnerName: runner.plannedName,
+              reason,
+              ephemeralBytes: pod.ephemeralStorageBytes,
+              ephemeralLimitBytes: pod.ephemeralStorageLimitBytes,
+              occurredAt: observedAt,
+            }).catch((error: unknown) => {
+              deps.log?.("loop-pod-eviction-record-error", {
+                level: "warn",
+                pool: pool.poolId,
+                runner: runner.runnerId,
+                pod: pod.name,
+                error: error instanceof Error ? error.message : "unknown",
+              });
+            });
+          }
+          if (runner.state === "ready" && pod.ephemeralStorageBytes !== null) {
+            const limitBytes = pod.ephemeralStorageLimitBytes || ephemeralStorageLimitBytes;
+            const ratio = limitBytes > 0 ? pod.ephemeralStorageBytes / limitBytes : 0;
+            if (ratio >= ephemeralStorageCriticalRatio) {
+              highDiskRunners.push({ runnerId: runner.runnerId, podId: pod.name, ratio });
+            }
+          }
+          if (runner.state === "ready" && (pool.extraContainers?.length || pod.containers.length > 1)) {
+            const observedByName = new Map(pod.containers.map((container) => [container.name, container]));
+            const extraNames = new Set<string>([
+              ...(pool.extraContainers?.map((entry) => entry.name) ?? []),
+              ...pod.containers.filter((container) => container.name !== "runner").map((container) => container.name),
+            ]);
+            for (const name of extraNames) {
+              const container = observedByName.get(name);
+              const key = `${runner.runnerId}:${pod.name}:${name}`;
+              if (!container) {
+                const firstSeen = previousUnhealthy[key] ?? observedAt;
+                unhealthyContainers[key] = firstSeen;
+                if (!runnerFlaggedSidecar && observedAt - firstSeen >= unhealthySidecarGraceMs) {
+                  unhealthySidecarRunners.push({ runnerId: runner.runnerId, podId: pod.name, containerName: name, reason: "missing" });
+                  runnerFlaggedSidecar = true;
+                }
+                continue;
+              }
+              const ready = isBunnyContainerReady(container);
+              const hardFailure = containerFailureStatusPattern.test(container.status) ||
+                (container.restarts !== null && container.restarts >= repeatedContainerRestarts) ||
+                (!ready && container.exitCode !== null && container.exitCode !== 0);
+              if (hardFailure) {
+                unhealthyContainers[key] = previousUnhealthy[key] ?? observedAt;
+                if (!runnerFlaggedSidecar) {
+                  const reason = container.restarts !== null && container.restarts >= repeatedContainerRestarts
+                    ? `restarts:${container.restarts}`
+                    : container.status;
+                  unhealthySidecarRunners.push({ runnerId: runner.runnerId, podId: pod.name, containerName: name, reason });
+                  runnerFlaggedSidecar = true;
+                }
+              } else if (!ready) {
+                const firstSeen = previousUnhealthy[key] ?? observedAt;
+                unhealthyContainers[key] = firstSeen;
+                if (!runnerFlaggedSidecar && observedAt - firstSeen >= unhealthySidecarGraceMs) {
+                  unhealthySidecarRunners.push({ runnerId: runner.runnerId, podId: pod.name, containerName: name, reason: container.status });
+                  runnerFlaggedSidecar = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
+      const digestCandidates = observableRunners.filter(
+        (runner) => runner.state === "ready" && runner.releaseDigest === pool.imageDigest,
+      );
+      const apps = await Promise.all(digestCandidates.map(async (runner) => ({
+        runner,
+        app: await readApp(runner.appId),
+      })));
+      for (const { runner, app } of apps) {
+        if (app && !allContainersMatchDigests(app.containers, pool.imageDigest, pool.extraContainers)) {
+          driftedRunners.add(runner.runnerId);
+        }
+      }
+    }
+  }
+  return {
+    activity, runners, idleRunners, workingRunners, recoveredRegistrations, readFailure, analytics,
+    highDiskRunners, unhealthySidecarRunners, unhealthyContainers, driftedRunners,
+  };
 }
 
 /** The runners the scaling policy asks for, before the pool's limits and any runners it keeps. */
@@ -246,13 +409,14 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   });
   const results: PoolPassResult[] = [];
   const queueAgentsCache = new Map<string, Promise<BuildkiteRegistration[]>>();
+  const bunnyCache: BunnyPassCache = { overviews: new Map(), apps: new Map() };
   // Read independent pools in pairs. Decisions, submissions and writes remain
   // in pool order. Never leave an observation running beyond this pass.
   for (let offset = 0; offset < state.pools.length; offset += 2) {
     const pair = state.pools.slice(offset, offset + 2);
     const reads = await Promise.allSettled(pair.map(async pool => {
       const previous = pool.activityJson ? JSON.parse(pool.activityJson) as StoredPoolActivity : null;
-      return { previous, observed: await observe(deps, pool, previous, queueAgentsCache) };
+      return { previous, observed: await observe(deps, pool, previous, queueAgentsCache, bunnyCache) };
     }));
     for (const [index, pool] of pair.entries()) {
       const read = reads[index]!;
@@ -341,7 +505,7 @@ async function passPool(
     // pool's size after a superseded replacement, and the next pass replaces its runner on the release left.
     if (shutdownDrain) await supersedeOperation(deps.store, lease, active.id, now);
     // A pool sized by hand still moves to its new release, one replacement at a time.
-    const upgradable = !active && outdatedRunners(pool).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
+    const upgradable = !active && outdatedRunners(pool, observed).length > 0 && deps.writesEnabled && !missingPilotGates(deps.verified).length &&
       observed.activity.complete && pool.runners.every(({ state }) => state === "ready") &&
       pool.poolCeiling !== null && fleetCeiling !== null;
     result = shutdownDrain ? { poolId: pool.poolId, outcome: "superseded" }
@@ -494,7 +658,11 @@ async function passPool(
         : demand.reason === "shutdown-hold" ? { runners: target, shutdown: true }
         : fleetStop ? { runners: target, fleetStop: true } : { runners: target };
       result = { ...await submit(deps, lease, pool, intent, "scale", scaleTarget, undefined, now), demand, target };
-    } else if (outdatedRunners(pool).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
+    } else if (observed.highDiskRunners.some(({ runnerId }) => observed.workingRunners.has(runnerId)) && deps.writesEnabled) {
+      result = { ...await guardHighDiskRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
+    } else if (observed.unhealthySidecarRunners.length > 0 && deps.writesEnabled) {
+      result = { ...await replaceUnhealthySidecarRunner(deps, lease, pool, observed, occupied, budget, fleetCeiling, fleetOccupied, missing, now), demand, target };
+    } else if (outdatedRunners(pool, observed).length && deps.writesEnabled && !missing.length && observed.activity.complete &&
         pool.runners.every(({ state }) => state === "ready")) {
       // A pool on a new release replaces its runners one at a time: create on the new release, verify it registers,
       // then drain one idle runner on the old release. Only one replacement holds the pool at a time.
@@ -536,6 +704,7 @@ async function passPool(
       policyNotice,
       capacityTarget,
       spares: spares.length ? spares : undefined,
+      unhealthyContainers: Object.keys(observed.unhealthyContainers).length ? observed.unhealthyContainers : undefined,
       queueIdleSince: queue?.jobs === 0 ? queue.idleSince : undefined,
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
@@ -624,9 +793,105 @@ function staleUpgrade(active: NonNullable<LoopPool["activeCapacityOperation"]>, 
   return active.step !== "smoke" && recorded.upgrade === true && digest !== undefined && digest !== pool.imageDigest;
 }
 
-/** Ready runners created from a release other than the pool's current one. */
-function outdatedRunners(pool: LoopPool) {
-  return pool.imageDigest === null ? [] : pool.runners.filter(({ releaseDigest }) => releaseDigest !== pool.imageDigest);
+/**
+ * Pause or replace a runner whose pod ephemeral storage reached >= 90% of its
+ * fixed 10 GiB limit, preventing the next job from triggering pod eviction.
+ */
+async function guardHighDiskRunner(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  steady: number,
+  budget: PoolBudget,
+  fleetCeiling: number,
+  fleetOccupied: number,
+  missingGates: readonly PilotGate[],
+  now: number,
+): Promise<PassDecision> {
+  const highDisk = [...observed.highDiskRunners]
+    .filter(({ runnerId }) => observed.workingRunners.has(runnerId))
+    .sort((a, b) => b.ratio - a.ratio)[0]!;
+  const canReplace = missingGates.length === 0 && budget.mayGrow && observed.idleRunners.has(highDisk.runnerId);
+  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  if (canReplace && room) {
+    return submit(
+      deps, lease, pool, `disk-replace:${highDisk.runnerId}:${highDisk.podId}`, "replace-runner",
+      { runnerId: highDisk.runnerId, steady }, highDisk.runnerId, now, "ephemeral-storage-high",
+    );
+  }
+  if (observed.workingRunners.has(highDisk.runnerId)) {
+    return submit(
+      deps, lease, pool, `disk-pause:${highDisk.runnerId}:${highDisk.podId}`, "pause-agent",
+      { runnerId: highDisk.runnerId, timeoutMinutes: 60 }, highDisk.runnerId, now, "ephemeral-storage-high",
+    );
+  }
+  return { poolId: pool.poolId, outcome: "steady" };
+}
+
+/**
+ * Replace a runner whose extra container is failing, restarting repeatedly, or
+ * persistently unready. Rate-limited per pool so a broken sidecar image cannot
+ * churn Bunny apps infinitely.
+ */
+async function replaceUnhealthySidecarRunner(
+  deps: LoopDependencies,
+  lease: LeaseIdentity,
+  pool: LoopPool,
+  observed: Observed,
+  steady: number,
+  budget: PoolBudget,
+  fleetCeiling: number,
+  fleetOccupied: number,
+  missingGates: readonly PilotGate[],
+  now: number,
+): Promise<PassDecision> {
+  const candidate = observed.unhealthySidecarRunners.find(({ runnerId }) => observed.workingRunners.has(runnerId))
+    ?? observed.unhealthySidecarRunners[0]!;
+  const recent = await recentSystemAttempts(deps.store, pool.poolId, 16);
+  const recentSidecarReplacements = recent.filter(
+    (attempt) => attempt.reason === "container-unhealthy" &&
+      (attempt.finishedAt === null || now - attempt.finishedAt < unhealthySidecarWindowMs),
+  ).length;
+  if (recentSidecarReplacements >= maxUnhealthySidecarReplacements) {
+    deps.log?.("loop-sidecar-replacement-rate-limited", {
+      level: "warn",
+      pool: pool.poolId,
+      runner: candidate.runnerId,
+      container: candidate.containerName,
+      recentAttempts: recentSidecarReplacements,
+    });
+    if (observed.workingRunners.has(candidate.runnerId)) {
+      return submit(
+        deps, lease, pool, `sidecar-pause:${candidate.runnerId}:${candidate.podId}`, "pause-agent",
+        { runnerId: candidate.runnerId, timeoutMinutes: 60 }, candidate.runnerId, now, "container-unhealthy-rate-limited",
+      );
+    }
+    return { poolId: pool.poolId, outcome: "container-unhealthy-rate-limited" };
+  }
+  const room = steady < Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) && fleetOccupied < fleetCeiling;
+  const retireFirst = [...observed.workingRunners].some((runnerId) => runnerId !== candidate.runnerId);
+  if (missingGates.length === 0 && budget.mayGrow && (room || retireFirst)) {
+    return submit(
+      deps, lease, pool, `sidecar-replace:${candidate.runnerId}:${candidate.podId}`, "replace-runner",
+      { runnerId: candidate.runnerId, steady, ...(room ? {} : { retireFirst: true }) },
+      candidate.runnerId, now, "container-unhealthy",
+    );
+  }
+  if (observed.workingRunners.has(candidate.runnerId)) {
+    return submit(
+      deps, lease, pool, `sidecar-pause:${candidate.runnerId}:${candidate.podId}`, "pause-agent",
+      { runnerId: candidate.runnerId, timeoutMinutes: 60 }, candidate.runnerId, now, "container-unhealthy",
+    );
+  }
+  return { poolId: pool.poolId, outcome: "container-unhealthy-waiting" };
+}
+
+/** Ready runners created from a release or sidecar digest other than the pool's current pin. */
+function outdatedRunners(pool: LoopPool, observed?: Observed) {
+  return pool.imageDigest === null ? [] : pool.runners.filter(
+    ({ runnerId, releaseDigest }) => releaseDigest !== pool.imageDigest || (observed?.driftedRunners.has(runnerId) ?? false),
+  );
 }
 
 /**
@@ -646,7 +911,7 @@ async function upgrade(
   fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
-  const candidate = outdatedRunners(pool).find(({ runnerId }) => observed.idleRunners.has(runnerId));
+  const candidate = outdatedRunners(pool, observed).find(({ runnerId }) => observed.idleRunners.has(runnerId));
   if (!candidate) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
   // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
   if (!budget.mayGrow) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-budget" };

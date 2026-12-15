@@ -337,3 +337,65 @@ is in public preview. Confirm custom endpoint support, object lifecycle,
 multipart writes and restores before relying on it for Buildkite Cache.
 The example makes no assumption about preview interoperability and requires
 no paid persistent volume.
+
+## Multi-container sidecars (Postgres on localhost) and storage guidance
+
+Existing single-container pools (`runner` only) stay the default with no extra
+configuration. When jobs need a local database or cache service without Docker
+in Docker, add an extra container to the pool in **Create pool** or **Runner
+configuration**. All containers in a Bunny Magic Containers pod share the same
+network namespace (`localhost`) and share the pod's per-pod CPU and memory
+maximum (normally **8 vCPU / 32 GiB**, or **1 vCPU / 4 GiB** on trial
+accounts).
+
+### Example: Runner + Postgres sidecar on `localhost`
+
+1. Keep the primary `runner` container at **Standard** (`2 vCPU / 8 GiB`) or
+   another size that leaves headroom for the sidecar.
+2. Under **Optional extra containers (sidecars)**, click **+ Postgres (localhost:5432)** (or add `postgres` manually):
+   - **Image:** `library/postgres:16-alpine` — use **Look up digest** (or paste a verified Linux AMD64 `sha256:` digest); templates never ship hardcoded placeholder digests
+   - **CPU / memory share:** `1 vCPU / 2048 MiB` (total pod allocation: `3 vCPU / 10 GiB`, well within `8 vCPU / 32 GiB`; temporary disk is fixed at `10 GiB` per container)
+   - **Environment variables:** `POSTGRES_USER=ci`, `POSTGRES_PASSWORD=ci`, `POSTGRES_DB=ci_test` (encrypted at rest with `SECRETS_KEY` and never returned in plaintext after saving)
+   - **Readiness probe:** TCP port `5432`
+3. In your Buildkite pipeline step, connect directly to `localhost:5432` (a short `pg_isready` wait is still recommended because Bunny's overview API does not always report probe readiness independently of container `Running` status):
+
+```yaml
+steps:
+  - label: "Integration tests"
+    agents:
+      queue: ci-linux
+    command: |
+      export DATABASE_URL="postgres://ci:ci@127.0.0.1:5432/ci_test"
+      for i in $(seq 1 30); do pg_isready -h 127.0.0.1 -p 5432 && break; sleep 1; done
+      bun test
+```
+
+A multi-container runner counts as ready only when **all** containers in the
+pod match their pinned digests and report ready in Bunny's app overview
+(honoring explicit `ready`/`healthStatus` fields when returned by Bunny as well
+as pod and container `status`). If `postgres` crashes, restarts repeatedly, or
+stays unready, Fleet marks the runner unhealthy, raises an alert, and the
+control loop submits a rate-limited replacement (pausing the runner if repeated
+failures hit the replacement cap).
+
+### Temporary disk (10 GiB cap), automatic cleanup, and persistent volumes
+
+- **Fixed 10 GiB temporary disk per container:** Each container gets 10 GiB of
+  temporary storage that is wiped on pod replacement. This is smaller than
+  GitHub-hosted runners' 14 GB default.
+- **Forced post-job cleanup and pre-job guard:** After every job (pass, fail,
+  or cancel), the built-in `pre-exit` hook runs `/usr/local/bin/bunny-cleanup-job`
+  to remove the job's build checkout, job `/tmp` files, and workspace caches
+  under `$HOME` without touching preinstalled image layers, then reports
+  post-cleanup usage in runner telemetry. Before starting a job, the
+  `environment` hook checks writable ephemeral disk usage and refuses a job at
+  or above 90% of the 10 GiB limit to prevent silent pod eviction.
+- **80% / 90% warnings and pod eviction handling:** Fleet and Alerts warn above
+  80% ephemeral usage and mark ≥90% critical so the control loop can pause or
+  replace the runner before eviction. If Bunny evicts a pod anyway, Activity
+  and Analytics record `pod-evicted` as a distinct failure reason.
+- **Optional persistent volumes:** Attach up to **2 persistent volumes** per
+  app, **1–100 GB** each, shared across containers in the pod. Bunny persistent
+  volumes provide **10 MB/s read/write throughput** and cost **$0.10/GB-month**
+  per runner app—use them for large caches or datasets that outgrow 10 GiB
+  temporary disk rather than IOPS-heavy build scratch directories.

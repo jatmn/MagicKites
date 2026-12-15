@@ -1,7 +1,7 @@
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { createFleetRoutes, classifyFleetError, type PoolSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
@@ -120,7 +120,7 @@ export function createManager(parts: ManagerParts) {
     }
   }
 
-  async function readPodCeiling(fallback = defaultPodResourceCeiling): Promise<PodResourceCeiling> {
+  async function readPodCeiling(): Promise<PodResourceCeiling> {
     if (parts.bunny.getPodLimits && (!accountLimits || accountLimits.expiresAt <= now())) {
       accountLimits = {
         expiresAt: now() + podLimitAgeMs,
@@ -130,9 +130,27 @@ export function createManager(parts: ManagerParts) {
     }
     await accountLimits?.result;
     return {
-      cpuMillis: verifiedAccount.cpuMillis ?? observedApp.cpuMillis ?? fallback.cpuMillis,
-      memoryBytes: verifiedAccount.memoryBytes ?? observedApp.memoryBytes ?? fallback.memoryBytes,
+      cpuMillis: verifiedAccount.cpuMillis ?? observedApp.cpuMillis ?? minimumPodResourceCeiling.cpuMillis,
+      memoryBytes: verifiedAccount.memoryBytes ?? observedApp.memoryBytes ?? minimumPodResourceCeiling.memoryBytes,
     };
+  }
+  type BunnyOverview = Awaited<ReturnType<ManagerParts["bunny"]["getOverview"]>>;
+  const recentOverviews = new Map<string, { at: number; overview: BunnyOverview }>();
+  const overviewCacheTtlMs = 10_000;
+  function rememberOverview(appId: string, overview: BunnyOverview): BunnyOverview {
+    const { cpuCores, ramBytes } = overview.limits;
+    rememberPodLimits(observedApp, { cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
+    recentOverviews.set(appId, { at: now(), overview });
+    if (recentOverviews.size > 256) {
+      const oldest = recentOverviews.keys().next().value;
+      if (oldest !== undefined) recentOverviews.delete(oldest);
+    }
+    return overview;
+  }
+  async function readCachedOverview(appId: string): Promise<BunnyOverview> {
+    const cached = recentOverviews.get(appId);
+    if (cached && now() - cached.at < overviewCacheTtlMs) return cached.overview;
+    return rememberOverview(appId, await parts.bunny.getOverview(appId));
   }
   // Runners' own reports, kept in memory for the container view only.
   const telemetry = new TelemetryStore(now);
@@ -143,10 +161,7 @@ export function createManager(parts: ManagerParts) {
   const observePools = createFleetReader({
     store: parts.store, buildkite: parts.buildkite, now: parts.now,
     bunny: { async getOverview(appId) {
-      const overview = await parts.bunny.getOverview(appId);
-      const { cpuCores, ramBytes } = overview.limits;
-      rememberPodLimits(observedApp, { cpuMillis: cpuCores === null ? null : Math.floor(cpuCores * 1_000), memoryBytes: ramBytes });
-      return overview;
+      return rememberOverview(appId, await parts.bunny.getOverview(appId));
     } },
     responseBudgetMs: parts.fleetResponseBudgetMs, log: parts.log,
   });
@@ -442,6 +457,7 @@ export function createManager(parts: ManagerParts) {
       buildkiteWrite: parts.buildkiteWrite,
       upgradeSmoke: parts.upgradeSmoke,
       openAgentToken: (poolId, sealed) => secrets.open(poolId, sealed),
+      openContainerEnv: (poolId, containerName, sealed) => secrets.openContainerEnv(poolId, containerName, sealed),
       writesEnabled: config.writesEnabled,
       // Recheck the initiator's current grant before each new mutation.
       // The control loop acts on stored policy. A person's operation needs their current grant.
@@ -453,6 +469,7 @@ export function createManager(parts: ManagerParts) {
       parallelStarts: config.parallelStarts,
       terminationGracePeriodSeconds: 60,
       telemetryUrl: new URL("/v1/telemetry", config.publicUrl).href,
+      readPodCeiling,
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -462,7 +479,12 @@ export function createManager(parts: ManagerParts) {
   });
   const loop = new ControlLoop({
     loop: {
-      store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite, now, log: parts.log,
+      store: parts.store, lease: () => lease.lease, buildkite: parts.buildkite,
+      bunny: {
+        getOverview: readCachedOverview,
+        getApp: (appId) => parts.bunny.getApp(appId),
+      },
+      now, log: parts.log,
       trimIdleRunners: config.trimIdleRunners,
       writesEnabled: config.writesEnabled, verified: config.verified,
     },
@@ -495,7 +517,7 @@ export function createManager(parts: ManagerParts) {
     verified: config.verified,
     organization: config.buildkiteOrg,
     listApps: listInventory,
-    readPodCeiling: () => readPodCeiling(minimumPodResourceCeiling),
+    readPodCeiling,
     readBunnyPermissions: async ({ refresh, signal }) => {
       if (refresh) return runPermissionProbe({ signal });
       return bunnyPermissions;
@@ -614,7 +636,7 @@ export function createManager(parts: ManagerParts) {
   }
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-    readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
+    readPools, readPodCeiling, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
     statisticsPermissionMissing: () => bunnyPermissions?.missingPermissions.includes("Statistics") ?? false,
     collectionFailures: () => loop.collectionFailures(),
   });

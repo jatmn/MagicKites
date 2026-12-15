@@ -1,4 +1,7 @@
-import { defaultPodResourceCeiling, type PodResourceCeiling, type RunnerResourceLimits } from "../../../packages/control/store/runner-resources.ts";
+import {
+  defaultPodResourceCeiling, redactExtraContainers, validatePoolResources,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+} from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
 import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
 
@@ -144,6 +147,9 @@ export interface ReportedSnapshot {
   readonly buildsBytes: number | null;
   readonly leftovers: readonly string[];
   readonly limitEnforcement?: "cgroup-v2" | "supervisor" | "none";
+  readonly cleanupOutcome?: "ok" | "failed" | null;
+  readonly postCleanupBytes?: number | null;
+  readonly ephemeralUsedBytes?: number | null;
   readonly job: { readonly id: string; readonly peakMemoryBytes: number | null; readonly cpuSeconds: number | null } | null;
 }
 
@@ -166,6 +172,9 @@ export interface PoolSnapshot {
   readonly queue: string;
   readonly region: string;
   readonly resourceLimits?: RunnerResourceLimits;
+  readonly runnerResources?: PoolRunnerResources;
+  readonly extraContainers?: readonly PoolExtraContainer[];
+  readonly volumes?: readonly PoolVolume[];
   /** The pool's saved scaling policy mode, or null when none is saved. */
   readonly scalingMode?: PoolScalingMode;
   /** The pool's current effective runner maximum after pool limits apply. */
@@ -301,6 +310,11 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
 }
 
 function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
+  const layoutIssues = validatePoolResources({
+    runnerResources: pool.runnerResources ?? (pool.resourceLimits ? { limits: pool.resourceLimits, overrides: [] } : undefined),
+    extraContainers: pool.extraContainers,
+    volumes: pool.volumes,
+  }, podCeiling);
   return {
     id: pool.id,
     revision: pool.revision ?? null,
@@ -309,6 +323,9 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
     region: pool.region,
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
+    ...(pool.extraContainers?.length ? { extraContainers: redactExtraContainers(pool.extraContainers) } : {}),
+    ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
+    ...(layoutIssues.length ? { podLimitsExceeded: layoutIssues.map((issue) => issue.message) } : {}),
     ...(pool.scalingMode !== undefined ? { scalingMode: pool.scalingMode } : {}),
     ...(pool.effectiveOperatingMaximum !== undefined ? { effectiveOperatingMaximum: pool.effectiveOperatingMaximum } : {}),
     desired: pool.desired ?? null,
@@ -391,8 +408,9 @@ function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLi
       observedRunners++;
       if (runner.state === "creating" || runner.state === "starting") startingRunners++;
       else if (runner.state === "draining") drainingRunners++;
+      const expectedContainers = 1 + (pool.extraContainers?.length ?? 0);
       for (const pod of runner.pods) {
-        let podReady = pod.containers.length > 0;
+        let podReady = pod.containers.length >= expectedContainers;
         for (const container of pod.containers) {
           if (!container.ready) podReady = false;
           totalRestarts = addKnown(totalRestarts, container.restarts);

@@ -98,6 +98,37 @@ test("registration verification problems surface even without a completed Bunny 
   }));
 });
 
+test("distinguishes pod-evicted, unready extra containers, 80%/90% storage severity, and over-limit saved pools in alerts", () => {
+  const alerts = computeAlerts({
+    pools: [
+      pool([
+        pod({ id: "pod-evicted", status: "Evicted", ephemeralBytes: 95 }),
+        pod({ id: "pod-warn-disk", ephemeralBytes: 85 }),
+        pod({
+          id: "pod-sidecar-down",
+          containers: [
+            { id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null },
+            { id: "c2", name: "postgres", status: "CrashLoopBackOff", ready: false, restarts: 2, exitCode: 1 },
+          ],
+        }),
+      ], {
+        resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+        runnerResources: { limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] },
+      }),
+    ],
+    facts: healthy,
+    budgets: [],
+    podCeiling: { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 },
+    now,
+  });
+
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "pod-limits-exceeded", severity: "critical", poolId: "pool-a" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "pod-evicted", severity: "critical", podId: "pod-evicted" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "storage-high", severity: "critical", podId: "pod-evicted" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "storage-high", severity: "warning", podId: "pod-warn-disk" }));
+  expect(alerts).toContainEqual(expect.objectContaining({ kind: "container-unhealthy", severity: "critical", podId: "pod-sidecar-down" }));
+});
+
 test("a pod claimed by two registrations is flagged as ambiguous, not as having no agent", () => {
   const read = pool([pod({ agent: "unknown", agentAmbiguous: true })]);
   const claimed = { ...read, current: { ...read.current!, agentsReadable: true } };

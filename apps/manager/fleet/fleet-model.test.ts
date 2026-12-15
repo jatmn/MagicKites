@@ -216,7 +216,11 @@ test("derives inline health badges and quick status filters including Attention"
     ["Restarts: 4", "critical"],
     ["OOM: 2", "critical"],
     ["Mem Pressure", "attention"],
-    ["Disk >85%", "attention"],
+    ["Disk ≥90%", "critical"],
+  ]);
+  const warnDiskRow = { ...rows[0]!, pod: { ...healthyPod, ephemeralBytes: 82, ephemeralLimitBytes: 100 } };
+  expect(rowHealthBadges(warnDiskRow).map(({ label, tone }) => [label, tone])).toEqual([
+    ["Disk ≥80%", "attention"],
   ]);
   expect(rowNeedsAttention(rows[1]!)).toBe(true);
   expect(selectRows(rows, { ...filters, quickStatus: "busy" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r-sick"]);

@@ -77,6 +77,12 @@ function optionalCount(value: unknown): number | null {
   return value == null ? null : count(value);
 }
 
+function optionalBoolean(value: unknown): boolean | null {
+  if (value == null) return null;
+  if (typeof value !== "boolean") throw new ProviderError("invalid-response");
+  return value;
+}
+
 function timestamp(value: unknown): string {
   const raw = text(value);
   if (!Number.isFinite(Date.parse(raw))) throw new ProviderError("invalid-response");
@@ -128,13 +134,37 @@ function parseOverviewContainer(value: unknown) {
   if (exitCode != null && (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))) {
     throw new ProviderError("invalid-response");
   }
+  const ready = optionalBoolean(container.ready ?? container.isReady);
+  const healthStatus = optionalText(container.healthStatus ?? container.readinessStatus);
   return {
     id: text(container.id),
     name: text(container.name),
     status: text(container.status),
     restarts: optionalCount(container.numberOfRestarts),
     exitCode: exitCode ?? null,
+    ...(ready === null ? {} : { ready }),
+    ...(healthStatus === null ? {} : { healthStatus }),
   };
+}
+
+const bunnyReadyContainerStatuses = new Set(["running", "ready", "active", "healthy"]);
+const bunnyHealthyReadinessStatuses = new Set(["ready", "healthy", "passing", "ok"]);
+
+/**
+ * Determine whether a Bunny overview container is ready.
+ * Strictly honors explicit `ready`/`isReady` booleans and `healthStatus`/`readinessStatus`
+ * strings when Bunny includes them, and otherwise falls back to container `status`.
+ */
+export function isBunnyContainerReady(container: {
+  status: string;
+  ready?: boolean | null;
+  healthStatus?: string | null;
+}): boolean {
+  if (container.ready === false) return false;
+  if (container.healthStatus != null && !bunnyHealthyReadinessStatuses.has(container.healthStatus.toLowerCase())) {
+    return false;
+  }
+  return bunnyReadyContainerStatuses.has(container.status.toLowerCase());
 }
 
 function parsePod(value: unknown) {
@@ -599,6 +629,38 @@ export async function probeBunnyPermissions(
   };
 }
 
+export interface ExtraContainerReadinessProbe {
+  type: "tcp" | "http";
+  port: number;
+  path?: string;
+  initialDelaySeconds?: number;
+  periodSeconds?: number;
+  timeoutSeconds?: number;
+  failureThreshold?: number;
+}
+
+export interface ExtraContainerVolumeMount {
+  volumeName: string;
+  mountPath: string;
+}
+
+export interface ExtraContainerRequest {
+  name: string;
+  registryId: string;
+  image: { namespace: string; name: string; tag: string; digest: string };
+  environment?: Readonly<Record<string, string>>;
+  cpuMillis?: number;
+  memoryMiB?: number;
+  readinessProbe?: ExtraContainerReadinessProbe;
+  volumeMounts?: readonly ExtraContainerVolumeMount[];
+}
+
+export interface AppVolumeRequest {
+  name: string;
+  sizeGb: number;
+  runnerMountPath?: string;
+}
+
 export interface RunnerAppRequest {
   /** The planned runner name, recorded before the request is sent. */
   name: string;
@@ -609,9 +671,27 @@ export interface RunnerAppRequest {
   image: { namespace: string; name: string; tag: string; digest: string };
   environment: Readonly<Record<string, string>>;
   terminationGracePeriodSeconds: number;
+  /** Optional sidecar containers deployed alongside the primary `runner` container. */
+  extraContainers?: readonly ExtraContainerRequest[];
+  /** Optional persistent volumes (at most 2 per app, 1..100 GB each). */
+  volumes?: readonly AppVolumeRequest[];
+}
+
+/** Check whether an app's containers match the expected runner and extra container digests. */
+export function allContainersMatchDigests(
+  appContainers: readonly { name: string; imageDigest: string | null }[],
+  runnerDigest: string,
+  extraContainers: readonly { name: string; image: { digest: string } }[] = [],
+): boolean {
+  const byName = new Map(appContainers.map((container) => [container.name, container.imageDigest]));
+  if (byName.get("runner") !== runnerDigest) return false;
+  if (byName.size !== 1 + extraContainers.length) return false;
+  return extraContainers.every((extra) => byName.get(extra.name) === extra.image.digest);
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const containerLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const mountPathPattern = /^\/[^\0]*$/;
 // Use Bunny's image grammar with lowercase Docker repository names and namespaces.
 const registryIdPattern = /^(?:[0-9]{1,20}|dockerhub|github)$/;
 const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
@@ -630,9 +710,14 @@ const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
 
+function validMountPath(path: unknown): path is string {
+  return typeof path === "string" && path.length >= 2 && path.length <= 256 && mountPathPattern.test(path) &&
+    !path.split("/").some((segment) => segment === "..");
+}
+
 function validateRunnerApp(request: RunnerAppRequest): void {
   const { image, environment } = request;
-  const valid =
+  const validBase =
     typeof request.name === "string" && appNamePattern.test(request.name) &&
     typeof request.region === "string" && /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
     typeof request.registryId === "string" && /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
@@ -645,7 +730,57 @@ function validateRunnerApp(request: RunnerAppRequest): void {
     request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 300 &&
     Object.entries(environment).every(([name, value]) =>
       environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"));
-  if (!valid) throw invalidWrite();
+  if (!validBase) throw invalidWrite();
+
+  const volumes = request.volumes ?? [];
+  if (!Array.isArray(volumes) || volumes.length > 2) throw invalidWrite();
+  const volumeNames = new Set<string>();
+  const runnerMountPaths = new Set<string>();
+  for (const volume of volumes) {
+    if (typeof volume.name !== "string" || !containerLabelPattern.test(volume.name) || volumeNames.has(volume.name) ||
+        !Number.isSafeInteger(volume.sizeGb) || volume.sizeGb < 1 || volume.sizeGb > 100) {
+      throw invalidWrite();
+    }
+    if (volume.runnerMountPath !== undefined && volume.runnerMountPath !== "") {
+      if (!validMountPath(volume.runnerMountPath) || runnerMountPaths.has(volume.runnerMountPath)) {
+        throw invalidWrite();
+      }
+      runnerMountPaths.add(volume.runnerMountPath);
+    }
+    volumeNames.add(volume.name);
+  }
+
+  const extraContainers = request.extraContainers ?? [];
+  if (!Array.isArray(extraContainers) || extraContainers.length > 4) throw invalidWrite();
+  const containerNames = new Set<string>(["runner"]);
+  for (const extra of extraContainers) {
+    const validExtra =
+      typeof extra.name === "string" && containerLabelPattern.test(extra.name) && !containerNames.has(extra.name) &&
+      typeof extra.registryId === "string" && /^[\x21-\x7e]{1,128}$/.test(extra.registryId) &&
+      typeof extra.image.namespace === "string" && imagePartPattern.test(extra.image.namespace) &&
+      typeof extra.image.name === "string" && imagePartPattern.test(extra.image.name) &&
+      typeof extra.image.tag === "string" && extra.image.tag.length <= 128 && imageTagPattern.test(extra.image.tag) &&
+      typeof extra.image.digest === "string" && digestPattern.test(extra.image.digest) &&
+      (extra.environment === undefined || Object.entries(extra.environment).every(([name, value]) =>
+        environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"))) &&
+      (extra.readinessProbe === undefined || (
+        (extra.readinessProbe.type === "tcp" || extra.readinessProbe.type === "http") &&
+        Number.isSafeInteger(extra.readinessProbe.port) && extra.readinessProbe.port >= 1 && extra.readinessProbe.port <= 65_535 &&
+        (extra.readinessProbe.type !== "http" || extra.readinessProbe.path === undefined ||
+          (typeof extra.readinessProbe.path === "string" && extra.readinessProbe.path.startsWith("/") && !extra.readinessProbe.path.includes("\0"))) &&
+        ([extra.readinessProbe.initialDelaySeconds, extra.readinessProbe.periodSeconds, extra.readinessProbe.timeoutSeconds, extra.readinessProbe.failureThreshold])
+          .every((value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= 3_600))
+      ));
+    if (!validExtra) throw invalidWrite();
+    const mountPaths = new Set<string>();
+    for (const mount of extra.volumeMounts ?? []) {
+      if (!volumeNames.has(mount.volumeName) || !validMountPath(mount.mountPath) || mountPaths.has(mount.mountPath)) {
+        throw invalidWrite();
+      }
+      mountPaths.add(mount.mountPath);
+    }
+    containerNames.add(extra.name);
+  }
 }
 
 function inspectBunnyError(body: unknown) {
@@ -682,10 +817,49 @@ export class BunnyWriteClient {
     this.#writeTimeoutMs = options.writeTimeoutMs;
   }
 
-  /** Create one single-replica runner app with no endpoints or volumes, and deploy it. */
+  /** Create one single-replica runner app (with optional extra containers and persistent volumes), and deploy it. */
   async createRunnerApp(request: RunnerAppRequest): Promise<{ id: string }> {
     validateRunnerApp(request);
     const { image } = request;
+    const volumes = request.volumes ?? [];
+    const extraContainers = request.extraContainers ?? [];
+    const runnerVolumeMounts = volumes
+      .filter((volume) => typeof volume.runnerMountPath === "string" && volume.runnerMountPath.length > 0)
+      .map((volume) => ({ name: volume.name, mountPath: volume.runnerMountPath! }));
+    const extraTemplates = extraContainers.map((extra) => ({
+      name: extra.name,
+      imageNamespace: extra.image.namespace,
+      imageName: extra.image.name,
+      imageTag: extra.image.tag,
+      imageDigest: extra.image.digest,
+      imageRegistryId: extra.registryId,
+      imagePullPolicy: "ifNotPresent",
+      environmentVariables: Object.entries(extra.environment ?? {}).map(([name, value]) => ({ name, value })),
+      endpoints: [],
+      volumeMounts: (extra.volumeMounts ?? []).map((mount) => ({ name: mount.volumeName, mountPath: mount.mountPath })),
+      ...(extra.readinessProbe ? {
+        probes: {
+          readiness: extra.readinessProbe.type === "http"
+            ? {
+                type: "http",
+                port: extra.readinessProbe.port,
+                httpGet: { path: extra.readinessProbe.path ?? "/" },
+                ...(extra.readinessProbe.initialDelaySeconds !== undefined ? { initialDelaySeconds: extra.readinessProbe.initialDelaySeconds } : {}),
+                ...(extra.readinessProbe.periodSeconds !== undefined ? { periodSeconds: extra.readinessProbe.periodSeconds } : {}),
+                ...(extra.readinessProbe.timeoutSeconds !== undefined ? { timeoutSeconds: extra.readinessProbe.timeoutSeconds } : {}),
+                ...(extra.readinessProbe.failureThreshold !== undefined ? { failureThreshold: extra.readinessProbe.failureThreshold } : {}),
+              }
+            : {
+                type: "tcp",
+                port: extra.readinessProbe.port,
+                ...(extra.readinessProbe.initialDelaySeconds !== undefined ? { initialDelaySeconds: extra.readinessProbe.initialDelaySeconds } : {}),
+                ...(extra.readinessProbe.periodSeconds !== undefined ? { periodSeconds: extra.readinessProbe.periodSeconds } : {}),
+                ...(extra.readinessProbe.timeoutSeconds !== undefined ? { timeoutSeconds: extra.readinessProbe.timeoutSeconds } : {}),
+                ...(extra.readinessProbe.failureThreshold !== undefined ? { failureThreshold: extra.readinessProbe.failureThreshold } : {}),
+              },
+        },
+      } : {}),
+    }));
     const { status, data } = await sendProviderWrite({
       url: new URL("apps", apiRoot),
       method: "POST",
@@ -713,9 +887,9 @@ export class BunnyWriteClient {
           imagePullPolicy: "ifNotPresent",
           environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
           endpoints: [],
-          volumeMounts: [],
-        }],
-        volumes: [],
+          volumeMounts: runnerVolumeMounts,
+        }, ...extraTemplates],
+        volumes: volumes.map((volume) => ({ name: volume.name, size: volume.sizeGb })),
       },
       // Bunny documents 409 for a reached application count limit.
       classify: (status) => status === 409 ? "quota" : status === 422 ? "invalid-request" : undefined,

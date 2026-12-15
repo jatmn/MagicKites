@@ -528,17 +528,33 @@ when that slot is reused. Each blank override field inherits the pool default.
 A blank pool default leaves that resource governed by Bunny's per-pod maximum.
 
 Bunny provides a fixed maximum per pod. It is normally **8 cores and 32 GiB**
-and is **1 core and 4 GiB** on trial accounts. For each resource, the manager
-keeps the last verified account maximum through read failures and uses an
-observed app allocation only until it verifies the account maximum. Without
-either value, the trial allowance is the validation maximum. New and edited
-limits must fit that maximum. A save can keep an existing value for the
-same resource at the same pool or runner slot. Fleet shows observed pod
-usage, the settings resolved at runner launch, and the Bunny pod maximum. Pod
-readings use the app overview's allocation when available, and Fleet uses
-the standard account allowance as its display fallback. A configured value
-describes what the runner was asked to apply. Check the runner logs for
+and is **1 core and 4 GiB** on trial accounts, plus a fixed **10 GiB**
+temporary disk per container (wiped on replacement; smaller than GitHub's 14 GB
+default). For each resource, the manager keeps the last verified account
+maximum through read failures and uses an observed app allocation only until it
+verifies the account maximum. Without either value, the trial allowance is the
+validation maximum. All saved, new, and edited limits—summed across the primary
+`runner` container and any optional extra containers—must fit that active
+maximum; there is no grandfather bypass for previously saved over-limit pools.
+If an existing saved pool exceeds the active per-pod maximum, Fleet and Runner
+configuration flag it and the engine refuses to create new runners until the
+limits are lowered and saved. Fleet shows observed pod usage, per-container
+status and restarts, the settings resolved at runner launch, and the Bunny pod
+maximum. Pod readings use the app overview's allocation when available, and
+Fleet uses the standard account allowance as its display fallback. A configured
+value describes what the runner was asked to apply. Check the runner logs for
 enforcement warnings.
+
+Pools default to a single `runner` container with zero extra configuration. You
+can optionally attach sidecar containers (such as Postgres on `localhost:5432`,
+all required to be ready before a runner counts as healthy) and up to **2
+persistent volumes** per app (**1–100 GB** each, **10 MB/s** read/write
+throughput, **$0.10/GB-month** per runner app). Every runner image also runs a
+forced `pre-exit` disk cleanup hook after each job (pass, fail, or cancel) and
+a pre-job 90% disk guard so ephemeral usage stays below Bunny's 10 GiB eviction
+threshold; the control loop pauses or replaces runners at ≥90% ephemeral usage
+and records pod evictions distinctly in Activity and Analytics. See the
+[Postgres sidecar recipe and storage guidance](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance).
 
 Use a runner image that supports these settings. The manager passes them as
 container environment variables. The image bounds spawn to whole CPU cores

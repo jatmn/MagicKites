@@ -172,11 +172,13 @@ verify_runner() {
         # Runner helpers and telemetry hooks are installed read-only.
         for file in /usr/local/bin/bunny-supervise-bootstrap /usr/local/bin/bunny-limit-job \
             /usr/local/bin/bunny-telemetry-reporter /usr/local/bin/bunny-telemetry-mark \
+            /usr/local/bin/bunny-cleanup-job \
             /etc/buildkite-agent/hooks/environment /etc/buildkite-agent/hooks/pre-exit; do
             test -x "$file"
             test ! -w "$file"
         done
         sh -n /usr/local/bin/bunny-telemetry-reporter
+        sh -n /usr/local/bin/bunny-cleanup-job
         for tool in python3 curl nice du tr sed sort head tail; do command -v "$tool" > /dev/null; done
         # With telemetry unset the reporter exits at once.
         env -u BK_BUNNY_TELEMETRY_URL /usr/local/bin/bunny-telemetry-reporter

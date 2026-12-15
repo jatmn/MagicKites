@@ -19,7 +19,7 @@ import {
   type OperationStep,
 } from "../store/operations.ts";
 import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
-import type { BunnyClient, BunnyWriteClient } from "../../providers/bunny.ts";
+import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient, type BunnyWriteClient } from "../../providers/bunny.ts";
 import { providerFailure, ProviderError, providerErrorKind as errorKind, ProviderWriteError } from "../../providers/http.ts";
 import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
 import {
@@ -35,6 +35,9 @@ import {
   bytesPerMiB,
   defaultPodResourceCeiling,
   resolveRunnerLimits,
+  validatePodLayout,
+  type PodResourceCeiling,
+  type PoolExtraContainer,
   type RunnerResourceLimits,
 } from "../store/runner-resources.ts";
 import { freeSlot, namePrefix, runnerName } from "./names.ts";
@@ -77,6 +80,8 @@ export interface EngineDependencies {
   upgradeSmoke?: UpgradeSmoke;
   /** Decrypt a pool's agent token for a runner's environment. */
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
+  /** Decrypt an extra container's sealed environment map for a runner's sidecar template. */
+  openContainerEnv?(poolId: string, containerName: string, sealed: string): Promise<Record<string, string>>;
   /** BK_BUNNY_WRITES. While off, operations finish before any new mutation; readbacks continue. */
   writesEnabled: boolean;
   /** Whether the operation's initiator still holds the grant to start it, checked before each new mutation. */
@@ -90,6 +95,8 @@ export interface EngineDependencies {
    * report nothing.
    */
   telemetryUrl?: string;
+  /** Active per-pod hard maximum from Bunny; defaults to 8 vCPU / 32 GiB when unset. */
+  readPodCeiling?: () => Promise<PodResourceCeiling>;
   now(): number;
   newId(): string;
 }
@@ -359,6 +366,30 @@ class Stepper {
   }
 }
 
+/**
+ * Multi-container pods count as ready only when the pod itself, the primary
+ * `runner` container, and every configured extra container are present and ready.
+ */
+export function allPodContainersReady(
+  overview: Awaited<ReturnType<BunnyClient["getOverview"]>>,
+  extraContainers: readonly PoolExtraContainer[],
+  podId: string | null = null,
+): boolean {
+  const pods = overview.regions.flatMap((region) => region.pods);
+  const matching = podId ? pods.filter((pod) => pod.name === podId) : pods;
+  if (matching.length === 0) return false;
+  const expectedNames = ["runner", ...extraContainers.map((container) => container.name)];
+  return matching.every((pod) => {
+    if (!isBunnyContainerReady({ status: pod.status })) return false;
+    if (pod.containers.length < expectedNames.length) return false;
+    const byName = new Map(pod.containers.map((container) => [container.name, container]));
+    return expectedNames.every((name) => {
+      const observed = byName.get(name);
+      return observed !== undefined && isBunnyContainerReady(observed);
+    });
+  });
+}
+
 /** A connected registration proves readiness for an ordinary runner on its expected release. */
 export function matchesRunnerRegistration(
   registration: BuildkiteRegistration, appId: string | null, queueKey: string, release: string,
@@ -510,6 +541,26 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const matches = registrations.filter((registration) => matchesRunnerRegistration(registration, runner.appId, pool.queueKey, release));
     const registered = matches[0];
     if (registered) {
+      if (pool.extraContainers?.length) {
+        let overview: Awaited<ReturnType<typeof deps.bunny.getOverview>>;
+        try {
+          overview = await deps.bunny.getOverview(runner.appId);
+        } catch (error) {
+          return retry(`containers-unknown-${errorKind(error)}`);
+        }
+        if (!allPodContainersReady(overview, pool.extraContainers, registered.bunnyPodId)) {
+          return retry("containers-not-ready");
+        }
+        let app: Awaited<ReturnType<typeof deps.bunny.getApp>>;
+        try {
+          app = await deps.bunny.getApp(runner.appId);
+        } catch (error) {
+          return retry(`containers-unknown-${errorKind(error)}`);
+        }
+        if (!allContainersMatchDigests(app.containers, runner.releaseDigest, pool.extraContainers)) {
+          return step.finish("needs_attention", "container-digest-mismatch");
+        }
+      }
       if (isReleaseUpgrade(state.operation)) {
         if (matches.length !== 1 || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
         const target = {
@@ -617,18 +668,53 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   const slot = freeSlot(state.runners.map(({ slot: used }) => used));
   const plannedName = runnerName(pool.namePattern, slot);
   const resourceLimits = resolveRunnerLimits(pool.runnerResources, slot);
+  const podCeiling = deps.readPodCeiling ? await deps.readPodCeiling() : defaultPodResourceCeiling;
+  const layoutIssues = validatePodLayout({
+    runnerLimits: resourceLimits,
+    extraContainers: pool.extraContainers,
+    volumes: pool.volumes,
+  }, podCeiling);
+  if (layoutIssues.length > 0) {
+    return step.finish("needs_attention", "pod-resource-limit-exceeded");
+  }
   if (apps.some(({ name }) => name === plannedName)) {
     // An app the database doesn't know already has this name.
     return step.finish("needs_attention", "runner-name-taken");
   }
 
-  // Decrypt before recording any intent: a token that can't be opened is a
+  // Decrypt before recording any intent: a token or sidecar secret that can't be opened is a
   // configuration problem, not an uncertain create.
   let agentToken: string;
   try {
     agentToken = await deps.openAgentToken(pool.poolId, pool.encryptedAgentToken);
   } catch {
     return step.finish("needs_attention", "agent-token-unreadable");
+  }
+  let resolvedExtraContainers: Parameters<EngineDependencies["bunnyWrite"]["createRunnerApp"]>[0]["extraContainers"];
+  if (pool.extraContainers?.length) {
+    try {
+      resolvedExtraContainers = await Promise.all(pool.extraContainers.map(async (extra) => {
+        let environment: Record<string, string> | undefined;
+        if (extra.sealedEnvironment) {
+          if (!deps.openContainerEnv) throw new Error("openContainerEnv-unavailable");
+          environment = await deps.openContainerEnv(pool.poolId, extra.name, extra.sealedEnvironment);
+        } else if (extra.environment && Object.keys(extra.environment).length > 0) {
+          environment = extra.environment;
+        }
+        return {
+          name: extra.name,
+          registryId: extra.registryId,
+          image: extra.image,
+          ...(environment && Object.keys(environment).length > 0 ? { environment } : {}),
+          cpuMillis: extra.cpuMillis,
+          memoryMiB: extra.memoryMiB,
+          ...(extra.readinessProbe ? { readinessProbe: extra.readinessProbe } : {}),
+          ...(extra.volumeMounts?.length ? { volumeMounts: extra.volumeMounts } : {}),
+        };
+      }));
+    } catch {
+      return step.finish("needs_attention", "container-env-unreadable");
+    }
   }
 
   // Budgets: a hold, stale or missing usage under an enforcing budget, or too
@@ -720,6 +806,20 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
 
   let appId: string;
   try {
+    const dispatchCeiling = deps.readPodCeiling ? await deps.readPodCeiling() : podCeiling;
+    if (validatePodLayout({
+      runnerLimits: resourceLimits,
+      extraContainers: pool.extraContainers,
+      volumes: pool.volumes,
+    }, dispatchCeiling).length > 0) {
+      return step.finish("needs_attention", "pod-resource-limit-exceeded",
+        { updateRunner: { runnerId, state: "deleted", deletedAt: deps.now() } });
+    }
+    const extraCpuMillis = (pool.extraContainers ?? []).reduce((sum, entry) => sum + entry.cpuMillis, 0);
+    const extraMemoryMiB = (pool.extraContainers ?? []).reduce((sum, entry) => sum + entry.memoryMiB, 0);
+    const jobCpuMillis = resourceLimits.cpuMillis ?? (pool.extraContainers?.length ? dispatchCeiling.cpuMillis - extraCpuMillis : undefined);
+    const jobMemoryMiB = resourceLimits.memoryMiB ?? (pool.extraContainers?.length
+      ? Math.floor(dispatchCeiling.memoryBytes / bytesPerMiB) - extraMemoryMiB : undefined);
     const created = await deps.bunnyWrite.createRunnerApp({
       name: plannedName,
       region: pool.region,
@@ -729,11 +829,13 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         BUILDKITE_AGENT_TOKEN: agentToken,
         BUILDKITE_AGENT_QUEUE: pool.queueKey,
         BUILDKITE_AGENT_NAME: plannedName,
-        ...(resourceLimits.cpuMillis === undefined ? {} : { BK_BUNNY_JOB_CPU_MILLIS: String(resourceLimits.cpuMillis) }),
-        ...(resourceLimits.memoryMiB === undefined ? {} : { BK_BUNNY_JOB_MEMORY_MIB: String(resourceLimits.memoryMiB) }),
+        ...(jobCpuMillis === undefined ? {} : { BK_BUNNY_JOB_CPU_MILLIS: String(jobCpuMillis) }),
+        ...(jobMemoryMiB === undefined ? {} : { BK_BUNNY_JOB_MEMORY_MIB: String(jobMemoryMiB) }),
         ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,
+      ...(resolvedExtraContainers?.length ? { extraContainers: resolvedExtraContainers } : {}),
+      ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
     });
     appId = created.id;
   } catch (error) {

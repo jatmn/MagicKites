@@ -8,6 +8,7 @@ import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
 import { setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
+import { readAnalyticsEvents } from "../store/analytics-events.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
 import { BunnyClient } from "../../providers/bunny.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
@@ -1387,4 +1388,179 @@ test("budgets evaluate immediately with the built-in Bunny default rate card and
   await retireRateCard(f.store, { effectiveFrom: 0, actorId: "1234", now: f.now });
   await runPass(f.deps);
   expect(readSpend()).toBe(50_000);
+});
+
+test("control loop records pod eviction in Activity and Analytics and replaces runners near the 90% ephemeral disk cap", async () => {
+  const f = await fixture(fixed(1));
+  f.addRunner();
+  f.deps.bunny = {
+    getOverview: async () => ({
+      status: "Running",
+      activeInstances: 1,
+      desiredInstances: 1,
+      limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+      regions: [{
+        region: "DE",
+        pods: [{
+          name: "pod-near-cap",
+          status: "Evicted",
+          lastHeartbeat: null,
+          cpuCores: 0.2,
+          ramBytes: 256 * 2 ** 20,
+          ephemeralStorageBytes: Math.round(9.5 * 2 ** 30),
+          ephemeralStorageLimitBytes: 10 * 2 ** 30,
+          outboundBytesPerSecond: 0,
+          containers: [{ id: "c1", name: "runner", status: "Evicted", restarts: 0, exitCode: 137 }],
+        }],
+      }],
+    }),
+  };
+
+  const [result] = await runPass(f.deps);
+  expect(result).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+
+  // Submitted operation is a replace-runner with reason ephemeral-storage-high.
+  const op = f.observe.query("SELECT kind, reason FROM operations WHERE id = ?").get(result!.operationId!) as { kind: string; reason: string };
+  expect(op).toEqual({ kind: "replace-runner", reason: "ephemeral-storage-high" });
+
+  // Distinct pod eviction is recorded in Activity and Analytics.
+  const activity = await readActivity(f.store, "*", 20);
+  expect(activity).toContainEqual(expect.objectContaining({
+    kind: "control-loop",
+    action: "pod-evicted",
+    poolId: "pool-a",
+    detail: expect.objectContaining({ podId: "pod-near-cap", reason: "ephemeral-storage-evicted" }),
+  }));
+  const events = await readAnalyticsEvents(f.store, { pools: "*", filters: {}, group: "fleet" }, f.now - minute, f.now + minute);
+  expect(events).toContainEqual(expect.objectContaining({
+    id: "eviction:pod-near-cap",
+    kind: "error",
+    action: "pod-evicted",
+    outcome: "ephemeral-storage-evicted",
+  }));
+});
+
+test("control loop replaces runners with failing extra containers, rate-limits replacement churn, detects sidecar digest drift, and logs eviction DB errors", async () => {
+  const f = await fixture(fixed(1));
+  const pgDigest = `sha256:${"e".repeat(64)}`;
+  const oldPgDigest = `sha256:${"1".repeat(64)}`;
+  f.observe.run("UPDATE pools SET extra_containers_json = ? WHERE pool_id = 'pool-a'", [JSON.stringify([{
+    name: "postgres",
+    registryId: "dockerhub",
+    image: { namespace: "library", name: "postgres", tag: "16-alpine", digest: pgDigest },
+    cpuMillis: 1_000,
+    memoryMiB: 2_048,
+  }])]);
+  const { runnerId } = f.addRunner();
+  const logs: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  f.deps.log = (event, detail) => { logs.push({ event, detail }); };
+
+  // 1. Failing sidecar triggers replace-runner with reason container-unhealthy.
+  let pgStatus = "CrashLoopBackOff";
+  let pgReady = false;
+  let pgRestarts = 4;
+  let deployedPgDigest = pgDigest;
+  f.deps.bunny = {
+    getOverview: async () => ({
+      status: "Running",
+      activeInstances: 1,
+      desiredInstances: 1,
+      limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+      regions: [{
+        region: "DE",
+        pods: [{
+          name: "pod-sidecar-1",
+          status: "Running",
+          lastHeartbeat: null,
+          cpuCores: 0.2,
+          ramBytes: 256 * 2 ** 20,
+          ephemeralStorageBytes: 0,
+          ephemeralStorageLimitBytes: 10 * 2 ** 30,
+          outboundBytesPerSecond: 0,
+          containers: [
+            { id: "c1", name: "runner", status: "Running", ready: true, restarts: 0, exitCode: null },
+            { id: "c2", name: "postgres", status: pgStatus, ready: pgReady, restarts: pgRestarts, exitCode: 1 },
+          ],
+        }],
+      }],
+    }),
+    getApp: async (appId) => ({
+      id: appId,
+      name: "pool-a-01",
+      status: "Running",
+      containers: [
+        { id: "t1", name: "runner", image: "jatmn/runner:0.2.0", imageDigest: digest },
+        { id: "t2", name: "postgres", image: "library/postgres:16-alpine", imageDigest: deployedPgDigest },
+      ],
+    }),
+  };
+
+  const [first] = await runPass(f.deps);
+  expect(first).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+  const firstOp = f.observe.query("SELECT kind, reason FROM operations WHERE id = ?").get(first!.operationId!) as { kind: string; reason: string };
+  expect(firstOp).toEqual({ kind: "replace-runner", reason: "container-unhealthy" });
+
+  // 2. After 3 container-unhealthy replacements in 30 minutes, rate-limit kicks in: no 4th replace-runner; pauses agent instead.
+  f.observe.run("UPDATE operations SET phase = 'done', finished_at = ? WHERE id = ?", [f.now - 60_000, first!.operationId!]);
+  for (let i = 2; i <= 3; i++) {
+    f.observe.run(`INSERT INTO operations (id, pool_id, runner_id, request_key, request_hash, expected_revision, kind,
+      affects_capacity, target_json, initiator_type, initiator_id, reason, intent_id, policy_revision, phase, next_at, deadline, finished_at)
+      VALUES (?, 'pool-a', ?, ?, ?, 0, 'replace-runner', 1, '{}', 'system', 'control-loop', 'container-unhealthy', ?, 1, 'done', ?, ?, ?)`,
+      [`op-churn-${i}`, runnerId, `req-churn-${i}`, `req-churn-${i}`, `sidecar-replace:r${i}:pod`, f.now - 30_000, f.now + 60 * minute, f.now - 30_000]);
+  }
+  const [rateLimited] = await runPass(f.deps);
+  expect(rateLimited).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+  const pausedOp = f.observe.query("SELECT kind, reason FROM operations WHERE id = ?").get(rateLimited!.operationId!) as { kind: string; reason: string };
+  expect(pausedOp).toEqual({ kind: "pause-agent", reason: "container-unhealthy-rate-limited" });
+  expect(logs).toContainEqual(expect.objectContaining({ event: "loop-sidecar-replacement-rate-limited" }));
+
+  // 3. When sidecar is healthy but its live digest drifted from the pool pin, allContainersMatchDigests triggers an upgrade replacement.
+  f.observe.run("UPDATE operations SET phase = 'done', finished_at = ? WHERE id = ?", [f.now - 10_000, rateLimited!.operationId!]);
+  pgStatus = "Running";
+  pgReady = true;
+  pgRestarts = 0;
+  deployedPgDigest = oldPgDigest;
+  const [drift] = await runPass(f.deps);
+  expect(drift).toMatchObject({ poolId: "pool-a", outcome: "submitted" });
+  const driftOp = f.observe.query("SELECT kind, reason FROM operations WHERE id = ?").get(drift!.operationId!) as { kind: string; reason: string };
+  expect(driftOp).toEqual({ kind: "replace-runner", reason: "upgrade" });
+
+  // 4. Eviction DB write errors are logged rather than silently swallowed.
+  f.observe.run("UPDATE operations SET phase = 'done', finished_at = ? WHERE id = ?", [f.now - 5_000, drift!.operationId!]);
+  deployedPgDigest = pgDigest;
+  f.deps.bunny.getOverview = async () => ({
+    status: "Running",
+    activeInstances: 1,
+    desiredInstances: 1,
+    limits: { cpuCores: 8, ramBytes: 32 * 2 ** 30, outboundBytesPerSecond: null },
+    regions: [{
+      region: "DE",
+      pods: [{
+        name: "pod-evict-err",
+        status: "Evicted",
+        lastHeartbeat: null,
+        cpuCores: 0.1,
+        ramBytes: 128 * 2 ** 20,
+        ephemeralStorageBytes: 1024,
+        ephemeralStorageLimitBytes: 10 * 2 ** 30,
+        outboundBytesPerSecond: 0,
+        containers: [{ id: "c1", name: "runner", status: "Evicted", restarts: 0, exitCode: 137 }],
+      }],
+    }],
+  });
+  const origRunBatch = f.deps.store.runBatch.bind(f.deps.store);
+  f.deps.store = Object.assign(Object.create(f.deps.store), {
+    runBatch: async (statements: Parameters<typeof origRunBatch>[0]) => {
+      if (statements.some((stmt) => stmt.sql.includes("pod_evictions"))) {
+        throw new Error("disk-io-error");
+      }
+      return origRunBatch(statements);
+    },
+    submitOperation: f.deps.store.submitOperation.bind(f.deps.store),
+  });
+  await runPass(f.deps);
+  expect(logs).toContainEqual(expect.objectContaining({
+    event: "loop-pod-eviction-record-error",
+    detail: expect.objectContaining({ error: "disk-io-error", pod: "pod-evict-err" }),
+  }));
 });

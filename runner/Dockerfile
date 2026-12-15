@@ -20,6 +20,7 @@ RUN --mount=type=bind,source=.,target=/tmp/runner-ctx \
     && install -m 0555 /tmp/runner-ctx/limit-job.py /usr/local/bin/bunny-limit-job \
     && install -m 0555 /tmp/runner-ctx/telemetry.sh /usr/local/bin/bunny-telemetry-reporter \
     && install -m 0555 /tmp/runner-ctx/telemetry-mark.sh /usr/local/bin/bunny-telemetry-mark \
+    && install -m 0555 /tmp/runner-ctx/cleanup-job.sh /usr/local/bin/bunny-cleanup-job \
     && install -m 0555 /tmp/runner-ctx/hooks/* /etc/buildkite-agent/hooks/ \
     && install -m 0444 /tmp/LICENSE.md /usr/share/doc/magickites/LICENSE.md
 
