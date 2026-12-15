@@ -53,24 +53,41 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
 }) {
   const [cpuText, setCpuText] = useState(limits?.cpuMillis === undefined ? "" : String(limits.cpuMillis / 1_000));
   const [memoryText, setMemoryText] = useState(limits?.memoryMiB === undefined ? "" : String(limits.memoryMiB));
+  const isUntouchedLegacyCpuOnly = (nextCpu: string, nextMemory: string) => {
+    if (isOverride || limits?.cpuMillis === undefined || limits.memoryMiB !== undefined || nextMemory.trim() !== "") {
+      return false;
+    }
+    const cores = parseCpuCores(nextCpu);
+    return cores !== null && Math.round(cores * 1_000) === limits.cpuMillis;
+  };
   const updateValues = (nextCpu: string, nextMemory: string) => {
     setCpuText(nextCpu);
     setMemoryText(nextMemory);
-    onLimitsChange?.(liveLimitsFromText(nextCpu, nextMemory, ceiling, !isOverride));
+    onLimitsChange?.(liveLimitsFromText(nextCpu, nextMemory, ceiling, !isOverride && !isUntouchedLegacyCpuOnly(nextCpu, nextMemory)));
   };
   const cpuMax = Math.max(ceiling.cpuMillis, limits?.cpuMillis ?? 0) / 1_000;
   const memoryMax = Math.max(Math.floor(ceiling.memoryBytes / bytesPerMiB), limits?.memoryMiB ?? 0);
   const presets = runnerSizePresets(ceiling);
-  const envelope = computeResourceEnvelope({ cpuText, memoryText }, ceiling, maxRunners, isOverride ? inheritedLimits : null);
+  const legacyCpuOnlyUnchanged = isUntouchedLegacyCpuOnly(cpuText, memoryText);
+  const defaultMemoryForCpu = !isOverride && !legacyCpuOnlyUnchanged;
+  const envelope = computeResourceEnvelope(
+    { cpuText, memoryText },
+    ceiling,
+    maxRunners,
+    isOverride ? inheritedLimits : null,
+    { defaultMemoryForCpu },
+  );
   const parsedCpu = parseCpuCores(cpuText);
-  const cpuMemoryDefault = !isOverride && parsedCpu !== null && memoryText.trim() === ""
+  const cpuMemoryDefault = defaultMemoryForCpu && parsedCpu !== null && memoryText.trim() === ""
     ? defaultMemoryMiBForCpu(parsedCpu, ceiling)
     : null;
   const memoryPlaceholder = isOverride
     ? "Inherit pool limit"
-    : cpuMemoryDefault
-      ? `${cpuMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
-      : "4 GiB/vCPU if CPU set";
+    : legacyCpuOnlyUnchanged
+      ? "Pod maximum (unset)"
+      : cpuMemoryDefault
+        ? `${cpuMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
+        : "4 GiB/vCPU if CPU set";
   const emptyOverride = isOverride && cpuText.trim() === "" && memoryText.trim() === "";
   const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: "Invalid limit" }
     : emptyOverride ? { tone: "attention", label: "Set at least one limit" }

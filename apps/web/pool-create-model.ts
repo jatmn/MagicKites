@@ -74,7 +74,7 @@ export function resolveCreateResourceLimits(
   input: { size: RunnerSizeChoice; customCpu: string; customMemory: string },
   ceiling: PodResourceCeiling,
 ):
-  | { value: Required<RunnerResourceLimits>; label: string; memoryDefaulted?: boolean; memoryCapped?: boolean }
+  | { value: Required<RunnerResourceLimits>; label: string }
   | { error: string; field: "runnerSize" | "poolLimitCpu" | "poolLimitMemory" } {
   const maxCpuCores = ceiling.cpuMillis / 1_000;
   const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
@@ -125,8 +125,6 @@ export function resolveCreateResourceLimits(
       label: defaulted.capped
         ? `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, capped to pod maximum)`
         : `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, 4 GiB/vCPU default)`,
-      memoryDefaulted: true,
-      memoryCapped: defaulted.capped,
     };
   }
   const memoryMiB = Number(memText);
@@ -140,8 +138,6 @@ export function resolveCreateResourceLimits(
   return {
     value: { cpuMillis: parsedCpuMillis, memoryMiB },
     label: `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(memoryMiB)})`,
-    memoryDefaulted: false,
-    memoryCapped: false,
   };
 }
 

@@ -140,6 +140,7 @@ export function computeResourceEnvelope(
   ceiling: PodResourceCeiling,
   maxRunners?: number | null,
   inheritedLimits?: RunnerResourceLimits | null,
+  options: { defaultMemoryForCpu?: boolean } = {},
 ): ResourceEnvelopeSummary {
   const ceilingCpuCores = ceiling.cpuMillis / 1_000;
   const ceilingMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
@@ -167,7 +168,7 @@ export function computeResourceEnvelope(
       memorySource = "ceiling";
       effectiveMemoryMiB = ceilingMemoryMiB;
     }
-  } else if (!cpuInherited && effectiveCpuCores !== null) {
+  } else if (options.defaultMemoryForCpu !== false && !cpuInherited && effectiveCpuCores !== null) {
     const defaulted = defaultMemoryMiBForCpu(effectiveCpuCores, ceiling);
     memorySource = "cpu-default";
     effectiveMemoryMiB = defaulted ? defaulted.memoryMiB : ceilingMemoryMiB;

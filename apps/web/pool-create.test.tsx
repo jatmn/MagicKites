@@ -235,15 +235,11 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
     .toEqual({
       value: { cpuMillis: 2_000, memoryMiB: 8_192 },
       label: "Custom (2 vCPU / 8 GiB, 4 GiB/vCPU default)",
-      memoryDefaulted: true,
-      memoryCapped: false,
     });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 }))
     .toEqual({
       value: { cpuMillis: 4_000, memoryMiB: 8_192 },
       label: "Custom (4 vCPU / 8 GiB, capped to pod maximum)",
-      memoryDefaulted: true,
-      memoryCapped: true,
     });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "16", customMemory: "2048" }, defaultPodResourceCeiling))
     .toMatchObject({ field: "poolLimitCpu" });
@@ -251,10 +247,9 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
     .toEqual({
       value: { cpuMillis: 1_500, memoryMiB: 2_048 },
       label: "Custom (1.5 vCPU / 2 GiB)",
-      memoryDefaulted: false,
-      memoryCapped: false,
     });
   expect(validatePoolCreateField("poolLimitMemory", "", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
+  expect(validatePoolCreateField("poolLimitMemory", "   ", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
   expect(validatePoolCreateField("poolLimitMemory", "1.5", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toContain("whole MiB");
 });
 

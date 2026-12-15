@@ -205,11 +205,26 @@ test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while ov
     cpuMillis: 3_000,
   });
 
-  const cpuOnlyHtml = renderToStaticMarkup(
+  // Untouched legacy CPU-only saved pool limit displays pod maximum memory (matching what runs and saves unchanged).
+  const legacyCpuOnlyHtml = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 4_000 }} prefix="poolLimit" />,
   );
-  expect(cpuOnlyHtml).toContain("16384 MiB (default 4 GiB/vCPU)");
-  expect(cpuOnlyHtml).toContain('placeholder="16384 (4 GiB/vCPU default)"');
+  expect(legacyCpuOnlyHtml).toContain("32768 MiB (pod maximum)");
+  expect(legacyCpuOnlyHtml).toContain('placeholder="Pod maximum (unset)"');
+  expect(legacyCpuOnlyHtml).not.toContain("default 4 GiB/vCPU");
+
+  // New/edited CPU-only pool envelope previews the 4 GiB/vCPU default.
+  expect(computeResourceEnvelope({ cpuText: "4", memoryText: "" }, defaultPodResourceCeiling)).toMatchObject({
+    effectiveCpuCores: 4,
+    effectiveMemoryMiB: 16_384,
+    memorySource: "cpu-default",
+    memoryDefaultCapped: false,
+  });
+  expect(computeResourceEnvelope({ cpuText: "4", memoryText: "" }, defaultPodResourceCeiling, null, null, { defaultMemoryForCpu: false })).toMatchObject({
+    effectiveCpuCores: 4,
+    effectiveMemoryMiB: 32_768,
+    memorySource: "ceiling",
+  });
 });
 
 test("invalid resource limits show invalid sizing and overrides inherit pool limits without a pod-ceiling clear button", () => {
