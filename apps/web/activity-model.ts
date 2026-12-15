@@ -149,6 +149,7 @@ export function safeAlertLink(alert: AlertView): { href: string; label: string }
   if (!href) return null;
   const label = href.startsWith("#/pools/")
     ? (alert.runnerName ? `View ${alert.runnerName} in pool →` : "View pool →")
+    : href.startsWith("#/jobs") ? "View jobs →"
     : href === "#/usage/budgets" ? "View budgets →"
     : href.startsWith("#/usage") ? "View usage →"
     : href === "#/settings" ? "Open settings →"
@@ -321,6 +322,34 @@ export function describeActivity(entry: ActivityView): string {
   const where = entry.poolId ? `pool ${entry.poolId}` : "the fleet";
   if (entry.kind === "operation" && entry.operation) {
     const { phase, finished, errorCode, lastOutcome, uncertain, target, inventoryFailure, refusedRunner } = entry.operation;
+    if (entry.action === "cancel-job" || entry.action === "reorder-job" || entry.action === "retry-job" ||
+        entry.action === "retry-build" || entry.action === "pause-intake" || entry.action === "resume-intake") {
+      const detail = typeof target === "object" && target !== null ? target as Record<string, unknown> : {};
+      const label = typeof detail.label === "string" && detail.label ? detail.label : typeof detail.jobId === "string" ? detail.jobId : "job";
+      if (entry.action === "cancel-job") {
+        return `Canceled job ${label}${detail.replaceRunner === true ? " and replaced runner" : ""} on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "reorder-job") {
+        const fromPos = typeof detail.oldPosition === "number" ? `#${detail.oldPosition}` : "";
+        const toPos = typeof detail.newPosition === "number" ? `#${detail.newPosition}` : "";
+        const fallback = detail.fallbackUsed === true ? " (cancel and requeue)" : "";
+        return `Reordered job ${label}${fromPos && toPos ? ` from ${fromPos} to ${toPos}` : ""}${fallback} on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "retry-job") {
+        const hp = detail.highPriority === true ? " with high priority" : "";
+        return `Retried job ${label}${hp} on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "retry-build") {
+        const count = Array.isArray(detail.retriedJobIds) ? detail.retriedJobIds.length : 0;
+        const buildNum = typeof detail.buildNumber === "number" ? ` #${detail.buildNumber}` : "";
+        const hp = detail.highPriority === true ? " with high priority" : "";
+        return `Retried ${count} failed ${count === 1 ? "job" : "jobs"} in build${buildNum}${hp} on ${where}, started by ${who(entry.actor)}.`;
+      }
+      if (entry.action === "pause-intake") {
+        return `Paused pool intake on ${where}, started by ${who(entry.actor)}.`;
+      }
+      return `Resumed pool intake on ${where}, started by ${who(entry.actor)}.`;
+    }
     const runners = typeof target === "object" && target !== null && "runners" in target ? ` to ${(target as { runners: number }).runners}` : "";
     const code = finished ? errorCode : lastOutcome;
     const registrationError = code?.startsWith("registration-unknown-")

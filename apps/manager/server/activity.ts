@@ -12,6 +12,7 @@ import {
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
+import type { PoolQueueAlertSummary } from "./jobs.ts";
 import { isBunnyReadyStatus, withFleetDeadline } from "./observe.ts";
 import {
   defaultPodResourceCeiling, ephemeralStorageCriticalRatio, ephemeralStorageWarningRatio, validatePoolResources,
@@ -36,6 +37,8 @@ export interface ActivityRoutesOptions {
   /** The fleet reader: the same shared provider observations the dashboard uses. */
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
   readPodCeiling?(): Promise<PodResourceCeiling>;
+  /** Optional live queue summaries for oldest-wait threshold alerting. */
+  readQueueSummaries?(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<ReadonlyMap<string, PoolQueueAlertSummary>>;
   bunny: Pick<BunnyClient, "getLogs">;
   inventoryStartupFailure?: () => ProviderFailure | null;
   statisticsPermissionMissing?: () => boolean;
@@ -191,6 +194,7 @@ export function computeAlerts(input: {
   facts: AlertFacts;
   budgets: readonly StoredBudget[] | null;
   podCeiling?: PodResourceCeiling;
+  queueSummaries?: ReadonlyMap<string, PoolQueueAlertSummary>;
   inventoryStartupFailure?: ProviderFailure | null;
   statisticsPermissionMissing?: boolean;
   collectionFailures?: CollectionFailures;
@@ -481,6 +485,26 @@ export function computeAlerts(input: {
       eventFingerprint: "cost-collection-unavailable",
       message: "Some Bunny cost readings for this pool could not be collected in the last attempt.",
     });
+    const queueSummary = input.queueSummaries?.get(pool.id);
+    if (
+      queueSummary &&
+      queueSummary.queueDepth > 0 &&
+      queueSummary.oldestWaitSeconds !== null &&
+      queueSummary.oldestWaitSeconds >= queueSummary.oldestWaitAlertThresholdSeconds
+    ) {
+      const waitMin = Math.max(1, Math.round(queueSummary.oldestWaitSeconds / 60));
+      const thresholdMin = Math.max(1, Math.round(queueSummary.oldestWaitAlertThresholdSeconds / 60));
+      alerts.push({
+        key: stableAlertKey(["queue-wait-high", pool.id]),
+        kind: "queue-wait-high",
+        severity: queueSummary.oldestWaitSeconds >= queueSummary.oldestWaitAlertThresholdSeconds * 2 ? "critical" : "warning",
+        poolId: pool.id,
+        poolName: pool.name,
+        link: `#/jobs?pool=${encodeURIComponent(pool.id)}`,
+        eventFingerprint: `queue-wait:${Math.floor(queueSummary.oldestWaitSeconds / 60)}`,
+        message: `${pool.name} has ${queueSummary.queueDepth} waiting ${queueSummary.queueDepth === 1 ? "job" : "jobs"} (oldest waiting ${waitMin}m, threshold ${thresholdMin}m).`,
+      });
+    }
     if (!pool.current) {
       alerts.push({
         key: stableAlertKey(["provider-stale", pool.id]),
@@ -731,18 +755,20 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     if (pending) return pending.then(({ snapshot }) => snapshot);
     const gen = generation;
     const request = (async () => {
-      const [pools, rawFacts, databaseBytes, budgets, podCeiling] = await Promise.all([
+      const scope = poolIds === "*" ? { allPools: true as const } : { poolIds };
+      const [pools, rawFacts, databaseBytes, budgets, podCeiling, queueSummaries] = await Promise.all([
         // The fleet reader's own budget, so a slow provider can't hold the page past its timeout.
-        withFleetDeadline(deadline - responseReserveMs, () => options.readPools(poolIds === "*" ? { allPools: true } : { poolIds })),
+        withFleetDeadline(deadline - responseReserveMs, () => options.readPools(scope)),
         readAlertFacts(options.store, poolIds, time, { databaseBytes: null }),
         readCachedDatabaseBytes(),
         readBudgetDetails(poolIds, deadline),
         options.readPodCeiling ? options.readPodCeiling().catch(() => defaultPodResourceCeiling) : Promise.resolve(defaultPodResourceCeiling),
+        options.readQueueSummaries ? options.readQueueSummaries(scope).catch(() => new Map<string, PoolQueueAlertSummary>()) : Promise.resolve(new Map<string, PoolQueueAlertSummary>()),
       ]);
       // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
       const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
       const activeAlerts: ActiveAlertInput[] = computeAlerts({
-        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, podCeiling, now: time, collectionFailures,
+        pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, podCeiling, queueSummaries, now: time, collectionFailures,
         inventoryStartupFailure: startupFailure,
         statisticsPermissionMissing,
       });

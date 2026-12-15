@@ -1,0 +1,339 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
+import { describeActivity, safeAlertLink } from "./activity-model.ts";
+import { dashboardHref, parseDashboardRoute, resolveGoShortcut } from "./dashboard-navigation.ts";
+import { PoolDirectory } from "./dashboard-pages.tsx";
+import type { ContainerRow, Pool } from "./fleet-model.ts";
+import { PoolsPanel } from "./fleet-view.tsx";
+import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
+import { IconButton, JobsPanel } from "./jobs.tsx";
+import { RunnerDetail } from "./runner-detail.tsx";
+
+const managerSession: JobsSession = {
+  role: "manager",
+  pools: "*",
+  csrfToken: "csrf-token",
+  capabilities: {
+    pool: ["view-status", "pause-agent", "resume-agent", "scale", "replace-runner"],
+    installation: ["pause-fleet"],
+  },
+};
+
+const sampleRunning: RunningJobView = {
+  id: "00000000-0000-4000-8000-000000000101",
+  graphqlId: "Job---run1",
+  buildId: "00000000-0000-4000-8000-000000000901",
+  buildNumber: 42,
+  pipelineSlug: "app",
+  pipelineName: "App CI",
+  repository: "acme/app",
+  label: "Unit tests",
+  webUrl: "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000101",
+  poolId: "pool-a",
+  poolName: "Linux CI",
+  queue: "ci-linux",
+  runnerId: "runner-1",
+  runnerName: "ci-01",
+  agentId: "00000000-0000-4000-8000-000000000201",
+  agentName: "ci-01",
+  queuedAt: 1_700_000_000_000,
+  startedAt: 1_700_000_060_000,
+  runnerUsage: {
+    memoryBytes: 2 * 1024 ** 3,
+    memoryLimitBytes: 4 * 1024 ** 3,
+    configuredMemoryBytes: 4 * 1024 ** 3,
+    podMemoryLimitBytes: 8 * 1024 ** 3,
+    diskBytes: 3 * 1024 ** 3,
+    diskLimitBytes: 20 * 1024 ** 3,
+    buildsBytes: 1024 ** 3,
+  },
+};
+
+const samplePoolSummary: PoolQueueSummaryView = {
+  poolId: "pool-a",
+  poolName: "Linux CI",
+  queue: "ci-linux",
+  runningCount: 1,
+  queueDepth: 2,
+  oldestWaitSeconds: 420,
+  intakePaused: false,
+  oldestWaitAlertThresholdSeconds: 300,
+  waitThresholdExceeded: true,
+  canStartRunner: true,
+  inFlight: 1,
+  effectiveOperatingMaximum: 4,
+  currentJobs: [{
+    id: sampleRunning.id,
+    label: sampleRunning.label,
+    webUrl: sampleRunning.webUrl,
+    startedAt: sampleRunning.startedAt,
+    runnerId: sampleRunning.runnerId,
+    runnerName: sampleRunning.runnerName,
+    pipelineName: sampleRunning.pipelineName,
+  }],
+};
+
+const sampleJobsResponse: JobsResponse = {
+  access: { githubUserId: 100, pools: "*" },
+  running: [sampleRunning],
+  waiting: [
+    {
+      id: "00000000-0000-4000-8000-000000000102",
+      graphqlId: "Job---w1",
+      buildId: "00000000-0000-4000-8000-000000000901",
+      buildNumber: 42,
+      pipelineSlug: "app",
+      pipelineName: "App CI",
+      repository: "acme/app",
+      label: "Lint",
+      webUrl: "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000102",
+      poolId: "pool-a",
+      poolName: "Linux CI",
+      queue: "ci-linux",
+      agentQueryRules: ["queue=ci-linux"],
+      priority: 10,
+      position: 1,
+      queuedAt: 1_700_000_000_000,
+      waitSeconds: 420,
+      waitingReason: "Starting a runner",
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000103",
+      graphqlId: "Job---w2",
+      buildId: "00000000-0000-4000-8000-000000000902",
+      buildNumber: 43,
+      pipelineSlug: "app",
+      pipelineName: "App CI",
+      repository: "acme/app",
+      label: "Package",
+      webUrl: "https://buildkite.com/acme/app/builds/43#00000000-0000-4000-8000-000000000103",
+      poolId: "pool-a",
+      poolName: "Linux CI",
+      queue: "ci-linux",
+      agentQueryRules: ["queue=ci-linux"],
+      priority: 0,
+      position: 2,
+      queuedAt: 1_700_000_120_000,
+      waitSeconds: 300,
+      waitingReason: "Pool at its maximum runners",
+    },
+  ],
+  recentFailed: [
+    {
+      id: "00000000-0000-4000-8000-000000000104",
+      buildId: "00000000-0000-4000-8000-000000000900",
+      buildNumber: 41,
+      pipelineSlug: "app",
+      pipelineName: "App CI",
+      repository: "acme/app",
+      label: "Integration",
+      state: "failed",
+      webUrl: "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000104",
+      poolId: "pool-a",
+      poolName: "Linux CI",
+      queue: "ci-linux",
+      finishedAt: 1_699_999_900_000,
+      exitStatus: 137,
+      failureReason: "Exited with status 137 (killed / out of memory)",
+      retriedInJobId: null,
+      retriedInJobUrl: null,
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000105",
+      buildId: "00000000-0000-4000-8000-000000000900",
+      buildNumber: 41,
+      pipelineSlug: "app",
+      pipelineName: "App CI",
+      repository: "acme/app",
+      label: "E2E",
+      state: "canceled",
+      webUrl: "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000105",
+      poolId: "pool-a",
+      poolName: "Linux CI",
+      queue: "ci-linux",
+      finishedAt: 1_699_999_920_000,
+      exitStatus: null,
+      failureReason: "Canceled",
+      retriedInJobId: null,
+      retriedInJobUrl: null,
+    },
+  ],
+  pools: [samplePoolSummary],
+  writesEnabled: true,
+  missingRetirementChecks: [],
+  generatedAt: 1_700_000_420_000,
+};
+
+test("JobsPanel renders running jobs, waiting queue, recent failed retries, and ensures every icon button has aria-label and title", () => {
+  const html = renderToStaticMarkup(<JobsPanel data={sampleJobsResponse} session={managerSession} />);
+
+  // Running job content
+  expect(html).toContain("Running jobs");
+  expect(html).toContain("Unit tests");
+  expect(html).toContain("App CI");
+  expect(html).toContain("acme/app");
+  expect(html).toContain("ci-01");
+  expect(html).toContain("RAM: 2 GiB / 4 GiB (50%)");
+  expect(html).toContain("Disk: 3 GiB / 20 GiB (15%)");
+
+  // Waiting queue content
+  expect(html).toContain("Waiting queue");
+  expect(html).toContain("Queue depth 2");
+  expect(html).toContain("Oldest wait 7m");
+  expect(html).toContain("Starting a runner");
+  expect(html).toContain("Pool at its maximum runners");
+
+  // Recent failed & canceled retries
+  expect(html).toContain("Recent failed &amp; canceled jobs");
+  expect(html).toContain("Exited with status 137 (killed / out of memory)");
+  expect(html).toContain("Retry all failed (2)");
+
+  // Operator prose never uses "ceiling"
+  expect(html.toLowerCase()).not.toContain("ceiling");
+
+  // Every rendered icon button (button or anchor) MUST carry non-empty aria-label and title, plus aria-hidden SVG.
+  const iconControls = [...html.matchAll(/<(?:button|a)\b[^>]*class="[^"]*\bicon-button\b[^"]*"[^>]*>/g)];
+  expect(iconControls.length).toBeGreaterThanOrEqual(15);
+  for (const match of iconControls) {
+    const tag = match[0];
+    expect(tag).toMatch(/aria-label="[^"]+"/);
+    expect(tag).toMatch(/title="[^"]+"/);
+  }
+  // Destructive cancel & replace controls use danger styling.
+  expect(html).toContain("icon-button-danger");
+});
+
+test("IconButton renders accessible anchor for external links and accessible button for actions", () => {
+  const linkHtml = renderToStaticMarkup(<IconButton icon="external" label="Open build" href="https://buildkite.com/org/p/builds/1" />);
+  expect(linkHtml).toContain('aria-label="Open build"');
+  expect(linkHtml).toContain('title="Open build"');
+  expect(linkHtml).toContain('rel="noopener noreferrer"');
+  expect(linkHtml).toContain('aria-hidden="true"');
+
+  const dangerHtml = renderToStaticMarkup(<IconButton icon="cancel" label="Cancel job" tone="danger" />);
+  expect(dangerHtml).toContain('aria-label="Cancel job"');
+  expect(dangerHtml).toContain('title="Cancel job"');
+  expect(dangerHtml).toContain("icon-button-danger");
+});
+
+test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus queue depth and oldest wait", () => {
+  const makePool = (busy: boolean): Pool => ({
+    id: "pool-a",
+    revision: 1,
+    name: "Linux CI",
+    queue: "ci-linux",
+    region: "DE",
+    status: "observed",
+    desired: 1,
+    inFlight: 1,
+    observed: 1,
+    lastObservedAt: 1_700_000_000_000,
+    podCeiling: defaultPodResourceCeiling,
+    agentsReadable: true,
+    queueAgents: [],
+    runners: [{
+      id: "runner-1",
+      name: "ci-01",
+      state: "ready",
+      release: "0.2.0",
+      digest: null,
+      pods: [{
+        id: "pod-1",
+        region: "DE",
+        firstSeenAt: null,
+        status: "running",
+        agent: busy ? {
+          id: "agent-1",
+          name: "ci-01",
+          connection: "connected",
+          activity: "busy",
+          paused: false,
+          job: { id: sampleRunning.id, label: "Unit tests", startedAt: sampleRunning.startedAt, webUrl: sampleRunning.webUrl },
+        } : {
+          id: "agent-1",
+          name: "ci-01",
+          connection: "connected",
+          activity: "idle",
+          paused: false,
+          job: null,
+        },
+        reported: null,
+        cpuCores: 0.5,
+        cpuLimitCores: 4,
+        ramBytes: 1024 ** 3,
+        ramLimitBytes: 8 * 1024 ** 3,
+        ephemeralBytes: null,
+        ephemeralLimitBytes: null,
+        egressBytesPerSecond: null,
+        containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
+      }],
+    }],
+  });
+
+  const busyPool = makePool(true);
+  const idlePool = makePool(false);
+  const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
+
+  const busyPoolHtml = renderToStaticMarkup(<PoolsPanel pool={busyPool} status="" actions={actions} queueSummary={samplePoolSummary} />);
+  expect(busyPoolHtml).toContain("Current job:");
+  expect(busyPoolHtml).toContain("Unit tests");
+  expect(busyPoolHtml).toContain("Queue: 2");
+  expect(busyPoolHtml).toContain("Oldest wait 7m");
+
+  const idlePoolHtml = renderToStaticMarkup(<PoolsPanel pool={idlePool} status="" actions={actions} />);
+  expect(idlePoolHtml).toContain("Current job:");
+  expect(idlePoolHtml).toContain(">Idle<");
+
+  const directoryHtml = renderToStaticMarkup(
+    <PoolDirectory pools={[busyPool]} queueSummaries={new Map([["pool-a", samplePoolSummary]])} />,
+  );
+  expect(directoryHtml).toContain("Running: Unit tests");
+  expect(directoryHtml).toContain("2 waiting · oldest 7m");
+
+  const makeRow = (pool: Pool): ContainerRow => ({
+    key: "runner-1:pod-1:c-1",
+    worker: "ci-01",
+    state: "Idle",
+    pool,
+    runner: pool.runners![0]!,
+    pod: pool.runners![0]!.pods[0]!,
+    container: pool.runners![0]!.pods[0]!.containers[0]!,
+    agent: pool.runners![0]!.pods[0]!.agent && pool.runners![0]!.pods[0]!.agent !== "unknown" ? pool.runners![0]!.pods[0]!.agent : null,
+  });
+
+  const busyDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(busyPool)} viewLogs={false} liveJob={sampleRunning} />);
+  expect(busyDetailHtml).toContain("Unit tests");
+  expect(busyDetailHtml).toContain("App CI #42");
+
+  const idleDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(idlePool)} viewLogs={false} />);
+  expect(idleDetailHtml).toContain("Idle — waiting for the next Buildkite job.");
+});
+
+test("navigation routes and activity formatting support #/jobs, pool query params, shortcuts, and job audit entries", () => {
+  expect(parseDashboardRoute("#/jobs")).toEqual({ section: "jobs" });
+  expect(parseDashboardRoute("#/jobs?pool=pool-a")).toEqual({ section: "jobs", poolId: "pool-a" });
+  expect(dashboardHref({ section: "jobs", poolId: "pool-a" })).toBe("#/jobs?pool=pool-a");
+  expect(resolveGoShortcut("j")).toBe("jobs");
+
+  expect(safeAlertLink({ kind: "queue-wait-high", severity: "warning", message: "High wait", link: "#/jobs?pool=pool-a" }))
+    .toEqual({ href: "#/jobs?pool=pool-a", label: "View jobs →" });
+
+  expect(describeActivity({
+    at: 1,
+    kind: "operation",
+    poolId: "pool-a",
+    actor: "github:100",
+    action: "reorder-job",
+    operation: {
+      id: "op-1",
+      phase: "done",
+      reason: "api",
+      target: { label: "Deploy", oldPosition: 3, newPosition: 1, fallbackUsed: true },
+      errorCode: null,
+      finished: true,
+      uncertain: false,
+      lastOutcome: "ok",
+    },
+  })).toBe("Reordered job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.");
+});

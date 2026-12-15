@@ -2,6 +2,7 @@ import type { AnalyticsEvent } from "../../packages/metrics/analytics.ts";
 
 export const dashboardSections = [
   { id: "fleet", label: "Fleet" },
+  { id: "jobs", label: "Jobs" },
   { id: "pools", label: "Pools" },
   { id: "setup", label: "New pool" },
   { id: "activity", label: "Activity" },
@@ -36,7 +37,8 @@ export type AnalyticsTab = typeof analyticsTabs[number]["id"];
 
 export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage" | "history"> }
+  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage" | "history" | "jobs"> }
+  | { section: "jobs"; poolId?: string }
   | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string }
   | { section: "usage"; tab?: UsageTab }
@@ -49,6 +51,14 @@ export function analyticsEventHref(event: ActivityLink): string {
 }
 
 export function parseDashboardRoute(fragment: string): DashboardRoute {
+  if (fragment.startsWith("#/jobs?")) {
+    const params = new URLSearchParams(fragment.slice("#/jobs?".length));
+    const poolId = params.get("pool");
+    if (poolId && /^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) && poolId !== "." && poolId !== "..") {
+      return { section: "jobs", poolId };
+    }
+    return { section: "jobs" };
+  }
   if (fragment.startsWith("#/activity?")) {
     const params = new URLSearchParams(fragment.slice("#/activity?".length));
     const id = params.get("event");
@@ -88,6 +98,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 }
 
 export function dashboardHref(route: DashboardRoute): string {
+  if (route.section === "jobs" && route.poolId) return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;
   if (route.section === "history" && route.tab !== undefined) return `#/analytics/${route.tab}`;
@@ -129,6 +140,7 @@ export function takeDashboardDestination(browser: DashboardBrowser): string | nu
 
 export const navigationShortcuts: ReadonlyArray<{ key: string; section: DashboardSection; label: string }> = [
   { key: "f", section: "fleet", label: "Fleet" },
+  { key: "j", section: "jobs", label: "Jobs" },
   { key: "p", section: "pools", label: "Pools" },
   { key: "a", section: "activity", label: "Activity" },
   { key: "h", section: "history", label: "Analytics" },

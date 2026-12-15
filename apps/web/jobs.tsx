@@ -1,0 +1,950 @@
+import { QueryObserver } from "@tanstack/react-query";
+import { useMemo, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { dashboardHref } from "./dashboard-navigation.ts";
+import { bytes, count, formatDuration } from "./fleet-model.ts";
+import { Badge, formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
+import {
+  canManagePoolJobs,
+  filterJobsByPool,
+  formatWaitSeconds,
+  groupFailedJobsByBuild,
+  safeExternalJobUrl,
+  waitingReasonTone,
+  type JobsResponse,
+  type JobsSession,
+  type PoolQueueSummaryView,
+  type RecentFailedJobView,
+  type RunningJobView,
+  type WaitingJobView,
+} from "./jobs-model.ts";
+import { fetchJson, queries } from "./queries.ts";
+import { failure, send } from "./settings.ts";
+import { Button } from "./ui/button.tsx";
+import { Card, CardTitle } from "./ui/card.tsx";
+
+export type JobIconName =
+  | "cancel"
+  | "replace"
+  | "start"
+  | "pause"
+  | "resume"
+  | "move-up"
+  | "move-down"
+  | "move-top"
+  | "retry"
+  | "retry-high"
+  | "external";
+
+const iconPaths: Record<JobIconName, string> = {
+  cancel: "M18 6 6 18M6 6l12 12",
+  replace: "M21 12a9 9 0 0 1-15.3 6.4M3 12a9 9 0 0 1 15.3-6.4M21 4v5h-5M3 20v-5h5",
+  start: "M7 5l12 7-12 7V5z",
+  pause: "M7 5h4v14H7zM13 5h4v14h-4z",
+  resume: "M7 5l12 7-12 7V5z",
+  "move-up": "M12 19V5M5 12l7-7 7 7",
+  "move-down": "M12 5v14M19 12l-7 7-7-7",
+  "move-top": "M5 4h14M12 20V8M6 14l6-6 6 6",
+  retry: "M21 12a9 9 0 1 1-2.64-6.36M21 4v6h-6",
+  "retry-high": "M13 2 4 14h7l-1 8 9-12h-7l1-8z",
+  external: "M14 4h6v6M10 14 20 4M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
+};
+
+/** Compact accessible icon button (or external anchor) with crisp inline SVG, aria-label, and tooltip. */
+export function IconButton({
+  icon,
+  label,
+  tooltip,
+  tone = "default",
+  disabled = false,
+  busy = false,
+  href,
+  onClick,
+}: {
+  icon: JobIconName;
+  label: string;
+  tooltip?: string;
+  tone?: "default" | "primary" | "danger";
+  disabled?: boolean;
+  busy?: boolean;
+  href?: string;
+  onClick?: () => void;
+}) {
+  const titleText = tooltip ?? label;
+  const toneClass = tone === "danger" ? " icon-button-danger" : tone === "primary" ? " icon-button-primary" : "";
+  const svg = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d={iconPaths[icon]} />
+  </svg>;
+
+  if (href) {
+    return <a
+      className={`icon-button${toneClass}`}
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={label}
+      title={titleText}
+    >
+      {svg}
+    </a>;
+  }
+
+  return <button
+    type="button"
+    className={`icon-button${toneClass}`}
+    aria-label={label}
+    title={titleText}
+    aria-busy={busy || undefined}
+    disabled={disabled || busy}
+    onClick={onClick}
+  >
+    {svg}
+  </button>;
+}
+
+function LiveElapsedCell({ since }: { since: number | null }) {
+  const now = useSecondClock();
+  if (since === null) return <span>—</span>;
+  return <span className="elapsed-time" title={new Date(since).toLocaleString()}>
+    {formatDuration(Math.max(0, now - since))}
+  </span>;
+}
+
+function LiveWaitCell({ queuedAt, fallbackSeconds }: { queuedAt: number | null; fallbackSeconds: number | null }) {
+  const now = useSecondClock();
+  const seconds = queuedAt !== null ? Math.max(0, Math.floor((now - queuedAt) / 1_000)) : fallbackSeconds;
+  return <span className="elapsed-time" title={queuedAt ? new Date(queuedAt).toLocaleString() : undefined}>
+    {formatWaitSeconds(seconds)}
+  </span>;
+}
+
+interface PendingConfirmation {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone: "danger" | "default";
+  execute: () => Promise<void>;
+}
+
+function ConfirmationBanner({
+  confirmation,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  confirmation: PendingConfirmation;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return <div className="jobs-confirm-dialog" role="alertdialog" aria-labelledby="jobs-confirm-title" aria-describedby="jobs-confirm-desc">
+    <div className="jobs-confirm-body">
+      <h3 id="jobs-confirm-title">{confirmation.title}</h3>
+      <p id="jobs-confirm-desc">{confirmation.description}</p>
+    </div>
+    <div className="jobs-confirm-actions">
+      <Button variant="outline" disabled={busy} onClick={onCancel}>Keep as is</Button>
+      <Button variant={confirmation.tone === "danger" ? "destructive" : "default"} disabled={busy} onClick={onConfirm}>
+        {busy ? "Working…" : confirmation.confirmLabel}
+      </Button>
+    </div>
+  </div>;
+}
+
+function sessionForSend(session: JobsSession) {
+  return {
+    csrfToken: session.csrfToken,
+    capabilities: {
+      pool: [...session.capabilities.pool],
+      installation: [...session.capabilities.installation],
+    },
+  };
+}
+
+function PoolQueueCard({
+  pool,
+  session,
+  writesEnabled,
+  busyKey,
+  onStartRunner,
+  onToggleIntake,
+}: {
+  pool: PoolQueueSummaryView;
+  session: JobsSession | null;
+  writesEnabled: boolean;
+  busyKey: string | null;
+  onStartRunner: (pool: PoolQueueSummaryView) => void;
+  onToggleIntake: (pool: PoolQueueSummaryView, paused: boolean) => void;
+}) {
+  const canScale = writesEnabled && canManagePoolJobs(session, pool.poolId, "scale");
+  const canPause = writesEnabled && canManagePoolJobs(session, pool.poolId, pool.intakePaused ? "resume-agent" : "pause-agent");
+  const startBusy = busyKey === `start:${pool.poolId}`;
+  const intakeBusy = busyKey === `intake:${pool.poolId}`;
+  const startDisabled = !canScale || !pool.canStartRunner || busyKey !== null;
+  const startTooltip = !writesEnabled
+    ? "Provider writes are off"
+    : !canManagePoolJobs(session, pool.poolId, "scale")
+      ? "Manager access required to start a runner"
+      : !pool.canStartRunner
+        ? "Pool is already at its maximum runners or turned off"
+        : `Start a runner now in ${pool.poolName}`;
+  const intakeLabel = pool.intakePaused ? `Resume intake for ${pool.poolName}` : `Pause intake for ${pool.poolName}`;
+
+  return <article className="jobs-pool-card">
+    <div className="jobs-pool-card-head">
+      <div>
+        <a className="jobs-pool-name" href={dashboardHref({ section: "pools", poolId: pool.poolId })}>{pool.poolName}</a>
+        <p className="muted jobs-pool-sub">{pool.queue} · {count(pool.inFlight)}/{pool.effectiveOperatingMaximum === null ? "—" : count(pool.effectiveOperatingMaximum)} runners</p>
+      </div>
+      <div className="job-actions-cell">
+        <IconButton
+          icon="start"
+          label={`Start runner now in ${pool.poolName}`}
+          tooltip={startTooltip}
+          tone="primary"
+          disabled={startDisabled}
+          busy={startBusy}
+          onClick={() => onStartRunner(pool)}
+        />
+        <IconButton
+          icon={pool.intakePaused ? "resume" : "pause"}
+          label={intakeLabel}
+          tooltip={canPause ? intakeLabel : "Manager access required to change pool intake"}
+          disabled={!canPause || busyKey !== null}
+          busy={intakeBusy}
+          onClick={() => onToggleIntake(pool, !pool.intakePaused)}
+        />
+      </div>
+    </div>
+    <div className="jobs-pool-stats">
+      <Badge label={`${count(pool.runningCount)} running`} tone={pool.runningCount > 0 ? "active" : undefined} />
+      <Badge label={`${count(pool.queueDepth)} waiting`} tone={pool.queueDepth > 0 ? "attention" : "good"} />
+      {pool.oldestWaitSeconds !== null && <Badge
+        label={`Oldest wait ${formatWaitSeconds(pool.oldestWaitSeconds)}`}
+        tone={pool.waitThresholdExceeded ? "critical" : undefined}
+        title={`Alert threshold: ${formatWaitSeconds(pool.oldestWaitAlertThresholdSeconds)}`}
+      />}
+      {pool.intakePaused && <Badge label="Intake paused" tone="attention" />}
+    </div>
+  </article>;
+}
+
+export function JobsPanel({
+  data,
+  session,
+  selectedPoolId = "",
+  onSelectPool,
+  onMutated,
+}: {
+  data: JobsResponse;
+  session: JobsSession | null;
+  selectedPoolId?: string;
+  onSelectPool?: (poolId: string) => void;
+  onMutated?: () => void;
+}) {
+  const [localPoolFilter, setLocalPoolFilter] = useState(selectedPoolId);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ message: string; tone?: "error" | "warning" } | null>(null);
+  const [confirmation, setConfirmation] = useState<PendingConfirmation | null>(null);
+
+  const activePoolId = onSelectPool ? selectedPoolId : localPoolFilter;
+  const setPoolFilter = (next: string) => {
+    if (onSelectPool) onSelectPool(next);
+    else setLocalPoolFilter(next);
+  };
+
+  const scoped = useMemo(() => filterJobsByPool(data, activePoolId), [data, activePoolId]);
+  const failedGroups = useMemo(() => groupFailedJobsByBuild(scoped.recentFailed), [scoped.recentFailed]);
+
+  const oldestWaitingSeconds = useMemo(() => {
+    let oldest: number | null = null;
+    for (const job of scoped.waiting) {
+      if (job.waitSeconds !== null) {
+        oldest = oldest === null ? job.waitSeconds : Math.max(oldest, job.waitSeconds);
+      }
+    }
+    return oldest;
+  }, [scoped.waiting]);
+
+  const waitingCountByPool = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const job of scoped.waiting) {
+      const key = job.poolId ?? "__unmatched__";
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [scoped.waiting]);
+
+  async function runAction(key: string, task: () => Promise<void>) {
+    setBusyKey(key);
+    setFeedback(null);
+    try {
+      await task();
+    } catch {
+      setFeedback({ message: "Could not reach the manager to complete that action.", tone: "error" });
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function executeCancel(job: { id: string; pipelineSlug: string; buildNumber: number; poolId: string | null; graphqlId?: string | null; label: string }) {
+    if (!session) return;
+    await runAction(`cancel:${job.id}`, async () => {
+      const res = await send("/v1/jobs/cancel", sessionForSend(session), "POST", {
+        jobId: job.id,
+        pipelineSlug: job.pipelineSlug,
+        buildNumber: job.buildNumber,
+        poolId: job.poolId,
+        graphqlId: job.graphqlId ?? null,
+        label: job.label,
+      });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({ message: `Canceled job ${job.label}.` });
+      onMutated?.();
+    });
+  }
+
+  async function executeCancelAndReplace(job: RunningJobView) {
+    if (!session || !job.poolId || !job.runnerId) return;
+    await runAction(`replace:${job.id}`, async () => {
+      const res = await send("/v1/jobs/cancel-and-replace", sessionForSend(session), "POST", {
+        jobId: job.id,
+        pipelineSlug: job.pipelineSlug,
+        buildNumber: job.buildNumber,
+        poolId: job.poolId,
+        runnerId: job.runnerId,
+        graphqlId: job.graphqlId,
+        label: job.label,
+      });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({ message: `Canceled ${job.label} and started runner replacement for ${job.runnerName ?? job.runnerId}.` });
+      onMutated?.();
+    });
+  }
+
+  async function executeStartRunner(pool: PoolQueueSummaryView) {
+    if (!session) return;
+    await runAction(`start:${pool.poolId}`, async () => {
+      const res = await send("/v1/jobs/start-runner", sessionForSend(session), "POST", { poolId: pool.poolId });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({ message: `Starting a runner in ${pool.poolName}.` });
+      onMutated?.();
+    });
+  }
+
+  async function executeToggleIntake(pool: PoolQueueSummaryView, paused: boolean) {
+    if (!session) return;
+    await runAction(`intake:${pool.poolId}`, async () => {
+      const res = await send("/v1/jobs/intake", sessionForSend(session), "POST", { poolId: pool.poolId, paused });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({ message: paused ? `Paused pool intake for ${pool.poolName}.` : `Resumed pool intake for ${pool.poolName}.` });
+      onMutated?.();
+    });
+  }
+
+  async function executeReorder(job: WaitingJobView, direction: "up" | "down" | "top", allowFallback = false) {
+    if (!session) return;
+    await runAction(`reorder:${job.id}`, async () => {
+      const res = await send("/v1/jobs/reorder", sessionForSend(session), "POST", {
+        jobId: job.id,
+        pipelineSlug: job.pipelineSlug,
+        buildNumber: job.buildNumber,
+        poolId: job.poolId,
+        graphqlId: job.graphqlId,
+        label: job.label,
+        direction,
+        allowFallback,
+      });
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null) as { requiresFallback?: boolean; message?: string; oldPosition?: number; newPosition?: number } | null;
+        if (body?.requiresFallback) {
+          setConfirmation({
+            title: "Cancel and requeue to change queue order?",
+            description: `${body.message ?? "Buildkite cannot change the priority of an already-queued job in place."} Moving "${job.label}" from #${body.oldPosition ?? job.position} to #${body.newPosition ?? 1} will cancel the waiting job and requeue it with the new priority.`,
+            confirmLabel: "Cancel and requeue",
+            tone: "danger",
+            execute: () => executeReorder(job, direction, true),
+          });
+          return;
+        }
+      }
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      const body = await res.json().catch(() => null) as { oldPosition?: number; newPosition?: number; fallbackUsed?: boolean } | null;
+      setFeedback({
+        message: body?.fallbackUsed
+          ? `Canceled and requeued "${job.label}" from #${body.oldPosition ?? job.position} to #${body.newPosition ?? 1}.`
+          : `Moved "${job.label}" from #${body?.oldPosition ?? job.position} to #${body?.newPosition ?? job.position}.`,
+      });
+      onMutated?.();
+    });
+  }
+
+  async function executeRetry(job: RecentFailedJobView, highPriority: boolean) {
+    if (!session) return;
+    await runAction(`retry:${job.id}:${highPriority ? "high" : "normal"}`, async () => {
+      const res = await send("/v1/jobs/retry", sessionForSend(session), "POST", {
+        jobId: job.id,
+        pipelineSlug: job.pipelineSlug,
+        buildNumber: job.buildNumber,
+        poolId: job.poolId,
+        label: job.label,
+        failureReason: job.failureReason,
+        highPriority,
+      });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      setFeedback({
+        message: highPriority
+          ? `Retried "${job.label}" with high priority.`
+          : `Retried "${job.label}".`,
+      });
+      onMutated?.();
+    });
+  }
+
+  async function executeRetryBuild(group: { pipelineSlug: string; pipelineName: string; buildNumber: number; poolId: string | null; jobs: RecentFailedJobView[] }, highPriority: boolean) {
+    if (!session) return;
+    await runAction(`retry-build:${group.pipelineSlug}:${group.buildNumber}:${highPriority ? "high" : "normal"}`, async () => {
+      const res = await send("/v1/jobs/retry-build", sessionForSend(session), "POST", {
+        pipelineSlug: group.pipelineSlug,
+        buildNumber: group.buildNumber,
+        poolId: group.poolId,
+        jobIds: group.jobs.map((j) => j.id),
+        highPriority,
+      });
+      if (!res.ok) {
+        setFeedback({ message: await failure(res), tone: "error" });
+        return;
+      }
+      const body = await res.json().catch(() => null) as { retried?: unknown[] } | null;
+      const n = body?.retried?.length ?? group.jobs.length;
+      setFeedback({
+        message: `Retried ${n} failed ${n === 1 ? "job" : "jobs"} in ${group.pipelineName} #${group.buildNumber}${highPriority ? " with high priority" : ""}.`,
+      });
+      onMutated?.();
+    });
+  }
+
+  function requestCancelRunning(job: RunningJobView) {
+    setConfirmation({
+      title: `Cancel running job "${job.label}"?`,
+      description: `This stops ${job.pipelineName} #${job.buildNumber}${job.runnerName ? ` on runner ${job.runnerName}` : ""} in Buildkite.`,
+      confirmLabel: "Cancel job",
+      tone: "danger",
+      execute: () => executeCancel(job),
+    });
+  }
+
+  function requestCancelAndReplace(job: RunningJobView) {
+    setConfirmation({
+      title: `Cancel job and replace runner ${job.runnerName ?? ""}?`,
+      description: `This cancels "${job.label}" in Buildkite and starts replacing runner ${job.runnerName ?? job.runnerId ?? ""} with a fresh container.`,
+      confirmLabel: "Cancel & replace runner",
+      tone: "danger",
+      execute: () => executeCancelAndReplace(job),
+    });
+  }
+
+  function requestCancelWaiting(job: WaitingJobView) {
+    setConfirmation({
+      title: `Cancel waiting job "${job.label}"?`,
+      description: `This cancels ${job.pipelineName} #${job.buildNumber} before a runner picks it up.`,
+      confirmLabel: "Cancel waiting job",
+      tone: "danger",
+      execute: () => executeCancel(job),
+    });
+  }
+
+  return <div className="jobs-page">
+    <div className="jobs-toolbar">
+      <div className="quick-filters" role="group" aria-label="Filter jobs by pool">
+        <button
+          type="button"
+          className="filter-pill"
+          aria-pressed={activePoolId === ""}
+          onClick={() => setPoolFilter("")}
+        >
+          All pools <span className="pill-count">{count(data.running.length + data.waiting.length)}</span>
+        </button>
+        {data.pools.map((pool) =>
+          <button
+            key={pool.poolId}
+            type="button"
+            className={`filter-pill${pool.waitThresholdExceeded ? " filter-pill-attention" : ""}`}
+            aria-pressed={activePoolId === pool.poolId}
+            onClick={() => setPoolFilter(pool.poolId)}
+          >
+            {pool.poolName} <span className="pill-count">{count(pool.runningCount + pool.queueDepth)}</span>
+          </button>)}
+      </div>
+      {!data.writesEnabled && <Badge tone="attention" label="Provider writes are off" />}
+    </div>
+
+    {feedback && <p className="notice" data-tone={feedback.tone} role="status">{feedback.message}</p>}
+
+    {confirmation && <ConfirmationBanner
+      confirmation={confirmation}
+      busy={busyKey !== null}
+      onCancel={() => setConfirmation(null)}
+      onConfirm={() => {
+        const pending = confirmation;
+        setConfirmation(null);
+        void pending.execute();
+      }}
+    />}
+
+    {scoped.pools.length > 0 && <section className="jobs-section" aria-labelledby="jobs-pools-heading">
+      <h2 id="jobs-pools-heading" className="jobs-section-title">Pool queues</h2>
+      <div className="jobs-summary-grid">
+        {scoped.pools.map((pool) =>
+          <PoolQueueCard
+            key={pool.poolId}
+            pool={pool}
+            session={session}
+            writesEnabled={data.writesEnabled}
+            busyKey={busyKey}
+            onStartRunner={(p) => void executeStartRunner(p)}
+            onToggleIntake={(p, paused) => void executeToggleIntake(p, paused)}
+          />)}
+      </div>
+    </section>}
+
+    <Card className="jobs-section" aria-labelledby="running-jobs-heading">
+      <div className="panel-section-heading">
+        <CardTitle id="running-jobs-heading">Running jobs</CardTitle>
+        <Badge label={`${count(scoped.running.length)} running`} tone={scoped.running.length > 0 ? "active" : undefined} />
+      </div>
+      {scoped.running.length === 0 ? <p className="muted">No jobs are currently running.</p> : <div className="table-wrap">
+        <table className="jobs-table">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Pipeline / Repo</th>
+              <th>Pool &amp; Runner</th>
+              <th>Started &amp; Elapsed</th>
+              <th>Runner memory &amp; disk</th>
+              <th className="jobs-actions-col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scoped.running.map((job) => {
+              const extUrl = safeExternalJobUrl(job.webUrl);
+              const canCancel = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+              const canReplace = data.writesEnabled &&
+                data.missingRetirementChecks.length === 0 &&
+                Boolean(job.poolId && job.runnerId) &&
+                canManagePoolJobs(session, job.poolId, "replace-runner");
+              const usage = job.runnerUsage;
+              return <tr key={job.id}>
+                <td>
+                  <div className="job-title-cell">
+                    <strong>{job.label}</strong>
+                    <small className="muted">Build #{job.buildNumber}</small>
+                  </div>
+                </td>
+                <td>
+                  <div className="job-title-cell">
+                    <span>{job.pipelineName}</span>
+                    {job.repository && <small className="muted">{job.repository}</small>}
+                  </div>
+                </td>
+                <td>
+                  <div className="job-title-cell">
+                    {job.poolId
+                      ? <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>{job.poolName ?? job.poolId}</a>
+                      : <span className="muted">Unmatched</span>}
+                    <small className="muted">{job.runnerName ?? job.agentName ?? "Runner unknown"}</small>
+                  </div>
+                </td>
+                <td>
+                  <div className="job-title-cell">
+                    <LocalTime value={job.startedAt} />
+                    <LiveElapsedCell since={job.startedAt} />
+                  </div>
+                </td>
+                <td>
+                  {usage ? <div className="job-usage-cell">
+                    <small>RAM: {formatUsage(usage.memoryBytes, usage.memoryLimitBytes, bytes)}</small>
+                    <small>Disk: {formatUsage(usage.diskBytes, usage.diskLimitBytes, bytes)}</small>
+                  </div> : <span className="muted">Unavailable</span>}
+                </td>
+                <td>
+                  <div className="job-actions-cell">
+                    {extUrl && <IconButton
+                      icon="external"
+                      label={`Open ${job.label} in Buildkite`}
+                      tooltip="Open in Buildkite"
+                      href={extUrl}
+                    />}
+                    <IconButton
+                      icon="cancel"
+                      label={`Cancel running job ${job.label}`}
+                      tooltip={canCancel ? "Cancel job" : "Manager access required to cancel jobs"}
+                      tone="danger"
+                      disabled={!canCancel || busyKey !== null}
+                      busy={busyKey === `cancel:${job.id}`}
+                      onClick={() => requestCancelRunning(job)}
+                    />
+                    <IconButton
+                      icon="replace"
+                      label={`Cancel ${job.label} and replace runner ${job.runnerName ?? ""}`.trim()}
+                      tooltip={canReplace ? "Cancel job and replace runner" : "Requires runner replacement access and verified retirement checks"}
+                      tone="danger"
+                      disabled={!canReplace || busyKey !== null}
+                      busy={busyKey === `replace:${job.id}`}
+                      onClick={() => requestCancelAndReplace(job)}
+                    />
+                  </div>
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>}
+    </Card>
+
+    <Card className="jobs-section" aria-labelledby="waiting-jobs-heading">
+      <div className="panel-section-heading">
+        <CardTitle id="waiting-jobs-heading">Waiting queue</CardTitle>
+        <div className="jobs-heading-badges">
+          <Badge label={`Queue depth ${count(scoped.waiting.length)}`} tone={scoped.waiting.length > 0 ? "attention" : "good"} />
+          {oldestWaitingSeconds !== null && <Badge label={`Oldest wait ${formatWaitSeconds(oldestWaitingSeconds)}`} />}
+        </div>
+      </div>
+      {scoped.waiting.length === 0 ? <p className="muted">No jobs are waiting in the queue.</p> : <div className="table-wrap">
+        <table className="jobs-table">
+          <thead>
+            <tr>
+              <th>Pos</th>
+              <th>Job</th>
+              <th>Pipeline / Repo</th>
+              <th>Pool</th>
+              <th>Queued &amp; Wait</th>
+              <th>Waiting reason</th>
+              <th className="jobs-actions-col">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scoped.waiting.map((job) => {
+              const extUrl = safeExternalJobUrl(job.webUrl);
+              const bucketSize = waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1;
+              const canManage = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+              const atTop = job.position <= 1;
+              const atBottom = job.position >= bucketSize;
+              return <tr key={job.id}>
+                <td><strong>#{job.position}</strong></td>
+                <td>
+                  <div className="job-title-cell">
+                    <strong>{job.label}</strong>
+                    <small className="muted">Build #{job.buildNumber}{job.priority !== 0 ? ` · Priority ${job.priority}` : ""}</small>
+                  </div>
+                </td>
+                <td>
+                  <div className="job-title-cell">
+                    <span>{job.pipelineName}</span>
+                    {job.repository && <small className="muted">{job.repository}</small>}
+                  </div>
+                </td>
+                <td>
+                  {job.poolId
+                    ? <a href={dashboardHref({ section: "pools", poolId: job.poolId })}>{job.poolName ?? job.poolId}</a>
+                    : <span className="muted">No matching pool</span>}
+                </td>
+                <td>
+                  <div className="job-title-cell">
+                    <LocalTime value={job.queuedAt} />
+                    <LiveWaitCell queuedAt={job.queuedAt} fallbackSeconds={job.waitSeconds} />
+                  </div>
+                </td>
+                <td>
+                  <Badge label={job.waitingReason} tone={waitingReasonTone(job.waitingReason)} />
+                </td>
+                <td>
+                  <div className="job-actions-cell">
+                    {extUrl && <IconButton
+                      icon="external"
+                      label={`Open ${job.label} in Buildkite`}
+                      tooltip="Open in Buildkite"
+                      href={extUrl}
+                    />}
+                    <IconButton
+                      icon="move-top"
+                      label={`Move ${job.label} to top of queue`}
+                      tooltip={atTop ? "Already at top of queue" : "Move to top"}
+                      disabled={!canManage || atTop || busyKey !== null}
+                      busy={busyKey === `reorder:${job.id}`}
+                      onClick={() => void executeReorder(job, "top")}
+                    />
+                    <IconButton
+                      icon="move-up"
+                      label={`Move ${job.label} up in queue`}
+                      tooltip={atTop ? "Already at top of queue" : "Move up"}
+                      disabled={!canManage || atTop || busyKey !== null}
+                      busy={busyKey === `reorder:${job.id}`}
+                      onClick={() => void executeReorder(job, "up")}
+                    />
+                    <IconButton
+                      icon="move-down"
+                      label={`Move ${job.label} down in queue`}
+                      tooltip={atBottom ? "Already at bottom of queue" : "Move down"}
+                      disabled={!canManage || atBottom || busyKey !== null}
+                      busy={busyKey === `reorder:${job.id}`}
+                      onClick={() => void executeReorder(job, "down")}
+                    />
+                    <IconButton
+                      icon="cancel"
+                      label={`Cancel waiting job ${job.label}`}
+                      tooltip={canManage ? "Cancel waiting job" : "Manager access required to cancel jobs"}
+                      tone="danger"
+                      disabled={!canManage || busyKey !== null}
+                      busy={busyKey === `cancel:${job.id}`}
+                      onClick={() => requestCancelWaiting(job)}
+                    />
+                  </div>
+                </td>
+              </tr>;
+            })}
+          </tbody>
+        </table>
+      </div>}
+    </Card>
+
+    <Card className="jobs-section" aria-labelledby="failed-jobs-heading">
+      <div className="panel-section-heading">
+        <CardTitle id="failed-jobs-heading">Recent failed &amp; canceled jobs</CardTitle>
+        <Badge label={`${count(scoped.recentFailed.length)} recent`} />
+      </div>
+      {failedGroups.length === 0 ? <p className="muted">No recent failed or canceled jobs.</p> : <div className="failed-build-groups">
+        {failedGroups.map((group) => {
+          const canRetryBuild = data.writesEnabled && group.jobs.some((j) => canManagePoolJobs(session, j.poolId, "pause-agent"));
+          return <div key={group.key} className="failed-build-group">
+            <div className="failed-build-head">
+              <div>
+                <strong>{group.pipelineName} #{group.buildNumber}</strong>
+                {group.repository && <span className="muted"> · {group.repository}</span>}
+              </div>
+              <div className="job-actions-cell">
+                <Button
+                  variant="outline"
+                  disabled={!canRetryBuild || busyKey !== null}
+                  onClick={() => void executeRetryBuild(group, false)}
+                >
+                  Retry all failed ({group.jobs.length})
+                </Button>
+                <IconButton
+                  icon="retry-high"
+                  label={`Retry all failed jobs in ${group.pipelineName} #${group.buildNumber} with high priority`}
+                  tooltip="Retry all failed with high priority"
+                  tone="primary"
+                  disabled={!canRetryBuild || busyKey !== null}
+                  busy={busyKey === `retry-build:${group.pipelineSlug}:${group.buildNumber}:high`}
+                  onClick={() => void executeRetryBuild(group, true)}
+                />
+              </div>
+            </div>
+            <div className="table-wrap">
+              <table className="jobs-table">
+                <thead>
+                  <tr>
+                    <th>Job</th>
+                    <th>Status</th>
+                    <th>Failure reason</th>
+                    <th>Finished</th>
+                    <th className="jobs-actions-col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {group.jobs.map((job) => {
+                    const extUrl = safeExternalJobUrl(job.webUrl);
+                    const retriedUrl = safeExternalJobUrl(job.retriedInJobUrl);
+                    const canRetry = data.writesEnabled && canManagePoolJobs(session, job.poolId, "pause-agent");
+                    return <tr key={job.id}>
+                      <td>
+                        <div className="job-title-cell">
+                          <strong>{job.label}</strong>
+                          {retriedUrl && <small><a href={retriedUrl} target="_blank" rel="noopener noreferrer">View retried job →</a></small>}
+                        </div>
+                      </td>
+                      <td>
+                        <Badge
+                          label={job.state === "canceled" ? "Canceled" : job.state === "timed_out" ? "Timed out" : "Failed"}
+                          tone={job.state === "canceled" ? "attention" : "critical"}
+                        />
+                      </td>
+                      <td>{job.failureReason ?? "Unknown failure"}</td>
+                      <td><LocalTime value={job.finishedAt} /></td>
+                      <td>
+                        <div className="job-actions-cell">
+                          {extUrl && <IconButton
+                            icon="external"
+                            label={`Open original job ${job.label} in Buildkite`}
+                            tooltip="Open original job in Buildkite"
+                            href={extUrl}
+                          />}
+                          <IconButton
+                            icon="retry"
+                            label={`Retry job ${job.label}`}
+                            tooltip={canRetry ? "Retry job" : "Manager access required to retry jobs"}
+                            disabled={!canRetry || busyKey !== null}
+                            busy={busyKey === `retry:${job.id}:normal`}
+                            onClick={() => void executeRetry(job, false)}
+                          />
+                          <IconButton
+                            icon="retry-high"
+                            label={`Retry job ${job.label} with high priority`}
+                            tooltip={canRetry ? "Retry with high priority" : "Manager access required to retry jobs"}
+                            tone="primary"
+                            disabled={!canRetry || busyKey !== null}
+                            busy={busyKey === `retry:${job.id}:high`}
+                            onClick={() => void executeRetry(job, true)}
+                          />
+                        </div>
+                      </td>
+                    </tr>;
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>;
+        })}
+      </div>}
+    </Card>
+  </div>;
+}
+
+type PanelRoot = { render(node: ReactNode): void };
+
+const jobsQueryKey = ["manager-panel", "/v1/jobs"] as const;
+const jobsRefreshMs = 10_000;
+
+export function createJobs(
+  container: HTMLElement,
+  options?: {
+    createContainerRoot?: (container: HTMLElement) => PanelRoot;
+    onMutated?: () => void;
+    onSelectPool?: (poolId: string) => void;
+    onData?: (data: JobsResponse | undefined) => void;
+  },
+) {
+  const root = (options?.createContainerRoot ?? createRoot)(container);
+  let visible = false;
+  let active = false;
+  let currentSession: JobsSession | null = null;
+  let selectedPoolId = "";
+  let lastData: JobsResponse | undefined;
+  let lastStatus = "";
+
+  const queryOptions = () => ({
+    queryKey: jobsQueryKey,
+    queryFn: ({ signal }: { signal: AbortSignal }) => fetchJson<JobsResponse>("/v1/jobs", signal),
+    staleTime: 5_000,
+    enabled: active,
+    refetchInterval: active ? jobsRefreshMs : false as const,
+  });
+
+  const observer = new QueryObserver<JobsResponse>(queries, queryOptions());
+  let unsubscribe: (() => void) | undefined;
+
+  function draw() {
+    if (!visible) return;
+    root.render(<>
+      <CardTitle>Running jobs &amp; waiting queue</CardTitle>
+      {lastStatus && <p className="muted" role="status">{lastStatus}</p>}
+      {lastData ? <JobsPanel
+        data={lastData}
+        session={currentSession}
+        selectedPoolId={selectedPoolId}
+        onSelectPool={(poolId) => {
+          selectedPoolId = poolId;
+          options?.onSelectPool?.(poolId);
+          draw();
+        }}
+        onMutated={() => {
+          void observer.refetch();
+          options?.onMutated?.();
+        }}
+      /> : !lastStatus && <p className="muted" role="status">Loading live jobs and queue…</p>}
+    </>);
+  }
+
+  function activate() {
+    if (active) return;
+    active = true;
+    observer.setOptions(queryOptions());
+    unsubscribe = observer.subscribe(({ data, isError }) => {
+      if (data !== undefined) {
+        lastData = data;
+        options?.onData?.(data);
+      }
+      lastStatus = isError ? "Live jobs and queue are unavailable right now." : "";
+      draw();
+    });
+    const { data, isError } = observer.getCurrentResult();
+    if (data !== undefined) {
+      lastData = data;
+      options?.onData?.(data);
+    }
+    lastStatus = isError ? "Live jobs and queue are unavailable right now." : "";
+    draw();
+  }
+
+  return {
+    activate,
+    setSession(session: JobsSession | null) {
+      currentSession = session;
+      if (visible) draw();
+    },
+    setPoolFilter(poolId: string) {
+      if (selectedPoolId === poolId) return;
+      selectedPoolId = poolId;
+      if (visible) draw();
+    },
+    setVisible(next: boolean) {
+      if (visible === next && container.hidden === !next) return;
+      visible = next;
+      container.hidden = !next;
+      if (next) {
+        activate();
+        draw();
+      } else {
+        root.render(null);
+      }
+    },
+    refresh() {
+      if (active) void observer.refetch();
+    },
+    getData() {
+      return lastData;
+    },
+    hide() {
+      unsubscribe?.();
+      unsubscribe = undefined;
+      active = false;
+      visible = false;
+      container.hidden = true;
+      lastData = undefined;
+      lastStatus = "";
+      observer.setOptions(queryOptions());
+      options?.onData?.(undefined);
+      root.render(null);
+    },
+  };
+}
