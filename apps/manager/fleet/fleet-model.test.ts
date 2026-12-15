@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import {
-  bytes, containerRows, containerStatusLabel, cores, count, metricFraction, poolOverview, safeJobUrl, selectRows,
+  bytes, containerRows, containerStatusLabel, cores, count, csvCell, formatDuration, metricFraction, poolOverview,
+  rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
   type Filters, type Pool,
 } from "../../web/fleet-model.ts";
 
@@ -136,4 +137,102 @@ test("links jobs only to the credential-free HTTPS Buildkite origin", () => {
     "http://buildkite.com/acme/build", "https://buildkite.com.outside.invalid/acme/build",
     "blob:https://buildkite.com/fixture", "javascript:alert(1)", "/relative",
   ]) expect(safeJobUrl(value)).toBeNull();
+});
+
+test("expanded search matches worker, job label, pod ID, runner ID, pool name, and release", () => {
+  const [pool] = samplePools();
+  const rows = containerRows([{
+    ...pool!,
+    runners: [
+      {
+        ...pool!.runners![1]!,
+        pods: [{
+          ...pool!.runners![1]!.pods[0]!,
+          id: "pod-alpha-99",
+          agent: {
+            id: "agent-2", name: "Build Agent 2", connection: "connected", activity: "busy", paused: false,
+            job: { id: "j1", label: ":rust: cargo test", startedAt: 1_800_000_000_000, webUrl: null },
+          },
+        }],
+      },
+      pool!.runners![2]!,
+    ],
+  }]);
+  for (const query of ["cargo test", "pod-alpha-99", "r2", "linux", "0.2.0", "build agent"]) {
+    expect(selectRows(rows, { ...filters, worker: query }, "worker", "ascending").map(({ runner }) => runner.id)).toContain("r2");
+  }
+  expect(selectRows(rows, { ...filters, worker: "cargo test" }, "worker", "ascending")).toHaveLength(1);
+});
+
+test("derives inline health badges and quick status filters including Attention", () => {
+  const [pool] = samplePools();
+  const healthyPod = {
+    ...pool!.runners![1]!.pods[0]!,
+    ephemeralBytes: 20, ephemeralLimitBytes: 100,
+    reported: { receivedAt: 1, memoryBytes: 100, memoryPressure: 10, oomKills: 0, throttledSeconds: 0, buildsBytes: 0, leftovers: [], job: null },
+  };
+  const sickPod = {
+    ...healthyPod,
+    id: "pod-sick",
+    ephemeralBytes: 90, ephemeralLimitBytes: 100,
+    containers: [{ id: "c1", name: "worker", ready: true, restarts: 4, exitCode: 137 }],
+    agent: { id: "a-sick", name: "sick-agent", connection: "connected" as const, activity: "busy" as const, paused: false, job: null },
+    reported: { receivedAt: 1, memoryBytes: 900, memoryPressure: 65, oomKills: 2, throttledSeconds: 1, buildsBytes: 0, leftovers: [], job: null },
+  };
+  const rows = containerRows([{
+    ...pool!,
+    runners: [
+      { ...pool!.runners![1]!, id: "r-healthy", pods: [healthyPod] },
+      { ...pool!.runners![1]!, id: "r-sick", pods: [sickPod] },
+      pool!.runners![2]!,
+    ],
+  }]);
+
+  expect(rowHealthBadges(rows[0]!)).toEqual([]);
+  expect(rowNeedsAttention(rows[0]!)).toBe(false);
+  expect(rowHealthBadges(rows[1]!).map(({ label, tone }) => [label, tone])).toEqual([
+    ["Restarts: 4", "critical"],
+    ["OOM: 2", "critical"],
+    ["Mem Pressure", "attention"],
+    ["Disk >85%", "attention"],
+  ]);
+  expect(rowNeedsAttention(rows[1]!)).toBe(true);
+  expect(selectRows(rows, { ...filters, quickStatus: "busy" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r-sick"]);
+  expect(selectRows(rows, { ...filters, quickStatus: "idle" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r-healthy"]);
+  expect(selectRows(rows, { ...filters, quickStatus: "draining" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r3"]);
+  expect(selectRows(rows, { ...filters, quickStatus: "attention" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r-sick"]);
+});
+
+test("formats durations, compares rows for memoization, and exports CSV/JSON safely", () => {
+  expect(formatDuration(-5)).toBe("0s");
+  expect(formatDuration(45_000)).toBe("45s");
+  expect(formatDuration(252_000)).toBe("4m 12s");
+  expect(formatDuration(3_720_000)).toBe("1h 2m");
+  expect(formatDuration(90_000_000)).toBe("1d 1h");
+
+  const rows = containerRows(samplePools());
+  const clone = containerRows(samplePools());
+  expect(sameRunnerRow(rows[0]!, clone[0]!)).toBe(true);
+  expect(sameRunnerRow(rows[0]!, { ...clone[0]!, worker: "changed" })).toBe(false);
+
+  const drainingNullAgent = { ...rows[2]!, pod: { ...rows[2]!.pod, agent: null } };
+  const drainingUnknownAgent = { ...rows[2]!, pod: { ...rows[2]!.pod, agent: "unknown" as const } };
+  expect(sameRunnerRow(drainingNullAgent, drainingUnknownAgent)).toBe(false);
+
+  const formulaRow = {
+    ...rows[1]!,
+    agent: {
+      ...rows[1]!.agent!,
+      job: { id: "j1", label: "=cmd|'/C calc'!A0, build", startedAt: 1_800_000_000_000, webUrl: null },
+    },
+  };
+  const csv = runnersToCsv([formulaRow]);
+  expect(csv).toContain("\"'=cmd|'/C calc'!A0, build\"");
+  expect(csvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
+  expect(csvCell("\t+1+1")).toBe("'\t+1+1");
+  expect(csvCell(" -cmd")).toBe("' -cmd");
+  expect(csvCell("-42.5")).toBe("-42.5");
+  const json = JSON.parse(runnersToJson([formulaRow])) as Array<{ worker: string; job: { label: string } }>;
+  expect(json[0]?.worker).toBe("Build Agent 2");
+  expect(json[0]?.job.label).toBe("=cmd|'/C calc'!A0, build");
 });

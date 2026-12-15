@@ -13,6 +13,19 @@
 }
 .dashboard-navigation a:hover { background: #20314b; color: white; }
 .dashboard-navigation a[aria-current] { color: #78f4d3; background: #1b4149; }
+.dashboard-navigation .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dashboard-navigation .nav-badge {
+  margin-inline-start: auto;
+  padding: .08rem .42rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 700;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  background: #4e3b1d;
+  color: #ffd28b;
+}
+.dashboard-navigation .nav-badge.critical { background: #5a2326; color: #ffb6b3; }
 .masthead :focus-visible { outline-color: #78f4d3; }
 @media (min-width: 68.01rem) {
   .dashboard-navigation :is([data-section="activity"], [data-section="releases"]) { margin-top: 1rem; }
@@ -80,6 +93,40 @@
 
 .dashboard-pool-directory a { font-weight: 650; }
 .dashboard-pool-directory li > div { min-width: 0; overflow-wrap: anywhere; }
+.pool-directory-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .6rem 1rem;
+}
+.pool-search-field {
+  display: grid;
+  gap: .25rem;
+  color: var(--muted);
+  font-size: .76rem;
+  font-weight: 650;
+  min-width: min(100%, 15rem);
+}
+.pool-search-field input {
+  border: 1px solid var(--field-border);
+  border-radius: .4rem;
+  padding: .38rem .55rem;
+  min-height: 2.1rem;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: .84rem;
+  font-weight: 500;
+}
+.pool-directory-main { flex: 1 1 20rem; }
+.pool-directory-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 11rem));
+  gap: .45rem .9rem;
+  margin-top: .5rem;
+}
+.mini-metric { display: grid; gap: .2rem; font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mini-metric strong { color: var(--ink); font-weight: 650; }
 
 .dashboard-page-actions {
   display: flex;

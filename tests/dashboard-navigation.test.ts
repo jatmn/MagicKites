@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  dashboardHref, dashboardSections, parseDashboardRoute,
-  rememberDashboardDestination, takeDashboardDestination,
+  dashboardHref, dashboardSections, isShortcutIgnoredTarget, navigationShortcuts,
+  parseDashboardRoute, rememberDashboardDestination, resolveGoShortcut, takeDashboardDestination,
 } from "../apps/web/dashboard-navigation.ts";
 
 describe("dashboard navigation", () => {
@@ -78,4 +78,36 @@ test("preserves an older analytics marker through sign-in and the Activity route
   rememberDashboardDestination(browser);
   browser.location.hash = "";
   expect(takeDashboardDestination(browser)).toBe(link);
+});
+
+describe("operator keyboard shortcuts", () => {
+  test("maps all g+<key> navigation shortcuts to valid dashboard sections", () => {
+    const valid = new Set(dashboardSections.map(({ id }) => id));
+    expect(navigationShortcuts.map(({ key, section }) => [key, section])).toEqual([
+      ["f", "fleet"],
+      ["p", "pools"],
+      ["a", "activity"],
+      ["h", "history"],
+      ["u", "usage"],
+      ["s", "savings"],
+      ["r", "releases"],
+      ["t", "settings"],
+    ]);
+    for (const { key, section } of navigationShortcuts) {
+      expect(valid.has(section)).toBe(true);
+      expect(resolveGoShortcut(key)).toBe(section);
+      expect(resolveGoShortcut(key.toUpperCase())).toBe(section);
+    }
+    expect(resolveGoShortcut("x")).toBeNull();
+  });
+
+  test("ignores shortcuts inside editable controls or open dialogs", () => {
+    expect(isShortcutIgnoredTarget({ tagName: "INPUT" })).toBe(true);
+    expect(isShortcutIgnoredTarget({ tagName: "textarea" })).toBe(true);
+    expect(isShortcutIgnoredTarget({ tagName: "SELECT" })).toBe(true);
+    expect(isShortcutIgnoredTarget({ tagName: "DIV", isContentEditable: true })).toBe(true);
+    expect(isShortcutIgnoredTarget({ tagName: "BUTTON" }, true)).toBe(true);
+    expect(isShortcutIgnoredTarget({ tagName: "BODY" }, false)).toBe(false);
+    expect(isShortcutIgnoredTarget({ tagName: "BUTTON" }, false)).toBe(false);
+  });
 });

@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { useState } from "react";
-import { rememberDashboardDestination } from "./dashboard-navigation.ts";
+import { navigationShortcuts, rememberDashboardDestination } from "./dashboard-navigation.ts";
 import { DashboardPageSlots } from "./dashboard-pages.tsx";
 import { Button } from "./ui/button.tsx";
 
@@ -74,7 +74,8 @@ function DashboardShell({ theme }: { theme: Theme }) {
         <div className="page-heading">
           <h1 id="dashboard-page-heading" tabIndex={-1}>Fleet</h1>
           <div className="refresh-controls">
-            <p id="fleet-update" className="update" hidden></p>
+            <div id="fleet-update" className="update" hidden></div>
+            <Button id="shortcuts-trigger" variant="ghost" type="button" aria-haspopup="dialog" title="Keyboard shortcuts (?)" hidden>?</Button>
             <Button id="refresh" hidden>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <path d="M21 4v6h-6M21 10a9 9 0 1 0 0 5" />
@@ -82,6 +83,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
             </Button>
           </div>
         </div>
+        <div id="command-strip" hidden />
         <p id="notice" className="notice" data-tone="loading" role="status">Checking your session…</p>
         <section id="sign-in" className="sign-in panel" aria-labelledby="sign-in-heading" hidden>
           <h2 id="sign-in-heading">Sign in to view your fleet</h2>
@@ -106,6 +108,32 @@ function DashboardShell({ theme }: { theme: Theme }) {
         </div>
         <div id="detail-content"></div>
         <section id="runner-actions" className="dialog-section" hidden></section>
+      </dialog>
+
+      <dialog id="shortcuts-dialog" className="shortcuts-dialog" aria-labelledby="shortcuts-heading">
+        <div className="dialog-head">
+          <h2 id="shortcuts-heading">Keyboard shortcuts</h2>
+          <form method="dialog">
+            <Button type="submit" autoFocus>Close</Button>
+          </form>
+        </div>
+        <div className="shortcuts-body">
+          <section className="shortcuts-group">
+            <h3>Actions</h3>
+            <dl className="shortcuts-list">
+              <div><dt><kbd>/</kbd></dt><dd>Focus search on active page</dd></div>
+              <div><dt><kbd>r</kbd></dt><dd>Refresh now</dd></div>
+              <div><dt><kbd>?</kbd></dt><dd>Show keyboard shortcuts</dd></div>
+            </dl>
+          </section>
+          <section className="shortcuts-group">
+            <h3>Navigation</h3>
+            <dl className="shortcuts-list">
+              {navigationShortcuts.map(({ key, label }) =>
+                <div key={key}><dt><kbd>g</kbd> then <kbd>{key}</kbd></dt><dd>Go to {label}</dd></div>)}
+            </dl>
+          </section>
+        </div>
       </dialog>
   </>;
 }

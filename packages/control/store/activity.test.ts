@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "./sqlite.ts";
 import { commitOperationStep, createPool } from "./operations.ts";
-import { readActivity } from "./activity.ts";
+import { readActivity, readAlertFacts, readDatabaseBytes } from "./activity.ts";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -101,4 +101,22 @@ test("a scoped feed is driven by the grant even once the planner has statistics"
     // Every read of operations is an index search, apart from the small partial index of capacity operations.
     expect(plan.filter((detail) => /^SCAN (o|recent|nth|operations)\b/.test(detail) && !detail.includes("operations_pool_capacity"))).toEqual([]);
   }
+});
+
+test("readAlertFacts skips the database size pragma round-trip when a cached byte count is supplied", async () => {
+  const f = await fixture();
+  const actualBytes = await readDatabaseBytes(f.store);
+  expect(typeof actualBytes).toBe("number");
+  expect(actualBytes!).toBeGreaterThan(0);
+
+  const sqls: string[] = [];
+  const facts = await readAlertFacts({
+    runBatch: (batch) => {
+      sqls.push(...batch.map(({ sql }) => sql));
+      return f.store.runBatch(batch);
+    },
+  }, ["pool-0"], f.now, { databaseBytes: actualBytes });
+  expect(facts.databaseBytes).toBe(actualBytes);
+  expect(sqls.some((sql) => sql.includes("pragma_page_count"))).toBe(false);
+  expect(sqls.some((sql) => sql.includes("json_valid"))).toBe(false);
 });

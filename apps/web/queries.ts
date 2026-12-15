@@ -21,7 +21,7 @@ export function resetQueries() {
   queries.clear();
 }
 
-function fetchResponse(path: string, signal: AbortSignal | undefined): Promise<Response> {
+export function fetchResponse(path: string, signal?: AbortSignal): Promise<Response> {
   return fetch(path, {
     credentials: "same-origin", redirect: "error", cache: "no-store",
     signal: AbortSignal.any([AbortSignal.timeout(9_000), ...(signal ? [signal] : [])]),

@@ -143,3 +143,155 @@ test("a stalled budget read leaves time to return the other alerts", async () =>
   expect(response.status).toBe(200);
   expect((await response.json()).alerts).toContainEqual(expect.objectContaining({ kind: "provider-stale", poolId: "pool-a" }));
 });
+
+test("caches databaseBytes for 5 minutes and shares 5s scoped activity/alerts queries without cross-grant leakage", async () => {
+  let clock = now;
+  let pragmaReads = 0;
+  let activityReads = 0;
+  let alertsReads = 0;
+  const principals: Record<string, { githubUserId: number; login: string; role: "read-only" | "manager" | "admin" }> = {
+    a1: { githubUserId: 1001, login: "alice", role: "read-only" },
+    a2: { githubUserId: 1002, login: "bob", role: "read-only" },
+    b1: { githubUserId: 2001, login: "carol", role: "read-only" },
+    mgr: { githubUserId: 3001, login: "dave", role: "manager" },
+  };
+  const route = createActivityRoutes({
+    now: () => clock,
+    readPrincipal: async (req) => principals[req.headers.get("x-user") ?? ""] ?? null,
+    grants: new GitHubGrants("1001:read-only:pool-a,1002:read-only:pool-a,2001:read-only:pool-b,3001:manager:pool-a"),
+    store: {
+      runBatch: async (statements) => {
+        if (statements.some(({ sql }) => sql.includes("pragma_page_count"))) {
+          pragmaReads++;
+          return [[{ bytes: 2_000_000 }]];
+        }
+        if (statements.some(({ sql }) => sql.includes("WITH candidates (id)"))) {
+          activityReads++;
+        }
+        if (statements.some(({ sql }) => sql.includes("manager_lease"))) {
+          alertsReads++;
+        }
+        return statements.map(() => []);
+      },
+    },
+    readPools: async (scope) => {
+      const ids = "allPools" in scope ? ["pool-a", "pool-b"] : scope.poolIds;
+      return ids.map((id) => pool([pod()], { id, name: id }));
+    },
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+
+  const req = (path: string, user: string) => route(new Request(`https://ci-admin.example.test${path}`, { headers: { "x-user": user } }));
+
+  // Two different users with the exact same grant share one DB read, but each receives their own githubUserId.
+  const [act1, act2] = await Promise.all([req("/v1/activity", "a1"), req("/v1/activity", "a2")]);
+  expect((await act1.json()).access).toEqual({ githubUserId: 1001, pools: ["pool-a"] });
+  expect((await act2.json()).access).toEqual({ githubUserId: 1002, pools: ["pool-a"] });
+  expect(activityReads).toBe(1);
+
+  // Different pool scope or different role/capabilities never reuse the cached entry.
+  expect((await (await req("/v1/activity", "b1")).json()).access).toEqual({ githubUserId: 2001, pools: ["pool-b"] });
+  expect((await (await req("/v1/activity", "mgr")).json()).access).toEqual({ githubUserId: 3001, pools: ["pool-a"] });
+  expect(activityReads).toBe(3);
+
+  // Alerts also share 5s cache for identical scope and reuse databaseBytes across scopes for 5 minutes.
+  await Promise.all([req("/v1/alerts", "a1"), req("/v1/alerts", "a2")]);
+  expect(alertsReads).toBe(1);
+  expect(pragmaReads).toBe(1);
+
+  // After 6s, alerts cache expires, but databaseBytes is still cached (5 min TTL).
+  clock += 6_000;
+  await req("/v1/alerts", "a1");
+  expect(alertsReads).toBe(2);
+  expect(pragmaReads).toBe(1);
+
+  // After 5 more minutes, databaseBytes refreshes once.
+  clock += 5 * 60_000;
+  await req("/v1/alerts", "a1");
+  expect(alertsReads).toBe(3);
+  expect(pragmaReads).toBe(2);
+});
+
+test("invalidate() mid-flight prevents pre-mutation activity and alerts reads from populating the cache", async () => {
+  let activityReads = 0;
+  let alertsReads = 0;
+  const activityGate = Promise.withResolvers<void>();
+  const alertsGate = Promise.withResolvers<void>();
+  const route = createActivityRoutes({
+    now: () => now,
+    readPrincipal: async () => ({ githubUserId: 1001, login: "alice", role: "read-only" }),
+    grants: new GitHubGrants("1001:read-only:pool-a"),
+    store: {
+      runBatch: async (statements) => {
+        if (statements.some(({ sql }) => sql.includes("WITH candidates (id)"))) {
+          const call = ++activityReads;
+          if (call === 1) await activityGate.promise;
+        }
+        if (statements.some(({ sql }) => sql.includes("manager_lease"))) {
+          const call = ++alertsReads;
+          if (call === 1) await alertsGate.promise;
+        }
+        return statements.map(() => []);
+      },
+    },
+    readPools: async () => [pool([pod()], { id: "pool-a", name: "pool-a" })],
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+
+  const firstActivity = route(new Request("https://ci-admin.example.test/v1/activity"));
+  const firstAlerts = route(new Request("https://ci-admin.example.test/v1/alerts"));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Mutation happens while the first reads are still in flight.
+  route.invalidate();
+  activityGate.resolve();
+  alertsGate.resolve();
+  expect((await firstActivity).status).toBe(200);
+  expect((await firstAlerts).status).toBe(200);
+
+  // Subsequent reads must NOT get stale pre-mutation cached entries.
+  expect((await route(new Request("https://ci-admin.example.test/v1/activity"))).status).toBe(200);
+  expect((await route(new Request("https://ci-admin.example.test/v1/alerts"))).status).toBe(200);
+  expect(activityReads).toBe(2);
+  expect(alertsReads).toBe(2);
+});
+
+test("does not cache a failed null databaseBytes read for 5 minutes", async () => {
+  let clock = now;
+  let pragmaCalls = 0;
+  let failPragma = true;
+  const route = createActivityRoutes({
+    now: () => clock,
+    readPrincipal: async () => ({ githubUserId: 1001, login: "alice", role: "read-only" }),
+    grants: new GitHubGrants("1001:read-only:pool-a"),
+    store: {
+      runBatch: async (statements) => {
+        if (statements.some(({ sql }) => sql.includes("pragma_page_count"))) {
+          pragmaCalls++;
+          if (failPragma) throw new Error("transient pragma error");
+          return [[{ bytes: 800 * 1024 ** 2 }]];
+        }
+        return statements.map(() => []);
+      },
+    },
+    readPools: async () => [pool([pod()], { id: "pool-a", name: "pool-a" })],
+    bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+
+  const first = await (await route(new Request("https://ci-admin.example.test/v1/alerts"))).json();
+  expect(first.alerts).not.toContainEqual(expect.objectContaining({ kind: "database-size" }));
+  expect(pragmaCalls).toBe(1);
+
+  // After the 5s alerts cache expires, the failed null databaseBytes must retry rather than stay cached for 5 minutes.
+  failPragma = false;
+  clock += 6_000;
+  const second = await (await route(new Request("https://ci-admin.example.test/v1/alerts"))).json();
+  expect(second.alerts).toContainEqual(expect.objectContaining({ kind: "database-size" }));
+  expect(pragmaCalls).toBe(2);
+
+  // Once a non-null reading succeeds, it is cached for 5 minutes.
+  clock += 6_000;
+  await route(new Request("https://ci-admin.example.test/v1/alerts"));
+  expect(pragmaCalls).toBe(2);
+});

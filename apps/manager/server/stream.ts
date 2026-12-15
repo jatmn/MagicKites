@@ -1,13 +1,18 @@
 import { providerErrorKind } from "../../../packages/providers/http.ts";
 
+const encoder = new TextEncoder();
+
 /**
- * `GET /v1/stream`: server-sent events carrying the caller's fleet snapshot
- * and recent activity every ten seconds. Each event uses the same scoped
- * response as the corresponding GET route. A stream ends after five minutes.
+ * `GET /v1/stream`: server-sent events carrying the caller's fleet snapshot,
+ * recent activity, and live alerts every ten seconds. Each event uses the same
+ * scoped response as the corresponding GET route. A stream ends after five minutes.
  */
 export function createStreamRoute(options: {
   fleet: (request: Request) => Promise<Response>;
   activity?: (request: Request) => Promise<Response>;
+  alerts?: (request: Request) => Promise<Response>;
+  /** Optional auth check used when `?skipInitial=1` skips the initial fleet snapshot. */
+  authorize?: (request: Request) => Promise<Response | null>;
   log?: (event: string, detail: Record<string, string | number>) => void;
   intervalMs?: number;
   lifetimeMs?: number;
@@ -20,24 +25,38 @@ export function createStreamRoute(options: {
     }
     const url = new URL(request.url);
     const dedupe = url.searchParams.get("dedupe") === "1";
+    const skipInitial = url.searchParams.get("skipInitial") === "1" && Boolean(options.authorize);
     const routed = (path: string) => new Request(new URL(path, request.url), { headers: request.headers, signal: request.signal });
     const snapshot = () => options.fleet(routed("/v1/fleet"));
-    // Answer the first snapshot's failure directly, so a signed-out client gets a plain 401.
-    const first = await snapshot();
-    if (!first.ok) return first;
 
-    const encoder = new TextEncoder();
+    let first: Response | null = null;
+    if (skipInitial) {
+      const denied = await options.authorize!(request);
+      if (denied) return denied;
+    } else {
+      // Answer the first snapshot's failure directly, so a signed-out client gets a plain 401.
+      first = await snapshot();
+      if (!first.ok) return first;
+    }
+
     let timer: ReturnType<typeof setInterval> | undefined;
     let ended: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     let closed = false;
     let fetching = false;
     let fetchingActivity = false;
+    let fetchingAlerts = false;
     let lastFleetHash: number | bigint | null = null;
     let lastActivityHash: number | bigint | null = null;
+    let lastAlertsHash: number | bigint | null = null;
     const stop = () => {
       closed = true;
       clearInterval(timer);
       clearTimeout(ended);
+      if (onAbort) {
+        request.signal.removeEventListener("abort", onAbort);
+        onAbort = undefined;
+      }
     };
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -65,6 +84,11 @@ export function createStreamRoute(options: {
           options.log?.("activity-stream-unavailable", detail);
           send("activity-unavailable", "{}");
         };
+        const alertsUnavailable = (detail: Record<string, string | number>) => {
+          if (closed) return;
+          options.log?.("alerts-stream-unavailable", detail);
+          send("alerts-unavailable", "{}");
+        };
         const publishActivity = async () => {
           if (!options.activity || closed || fetchingActivity) return;
           fetchingActivity = true;
@@ -86,6 +110,29 @@ export function createStreamRoute(options: {
             activityUnavailable({ error: providerErrorKind(error) });
           } finally {
             fetchingActivity = false;
+          }
+        };
+        const publishAlerts = async () => {
+          if (!options.alerts || closed || fetchingAlerts) return;
+          fetchingAlerts = true;
+          try {
+            const response = await options.alerts(routed("/v1/alerts"));
+            if (response.ok) {
+              const body = await response.text();
+              if (dedupe) {
+                const hash = Bun.hash(body);
+                if (hash === lastAlertsHash) return;
+                lastAlertsHash = hash;
+              }
+              send("alerts", body);
+            } else if (response.status === 401 || response.status === 403) {
+              send("end", JSON.stringify({ status: response.status }));
+              close();
+            } else alertsUnavailable({ status: response.status });
+          } catch (error) {
+            alertsUnavailable({ error: providerErrorKind(error) });
+          } finally {
+            fetchingAlerts = false;
           }
         };
         const next = async () => {
@@ -112,22 +159,37 @@ export function createStreamRoute(options: {
               send("fleet", body);
             }
             void publishActivity();
+            void publishAlerts();
           } finally {
             fetching = false;
           }
         };
-        return first.text().then((body) => {
-          // The client may have left while the first body was read.
+        const startLoop = () => {
           if (closed) return;
-          if (dedupe) lastFleetHash = Bun.hash(body);
-          send("fleet", body);
+          if (request.signal.aborted) {
+            close();
+            return;
+          }
           void publishActivity();
+          void publishAlerts();
           timer = setInterval(() => void next(), intervalMs);
           ended = setTimeout(() => {
             send("rollover", "{}");
             close();
           }, lifetimeMs);
-          request.signal.addEventListener("abort", close);
+          onAbort = close;
+          request.signal.addEventListener("abort", close, { once: true });
+        };
+        if (first === null) {
+          startLoop();
+          return;
+        }
+        return first.text().then((body) => {
+          // The client may have left while the first body was read.
+          if (closed) return;
+          if (dedupe) lastFleetHash = Bun.hash(body);
+          send("fleet", body);
+          startLoop();
         }, close);
       },
       cancel() {
