@@ -1,3 +1,5 @@
+import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+
 /** What `GET /v1/pools/{id}/settings` returns. */
 export interface SettingsView {
   poolId: string;
@@ -147,4 +149,100 @@ export function describeAvailability(view: SettingsView, format: (at: number) =>
   const until = availability.source === "override" && override?.until ? ` until ${format(override.until)}`
     : availability.source === "schedule" && nextTransition ? ` until ${format(nextTransition.at)}` : "";
   return `${availability.open ? "Open" : "Stopped"} (${source}${target})${until}`;
+}
+
+export interface PoolBurstinessSummary {
+  measuredBuckets: number;
+  activeBuckets: number;
+  /** Integer percentage (0..100) of measured buckets with at least one busy runner. */
+  activePercent: number;
+  /** Longest continuous streak of measured idle buckets (value === 0), in minutes. */
+  longestIdleGapMinutes: number;
+  /** Count of distinct contiguous busy bursts. */
+  burstCount: number;
+  peakBusy: number;
+  observedHours: number;
+  /** Estimated daily idle runner-hours saved by Queue/Economy scale-to-zero vs Fixed mode. */
+  estimatedIdleHoursSavedPerDay: number;
+  baselineRunners: number;
+}
+
+/** Format a duration in whole minutes concisely (e.g. "0m", "45m", "2h", "2h 15m"). */
+export function formatDurationMinutes(minutes: number): string {
+  const whole = Math.max(0, Math.round(minutes));
+  if (whole < 60) return `${whole}m`;
+  const hours = Math.floor(whole / 60);
+  const rem = whole % 60;
+  return rem === 0 ? `${hours}h` : `${hours}h ${rem}m`;
+}
+
+/** Summarize 24h job activity burstiness and estimated daily idle runner-hours saved by scale-to-zero. */
+export function summarizePoolBurstiness(
+  report: AnalyticsResponse | undefined,
+  baselineRunners = 1,
+  cooldownMinutes = 2,
+): PoolBurstinessSummary | null {
+  if (!report || !Number.isFinite(report.width) || report.width <= 0 || report.current.length !== 1) return null;
+  const widthMinutes = report.width / 60_000;
+  const baseline = Number.isFinite(baselineRunners) && baselineRunners >= 1 ? Math.floor(baselineRunners) : 1;
+  const cooldown = Number.isFinite(cooldownMinutes) && cooldownMinutes >= 0 ? cooldownMinutes : 2;
+
+  let measuredBuckets = 0;
+  let activeBuckets = 0;
+  let burstCount = 0;
+  let peakBusy = 0;
+  let inBurst = false;
+  let currentIdleBuckets = 0;
+  let longestIdleBuckets = 0;
+  let pendingPostBurstCooldown = 0;
+  let savedIdleMinutesPerRunner = 0;
+
+  for (const point of report.current[0]!.points) {
+    if (point.value === null || point.samples <= 0) {
+      inBurst = false;
+      currentIdleBuckets = 0;
+      pendingPostBurstCooldown = 0;
+      continue;
+    }
+    measuredBuckets++;
+    if (point.value > 0) {
+      activeBuckets++;
+      if (point.value > peakBusy) peakBusy = point.value;
+      if (!inBurst) {
+        burstCount++;
+        inBurst = true;
+      }
+      currentIdleBuckets = 0;
+      pendingPostBurstCooldown = 0;
+    } else {
+      if (inBurst) {
+        inBurst = false;
+        pendingPostBurstCooldown = cooldown;
+      }
+      currentIdleBuckets++;
+      if (currentIdleBuckets > longestIdleBuckets) longestIdleBuckets = currentIdleBuckets;
+      const cooldownUsed = Math.min(widthMinutes, pendingPostBurstCooldown);
+      pendingPostBurstCooldown -= cooldownUsed;
+      savedIdleMinutesPerRunner += Math.max(0, widthMinutes - cooldownUsed);
+    }
+  }
+
+  if (measuredBuckets === 0) return null;
+  const observedMinutes = measuredBuckets * widthMinutes;
+  const observedHours = Math.round((observedMinutes / 60) * 10) / 10;
+  const observedSavedHours = (savedIdleMinutesPerRunner / 60) * baseline;
+  const dailyScale = observedMinutes > 0 ? (24 * 60) / observedMinutes : 0;
+  const estimatedIdleHoursSavedPerDay = Math.round(Math.min(24 * baseline, Math.max(0, observedSavedHours * dailyScale)) * 10) / 10;
+
+  return {
+    measuredBuckets,
+    activeBuckets,
+    activePercent: Math.round((activeBuckets / measuredBuckets) * 100),
+    longestIdleGapMinutes: Math.round(longestIdleBuckets * widthMinutes),
+    burstCount,
+    peakBusy: Math.round(peakBusy * 10) / 10,
+    observedHours,
+    estimatedIdleHoursSavedPerDay,
+    baselineRunners: baseline,
+  };
 }

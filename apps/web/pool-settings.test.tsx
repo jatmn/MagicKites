@@ -10,10 +10,13 @@ import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
+import { FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
+import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-maintenance.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
-import { Override, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
+import { Override, PoolBurstinessCard, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
+import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { Button } from "./ui/button.tsx";
 
 const cleanup: Array<() => void> = [];
@@ -197,4 +200,87 @@ test("Queue settings save without a hidden warm minimum and round trip through t
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
   expect(form).toContain("advanced queue metrics");
   expect(form).not.toMatch(/name="(fixedCount|idleMin)"/);
+});
+
+test("renders 24h activity and burstiness card with estimated idle runner-hours saved", async () => {
+  const current = { ...await (await poolRoutes(4)).settings(), scaling: fixedPolicy(2) };
+  const width = 300_000;
+  // 24 buckets (2h) with 4 bursts separated by 10m gaps, rest idle -> unlocks Balanced and shows burstiness.
+  const values = [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const report: AnalyticsResponse = {
+    from: 0, to: values.length * width, width,
+    current: [{ id: "fleet", label: "Fleet", points: values.map((value, i) => ({ at: i * width, value, samples: 1 })) }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  };
+  const html = renderToStaticMarkup(<Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
+    reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} activityReport={report} />);
+  expect(html).toContain("24h activity &amp; burstiness");
+  expect(html).toContain("17%");
+  expect(html).toContain("4 of 24 intervals busy");
+  expect(html).toContain("1h 10m");
+  expect(html).toContain("Queue/Economy vs Fixed (2 runners)");
+  expect(html).toContain("Balanced · 15 min");
+
+  const withRate = renderToStaticMarkup(<PoolBurstinessCard
+    summary={{
+      measuredBuckets: 288, activeBuckets: 24, activePercent: 8, longestIdleGapMinutes: 600,
+      burstCount: 4, peakBusy: 2, observedHours: 24, estimatedIdleHoursSavedPerDay: 22, baselineRunners: 1,
+    }}
+    idleRate="0.05"
+  />);
+  expect(withRate).toContain("Strong scale-to-zero candidate");
+  expect(withRate).toContain("10h");
+  expect(withRate).toContain("22h");
+  expect(withRate).toContain("$1.10/day");
+});
+
+test("fleet ceiling utilization warns at >=85% and maintenance impact preview quantifies blast radius", () => {
+  expect(fleetCeilingUtilization({ inFlightRunners: 17, observedRunners: 17 }, 20)).toMatchObject({
+    activeRunners: 17, percent: 85, headroom: 3, nearCeiling: true, atCeiling: false,
+  });
+  expect(fleetCeilingUtilization({ inFlightRunners: 16, observedRunners: 16 }, 20)).toMatchObject({
+    activeRunners: 16, percent: 80, headroom: 4, nearCeiling: false, atCeiling: false,
+  });
+
+  const warnMeter = renderToStaticMarkup(
+    <FleetCeilingMeter snapshot={{ inFlightRunners: 17, observedRunners: 16 }} fleetCeiling={20} applicationQuota={18} />,
+  );
+  expect(warnMeter).toContain("Near ceiling (≥85%)");
+  expect(warnMeter).toContain("17 / 20");
+  expect(warnMeter).toContain("85%");
+  expect(warnMeter).toContain("3 runner slots remaining");
+  expect(warnMeter).toContain("exceeds the Bunny application quota (18)");
+  expect(warnMeter).toContain('<section class="grid gap-2.5 mb-3"');
+  expect(warnMeter).toContain("notice !mb-0");
+
+  // fleetCeiling === 0 must never render green "Headroom available".
+  expect(fleetCeilingUtilization({ inFlightRunners: 0, observedRunners: 0 }, 0)).toMatchObject({
+    fleetCeiling: 0, headroom: 0, nearCeiling: true, atCeiling: true,
+  });
+  const zeroMeter = renderToStaticMarkup(
+    <FleetCeilingMeter snapshot={{ inFlightRunners: 0, observedRunners: 0 }} fleetCeiling={0} applicationQuota={10} />,
+  );
+  expect(zeroMeter).toContain("Ceiling set to 0");
+  expect(zeroMeter).not.toContain("Headroom available");
+
+  const impactHtml = renderToStaticMarkup(
+    <MaintenanceImpactPanel action="stop" impact={{
+      poolsCount: 3, poolsWithRunners: 2, totalRunners: 5, busyRunners: 2, idleRunners: 2,
+      drainingRunners: 1, pausedRunners: 0, otherRunners: 0, runningJobs: 2,
+    }} />,
+  );
+  expect(impactHtml).toContain("Pools affected");
+  expect(impactHtml).toContain("2 with active runners");
+  expect(impactHtml).toContain("2 busy · 2 idle · 1 draining");
+  expect(impactHtml).toContain("Jobs allowed to finish");
+  expect(impactHtml).toContain("Estimated running jobs finish before drain retirement");
+
+  // Unobserved pools hide misleading zero runner/busy/idle counts.
+  const unobservedPool = { id: "p1", status: "unknown", runners: null } as unknown as Pool;
+  const unobservedStrip = renderToStaticMarkup(<MaintenanceSummaryStrip pools={[unobservedPool]} rows={[]} />);
+  expect(unobservedStrip).toContain("1 pool");
+  expect(unobservedStrip).toContain("Unobserved pools");
+  expect(unobservedStrip).not.toContain("0 runners");
+  expect(unobservedStrip).not.toContain("0 busy");
+  expect(unobservedStrip).not.toContain("0 idle");
 });

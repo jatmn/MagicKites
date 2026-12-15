@@ -6,8 +6,9 @@ import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { suggestedCooldown } from "./savings-model.ts";
 import { failure, firstInvalid, send, type EditorSession } from "./settings.ts";
 import {
-  defaultBalancedMinutes, describeAvailability, minutesToTime, policyFromFields, queueScalingHint, scalingFields,
-  scalingProfileDraft, scheduleFromFields, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
+  defaultBalancedMinutes, describeAvailability, formatDurationMinutes, minutesToTime, policyFromFields, queueScalingHint,
+  scalingFields, scalingProfileDraft, scheduleFromFields, summarizePoolBurstiness,
+  type PoolBurstinessSummary, type ScalingDraft as Draft, type ScalingProfile, type SettingsView,
 } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 
@@ -185,28 +186,89 @@ function CapacityField({ label, button, hint, enabled, value, onSave, status, in
   </form>;
 }
 
-export function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {} }: {
+export function PoolBurstinessCard({ summary, idleRate = "" }: {
+  summary: PoolBurstinessSummary;
+  idleRate?: string;
+}) {
+  const rate = Number(idleRate);
+  const dailyUsd = idleRate.trim() && Number.isFinite(rate) && rate > 0
+    ? summary.estimatedIdleHoursSavedPerDay * rate : null;
+  const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  const bursty = summary.activePercent <= 50 && summary.estimatedIdleHoursSavedPerDay >= 4;
+
+  return <div className="mt-2 grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3" aria-label="24h activity and burstiness">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <strong className="text-sm">24h activity &amp; burstiness</strong>
+      <span className={`badge ${bursty ? "good" : "active"}`}>
+        {bursty ? "Strong scale-to-zero candidate" : summary.activePercent >= 80 ? "Steady workload" : "Moderate burstiness"}
+      </span>
+    </div>
+    <dl className="stat-tiles">
+      <div>
+        <dt>Active buckets</dt>
+        <dd>
+          {summary.activePercent}%
+          <small>{summary.activeBuckets} of {summary.measuredBuckets} intervals busy</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Longest idle gap</dt>
+        <dd>
+          {formatDurationMinutes(summary.longestIdleGapMinutes)}
+          <small>Continuous zero-job stretch</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Job bursts</dt>
+        <dd>
+          {summary.burstCount}
+          <small>{summary.peakBusy > 0 ? `Peak ${summary.peakBusy} busy` : "No busy intervals observed"}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Est. idle hours saved / day</dt>
+        <dd>
+          {summary.estimatedIdleHoursSavedPerDay}h
+          <small>
+            Queue/Economy vs Fixed ({summary.baselineRunners} {summary.baselineRunners === 1 ? "runner" : "runners"})
+            {dailyUsd !== null ? ` · ~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)` : ""}
+          </small>
+        </dd>
+      </div>
+    </dl>
+    {summary.observedHours < 23.5 && <p className="muted text-xs">
+      Extrapolated to 24h from {summary.observedHours}h of observed activity; excludes runner startup time.
+    </p>}
+  </div>;
+}
+
+export function Scaling({ current, draft, setDraft, conflicting, reapply, enabled, save, message, status, invalid, recheck = () => {}, activityReport }: {
   current: SettingsView; draft: Draft; setDraft: (draft: Draft) => void; conflicting: Draft | null;
   reapply: () => void; enabled: boolean; save: Save; message: Message; status: ReactNode; invalid?: string; recheck?: Recheck;
+  activityReport?: AnalyticsResponse;
 }) {
   const [preview, setPreview] = useState(true);
-  const previewPool = enabled && preview ? current.poolId : null;
+  const previewPool = enabled && preview && activityReport === undefined ? current.poolId : null;
   const activity = useQuery({
     queryKey: ["balanced", previewPool],
     enabled: previewPool !== null,
     staleTime: 60_000,
     queryFn: async ({ signal }) => {
       const path = "/v1/analytics?range=24h&group=fleet&metric=busy&pool=" + encodeURIComponent(current.poolId);
-      return suggestedCooldown(await fetchJson<AnalyticsResponse>(path, signal));
+      return await fetchJson<AnalyticsResponse>(path, signal);
     },
   }, queries);
-  const cooldown = previewPool !== null && activity.isSuccess && !activity.isFetching ? activity.data : undefined;
+  const report = activityReport ?? (previewPool !== null && activity.isSuccess && !activity.isFetching ? activity.data : undefined);
+  const cooldown = report !== undefined ? suggestedCooldown(report) : undefined;
   const [idleRate, setIdleRate] = useState("");
   const defaults = scalingFields(current.scaling);
   if (draft.mode && draft.mode !== defaults.mode) {
     defaults.poolIdleMinutes = draft.mode === "queue" ? "5" : "60";
   }
   const values = { ...defaults, ...draft };
+  const fixedCandidate = values.mode === "fixed" ? Number(values.fixedCount) : Number(current.scaling?.fixedCount ?? 1);
+  const baselineRunners = Number.isSafeInteger(fixedCandidate) && fixedCandidate >= 1 ? fixedCandidate : 1;
+  const burstiness = report !== undefined ? summarizePoolBurstiness(report, baselineRunners) : null;
   const advancedFields = useRef<HTMLDetailsElement>(null);
   const advancedDraft = draft.shutdownQuietMinutes !== undefined || draft.runnerRefreshMinutes !== undefined;
   useEffect(() => {
@@ -259,12 +321,13 @@ export function Scaling({ current, draft, setDraft, conflicting, reapply, enable
         <Button disabled={!current.schedule} onClick={() => profile("scheduled")} title="Fixed runners during scheduled working hours">Scheduled</Button>
         <Button onClick={() => setDraft({})}>Reset to saved</Button>
       </div>
-      {preview && (activity.isError && !activity.isFetching ?
+      {preview && (activity.isError && !activity.isFetching && activityReport === undefined ?
         <p role="alert">Couldn’t load activity for Balanced. <Button onClick={() => void activity.refetch()}>Retry</Button></p> :
         cooldown === undefined ? <p role="status">Loading activity for Balanced…</p> :
         <p className="muted">{cooldown === null ?
           "Fewer than three observed gaps in the last day. Balanced defaults to ten minutes." :
           "Balanced uses gaps between bursts in the last 24 hours."}</p>)}
+      {preview && burstiness && <PoolBurstinessCard summary={burstiness} idleRate={idleRate} />}
       <p className="muted">{current.schedule ? "Scheduled uses the existing opening target. All profiles respect your saved hours." :
         "Set working hours under Schedule to enable Scheduled."} Edit any field for a custom policy.</p>
       <label className="field">Estimated idle USD per runner-hour

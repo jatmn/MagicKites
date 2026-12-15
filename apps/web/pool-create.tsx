@@ -143,6 +143,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
   const [pin, setPin] = useState<ImagePin>();
   const [initialPolicy, setInitialPolicy] = useState(true);
   const [scalingMode, setScalingMode] = useState("queue");
+  const [adminCeiling, setAdminCeiling] = useState("2");
+  const maxRunners = /^\d+$/.test(adminCeiling.trim()) && Number(adminCeiling) >= 1 ? Number(adminCeiling) : null;
   const manualRepository = { namespace: manualImageParts.namespace.trim(), name: manualImageParts.name.trim() };
   const badManualField = !imagePartPattern.test(manualRepository.namespace) ? "namespace"
     : !imagePartPattern.test(manualRepository.name) ? "imageName" : null;
@@ -620,7 +622,8 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
               if (!event.target.checked && !regions.some(({ value }) => value === region)) setRegion("");
             }} /> Enter region code manually
           </label>}
-          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, defaultValue: 2, hint: "Maximum runners the pool can start." })}
+          {field("adminCeiling", { type: "number", min: 1, max: 1000, step: 1, value: adminCeiling,
+            onChange: (event) => setAdminCeiling(event.target.value), hint: "Maximum runners the pool can start." })}
         </div>
       </fieldset>
       <fieldset className="form-group" disabled={pending}>
@@ -647,7 +650,7 @@ function CreatePool({ dialog, session, refresh, active, dismiss }: {
       <fieldset className="form-group" disabled={pending}>
         <legend>5. Runner resource limits</legend>
         <p className="muted">Leave either limit blank to use the Bunny ceiling for that resource. Setting tight limits prevents runaway CPU/RAM bills.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} /></div>
+        <div className="form-grid"><ResourceLimitFields ceiling={podCeiling} prefix="poolLimit" errors={errors} maxRunners={maxRunners} /></div>
       </fieldset>
       <div className="form-footer dialog-footer">
         <Button type="submit" variant="default" disabled={pending}>Create pool</Button>

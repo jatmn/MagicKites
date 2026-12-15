@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
+import type { FleetResponse } from "./fleet-model.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
@@ -13,12 +14,128 @@ interface Policy {
   actorId: string | null;
 }
 
+export interface FleetCapacitySnapshot {
+  inFlightRunners: number;
+  observedRunners: number | null;
+}
+
+export interface FleetCeilingUtilization {
+  activeRunners: number;
+  observedRunners: number | null;
+  inFlightRunners: number;
+  fleetCeiling: number | null;
+  /** Integer percentage of fleet ceiling allocated, or null when no ceiling is set. */
+  percent: number | null;
+  /** Remaining runner slots before reaching the ceiling, or null when no ceiling is set. */
+  headroom: number | null;
+  /** True when >= 85% of the fleet ceiling is in use. */
+  nearCeiling: boolean;
+  /** True when active runners meet or exceed the fleet ceiling. */
+  atCeiling: boolean;
+}
+
+/** Compute live utilization and headroom against the configured fleet ceiling. */
+export function fleetCeilingUtilization(
+  snapshot: FleetCapacitySnapshot,
+  fleetCeiling: number | null,
+): FleetCeilingUtilization {
+  const inFlightRunners = Math.max(0, snapshot.inFlightRunners);
+  const observedRunners = snapshot.observedRunners === null ? null : Math.max(0, snapshot.observedRunners);
+  const activeRunners = Math.max(inFlightRunners, observedRunners ?? 0);
+  if (fleetCeiling === null) {
+    return {
+      activeRunners, observedRunners, inFlightRunners, fleetCeiling: null,
+      percent: null, headroom: null, nearCeiling: false, atCeiling: false,
+    };
+  }
+  const ceiling = Math.max(0, fleetCeiling);
+  if (ceiling === 0) {
+    return {
+      activeRunners, observedRunners, inFlightRunners, fleetCeiling: 0,
+      percent: activeRunners > 0 ? 100 : 0,
+      headroom: 0,
+      nearCeiling: true,
+      atCeiling: true,
+    };
+  }
+  const percent = Math.round((activeRunners / ceiling) * 100);
+  const headroom = Math.max(0, ceiling - activeRunners);
+  const atCeiling = activeRunners >= ceiling;
+  const nearCeiling = activeRunners * 100 >= ceiling * 85;
+  return {
+    activeRunners, observedRunners, inFlightRunners, fleetCeiling: ceiling,
+    percent, headroom, nearCeiling, atCeiling,
+  };
+}
+
+export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: {
+  snapshot: FleetCapacitySnapshot;
+  fleetCeiling: number | null;
+  applicationQuota: number | null;
+}) {
+  const usage = fleetCeilingUtilization(snapshot, fleetCeiling);
+  const badge = usage.fleetCeiling === null ? { tone: "inactive", label: "Ceiling not set" }
+    : usage.fleetCeiling === 0 ? { tone: "critical", label: "Ceiling set to 0" }
+    : usage.atCeiling ? { tone: "critical", label: "At fleet ceiling" }
+    : usage.nearCeiling ? { tone: "attention", label: "Near ceiling (≥85%)" }
+    : { tone: "good", label: "Headroom available" };
+  const meterMax = usage.fleetCeiling !== null && usage.fleetCeiling > 0 ? usage.fleetCeiling : 1;
+  const meterValue = usage.fleetCeiling !== null ? Math.min(usage.activeRunners, meterMax) : 0;
+
+  return <section className="grid gap-2.5 mb-3" aria-label="Fleet ceiling utilization">
+    <div className="panel-section-heading">
+      <h3>Fleet ceiling utilization</h3>
+      <span className={`badge ${badge.tone}`}>{badge.label}</span>
+    </div>
+    <dl className="stat-tiles">
+      <div>
+        <dt>Runners vs fleet ceiling</dt>
+        <dd>
+          {usage.activeRunners} / {usage.fleetCeiling ?? "—"}
+          {usage.fleetCeiling !== null && <meter className="metric-track mt-1.5" min={0} max={meterMax} value={meterValue}
+            aria-label={`Fleet ceiling utilization: ${usage.activeRunners} of ${usage.fleetCeiling} runners (${usage.percent}%)`} />}
+          <small>{usage.observedRunners !== null && usage.observedRunners !== usage.inFlightRunners
+            ? `${usage.inFlightRunners} in flight · ${usage.observedRunners} observed running`
+            : `${usage.inFlightRunners} running / in-flight`}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Allocated</dt>
+        <dd>
+          {usage.percent === null ? "—" : `${usage.percent}%`}
+          <small>{usage.fleetCeiling === null ? "Set a fleet ceiling below" : `of ${usage.fleetCeiling}-runner ceiling`}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Remaining headroom</dt>
+        <dd>
+          {usage.headroom === null ? "—" : usage.headroom}
+          <small>{usage.headroom === null ? "Unbounded"
+            : usage.headroom === 1 ? "1 runner slot remaining"
+            : `${usage.headroom} runner slots remaining`}</small>
+        </dd>
+      </div>
+    </dl>
+    {usage.nearCeiling && usage.fleetCeiling !== null && <p className="notice !mb-0" data-tone="warning">
+      {usage.fleetCeiling === 0
+        ? "Fleet ceiling is set to 0. No new runners can start until the ceiling is raised."
+        : usage.atCeiling
+        ? `Fleet is at its ${usage.fleetCeiling}-runner ceiling. Raise the ceiling or wait for idle runners to retire before new builds start.`
+        : `Fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner ceiling (${usage.headroom} ${usage.headroom === 1 ? "slot" : "slots"} remaining).`}
+    </p>}
+    {applicationQuota !== null && usage.fleetCeiling !== null && usage.fleetCeiling > applicationQuota && <p className="muted text-xs">
+      Fleet ceiling ({usage.fleetCeiling}) exceeds the Bunny application quota ({applicationQuota}); Bunny quota will cap scale-out first.
+    </p>}
+  </section>;
+}
+
 const path = "/v1/policies/fleet";
 
 export function createFleetCapacity(container: HTMLElement) {
   const root = createRoot(container);
   let session: EditorSession | null = null;
   let policy: Policy | null = null;
+  let fleetSnapshot: FleetCapacitySnapshot | null = null;
   let request = 0;
   let lifetime = 0;
   let formKey = 0;
@@ -36,6 +153,8 @@ export function createFleetCapacity(container: HTMLElement) {
     const current = policy;
     root.render(<>
       <CardTitle>Fleet capacity</CardTitle>
+      {current && fleetSnapshot && <FleetCeilingMeter snapshot={fleetSnapshot}
+        fleetCeiling={current.fleetCeiling} applicationQuota={current.applicationQuota} />}
       {current && <form key={formKey} className="settings-form" inert={saving || obsolete}
         onInput={() => { dirty = true; }} onSubmit={(event) => void save(event, current.revision)}>
         <div className="form-grid">
@@ -57,17 +176,32 @@ export function createFleetCapacity(container: HTMLElement) {
   async function load(message = "", preserveDraft = false, force = false): Promise<boolean> {
     const current = ++request;
     const queryKey = ["manager-capacity"] as const;
+    const fleetKey = ["manager-capacity-fleet"] as const;
     if (force) {
       await queries.cancelQueries({ queryKey, exact: true });
       if (current !== request) return true;
       queries.removeQueries({ queryKey, exact: true });
+      queries.removeQueries({ queryKey: fleetKey, exact: true });
     }
-    const next = await queries.fetchQuery({
-      queryKey,
-      staleTime: force ? 0 : 30_000,
-      queryFn: ({ signal }) => fetchJson<Policy>(path, signal),
-    }).catch(() => null);
+    const [next, fleet] = await Promise.all([
+      queries.fetchQuery({
+        queryKey,
+        staleTime: force ? 0 : 30_000,
+        queryFn: ({ signal }) => fetchJson<Policy>(path, signal),
+      }).catch(() => null),
+      queries.fetchQuery({
+        queryKey: fleetKey,
+        staleTime: force ? 0 : 15_000,
+        queryFn: ({ signal }) => fetchJson<FleetResponse>("/v1/fleet", signal),
+      }).catch(() => null),
+    ]);
     if (current !== request) return true;
+    if (fleet?.totals) {
+      fleetSnapshot = {
+        inFlightRunners: fleet.totals.inFlightRunners,
+        observedRunners: fleet.totals.observedRunners,
+      };
+    }
     if (!next || !Number.isSafeInteger(next.revision) ||
         (next.applicationQuota !== null && !Number.isSafeInteger(next.applicationQuota)) ||
         (next.fleetCeiling !== null && !Number.isSafeInteger(next.fleetCeiling))) {
@@ -152,6 +286,7 @@ export function createFleetCapacity(container: HTMLElement) {
     request++;
     lifetime++;
     policy = null;
+    fleetSnapshot = null;
     session = null;
     saving = false;
     reloading = false;
@@ -162,6 +297,7 @@ export function createFleetCapacity(container: HTMLElement) {
     status = "";
     container.hidden = true;
     queries.removeQueries({ queryKey: ["manager-capacity"] });
+    queries.removeQueries({ queryKey: ["manager-capacity-fleet"] });
     root.render(null);
   }
 

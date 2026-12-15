@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { runnerSetDigest } from "../manager/fleet/maintenance-preview.ts";
+import { runnerSetDigest, summarizeMaintenanceImpact, type MaintenanceImpactSummary } from "../manager/fleet/maintenance-preview.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse, ContainerRow } from "./fleet-model.ts";
 import { send, type EditorSession } from "./settings.ts";
@@ -23,13 +23,57 @@ interface Snapshot {
   rows: readonly ContainerRow[];
 }
 
-function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
+export function MaintenanceImpactPanel({ impact, action }: { impact: MaintenanceImpactSummary; action: Action }) {
+  const extraParts = [
+    impact.drainingRunners > 0 ? `${impact.drainingRunners} draining` : null,
+    impact.pausedRunners > 0 ? `${impact.pausedRunners} paused` : null,
+    impact.otherRunners > 0 ? `${impact.otherRunners} starting/other` : null,
+  ].filter(Boolean);
+
+  return <section className="dialog-section" aria-label="Maintenance impact preview">
+    <dl className="stat-tiles">
+      <div>
+        <dt>Pools affected</dt>
+        <dd>
+          {impact.poolsCount}
+          <small>{impact.poolsWithRunners} with active runners</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Total runners</dt>
+        <dd>
+          {impact.totalRunners}
+          <small>{impact.busyRunners} busy · {impact.idleRunners} idle{extraParts.length ? ` · ${extraParts.join(" · ")}` : ""}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Busy vs idle</dt>
+        <dd>
+          {impact.busyRunners} / {impact.idleRunners}
+          <small>{impact.busyRunners === 1 ? "1 busy runner" : `${impact.busyRunners} busy runners`} · {impact.idleRunners === 1 ? "1 idle runner" : `${impact.idleRunners} idle runners`}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Jobs allowed to finish</dt>
+        <dd>
+          {impact.runningJobs}
+          <small>{impact.runningJobs === 0
+            ? action === "stop" ? "No running jobs; idle runners retire immediately" : "No running jobs; agents pause right away"
+            : action === "stop" ? "Estimated running jobs finish before drain retirement" : "Estimated running jobs finish before pause"}</small>
+        </dd>
+      </div>
+    </dl>
+  </section>;
+}
+
+export function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
   snapshot: Snapshot; action: Action; dialog: HTMLDialogElement; onChanged: () => void; active: () => boolean;
 }) {
   const { label, explanation, variant } = actions[action];
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
   const sent = useRef(false);
+  const impact = summarizeMaintenanceImpact(snapshot.pools, snapshot.rows);
   const byRunner = new Map<string, ContainerRow[]>();
   for (const row of snapshot.rows) {
     const rows = byRunner.get(row.runner.id) ?? [];
@@ -67,6 +111,7 @@ function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
   return <>
     <DialogHeading id={heading} close={() => dialog.close()} cancel>{label}</DialogHeading>
     <p>{explanation}</p>
+    <MaintenanceImpactPanel impact={impact} action={action} />
     <p className="form-help">This applies to:</p>
     <ul className="maintenance-preview">{snapshot.pools.map((pool) => <li key={pool.id}>{pool.name}
       {!!pool.runners?.length && <ul>{pool.runners.map((runner) => {
@@ -83,6 +128,24 @@ function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
       <p role="status" className="notice">{status}</p>
     </div>
   </>;
+}
+
+export function MaintenanceSummaryStrip({ pools, rows }: {
+  pools: FleetResponse["pools"];
+  rows: readonly ContainerRow[];
+}) {
+  if (pools.length === 0) return null;
+  const allObserved = !pools.some(({ status }) => status !== "observed");
+  const impact = summarizeMaintenanceImpact(pools, rows);
+  return <div className="flex flex-wrap items-center gap-2 mt-2">
+    <span className="badge inactive">{impact.poolsCount} {impact.poolsCount === 1 ? "pool" : "pools"}</span>
+    {allObserved ? <>
+      <span className="badge inactive">{impact.totalRunners} {impact.totalRunners === 1 ? "runner" : "runners"}</span>
+      <span className={`badge ${impact.busyRunners > 0 ? "active" : "inactive"}`}>{impact.busyRunners} busy</span>
+      <span className="badge good">{impact.idleRunners} idle</span>
+      {impact.runningJobs > 0 && <span className="badge attention">{impact.runningJobs} {impact.runningJobs === 1 ? "job" : "jobs"} running</span>}
+    </> : <span className="badge attention">Unobserved pools</span>}
+  </div>;
 }
 
 export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogElement, onChanged: () => void) {
@@ -104,7 +167,8 @@ export function createFleetMaintenance(section: HTMLElement, dialog: HTMLDialogE
       const disabled = pools.length === 0 || pools.some(({ revision, status }) => revision === null || status !== "observed");
       root.render(<>
         <CardTitle>Fleet maintenance</CardTitle>
-        <p className="form-help">Each action shows the pools and runners it affects before you confirm it.</p>
+        <p className="form-help">Each action shows the pools, runners, and running jobs it affects before you confirm it.</p>
+        <MaintenanceSummaryStrip pools={pools} rows={rows} />
         <div className="settings-actions">{visible.map((action) => <Button key={action} disabled={disabled}
           variant={action === "stop" ? "destructive" : "outline"} onClick={() => {
           const confirmed = snapshot;

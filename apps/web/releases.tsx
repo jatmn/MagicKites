@@ -2,7 +2,11 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
-import { checkProblem, describePoolRelease, managerNotice, registryNotice, type PoolReleaseView, type ReleasesView } from "./releases-model.ts";
+import {
+  checkProblem, describePoolRelease, describeRolloutSafety, filterPoolReleases, managerNotice, poolRolloutInfo,
+  registryNotice, shortDigest, summarizeFleetRollout,
+  type PoolReleaseFilter, type PoolReleaseView, type ReleasesView,
+} from "./releases-model.ts";
 import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
@@ -12,6 +16,13 @@ type Change = (pool: PoolReleaseView, version: string, digest: string, reducedCa
 /** Typed release pins by pool, kept across reloads until a change for that pool is accepted. */
 type Drafts = Map<string, { version: string; digest: string }>;
 
+const filterLabels: ReadonlyArray<{ id: PoolReleaseFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "outdated", label: "Outdated" },
+  { id: "up-to-date", label: "Up to date" },
+  { id: "upgrading", label: "Upgrading" },
+];
+
 function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   pool: PoolReleaseView; latest: ReleasesView["latest"]; capabilities: string[]; change: Change; drafts?: Drafts;
 }) {
@@ -19,8 +30,56 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   const [reduced, setReduced] = useState(false);
   const upgrade = latest && pool.upgradeAvailable && capabilities.includes("upgrade") ? latest : null;
   const previous = capabilities.includes("rollback") ? pool.previous : null;
+  const info = poolRolloutInfo(pool, latest);
+  const targetShort = shortDigest(pool.digest);
+  const latestShort = shortDigest(latest?.digest ?? null);
+  const previousShort = shortDigest(pool.previous?.digest ?? null);
+  const driftBadge = info.drift === "latest" ? { tone: "good", label: "On latest" }
+    : info.drift === "outdated" ? { tone: "attention", label: "Outdated" }
+    : info.drift === "unpinned" ? { tone: "inactive", label: "Unpinned" }
+    : { tone: "active", label: "Custom pin" };
+
   return <li className="release-pool">
-    <p><strong>{describePoolRelease(pool)}</strong></p>
+    <div className="pool-heading">
+      <p><strong>{describePoolRelease(pool)}</strong></p>
+      <div className="pool-badges">
+        <span className={`badge ${driftBadge.tone}`}>{driftBadge.label}</span>
+        {info.upgrading && <span className="badge attention">
+          Upgrading · {info.staleRunners} stale {info.staleRunners === 1 ? "runner" : "runners"}
+        </span>}
+        {pool.runners > 0 && !info.upgrading && <span className="badge good">
+          {info.onTargetRunners}/{pool.runners} on target
+        </span>}
+      </div>
+    </div>
+
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      {pool.digest && targetShort ? <span className="badge inactive" title={pool.digest}>
+        Target digest <code className="font-mono">{targetShort}</code>
+      </span> : <span className="badge inactive">No pinned digest</span>}
+      {latest && pool.digest && (pool.digest === latest.digest
+        ? <span className="badge good" title={latest.digest}>Matches latest</span>
+        : latestShort && <span className="badge active" title={latest.digest}>
+          Latest <code className="font-mono">{latestShort}</code>
+        </span>)}
+      {pool.previous && previousShort && <span className="badge inactive" title={pool.previous.digest}>
+        Previous {pool.previous.version} <code className="font-mono">{previousShort}</code>
+      </span>}
+    </div>
+
+    {pool.runners > 0 && info.rolloutPercent !== null && <div className="grid gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="muted">Rollout progress</span>
+        <span className="font-medium tabular-nums">
+          {info.rolloutPercent}% on target ({info.onTargetRunners} on target · {info.staleRunners} stale)
+        </span>
+      </div>
+      <meter className="metric-track" min={0} max={pool.runners} value={info.onTargetRunners}
+        aria-label={`Pool ${pool.poolId} rollout progress: ${info.onTargetRunners} of ${pool.runners} runners on target digest`} />
+    </div>}
+
+    {(upgrade || previous || info.upgrading) && <p className="muted text-xs">{describeRolloutSafety(pool)}</p>}
+
     {(upgrade || previous) && <div className="settings-actions">
       {upgrade && <>
         <Button variant="default" onClick={() => change(pool, upgrade.version, upgrade.digest, reduced, "Upgrade")}>Upgrade to {upgrade.version}</Button>
@@ -58,13 +117,25 @@ function PoolRelease({ pool, latest, capabilities, change, drafts }: {
   </li>;
 }
 
-export function ReleaseDetails({ view, capabilities, change, drafts }: {
+export function ReleaseDetails({ view, capabilities, change, drafts, initialQuery = "", initialFilter = "all" }: {
   view: ReleasesView; capabilities: string[]; change: Change; drafts?: Drafts;
+  initialQuery?: string; initialFilter?: PoolReleaseFilter;
 }) {
+  const [query, setQuery] = useState(initialQuery);
+  const [filter, setFilter] = useState<PoolReleaseFilter>(initialFilter);
   const notice = managerNotice(view);
   const problem = checkProblem(view);
   const registry = registryNotice(view);
   const { latest } = view;
+  const summary = summarizeFleetRollout(view);
+  const visiblePools = filterPoolReleases(view.pools, query, filter);
+  const filterCounts: Record<PoolReleaseFilter, number> = {
+    all: view.pools.length,
+    outdated: view.pools.filter((pool) => pool.upgradeAvailable).length,
+    "up-to-date": view.pools.filter((pool) => !pool.upgradeAvailable && pool.outdated === 0).length,
+    upgrading: view.pools.filter((pool) => pool.outdated > 0).length,
+  };
+
   return <>
     {notice && <p className="notice" data-tone="warning">{notice}</p>}
     <dl className="price-list">
@@ -80,12 +151,76 @@ export function ReleaseDetails({ view, capabilities, change, drafts }: {
     {problem && <p className="muted">{problem}</p>}
     {registry && <p className="muted">{registry}</p>}
     {latest?.notes && <details><summary>Release notes</summary><pre className="release-notes">{latest.notes}</pre></details>}
+
+    {view.pools.length > 0 && <section className="panel-section" aria-labelledby="fleet-drift-heading">
+      <div className="panel-section-heading">
+        <h3 id="fleet-drift-heading">Fleet version drift</h3>
+        <span className={`badge ${summary.outdatedPools > 0 || summary.upgradingPools > 0 ? "attention" : "good"}`}>
+          {summary.rolloutPercent}% rollout complete
+        </span>
+      </div>
+      <dl className="stat-tiles">
+        <div>
+          <dt>Rollout completion</dt>
+          <dd>
+            {summary.rolloutPercent}%
+            <meter className="metric-track mt-1.5" min={0} max={100} value={summary.rolloutPercent}
+              aria-label={`Fleet rollout completion: ${summary.rolloutPercent}%`} />
+            <small>{summary.totalRunners > 0
+              ? `${summary.upToDateRunners} of ${summary.totalRunners} runners up to date`
+              : `${summary.totalPools - summary.outdatedPools} of ${summary.totalPools} pools on target`}</small>
+          </dd>
+        </div>
+        <div>
+          <dt>Pools by version</dt>
+          <dd>
+            {summary.totalPools}
+            <small>{summary.onLatestPools} latest · {summary.outdatedPools} outdated · {summary.customOrUnpinnedPools} custom/unpinned</small>
+          </dd>
+        </div>
+        <div>
+          <dt>Runners by rollout state</dt>
+          <dd>
+            {summary.totalRunners}
+            <small>{summary.upToDateRunners} up to date · {summary.outdatedRunners} outdated · {summary.upgradingRunners} upgrading</small>
+          </dd>
+        </div>
+        <div>
+          <dt>Active rollouts</dt>
+          <dd>
+            {summary.upgradingPools}
+            <small>{summary.upgradingPools === 0
+              ? "No pools currently replacing runners"
+              : `${summary.upgradingRunners} stale ${summary.upgradingRunners === 1 ? "runner" : "runners"} replacing`}</small>
+          </dd>
+        </div>
+      </dl>
+    </section>}
+
     {view.pools.length > 0 ? <section className="panel-section" aria-labelledby="pool-releases-heading">
-      <h3 id="pool-releases-heading">Pool releases</h3>
-      <ul className="releases">
-        {view.pools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
+      <div className="panel-section-heading">
+        <h3 id="pool-releases-heading">Pool releases</h3>
+        <p className="muted">Showing {visiblePools.length} of {view.pools.length} {view.pools.length === 1 ? "pool" : "pools"}</p>
+      </div>
+      <div className="filters panel-filters">
+        <label className="search">Search pools
+          <input type="search" value={query} placeholder="Pool ID, version, or digest…"
+            onChange={(event) => setQuery(event.target.value)} />
+        </label>
+        <div className="flex flex-wrap items-end gap-1.5 col-span-full" role="group" aria-label="Filter pools by release status">
+          {filterLabels.map(({ id, label }) => <Button key={id} variant={filter === id ? "default" : "outline"}
+            aria-pressed={filter === id} onClick={() => setFilter(id)}>
+            {label} ({filterCounts[id]})
+          </Button>)}
+        </div>
+      </div>
+      {visiblePools.length > 0 ? <ul className="releases">
+        {visiblePools.map((pool) => <PoolRelease key={pool.poolId} pool={pool}
           latest={latest} capabilities={capabilities} change={change} drafts={drafts} />)}
-      </ul>
+      </ul> : <div className="empty">
+        <strong>No pools match this filter.</strong>
+        <Button onClick={() => { setQuery(""); setFilter("all"); }}>Reset filters</Button>
+      </div>}
     </section> : <p className="muted">No pools are available to this account.</p>}
   </>;
 }
