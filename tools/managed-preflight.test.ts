@@ -208,3 +208,59 @@ test("stops before any requests if the planned manager environment cannot boot o
   });
   expect(fake.calls).toEqual([]);
 });
+
+test("emits machine-readable JSON diagnostics with --json for passing, failing, and invalid runs", async () => {
+  const passed = await run(fakeProvider(), environment, [...args, "--json"]);
+  expect(passed.code).toBe(0);
+  const okPayload = JSON.parse(passed.output);
+  expect(okPayload).toMatchObject({
+    ok: true,
+    exitCode: 0,
+    summary: { pass: 9, fail: 0, manual: 3 },
+  });
+  expect(okPayload.checks.map(({ name }: { name: string }) => name)).toEqual([
+    "environment",
+    "buildkite-token-scopes",
+    "buildkite-queue",
+    "github-repository",
+    "bunny-apps",
+    "bunny-region",
+    "manager-image",
+    "runner-image",
+    "bunny-database",
+    "oauth-and-database-token",
+    "pipeline-github-connection",
+    "pipeline-target",
+  ]);
+
+  const failed = await run(fakeProvider({ "/v2/access-token": { scopes: ["read_clusters", "graphql"] } }), environment, [...args, "--json"]);
+  expect(failed.code).toBe(1);
+  const failPayload = JSON.parse(failed.output);
+  expect(failPayload).toMatchObject({
+    ok: false,
+    exitCode: 1,
+    summary: { pass: 8, fail: 1, manual: 3 },
+  });
+  expect(failPayload.checks.find(({ name }: { name: string }) => name === "buildkite-token-scopes")).toMatchObject({
+    status: "FAIL",
+    detail: expect.stringContaining("lacks read_agents"),
+  });
+
+  const badOptions = await run(fakeProvider(), environment, ["--json", "--cluster", "not-a-uuid"]);
+  expect(badOptions.code).toBe(64);
+  expect(JSON.parse(badOptions.output)).toMatchObject({
+    ok: false,
+    exitCode: 64,
+    summary: { pass: 0, fail: 1, manual: 0 },
+    checks: [{ name: "options", status: "FAIL" }],
+  });
+
+  const badEnv = await run(fakeProvider(), { ...environment, SECRETS_KEY: "short" }, [...args, "--json"]);
+  expect(badEnv.code).toBe(64);
+  expect(JSON.parse(badEnv.output)).toMatchObject({
+    ok: false,
+    exitCode: 64,
+    summary: { pass: 0, fail: 1, manual: 0 },
+    checks: [{ name: "environment", status: "FAIL" }],
+  });
+});

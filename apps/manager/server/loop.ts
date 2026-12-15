@@ -53,7 +53,7 @@ export class ControlLoop {
   }
 
   start(): void {
-    if (!this.#stopped) this.#schedule(0);
+    if (!this.#stopped && !this.#running) this.#schedule(0);
   }
 
   /** Share one deadline with polling. A steady stream of hints cannot postpone an earlier pass. */
@@ -173,6 +173,7 @@ export class ControlLoop {
     this.#stopped = true;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    this.#timerAt = Infinity;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       Promise.all([this.#running, this.#metricsJob, this.#costJob, this.#analyticsJob]),

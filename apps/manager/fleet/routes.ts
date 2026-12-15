@@ -217,52 +217,122 @@ function projectPool(pool: PoolSnapshot, podCeiling: PodResourceCeiling, reporte
   };
 }
 
-function sumKnown(values: readonly (number | null)[]): number | null {
-  let sum = 0;
-  for (const value of values) {
-    if (value === null) return null;
-    sum += value;
-  }
-  return sum;
+function addKnown(total: number | null, value: number | null): number | null {
+  return total === null || value === null ? null : total + value;
 }
 
 function makeFleet(access: FleetAccess, pools: readonly PoolSnapshot[], targetLimit: number | null, podCeiling: PodResourceCeiling, reported?: FleetRoutesOptions["reported"]) {
-  const runners = pools.flatMap((pool) => (pool.current?.runners ?? []).map((runner) => ({ pool, runner })));
-  const pods = runners.flatMap(({ runner }) => runner.pods);
-  const complete = pools.every((pool) => pool.current !== null);
-  const registrationKnown = complete && pods.every(({ agent }) => agent !== "unknown");
-  // A queue can back more than one pool. Its registrations count once for fleet totals.
-  const connected = [...new Map(pools.flatMap((pool) =>
-    (pool.queueAgents ?? []).map((agent) => [agent.id, agent] as const))).values()];
-  const reliablyConnected = pools.every((pool) => pool.queueAgents !== null);
-  const reliablyActive = reliablyConnected && connected.every((agent) => agent.activity !== "unknown");
-  const reliablyPaused = reliablyConnected && connected.every((agent) => agent.paused !== null);
-  const targets = pools.map((pool) => pool.desired ?? null);
-  let target = sumKnown(targets);
+  let inFlightRunners = 0;
+  let observedPools = 0;
+  let observedRunners = 0;
+  let startingRunners = 0;
+  let drainingRunners = 0;
+  let readyPods = 0;
+  let unregisteredPods = 0;
+  let registrationKnown = true;
+  let totalRestarts: number | null = 0;
+  let cpuCores: number | null = 0;
+  let cpuLimitCores: number | null = 0;
+  let ramBytes: number | null = 0;
+  let ramLimitBytes: number | null = 0;
+  let egressBytesPerSecond: number | null = 0;
+  let reliablyConnected = true;
+  let target: number | null = 0;
+  let positiveTargets = 0;
+  const queueAgents = new Map<string, QueueAgentSnapshot>();
+
+  for (const pool of pools) {
+    inFlightRunners += pool.inFlight;
+    const desired = pool.desired ?? null;
+    target = addKnown(target, desired);
+    if (desired !== null && desired > 0) positiveTargets++;
+
+    if (pool.queueAgents === null) {
+      reliablyConnected = false;
+    } else {
+      // A queue can back more than one pool. Its registrations count once for fleet totals.
+      for (const agent of pool.queueAgents) queueAgents.set(agent.id, agent);
+    }
+
+    if (pool.current === null) continue;
+    observedPools++;
+    for (const runner of pool.current.runners) {
+      observedRunners++;
+      if (runner.state === "creating" || runner.state === "starting") startingRunners++;
+      else if (runner.state === "draining") drainingRunners++;
+      for (const pod of runner.pods) {
+        let podReady = pod.containers.length > 0;
+        for (const container of pod.containers) {
+          if (!container.ready) podReady = false;
+          totalRestarts = addKnown(totalRestarts, container.restarts);
+        }
+        if (podReady) readyPods++;
+        if (pod.agent === "unknown") registrationKnown = false;
+        else if (pod.agent === null) unregisteredPods++;
+        cpuCores = addKnown(cpuCores, pod.cpuCores);
+        cpuLimitCores = addKnown(cpuLimitCores, pod.cpuLimitCores);
+        ramBytes = addKnown(ramBytes, pod.ramBytes);
+        ramLimitBytes = addKnown(ramLimitBytes, pod.ramLimitBytes);
+        egressBytesPerSecond = addKnown(egressBytesPerSecond, pod.egressBytesPerSecond);
+      }
+    }
+  }
+
+  const complete = observedPools === pools.length;
+  registrationKnown = complete && registrationKnown;
+
+  let connectedAgents = 0;
+  let busyAgents = 0;
+  let idleAgents = 0;
+  let pausedAgents = 0;
+  let reliablyActive = reliablyConnected;
+  let reliablyPaused = reliablyConnected;
+  for (const agent of queueAgents.values()) {
+    if (agent.connection !== "connected") continue;
+    connectedAgents++;
+    if (agent.activity === "unknown") reliablyActive = false;
+    else if (agent.activity === "busy") busyAgents++;
+    else if (agent.activity === "idle") idleAgents++;
+    if (agent.paused === null) reliablyPaused = false;
+    else if (agent.paused) pausedAgents++;
+  }
+
   if (target !== null && targetLimit !== null) target = Math.min(target, targetLimit);
   // Several visible targets can share the same slots. Resolving that overlap
   // for a pool-scoped viewer would depend on runner counts outside their grant.
-  if (access.pools !== "*" && targets.filter((count) => count !== null && count > 0).length > 1) target = null;
+  if (access.pools !== "*" && positiveTargets > 1) target = null;
+
+  const finalCpuCores = complete ? cpuCores : null;
+  const finalCpuLimitCores = complete ? cpuLimitCores : null;
+  const finalRamBytes = complete ? ramBytes : null;
+  const finalRamLimitBytes = complete ? ramLimitBytes : null;
 
   return {
     access,
     totals: {
       desiredRunners: target,
-      inFlightRunners: pools.reduce((total, pool) => total + pool.inFlight, 0),
-      observedRunners: complete ? runners.length : null,
-      observedPools: pools.filter((pool) => pool.current !== null).length,
+      inFlightRunners,
+      observedRunners: complete ? observedRunners : null,
+      observedPools,
       totalPools: pools.length,
-      readyPods: complete ? pods.filter((pod) => pod.containers.length > 0 && pod.containers.every((container) => container.ready)).length : null,
-      connectedAgents: reliablyConnected ? connected.length : null,
-      busyAgents: reliablyActive ? connected.filter((agent) => agent.activity === "busy").length : null,
-      idleAgents: reliablyActive ? connected.filter((agent) => agent.activity === "idle").length : null,
-      pausedAgents: reliablyPaused ? connected.filter((agent) => agent.paused).length : null,
-      drainingRunners: complete ? runners.filter(({ runner }) => runner.state === "draining").length : null,
-      unregisteredPods: registrationKnown ? pods.filter(({ agent }) => agent === null).length : null,
-      cpuCores: complete ? sumKnown(pods.map(({ cpuCores }) => cpuCores)) : null,
-      cpuLimitCores: complete ? sumKnown(pods.map(({ cpuLimitCores }) => cpuLimitCores)) : null,
-      ramBytes: complete ? sumKnown(pods.map(({ ramBytes }) => ramBytes)) : null,
-      ramLimitBytes: complete ? sumKnown(pods.map(({ ramLimitBytes }) => ramLimitBytes)) : null,
+      readyPods: complete ? readyPods : null,
+      connectedAgents: reliablyConnected ? connectedAgents : null,
+      busyAgents: reliablyActive ? busyAgents : null,
+      idleAgents: reliablyActive ? idleAgents : null,
+      pausedAgents: reliablyPaused ? pausedAgents : null,
+      startingRunners: complete ? startingRunners : null,
+      drainingRunners: complete ? drainingRunners : null,
+      unregisteredPods: registrationKnown ? unregisteredPods : null,
+      totalRestarts: complete ? totalRestarts : null,
+      cpuCores: finalCpuCores,
+      cpuLimitCores: finalCpuLimitCores,
+      cpuUtilizationRatio: finalCpuCores !== null && finalCpuLimitCores !== null && finalCpuLimitCores > 0
+        ? finalCpuCores / finalCpuLimitCores : null,
+      ramBytes: finalRamBytes,
+      ramLimitBytes: finalRamLimitBytes,
+      ramUtilizationRatio: finalRamBytes !== null && finalRamLimitBytes !== null && finalRamLimitBytes > 0
+        ? finalRamBytes / finalRamLimitBytes : null,
+      egressBytesPerSecond: complete ? egressBytesPerSecond : null,
     },
     pools: pools.map((pool) => projectPool(pool, podCeiling, reported)),
   };
