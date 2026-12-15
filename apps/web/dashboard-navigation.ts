@@ -12,11 +12,22 @@ export const dashboardSections = [
   { id: "settings", label: "Settings" },
 ] as const;
 
+export const usageTabs = [
+  { id: "overview", label: "Overview" },
+  { id: "by-pool", label: "By pool" },
+  { id: "by-region", label: "By region" },
+  { id: "budgets", label: "Budgets" },
+  { id: "rates", label: "Rates" },
+] as const;
+
+export type UsageTab = typeof usageTabs[number]["id"];
+
 export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "pools" | "activity"> }
+  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage"> }
   | { section: "activity"; event?: ActivityLink }
-  | { section: "pools"; poolId?: string };
+  | { section: "pools"; poolId?: string }
+  | { section: "usage"; tab?: UsageTab };
 
 type ActivityLink = Pick<AnalyticsEvent, "at" | "id">;
 
@@ -37,6 +48,11 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   }
   const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
   if (section) return { section: section.id };
+  const usageTab = /^#\/usage\/([a-z-]+)$/.exec(fragment);
+  if (usageTab) {
+    const tab = usageTabs.find(({ id }) => id === usageTab[1]);
+    if (tab) return { section: "usage", tab: tab.id };
+  }
   const pool = /^#\/pools\/([^/]+)$/.exec(fragment);
   if (pool) {
     try {
@@ -54,6 +70,7 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 
 export function dashboardHref(route: DashboardRoute): string {
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
+  if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;
   const suffix = route.section === "pools" && route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
   return `#/${route.section}${suffix}`;
 }

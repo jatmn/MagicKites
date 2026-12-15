@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
+import { dashboardHref, usageTabs, type UsageTab } from "./dashboard-navigation.ts";
 import { DialogHeading } from "./dialog-view.tsx";
 import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
@@ -92,8 +93,8 @@ function MoneyField({ label, hint, error, ...input }: ComponentProps<"input"> & 
   </div>;
 }
 
-function SaveFooter({ label, status }: { label: string; status: string }) {
-  return <div className="form-footer dialog-footer">
+function SaveFooter({ label, status, inDialog = true }: { label: string; status: string; inDialog?: boolean }) {
+  return <div className={inDialog ? "form-footer dialog-footer" : "form-footer"}>
     <Button type="submit" variant="default">{label}</Button>
     <p className="notice" role="status" data-tone="error">{status}</p>
   </div>;
@@ -114,7 +115,9 @@ function Prices({ card }: { card: RateCardView }) {
   </dl>;
 }
 
-function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: number; hasExistingCards: boolean; editor: Editor }) {
+function RateCardForm({ periodStart, hasExistingCards, editor, inDialog = true, dirty }: {
+  periodStart: number; hasExistingCards: boolean; editor: Editor; inDialog?: boolean; dirty?: () => void;
+}) {
   const [status, setStatus] = useState("");
   const [errors, setErrors] = useState<Errors>({});
   const formRef = useRef<HTMLFormElement>(null);
@@ -129,6 +132,7 @@ function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: 
     set("cpuCoreHour", "0.02");
     set("ramBlockHour", "0.000313");
     set("egressGb", "0.01");
+    dirty?.();
     setErrors({});
     setStatus("Filled Bunny published USD defaults. Verify against Bunny’s pricing page before saving.");
   }
@@ -156,7 +160,7 @@ function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: 
       : saved ? await failure(saved) : "The manager didn't answer.");
   }
 
-  return <form ref={formRef} className="settings-form" noValidate onSubmit={(event) => void save(event)}>
+  return <form ref={formRef} className="settings-form" noValidate onInput={dirty} onSubmit={(event) => void save(event)}>
     <p className="form-help">Check <a href="https://bunny.net/docs/magic-containers/pricing" target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving. Saved cards cannot be edited.{" "}
       <Button type="button" onClick={prefillDefaults}>Prefill Bunny USD defaults</Button></p>
     <div className="form-grid">
@@ -174,29 +178,47 @@ function RateCardForm({ periodStart, hasExistingCards, editor }: { periodStart: 
       <label><input type="radio" name="start" value="hour" defaultChecked={hasExistingCards} />
         <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
     </fieldset>
-    <SaveFooter label="Add rate card" status={status} />
+    <SaveFooter label="Add rate card" status={status} inDialog={inDialog} />
   </form>;
 }
 
-/** Every cost figure depends on the rate card, so a missing one is the first thing on the page. */
-function RateCardPrompt({ next, canEdit, add }: { next?: RateCardView; canEdit: boolean; add: () => void }) {
-  return <div className="notice call-to-action" data-tone="warning">
-    <p><strong>Usage isn’t priced yet.</strong>
-      Add a rate card to estimate costs and track budgets.
-      {next && ` New prices start ${dateTime.format(next.effectiveFrom)}.`}
-      {!canEdit && " An installation Admin can add them."}</p>
-    {canEdit && <Button variant="default" onClick={add}>Add rate card</Button>}
+/** Shown once above non-Rates tabs when no active rate card exists. */
+function RateCardPrompt({ next, canEdit, onOpenRates }: {
+  next?: RateCardView; canEdit: boolean; onOpenRates: () => void;
+}) {
+  return <div className="notice usage-unpriced-banner" data-tone="warning">
+    <p>
+      <strong>Usage isn’t priced yet.</strong>{" "}
+      {next
+        ? `New prices start ${dateTime.format(next.effectiveFrom)}.`
+        : canEdit
+          ? "Add a rate card to estimate costs and track budgets."
+          : "An installation Admin can add a rate card to estimate costs."}
+    </p>
+    <a
+      className="usage-unpriced-link"
+      href={dashboardHref({ section: "usage", tab: "rates" })}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        onOpenRates();
+        if (typeof document !== "undefined") document.getElementById("usage-tab-rates")?.focus();
+      }}
+    >
+      {canEdit ? "Set up rates →" : "View rates →"}
+    </a>
   </div>;
 }
 
-function RateCardSection({ latest, next, canEdit, add, notice }: {
-  latest?: RateCardView; next?: RateCardView; canEdit: boolean; add: () => void; notice?: string;
+function RateCardSection({ latest, next, periodStart, hasExistingCards, canEdit, add, editor, dirty, notice }: {
+  latest?: RateCardView; next?: RateCardView; periodStart: number; hasExistingCards: boolean;
+  canEdit: boolean; add: () => void; editor: Editor; dirty: () => void; notice?: string;
 }) {
   const heading = useId();
   return <section className="panel-section" aria-labelledby={heading}>
     <div className="panel-section-heading">
       <h3 id={heading}>Rate card</h3>
-      {canEdit && <Button onClick={add}>Add new prices</Button>}
+      {latest && canEdit && <Button onClick={add}>Add new prices</Button>}
     </div>
     {notice && <SavedNotice text={notice} />}
     {latest && <>
@@ -207,6 +229,12 @@ function RateCardSection({ latest, next, canEdit, add, notice }: {
       <p className="form-help">New prices from {dateTime.format(next.effectiveFrom)}:</p>
       <Prices card={next} />
     </>}
+    {!latest && (canEdit
+      ? <>
+        <p className="form-help">Add a rate card to price runner usage, forecast spend, and enforce budgets.</p>
+        <RateCardForm periodStart={periodStart} hasExistingCards={hasExistingCards} editor={editor} inDialog={false} dirty={dirty} />
+      </>
+      : <p className="muted">No active rate card yet. An installation Admin can add one to estimate costs and track budgets.</p>)}
   </section>;
 }
 
@@ -229,8 +257,8 @@ const modeLabels: Record<BudgetView["policy"]["mode"], string> = {
   warn: "Warn only", block: "Block new runners", shutdown: "Drain and shut down",
 };
 
-function BudgetDialog({ budget, currentPeriodStart, editor, close }: {
-  budget: BudgetView; currentPeriodStart?: number; editor: Editor; close: () => void;
+function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
+  budget: BudgetView; currentPeriodStart?: number; editor: Editor; dirty?: () => void; close: () => void;
 }) {
   const [confirmed, setConfirmed] = useState(false);
   const [holdStatus, setHoldStatus] = useState("");
@@ -297,7 +325,7 @@ function BudgetDialog({ budget, currentPeriodStart, editor, close }: {
     {budget.hold && capabilities.includes("release-hold") && <section className="dialog-section">
       <h3>Release the hold</h3>
       <label className="field-check">
-        <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
+        <input type="checkbox" checked={confirmed} onChange={(event) => { dirty?.(); setConfirmed(event.target.checked); }} />
         I checked the spend and the runners that will start
       </label>
       <div className="form-footer">
@@ -305,7 +333,7 @@ function BudgetDialog({ budget, currentPeriodStart, editor, close }: {
         <p className="notice" role="status" data-tone="error">{holdStatus}</p>
       </div>
     </section>}
-    {capabilities.includes("edit-budget-policy") && <form className="settings-form" noValidate onSubmit={(event) => void save(event)}>
+    {capabilities.includes("edit-budget-policy") && <form className="settings-form" noValidate onInput={dirty} onSubmit={(event) => void save(event)}>
       <div className="form-grid">
         <div className="field">
           <label htmlFor={modeId}>When the budget runs out</label>
@@ -357,8 +385,8 @@ function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
   </tr>;
 }
 
-function Budgets({ budgets, currentPeriodStart, pool, editor, notice }: {
-  budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; notice?: string;
+function Budgets({ budgets, currentPeriodStart, pool, editor, dirty, notice }: {
+  budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; dirty?: () => void; notice?: string;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const heading = useId();
@@ -383,7 +411,7 @@ function Budgets({ budgets, currentPeriodStart, pool, editor, notice }: {
     </div>
       : <p className="muted">No budgets available.</p>
       : <p className="muted">Budgets are unavailable right now.</p>}
-    {open && <BudgetDialog budget={open} currentPeriodStart={currentPeriodStart} editor={editor} close={() => {
+    {open && <BudgetDialog budget={open} currentPeriodStart={currentPeriodStart} editor={editor} dirty={dirty} close={() => {
       setEditing(null);
       editor.discard();
     }} />}
@@ -406,7 +434,9 @@ function UsageRow({ name, totals, priced }: { name: string; totals: UsageTotals;
   </tr>;
 }
 
-export function UsageTable({ estimate }: { estimate: UsageResponse["estimate"] }) {
+export function UsageTable({ estimate, hideUnpricedNote = false }: {
+  estimate: UsageResponse["estimate"]; hideUnpricedNote?: boolean;
+}) {
   const { totals } = estimate;
   const priced = totals.pricedMinutes.any > 0;
   const columns = ["Scope", "Runner-hours", "Core-hours", "Memory GB-hours", "Egress GB", ...priced ? ["CPU", "Memory", "Egress", "Total"] : []];
@@ -421,25 +451,25 @@ export function UsageTable({ estimate }: { estimate: UsageResponse["estimate"] }
         {estimate.pools.length !== 1 && <tfoot><UsageRow name="All shown pools" totals={totals} priced={priced} /></tfoot>}
       </table>
     </div>
-    {!priced ? <p className="usage-footnote">{totals.unpricedPodMinutes
-      ? "Costs aren’t shown: no rate card covers this usage."
-      : "Costs aren’t shown: these runners have no measurements to price yet."}</p>
+    {!priced
+      ? (!totals.unpricedPodMinutes
+        ? <p className="usage-footnote">Costs aren’t shown: these runners have no measurements to price yet.</p>
+        : !hideUnpricedNote && <p className="usage-footnote">Costs aren’t shown: no rate card covers this usage.</p>)
       : totals.unpricedPodMinutes > 0 && <p className="usage-footnote">
         {runnerHours(totals.unpricedPodMinutes)} had no rate card and {totals.unpricedPodMinutes === 60 ? "is" : "are"} not priced.</p>}
   </>;
 }
 
-function forecastTile(estimate: UsageResponse["estimate"], priced: boolean): [ReactNode, ReactNode] {
+function forecastTile(estimate: UsageResponse["estimate"]): [ReactNode, ReactNode] {
   if (estimate.forecast) {
     const days = estimate.forecast.lookbackDays;
     return [formatMicrodollars(estimate.forecast.monthEndMicrodollars), `By month end, if the last ${days} complete day${days === 1 ? "" : "s"} continue`];
   }
-  if (!priced) return ["No forecast", "Needs priced usage"];
   return ["No forecast", estimate.forecastUnavailable === "too-early" ? "Needs a full measured day this month"
     : estimate.forecastUnavailable === "unpriced" ? "Some recent usage has no rate card" : "Recent days have too many measurement gaps"];
 }
 
-function UsageSummary({ data }: { data: UsageResponse }) {
+function UsageSummary({ data, hasRateCard }: { data: UsageResponse; hasRateCard: boolean }) {
   const { estimate, provider } = data;
   const { totals } = estimate;
   const coverage = coveragePercent(totals);
@@ -447,25 +477,39 @@ function UsageSummary({ data }: { data: UsageResponse }) {
   if (coverage === null && provider.monthlyCost === null) {
     return <p className="muted">No runner measurements for this month.</p>;
   }
-  const cost: [ReactNode, ReactNode] = priced
-    ? [formatMicrodollars(totals.cost.total), `${runnerHours(totals.pricedMinutes.any)} priced${totals.unpricedPodMinutes
-      ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced` : ""}`]
-    : totals.unpricedPodMinutes ? ["Not priced", `${runnerHours(totals.unpricedPodMinutes)} need a rate card`]
-    : ["No cost yet", "No priced usage this month"];
-  const tiles: Array<{ term: string; value: [ReactNode, ReactNode]; empty: boolean }> = [
-    { term: data.period.current ? "Estimated month to date" : "Estimated month total", value: cost, empty: !priced },
-    ...(data.period.current ? [{ term: "Forecast", value: forecastTile(estimate, priced), empty: !estimate.forecast }] : []),
-    {
-      term: "Measured", empty: coverage === null,
-      value: coverage === null ? ["No runners yet", "No runners this month"]
-        : [`${coverage}%`, `of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
-    },
-    {
-      term: "Bunny monthly cost", empty: provider.monthlyCost === null,
-      value: provider.monthlyCost === null ? ["No samples", "Bunny hasn’t reported a cost yet"]
-        : [amount.format(provider.monthlyCost), `Bunny’s own figure, across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`],
-    },
-  ];
+  const tiles: Array<{ term: string; value: [ReactNode, ReactNode]; empty: boolean }> = [];
+  if (priced) {
+    tiles.push({
+      term: data.period.current ? "Estimated month to date" : "Estimated month total",
+      empty: false,
+      value: [formatMicrodollars(totals.cost.total), `${runnerHours(totals.pricedMinutes.any)} priced${totals.unpricedPodMinutes
+        ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced` : ""}`],
+    });
+    if (data.period.current) {
+      tiles.push({ term: "Forecast", value: forecastTile(estimate), empty: !estimate.forecast });
+    }
+  }
+  if (coverage !== null) {
+    tiles.push({
+      term: "Measured",
+      empty: false,
+      value: [`${coverage}%`, `of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
+    });
+    if (!priced) {
+      tiles.push({
+        term: "Runner-hours",
+        empty: false,
+        value: [number.format(totals.runnerHours), `${number.format(totals.coreHours)} core-h · ${number.format(totals.ramGbHours)} GB-h RAM`],
+      });
+    }
+  }
+  if (provider.monthlyCost !== null) {
+    tiles.push({
+      term: "Bunny monthly cost",
+      empty: false,
+      value: [amount.format(provider.monthlyCost), `Bunny’s own figure, across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`],
+    });
+  }
   return <>
     <dl className="stat-tiles">{tiles.map(({ term, value: [value, detail], empty }) => <div key={term}>
       <dt>{term}</dt>
@@ -474,6 +518,8 @@ function UsageSummary({ data }: { data: UsageResponse }) {
     <p className="usage-footnote">
       {estimate.measured ? `Usage through ${dateTime.format(estimate.through)}` : "Nothing measured yet"}
       {" · "}{estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges"}
+      {!priced && hasRateCard && totals.unpricedPodMinutes > 0
+        ? ` · ${runnerHours(totals.unpricedPodMinutes)} measured before the active rate card` : ""}
     </p>
   </>;
 }
@@ -572,7 +618,7 @@ export function BudgetRunwayStrip({
         <dt>Projected vs budget</dt>
         <dd className={runway.projectedMonthEndMicrodollars === null ? "stat-empty" : undefined}>
           {projectionText}
-          <small>{limit !== null ? (budget?.scope.kind === "pool" ? `Pool ${budget.scope.poolId} monthly limit` : "Fleet monthly limit") : "Set a monthly limit in Budgets below"}</small>
+          <small>{limit !== null ? (budget?.scope.kind === "pool" ? `Pool ${budget.scope.poolId} monthly limit` : "Fleet monthly limit") : <>Set a monthly limit in <a href={dashboardHref({ section: "usage", tab: "budgets" })}>Budgets</a></>}</small>
         </dd>
       </div>
       <div>
@@ -666,7 +712,7 @@ export function RegionalUsageTable({
           <th scope="col" className="numeric">CPU</th>
           <th scope="col" className="numeric">Memory</th>
           <th scope="col" className="numeric">Egress GB</th>
-          <th scope="col" className="numeric">Estimated cost</th>
+          {priced && <th scope="col" className="numeric">Estimated cost</th>}
           <th scope="col">Bunny regional egress rate</th>
         </tr></thead>
         <tbody>
@@ -677,7 +723,7 @@ export function RegionalUsageTable({
               <td className="numeric">{priced && entry.pricedMinutes.cpu ? formatMicrodollars(entry.cost.cpu) : `${number.format(entry.coreHours)} core-h`}</td>
               <td className="numeric">{priced && entry.pricedMinutes.ram ? formatMicrodollars(entry.cost.ram) : `${number.format(entry.ramGbHours)} GB-h`}</td>
               <td className="numeric">{number.format(entry.egressGb)}</td>
-              <td className="numeric">{priced && entry.pricedMinutes.any ? formatMicrodollars(entry.cost.total) : "—"}</td>
+              {priced && <td className="numeric">{entry.pricedMinutes.any ? formatMicrodollars(entry.cost.total) : "—"}</td>}
               <td>{tier ? `${formatMicrodollars(tier.microdollarsPerGb)}/GB · ${tier.zone}` : "—"}</td>
             </tr>;
           })}
@@ -687,8 +733,71 @@ export function RegionalUsageTable({
   </section>;
 }
 
-function UsageDetails({ data, budgets, currentPeriodStart, pool, editor, dirty, notice }: {
-  data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; dirty: () => void; notice: Notice | null;
+export function UsageTabs({ activeTab, onSelectTab }: {
+  activeTab: UsageTab;
+  onSelectTab: (tab: UsageTab) => void;
+}) {
+  function onKeyDown(event: KeyboardEvent<HTMLAnchorElement>, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") nextIndex = (index + 1) % usageTabs.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index - 1 + usageTabs.length) % usageTabs.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = usageTabs.length - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const next = usageTabs[nextIndex]!.id;
+    onSelectTab(next);
+    if (typeof document !== "undefined") document.getElementById(`usage-tab-${next}`)?.focus();
+  }
+
+  return <div className="usage-tabs" role="tablist" aria-label="Usage sections">
+    {usageTabs.map(({ id, label }, index) => {
+      const selected = activeTab === id;
+      return <a
+        key={id}
+        id={`usage-tab-${id}`}
+        role="tab"
+        className="usage-tab"
+        href={dashboardHref({ section: "usage", tab: id })}
+        aria-selected={selected}
+        aria-controls={`usage-panel-${id}`}
+        tabIndex={selected ? 0 : -1}
+        onKeyDown={(event) => onKeyDown(event, index)}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+          event.preventDefault();
+          onSelectTab(id);
+        }}
+      >
+        {label}
+      </a>;
+    })}
+  </div>;
+}
+
+function CostOverTimeDisclosure({ pools, billing }: {
+  pools: readonly { id: string; name: string }[];
+  billing: { from: number; to: number; pool: string; live: boolean };
+}) {
+  const [open, setOpen] = useState(false);
+  return <details className="panel-section" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>Cost over time</summary>
+    {open && <AnalyticsDashboard pools={pools} active canSeeCost billing={billing} />}
+  </details>;
+}
+
+export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onSelectTab, editor, dirty, inlineDirty, notice, costOverTime }: {
+  data: UsageResponse;
+  budgets: BudgetView[] | null;
+  currentPeriodStart?: number;
+  pool: string;
+  tab: UsageTab;
+  onSelectTab: (tab: UsageTab) => void;
+  editor: Editor;
+  dirty: () => void;
+  inlineDirty?: () => void;
+  notice: Notice | null;
+  costOverTime?: { pools: readonly { id: string; name: string }[]; billing: { from: number; to: number; pool: string; live: boolean } };
 }) {
   const [addingRates, setAddingRates] = useState(false);
   const now = Date.now();
@@ -702,46 +811,67 @@ function UsageDetails({ data, budgets, currentPeriodStart, pool, editor, dirty, 
   const anomaly = priced ? detectSpendAnomaly(days, data.estimate.through) : null;
   const activeBudget = budgets?.find((b) =>
     pool ? (b.scope.kind === "pool" && b.scope.poolId === pool) : b.scope.kind === "fleet") ?? null;
-  const monthSlug = new Date(data.period.start).toISOString().slice(0, 7);
-  const scopeSlug = pool ? `-${pool}` : "";
-  const exportCsv = () => downloadText(`usage-${monthSlug}${scopeSlug}.csv`, buildUsageCsv(data), "text/csv;charset=utf-8");
-  const exportJson = () => downloadText(`usage-${monthSlug}${scopeSlug}.json`, buildUsageJson(data), "application/json;charset=utf-8");
 
-  return <div className="usage-details" onInput={dirty}>
-    {!latest && <RateCardPrompt next={next} canEdit={canEditRates} add={add} />}
-    <SpendAnomalyBanner anomaly={anomaly} />
-    <div className="flex flex-wrap items-center justify-end gap-2">
-      <Button type="button" onClick={exportCsv}>Export CSV</Button>
-      <Button type="button" onClick={exportJson}>Export JSON</Button>
+  return <div className="usage-details">
+    {!latest && tab !== "rates" && <RateCardPrompt next={next} canEdit={canEditRates} onOpenRates={() => onSelectTab("rates")} />}
+    <div role="tabpanel" id="usage-panel-overview" aria-labelledby="usage-tab-overview" className="usage-tab-panel" hidden={tab !== "overview"}>
+      <SpendAnomalyBanner anomaly={anomaly} />
+      <UsageSummary data={data} hasRateCard={Boolean(latest)} />
+      {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
+      {priced && days.length > 0 && <DailySpendChart days={days} anomaly={anomaly} />}
+      {priced && costOverTime && <CostOverTimeDisclosure pools={costOverTime.pools} billing={costOverTime.billing} />}
+      <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
+        <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
+      </details>
     </div>
-    <UsageSummary data={data} />
-    <BudgetRunwayStrip data={data} budget={activeBudget} />
-    {priced && days.length > 0 && <DailySpendChart days={days} anomaly={anomaly} />}
-    {data.estimate.totals.expectedPodMinutes > 0 && <UsageTable estimate={data.estimate} />}
-    {regions.length > 0 && <RegionalUsageTable regions={regions} priced={priced} />}
-    <Budgets budgets={budgets} currentPeriodStart={currentPeriodStart} pool={pool} editor={editor} notice={notice?.section === "budgets" ? notice.text : undefined} />
-    {(latest || next || notice?.section === "rate-card") && <RateCardSection latest={latest} next={next} canEdit={canEditRates} add={add}
-      notice={notice?.section === "rate-card" ? notice.text : undefined} />}
-    <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
-      <ul>{data.assumptions.map((text) => <li key={text}>{text}</li>)}</ul>
-    </details>
+    <div role="tabpanel" id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" className="usage-tab-panel" hidden={tab !== "by-pool"}>
+      {data.estimate.totals.expectedPodMinutes > 0
+        ? <UsageTable estimate={data.estimate} hideUnpricedNote={!latest} />
+        : <p className="muted">{pool ? `No runner usage recorded for pool ${pool} in this month.` : "No runner usage recorded for this month."}</p>}
+    </div>
+    <div role="tabpanel" id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" className="usage-tab-panel" hidden={tab !== "by-region"}>
+      {regions.length > 0
+        ? <RegionalUsageTable regions={regions} priced={priced} />
+        : <section className="panel-section" aria-label="Usage by region">
+          <div className="panel-section-heading">
+            <h3>Regional cost &amp; egress breakdown</h3>
+            <p className="muted"><a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
+          </div>
+          <p className="muted">{pool ? `No regional usage recorded for pool ${pool} in this month.` : "No regional usage recorded for this month."}</p>
+        </section>}
+    </div>
+    <div role="tabpanel" id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" className="usage-tab-panel" hidden={tab !== "budgets"}>
+      <Budgets budgets={budgets} currentPeriodStart={currentPeriodStart} pool={pool} editor={editor} dirty={dirty}
+        notice={notice?.section === "budgets" ? notice.text : undefined} />
+    </div>
+    <div role="tabpanel" id="usage-panel-rates" aria-labelledby="usage-tab-rates" className="usage-tab-panel" hidden={tab !== "rates"}>
+      <RateCardSection latest={latest} next={next} periodStart={data.period.start}
+        hasExistingCards={data.rateCards.length > 0} canEdit={canEditRates} add={add} editor={editor} dirty={inlineDirty ?? dirty}
+        notice={notice?.section === "rate-card" ? notice.text : undefined} />
+    </div>
     {addingRates && <UsageDialog title="Add rate card" close={() => {
       setAddingRates(false);
       editor.discard();
     }}>
-      <RateCardForm periodStart={data.period.start} hasExistingCards={data.rateCards.length > 0} editor={editor} />
+      <RateCardForm periodStart={data.period.start} hasExistingCards={data.rateCards.length > 0} editor={editor} dirty={dirty} />
     </UsageDialog>}
   </div>;
 }
 
+type UsageRoot = { render(node: ReactNode): void; unmount(): void };
+export interface CreateUsageOptions {
+  createContainerRoot?: (container: HTMLElement) => UsageRoot;
+}
+
 /** Usage refreshes in the background only while nobody is editing the current response. */
-export function createUsage(container: HTMLElement) {
-  const root = createRoot(container);
+export function createUsage(container: HTMLElement, options?: CreateUsageOptions) {
+  const root = (options?.createContainerRoot ?? createRoot)(container);
   let session: EditorSession | null = null;
   let pools: readonly { id: string; name: string }[] = [];
   let months: string[] = [];
   let month = "";
   let pool = "";
+  let tab: UsageTab = "overview";
   let status = "";
   let notice: Notice | null = null;
   let report: { data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string } | null = null;
@@ -749,11 +879,38 @@ export function createUsage(container: HTMLElement) {
   let accessGeneration = 0;
   let renderKey = 0;
   let foreground = 0;
-  let dirty = false;
+  let inlineDirty = false;
+  let dialogDirty = false;
   let active = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
-  const editing = () => dirty || container.querySelector(".settings-form:focus-within, dialog[open]") !== null;
+  const editing = () => inlineDirty || dialogDirty || container.querySelector(".settings-form:focus-within, dialog[open]") !== null;
+
+  function setTab(next: UsageTab) {
+    if (tab === next) return;
+    tab = next;
+    for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
+    render();
+  }
+
+  function selectTab(next: UsageTab) {
+    const href = dashboardHref({ section: "usage", tab: next });
+    if (typeof window !== "undefined" && window.location.hash !== href) {
+      window.location.hash = href;
+    }
+    setTab(next);
+  }
+
+  function exportReport(format: "csv" | "json") {
+    if (!report) return;
+    const monthSlug = new Date(report.data.period.start).toISOString().slice(0, 7);
+    const scopeSlug = report.pool ? `-${report.pool}` : "";
+    if (format === "csv") {
+      downloadText(`usage-${monthSlug}${scopeSlug}.csv`, buildUsageCsv(report.data), "text/csv;charset=utf-8");
+    } else {
+      downloadText(`usage-${monthSlug}${scopeSlug}.json`, buildUsageJson(report.data), "application/json;charset=utf-8");
+    }
+  }
 
   function render() {
     if (!session) return;
@@ -762,30 +919,42 @@ export function createUsage(container: HTMLElement) {
     const editor: Editor = {
       session, active: currentEditor,
       reload: (message, section, unread) => { if (currentEditor()) void load(message, false, section, unread); },
-      discard: () => { if (accessGeneration === lifetime) dirty = false; },
+      discard: () => { if (accessGeneration === lifetime) dialogDirty = false; },
     };
+    const costOverTime = active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month
+      ? {
+        pools,
+        billing: {
+          from: report.data.period.start,
+          to: Math.min(Math.floor(Date.now() / 300_000) * 300_000, report.data.period.end),
+          pool: report.pool,
+          live: report.data.period.current,
+        },
+      }
+      : undefined;
     root.render(<>
-      <CardTitle>Runner costs</CardTitle>
-      <div className="filters panel-filters">
-        <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
-          {months.map((month) => <option key={month}>{month}</option>)}
-        </select></label>
-        <label>Pool<select value={pool} onChange={(event) => { pool = event.target.value; void load(); }}>
-          <option value="">All pools</option>
-          {pools.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select></label>
+      <div className="usage-header">
+        <CardTitle>Runner costs</CardTitle>
+        <p className="muted usage-status" role="status">{status}</p>
       </div>
-      <p className="muted" role="status">{status}</p>
-      {report && <UsageDetails key={renderKey} {...report} editor={editor} dirty={() => { dirty = true; }} notice={notice} />}
-      {active && report && report.pool === pool && new Date(report.data.period.start).toISOString().slice(0, 7) === month &&
-        <section className="panel-section" aria-label="Cost over time"><h3>Cost over time</h3><AnalyticsDashboard pools={pools} active canSeeCost
-          billing={{
-            from: report.data.period.start,
-            to: Math.min(Math.floor(Date.now() / 300_000) * 300_000, report.data.period.end),
-            pool: report.pool,
-            live: report.data.period.current,
-          }} />
-        </section>}
+      <div className="usage-toolbar">
+        <div className="filters panel-filters">
+          <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
+            {months.map((value) => <option key={value}>{value}</option>)}
+          </select></label>
+          <label>Pool<select value={pool} onChange={(event) => { pool = event.target.value; void load(); }}>
+            <option value="">All pools</option>
+            {pools.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+        </div>
+        <div className="export-actions">
+          <Button type="button" disabled={!report} onClick={() => exportReport("csv")}>Export CSV</Button>
+          <Button type="button" disabled={!report} onClick={() => exportReport("json")}>Export JSON</Button>
+        </div>
+      </div>
+      <UsageTabs activeTab={tab} onSelectTab={selectTab} />
+      {report && <UsageDetails key={renderKey} {...report} tab={tab} onSelectTab={selectTab} editor={editor}
+        dirty={() => { dialogDirty = true; }} inlineDirty={() => { inlineDirty = true; }} notice={notice} costOverTime={costOverTime} />}
     </>);
   }
 
@@ -829,7 +998,8 @@ export function createUsage(container: HTMLElement) {
       if (current !== request || (background && editing())) return;
       report = result;
       if (!background) renderKey++;
-      dirty = false;
+      inlineDirty = false;
+      dialogDirty = false;
       // Budgets are read separately and may fail alone; a budget write's result can only claim what was read back.
       const readBack = section !== "budgets" || result.budgets !== null;
       notice = section && message ? { section, text: readBack ? message : unconfirmed(message, unread) } : null;
@@ -842,7 +1012,8 @@ export function createUsage(container: HTMLElement) {
         // The write was answered: close its editor and keep its outcome beside the stale figures.
         notice = { section, text: unconfirmed(message, unread) };
         renderKey++;
-        dirty = false;
+        inlineDirty = false;
+        dialogDirty = false;
       }
       status = "Usage is unavailable right now.";
       render();
@@ -864,6 +1035,7 @@ export function createUsage(container: HTMLElement) {
 
   return {
     refresh,
+    setTab,
     setActive(next: boolean) {
       if (active === next) return;
       active = next;
@@ -872,7 +1044,8 @@ export function createUsage(container: HTMLElement) {
         cancelReads(false);
         // A modal left open on a hidden page would keep the next page inert.
         for (const dialog of container.querySelectorAll<HTMLDialogElement>("dialog[open]")) dialog.close();
-        dirty = false;
+        inlineDirty = false;
+        dialogDirty = false;
       } else {
         timer = setInterval(() => { if (!document.hidden) refresh(); }, 60_000);
       }
@@ -901,7 +1074,8 @@ export function createUsage(container: HTMLElement) {
       clearInterval(timer);
       cancelReads(true);
       accessGeneration++;
-      dirty = false;
+      inlineDirty = false;
+      dialogDirty = false;
       session = null;
       report = null;
       status = "";

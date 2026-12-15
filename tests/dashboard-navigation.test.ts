@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   dashboardHref, dashboardSections, isShortcutIgnoredTarget, navigationShortcuts,
-  parseDashboardRoute, rememberDashboardDestination, resolveGoShortcut, takeDashboardDestination,
+  parseDashboardRoute, rememberDashboardDestination, resolveGoShortcut, takeDashboardDestination, usageTabs,
 } from "../apps/web/dashboard-navigation.ts";
 
 describe("dashboard navigation", () => {
@@ -20,10 +20,22 @@ describe("dashboard navigation", () => {
     expect(parseDashboardRoute("#/pools")).toEqual({ section: "pools" });
   });
 
+  test("round trips every Usage tab and preserves #/usage as the default route", () => {
+    expect(parseDashboardRoute("#/usage")).toEqual({ section: "usage" });
+    expect(dashboardHref({ section: "usage" })).toBe("#/usage");
+    for (const { id } of usageTabs) {
+      const route = { section: "usage", tab: id } as const;
+      const href = dashboardHref(route);
+      expect(href).toBe(`#/usage/${id}`);
+      expect(parseDashboardRoute(href)).toEqual(route);
+    }
+  });
+
   test("handles invalid or unrelated fragments without an arbitrary pool route", () => {
     for (const hash of [
       "#main", "#/unknown", "#/fleet/extra", "#/pools/", "#/pools/..",
       "#/pools/a/b", "#/pools/a%2Fb", "#/pools/a%5Cb", "#/pools/a%00b", "#/pools/%",
+      "#/usage/", "#/usage/unknown", "#/usage/by-pool/extra",
     ]) {
       expect(parseDashboardRoute(hash)).toEqual({ section: "fleet" });
     }
@@ -68,6 +80,14 @@ describe("dashboard destination after sign-in", () => {
     expect(() => rememberDashboardDestination(browser)).not.toThrow();
     expect(takeDashboardDestination(browser)).toBeNull();
   });
+});
+
+test("preserves a Usage tab bookmark through sign-in", () => {
+  const link = dashboardHref({ section: "usage", tab: "rates" });
+  const browser = browserWithSessionStorage(link);
+  rememberDashboardDestination(browser);
+  browser.location.hash = "";
+  expect(takeDashboardDestination(browser)).toBe("#/usage/rates");
 });
 
 test("preserves an older analytics marker through sign-in and the Activity route", () => {

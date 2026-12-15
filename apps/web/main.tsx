@@ -194,7 +194,7 @@ export function startDashboard(options?: StartDashboardOptions) {
   });
   const loadUsage = lazyModule(async () => {
     const { createUsage } = await import("./usage.tsx");
-    usageView = createUsage(byId("usage"));
+    usageView = createUsage(byId("usage"), options?.createContainerRoot ? { createContainerRoot: makeRoot } : undefined);
     return usageView;
   });
   const loadReleases = lazyModule(async () => {
@@ -278,6 +278,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     void loadUsage().then((view) => {
       if (generation !== fleetAccessGeneration || !currentSession || !hasUsageAccess(currentSession)) return;
       syncUsagePools(currentSession);
+      view.setTab(route.section === "usage" ? (route.tab ?? "overview") : "overview");
       view.setActive(activeSection() === "usage");
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "usage") {
@@ -748,8 +749,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       historyView?.setActive(false);
     }
     if (section === "usage" && session && canSeeUsage) {
+      const usageTab = route.section === "usage" ? (route.tab ?? "overview") : "overview";
       if (usageView) {
         syncUsagePools(session);
+        usageView.setTab(usageTab);
         usageView.setActive(true);
       } else {
         ensureUsage();
@@ -1215,6 +1218,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     detailKey = null;
   });
   const onHashChange = () => {
+    const previousSection = route.section;
     editorOpenSeq++;
     creationOpenSeq++;
     route = parseDashboardRoute(window.location.hash);
@@ -1222,7 +1226,8 @@ export function startDashboard(options?: StartDashboardOptions) {
       detailKey = null;
       detail.close();
     }
-    renderPage(true);
+    const intraUsageTab = previousSection === "usage" && route.section === "usage";
+    renderPage(!intraUsageTab);
   };
   window.addEventListener("hashchange", onHashChange);
   function triggerRefresh() {

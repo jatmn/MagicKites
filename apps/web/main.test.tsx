@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import type { ReactNode } from "react";
+import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FleetResponse } from "./fleet-model.ts";
 import { startDashboard } from "./main.tsx";
@@ -490,4 +490,182 @@ test("Settings recovers fleet-dependent panels on its own when /v1/fleet comes b
     settingsHarness.html("dashboard-page-intro").includes("Linux AMD64") &&
     settingsHarness.html("fleet-maintenance").includes("Fleet maintenance"));
   expect(settingsHarness.elements.get("fleet-maintenance")!.hidden).toBe(false);
+});
+
+function findReactElement(node: ReactNode, match: (el: ReactElement<Record<string, unknown>>) => boolean): ReactElement<Record<string, unknown>> | null {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findReactElement(child, match);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (!isValidElement(node)) return null;
+  const el = node as ReactElement<Record<string, unknown>>;
+  if (match(el)) return el;
+  return findReactElement(el.props.children as ReactNode, match);
+}
+
+test("Usage tabs persist in the URL across reloads, share Month/Pool filters and exports, and keep focus on tab switches", async () => {
+  const start = Date.UTC(2026, 11, 1);
+  const end = Date.UTC(2027, 0, 1);
+  const through = start + 5 * 86_400_000;
+  const baseTotals = {
+    coreHours: 4, ramBlockHours: 64, ramGbHours: 4, egressGb: 1.2, runnerHours: 2,
+    expectedPodMinutes: 120, completePodMinutes: 120, unpricedPodMinutes: 120,
+    pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 },
+    cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+  };
+  const multiPoolFleet: FleetResponse = {
+    ...healthyFleet,
+    pools: [
+      healthyFleet.pools[0]!,
+      { ...healthyFleet.pools[0]!, id: "pool-b", name: "Linux ARM64", queue: "ci-arm", region: "SG" },
+    ],
+  };
+
+  const usageRequests: string[] = [];
+  const makeFetch = () => (url: string) => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(multiPoolFleet);
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    if (url.startsWith("/v1/usage?")) {
+      usageRequests.push(url);
+      const params = new URLSearchParams(url.slice("/v1/usage?".length));
+      const poolFilter = params.get("pool");
+      const pools = poolFilter
+        ? [{ poolId: poolFilter, ...baseTotals }]
+        : [{ poolId: "pool-a", ...baseTotals }, { poolId: "pool-b", ...baseTotals }];
+      const regions = poolFilter === "pool-a"
+        ? [{ region: "DE", ...baseTotals }]
+        : [{ region: "DE", ...baseTotals }, { region: "SG", ...baseTotals }];
+      return Response.json({
+        period: { start, end, current: true },
+        estimate: {
+          through,
+          totals: baseTotals,
+          pools,
+          regions,
+          days: [{ dayStart: start, ...baseTotals }],
+          complete: true,
+          forecast: null,
+          forecastUnavailable: "unpriced",
+          source: "unverified",
+          measured: true,
+          lastCollectedAt: through,
+        },
+        rateCards: [],
+        provider: { monthlyCost: null, apps: 0, observedAt: null, note: "Provider note" },
+        assumptions: ["Measured from Bunny metrics."],
+      });
+    }
+    if (url === "/v1/budgets") {
+      return Response.json({
+        period: { start, end },
+        budgets: [
+          {
+            scope: { kind: "fleet" },
+            policy: { revision: 1, mode: "warn", limitMicrodollars: 100_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
+            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
+            warning: false, headroomMicrodollars: null, exhausted: false,
+          },
+          {
+            scope: { kind: "pool", poolId: "pool-a" },
+            policy: { revision: 1, mode: "block", limitMicrodollars: 50_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
+            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
+            warning: false, headroomMicrodollars: null, exhausted: false,
+          },
+          {
+            scope: { kind: "pool", poolId: "pool-b" },
+            policy: { revision: 1, mode: "block", limitMicrodollars: 30_000_000, reserveMicrodollars: 0, warningMicrodollars: null, runnerAllowanceMicrodollars: 0 },
+            hold: null, effectiveAllowanceMicrodollars: 0, holdGeneration: 0, usage: null, usageStatus: "missing",
+            warning: false, headroomMicrodollars: null, exhausted: false,
+          },
+        ],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  // 1. Direct load on #/usage/budgets renders shared header + Budgets tab active.
+  const harness = createDashboardHarness("#/usage/budgets");
+  harness.setFetch(makeFetch());
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot, retryDelayMs: 1_000 });
+  cleanup.push(() => dashboard.stop());
+
+  await waitFor(() => harness.html("usage").includes("Fleet (every pool)"));
+  const budgetsHtml = harness.html("usage");
+  expect(budgetsHtml).toContain("Month (UTC)");
+  expect(budgetsHtml).toContain("Export CSV");
+  expect(budgetsHtml).toContain("Export JSON");
+  expect(budgetsHtml).toContain('id="usage-tab-budgets" role="tab" class="usage-tab" href="#/usage/budgets" aria-selected="true"');
+  expect(budgetsHtml).toContain("Pool pool-a");
+  expect(budgetsHtml).toContain("Pool pool-b");
+  expect(budgetsHtml).toContain("Usage isn’t priced yet.");
+  expect(budgetsHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel">');
+  expect(budgetsHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel" hidden=""');
+  expect(budgetsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel" hidden=""');
+
+  // 2. Switching tabs within Usage does not yank focus to #dashboard-page-heading or re-fetch /v1/usage.
+  const headingFocusBefore = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  const fetchesBeforeTabSwitch = usageRequests.length;
+
+  harness.navigate("#/usage/by-pool");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBefore);
+  expect(usageRequests.length).toBe(fetchesBeforeTabSwitch);
+  const byPoolHtml = harness.html("usage");
+  expect(byPoolHtml).toContain('id="usage-tab-by-pool" role="tab" class="usage-tab" href="#/usage/by-pool" aria-selected="true"');
+  expect(byPoolHtml).toContain('id="usage-panel-by-pool" aria-labelledby="usage-tab-by-pool" class="usage-tab-panel">');
+  expect(byPoolHtml).toContain('id="usage-panel-budgets" aria-labelledby="usage-tab-budgets" class="usage-tab-panel" hidden=""');
+  expect(byPoolHtml).toContain("pool-a");
+  expect(byPoolHtml).toContain("pool-b");
+
+  // 3. Changing the shared Pool filter on By pool applies across By region and Budgets tabs.
+  const poolSelect = findReactElement(harness.rendered.get("usage"), (el) => {
+    if (el.type !== "select") return false;
+    const html = renderToStaticMarkup(el);
+    return html.includes("All pools");
+  });
+  expect(poolSelect).not.toBeNull();
+  (poolSelect!.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: "pool-a" } });
+
+  await waitFor(() => usageRequests.some((url) => url.includes("pool=pool-a")) && !harness.html("usage").includes(">pool-b</th>"));
+  expect(harness.html("usage")).toContain(">pool-a</th>");
+
+  harness.navigate("#/usage/by-region");
+  const filteredRegionsHtml = harness.html("usage");
+  expect(filteredRegionsHtml).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
+  expect(filteredRegionsHtml).toContain('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">');
+  expect(filteredRegionsHtml).toContain(">DE</th>");
+  expect(filteredRegionsHtml).not.toContain(">SG</th>");
+
+  harness.navigate("#/usage/budgets");
+  const filteredBudgetsHtml = harness.html("usage");
+  expect(filteredBudgetsHtml).toContain("Fleet (every pool)");
+  expect(filteredBudgetsHtml).toContain("Pool pool-a");
+  expect(filteredBudgetsHtml).not.toContain("Pool pool-b");
+
+  // Navigating away from Usage (and between non-Usage hashes) still focuses the page heading.
+  const headingFocusBeforeActivity = harness.elements.get("dashboard-page-heading")!.focusCalls;
+  harness.navigate("#/activity");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 1);
+  harness.navigate("#/activity/evt-1");
+  expect(harness.elements.get("dashboard-page-heading")!.focusCalls).toBe(headingFocusBeforeActivity + 2);
+
+  // 4. Reloading on #/usage/by-region restores the selected tab from the URL.
+  harness.navigate("#/usage/by-region");
+  const persistedHash = window.location.hash;
+  expect(persistedHash).toBe("#/usage/by-region");
+  dashboard.stop();
+  for (const step of cleanup.splice(0).reverse()) step();
+
+  const reloaded = createDashboardHarness(persistedHash);
+  reloaded.setFetch(makeFetch());
+  const reloadedDash = startDashboard({ createContainerRoot: reloaded.createContainerRoot, retryDelayMs: 1_000 });
+  cleanup.push(() => reloadedDash.stop());
+
+  await waitFor(() => reloaded.html("usage").includes('id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" class="usage-tab-panel">'));
+  expect(reloaded.html("usage")).toContain('id="usage-tab-by-region" role="tab" class="usage-tab" href="#/usage/by-region" aria-selected="true"');
+  expect(reloaded.html("usage")).toContain("Export CSV");
+  expect(reloaded.html("usage")).toContain("Export JSON");
 });
