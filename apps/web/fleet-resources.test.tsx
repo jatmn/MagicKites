@@ -151,8 +151,8 @@ test("presets clamp to the live Bunny pod ceiling and envelope computes 64 MiB b
   expect(html).toContain("Standard 2 vCPU / 4 GiB");
   expect(html).toContain("Heavy 4 vCPU / 8 GiB");
   expect(html).toContain("64 × 64 MiB blocks");
-  expect(html).toContain("25% of max CPU");
-  expect(html).toContain("13% of max RAM");
+  expect(html).toContain("25% of pod maximum CPU");
+  expect(html).toContain("13% of pod maximum memory");
   expect(html).toContain("Pool max envelope (3 runners)");
   expect(html).toContain("6 cores · 12 GiB");
   expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
@@ -183,16 +183,16 @@ test("invalid resource limits show invalid sizing and overrides inherit pool lim
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 3_000 }} prefix="override0"
       isOverride inheritedLimits={{ cpuMillis: 2_000, memoryMiB: 2_048 }} />,
   );
-  expect(overridePartial).not.toContain("Use pod ceiling");
+  expect(overridePartial).not.toContain("Use pod maximum");
   expect(overridePartial).toContain("2048 MiB (inherited from pool)");
   expect(overridePartial).toContain("Right-sized");
 
   const overrideBlank = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} prefix="override1" isOverride inheritedLimits={{}} />,
   );
-  expect(overrideBlank).not.toContain("Use pod ceiling");
+  expect(overrideBlank).not.toContain("Use pod maximum");
   expect(overrideBlank).toContain("Set at least one limit");
-  expect(overrideBlank).not.toContain("Near pod ceiling");
+  expect(overrideBlank).not.toContain("Near pod maximum");
 
   const invalidRender = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 0, memoryMiB: 512 }} prefix="poolLimit" />,

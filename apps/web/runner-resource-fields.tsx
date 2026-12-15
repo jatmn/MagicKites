@@ -189,20 +189,20 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
   const emptyOverride = isOverride && cpuText.trim() === "" && memoryText.trim() === "";
   const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: "Invalid limit" }
     : emptyOverride ? { tone: "attention", label: "Set at least one limit" }
-    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: "Exceeds pod ceiling" }
-    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: "Near pod ceiling" }
+    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: "Exceeds pod maximum" }
+    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: "Near pod maximum" }
     : { tone: "good", label: "Right-sized" };
   const cpuOrigin = envelope.cpuSource === "pool" ? " (inherited from pool)"
-    : envelope.cpuSource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (ceiling)") : "";
+    : envelope.cpuSource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
   const memoryOrigin = envelope.memorySource === "pool" ? " (inherited from pool)"
-    : envelope.memorySource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (ceiling)") : "";
+    : envelope.memorySource === "ceiling" ? (isOverride ? " (inherited from pool)" : " (pod maximum)") : "";
 
   return <>
-    <label className="field">CPU limit (cores)
+    <label className="field">Maximum CPU (cores)
       <LimitInput name={`${prefix}Cpu`} error={errors[`${prefix}Cpu`]} type="number" min={0.001} max={cpuMax} step={0.001}
         value={cpuText} onChange={(event) => updateValues(event.target.value, memoryText)} />
     </label>
-    <label className="field">Memory limit (MiB)
+    <label className="field">Maximum memory (MiB)
       <LimitInput name={`${prefix}Memory`} error={errors[`${prefix}Memory`]} type="number" min={1} max={memoryMax} step={1}
         value={memoryText} onChange={(event) => updateValues(cpuText, event.target.value)} />
     </label>
@@ -222,24 +222,24 @@ export function ResourceLimitFields({ ceiling, limits, prefix, errors = {}, maxR
         })}
         {!isOverride && (cpuText !== "" || memoryText !== "") && <Button variant="outline"
           className="!min-h-7 !px-2.5 !py-1 !text-xs"
-          onClick={() => updateValues("", "")}>Use pod ceiling</Button>}
+          onClick={() => updateValues("", "")}>Use pod maximum</Button>}
       </div>
       <dl className="price-list">
         <div>
-          <dt>Effective CPU</dt>
+          <dt>Maximum CPU</dt>
           <dd>{envelope.effectiveCpuCores !== null
             ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} cores${cpuOrigin}`
             : "Invalid"}
-            {envelope.cpuCeilingPercent !== null && <span className="muted font-normal"> · {envelope.cpuCeilingPercent}% of max CPU</span>}
+            {envelope.cpuCeilingPercent !== null && <span className="muted font-normal"> · {envelope.cpuCeilingPercent}% of pod maximum CPU</span>}
           </dd>
         </div>
         <div>
-          <dt>Effective memory</dt>
+          <dt>Maximum memory</dt>
           <dd>{envelope.effectiveMemoryMiB !== null
             ? `${envelope.effectiveMemoryMiB} MiB${memoryOrigin}`
             : "Invalid"}
             {envelope.memoryBlocks64MiB !== null && <span className="muted font-normal"> · {envelope.memoryBlocks64MiB} × 64 MiB blocks</span>}
-            {envelope.memoryCeilingPercent !== null && <span className="muted font-normal"> · {envelope.memoryCeilingPercent}% of max RAM</span>}
+            {envelope.memoryCeilingPercent !== null && <span className="muted font-normal"> · {envelope.memoryCeilingPercent}% of pod maximum memory</span>}
           </dd>
         </div>
         {envelope.poolMaxRunners !== null && envelope.poolMaxCpuCores !== null && envelope.poolMaxMemoryMiB !== null && <div>

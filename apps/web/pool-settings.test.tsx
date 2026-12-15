@@ -93,15 +93,15 @@ test("a refused scaling save names the field and limit next to Save policy", asy
   const scaling = renderToStaticMarkup(<Scaling current={settings} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={status("scaling-policy")} />);
   expect(scaling).toContain("<dt>Effective limit</dt><dd>2</dd>");
-  expect(scaling).toContain("<dt>Operating maximum</dt><dd>2</dd>");
-  expect(scaling).toContain("<dt>Admin ceiling</dt><dd>2</dd>");
+  expect(scaling).toContain("<dt>Maximum runners right now</dt><dd>2</dd>");
+  expect(scaling).toContain("<dt>Maximum runners</dt><dd>2</dd>");
   expect(scaling).not.toContain("under Capacity");
   const footer = scaling.slice(scaling.indexOf("Save policy"));
   expect(footer).toContain(`data-tone="error">${feedback.text}</p>`);
   expect(renderToStaticMarkup(status("operating-limit"))).not.toContain(feedback.text);
 
   const limit = await pool.save("operating-limit", { revision: settings.policyRevision, operatingMaximum: 5 });
-  expect((await refusal(limit, "operating-limit")).text).toBe("Operating maximum: Enter a whole number between 0 and 2.");
+  expect((await refusal(limit, "operating-limit")).text).toBe("Maximum runners right now: Enter a whole number between 0 and 2.");
 });
 
 test("turning a pool on says whether its saved scaling policy will start runners", async () => {
@@ -296,8 +296,8 @@ test("places Mode, Runners, and inline limits before the collapsed presets and 2
   expect(html).not.toMatch(/<details class="profile-preview"[^>]*\bopen\b/);
   expect(html).toContain("Max 4");
   expect(html).toContain("<dt>Effective limit</dt><dd>4</dd>");
-  expect(html).toContain("<dt>Operating maximum</dt><dd>4</dd>");
-  expect(html).toContain("<dt>Admin ceiling</dt><dd>5</dd>");
+  expect(html).toContain("<dt>Maximum runners right now</dt><dd>4</dd>");
+  expect(html).toContain("<dt>Maximum runners</dt><dd>5</dd>");
   expect(html).toContain("Edit limits");
 
   const editLimits = find(<ScalingLimits current={current} onOpenCapacity={openCapacity} />,
@@ -363,7 +363,7 @@ test("clamped saved scaling values name the specific field, saved value, and bin
   const clampedByOpMax = await pool.settings();
   const opMaxHtml = renderToStaticMarkup(<Scaling current={clampedByOpMax} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by the operating maximum.");
+  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by the maximum runners right now.");
   expect(opMaxHtml).not.toContain("Some saved values are above today's limits");
 
   // Lowering admin ceiling also lowers the stored operating maximum, clamping by both limits.
@@ -371,12 +371,12 @@ test("clamped saved scaling values name the specific field, saved value, and bin
   const clampedByCeiling = await pool.settings();
   const ceilingHtml = renderToStaticMarkup(<Scaling current={clampedByCeiling} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the operating maximum and admin ceiling.");
+  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the maximum runners right now and maximum runners.");
 
-  // When operatingMaximum is unset (null) and adminCeiling clamps, names the admin ceiling specifically.
+  // When operatingMaximum is unset (null) and adminCeiling clamps, names the maximum runners limit specifically.
   const ceilingOnlyHtml = renderToStaticMarkup(<Scaling current={{ ...clampedByCeiling, operatingMaximum: null }}
     draft={{}} setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the admin ceiling.");
+  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the maximum runners.");
 });
 
 test("Pool settings header updates live from On to Draining to Off via PoolPowerBridge without reopening", async () => {

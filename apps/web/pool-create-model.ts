@@ -1,0 +1,381 @@
+import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
+import {
+  bytesPerMiB, invalidRunnerLimit,
+  type PodResourceCeiling, type RunnerResourceLimits,
+} from "../../packages/control/store/runner-resources.ts";
+import { describeBunnyRegionCode } from "./bunny-regions.ts";
+import { clampedResourcePresets, formatMemoryMiB, type ResourcePreset } from "./runner-resource-fields.tsx";
+
+export type RunnerSizeChoice = ResourcePreset["id"] | "custom";
+export const defaultRunnerSize: RunnerSizeChoice = "small";
+
+export const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
+export const imagePrefixPattern = /^[a-z0-9][a-z0-9./_-]*$/;
+export const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
+export const digestPattern = /^sha256:[0-9a-f]{64}$/;
+export const poolIdPattern = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const regionCodePattern = /^[A-Za-z0-9-]{1,32}$/;
+export const tagLookupLimit = 100;
+
+const namePatternShape = /^([a-z0-9][a-z0-9-]*)?%(0[1-9])?d([a-z0-9-]*)$/;
+const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isPublicRegistry(registryId: string): boolean {
+  const trimmed = registryId.trim();
+  return trimmed === "github" || trimmed === "dockerhub";
+}
+
+export function parseRepository(value: string): BunnyImageRepository | null {
+  const match = /^([a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*)\/([a-z0-9]+(?:[._-]{1,2}[a-z0-9]+)*)$/.exec(value);
+  if (!match || !match[1] || !match[2] || match[1].length > 100 || match[2].length > 100) return null;
+  const [, namespace, name] = match;
+  if (namespace.split("/")[0]!.includes(".") && namespace.includes("/")) return null;
+  return { namespace, name };
+}
+
+export function queueDefaults(queueKey: string) {
+  const slug = queueKey.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const id = slug.slice(0, 63).replace(/-+$/, "");
+  const runner = slug.slice(0, 59).replace(/-+$/, "");
+  // Leave space for the placeholder in the form and for a three-digit Bunny slot.
+  return { id, namePattern: runner ? `${runner}-%02d` : "" };
+}
+
+export function isValidRunnerNamePattern(pattern: string): boolean {
+  if (!pattern || pattern.length > 64) return false;
+  const match = namePatternShape.exec(pattern);
+  if (!match || !match[1]) return false;
+  const width = match[2] ? Number(match[2].slice(1)) : 0;
+  const render = (slot: number) => `${match[1]}${String(slot).padStart(width, "0")}${match[3]}`;
+  return appNamePattern.test(render(1)) && appNamePattern.test(render(999));
+}
+
+/** Filter picker choices by case-insensitive substring match; blank query returns all choices. */
+export function filterPickerChoices(choices: readonly string[], query: string): string[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...choices];
+  return choices.filter((choice) => choice.toLowerCase().includes(needle));
+}
+
+export function presetForSize(size: ResourcePreset["id"], ceiling: PodResourceCeiling): ResourcePreset {
+  const presets = clampedResourcePresets(ceiling);
+  return presets.find((entry) => entry.id === size) ?? presets[0]!;
+}
+
+/** Resolve explicit runner resource limits for Create pool. Never silently defaults to pod maximum. */
+export function resolveCreateResourceLimits(
+  input: { size: RunnerSizeChoice; customCpu: string; customMemory: string },
+  ceiling: PodResourceCeiling,
+): { value: Required<RunnerResourceLimits>; label: string } | { error: string; field: "poolLimitCpu" | "poolLimitMemory" } {
+  const maxCpuCores = ceiling.cpuMillis / 1_000;
+  const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
+
+  if (input.size !== "custom") {
+    const preset = presetForSize(input.size, ceiling);
+    return {
+      value: { cpuMillis: preset.cpuMillis, memoryMiB: preset.memoryMiB },
+      label: preset.label,
+    };
+  }
+
+  const cpuText = input.customCpu.trim();
+  if (!cpuText) {
+    return {
+      field: "poolLimitCpu",
+      error: `Enter maximum CPU in cores (up to ${maxCpuCores}) or choose a preset size.`,
+    };
+  }
+  const cpuCores = Number(cpuText);
+  const cpuMillis = Math.round(cpuCores * 1_000);
+  const parsedCpuMillis = Number.isFinite(cpuCores) && cpuMillis / 1_000 === cpuCores ? cpuMillis : NaN;
+  if (invalidRunnerLimit({ cpuMillis: parsedCpuMillis }, ceiling) === "cpuMillis") {
+    return {
+      field: "poolLimitCpu",
+      error: `Enter maximum CPU in increments of 0.001 cores, up to ${maxCpuCores} cores.`,
+    };
+  }
+
+  const memText = input.customMemory.trim();
+  if (!memText) {
+    return {
+      field: "poolLimitMemory",
+      error: `Enter maximum memory in MiB (up to ${maxMemoryMiB} MiB) or choose a preset size.`,
+    };
+  }
+  const memoryMiB = Number(memText);
+  if (invalidRunnerLimit({ memoryMiB }, ceiling) === "memoryMiB") {
+    return {
+      field: "poolLimitMemory",
+      error: `Enter maximum memory as whole MiB, up to ${maxMemoryMiB} MiB.`,
+    };
+  }
+
+  const roundedCpu = Math.round((parsedCpuMillis / 1_000) * 1_000) / 1_000;
+  return {
+    value: { cpuMillis: parsedCpuMillis, memoryMiB },
+    label: `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(memoryMiB)})`,
+  };
+}
+
+/** Validate a Create pool field inline, returning an error message or undefined when valid. */
+export function validatePoolCreateField(
+  name: string,
+  rawValue: string,
+  context: { ceiling: PodResourceCeiling; maxRunners: number | null; idleMin?: string } = {
+    ceiling: { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 },
+    maxRunners: null,
+  },
+): string | undefined {
+  const value = rawValue.trim();
+  switch (name) {
+    case "id":
+      if (!value) return "Enter a pool ID.";
+      if (!poolIdPattern.test(value)) return "Use lowercase letters, digits and hyphens, starting with a letter or digit.";
+      return undefined;
+    case "namePattern":
+      if (!value) return "Enter a runner name pattern such as ci-%02d.";
+      if (!isValidRunnerNamePattern(value)) return "Use lowercase letters, digits, hyphens and one slot such as %02d.";
+      return undefined;
+    case "region":
+      if (!value) return "Choose a Bunny region.";
+      if (!regionCodePattern.test(value)) return "Enter a valid Bunny region code.";
+      return undefined;
+    case "adminCeiling": {
+      const n = Number(value);
+      if (!value || !Number.isSafeInteger(n) || n < 1 || n > 1_000) {
+        return "Enter a whole number between 1 and 1000.";
+      }
+      return undefined;
+    }
+    case "registryId":
+      return value ? undefined : "Choose a Bunny registry.";
+    case "repository":
+      if (!value) return "Choose or enter an image repository.";
+      return parseRepository(value) ? undefined : "Use namespace/name format (for example owner/runner).";
+    case "namespace":
+      if (!value) return "Enter an image namespace.";
+      return imagePartPattern.test(value) ? undefined : "Use lowercase letters, digits and separators (., _, -, /).";
+    case "imageName":
+      if (!value) return "Enter an image name.";
+      return imagePartPattern.test(value) ? undefined : "Use lowercase letters, digits and separators (., _, -).";
+    case "tag":
+      if (!value) return "Choose or enter an image tag.";
+      return imageTagPattern.test(value) ? undefined : "Enter a valid container image tag.";
+    case "digest":
+      if (!value) return undefined;
+      return digestPattern.test(value) ? undefined : "Enter a Linux AMD64 digest starting with sha256: and 64 hex characters.";
+    case "poolLimitCpu": {
+      const res = resolveCreateResourceLimits({ size: "custom", customCpu: value, customMemory: "1024" }, context.ceiling);
+      return "error" in res && res.field === "poolLimitCpu" ? res.error : undefined;
+    }
+    case "poolLimitMemory": {
+      const res = resolveCreateResourceLimits({ size: "custom", customCpu: "1", customMemory: value }, context.ceiling);
+      return "error" in res && res.field === "poolLimitMemory" ? res.error : undefined;
+    }
+    case "fixedCount":
+    case "idleMin":
+    case "busyTarget": {
+      const n = Number(value);
+      if (!value || !Number.isSafeInteger(n) || n < 1) return "Enter a whole number of at least 1.";
+      if (context.maxRunners !== null && n > context.maxRunners) {
+        return `Must not exceed maximum runners (${context.maxRunners}).`;
+      }
+      if (name === "busyTarget" && context.idleMin !== undefined) {
+        const min = Number(context.idleMin.trim());
+        if (Number.isSafeInteger(min) && min >= 1 && n < min) {
+          return `Must be at least the minimum running while idle (${min}).`;
+        }
+      }
+      return undefined;
+    }
+    case "poolIdleMinutes": {
+      const n = Number(value);
+      if (!value || !Number.isSafeInteger(n) || n < 1) return "Enter a whole number of at least 1 minute.";
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+export function imageRepositoriesPath(registryId: string, prefix = ""): string {
+  const params = new URLSearchParams({ registryId: registryId.trim() });
+  if (prefix.trim()) params.set("prefix", prefix.trim());
+  return `/v1/setup/image-repositories?${params}`;
+}
+
+export function imageTagsPath(registryId: string, repository: BunnyImageRepository): string {
+  const params = new URLSearchParams({
+    registryId: registryId.trim(),
+    namespace: repository.namespace,
+    name: repository.name,
+  });
+  return `/v1/setup/image-tags?${params}`;
+}
+
+export function imageDigestPath(registryId: string, repository: BunnyImageRepository, tag: string): string {
+  const params = new URLSearchParams({
+    registryId: registryId.trim(),
+    namespace: repository.namespace,
+    name: repository.name,
+    tag: tag.trim(),
+  });
+  return `/v1/setup/image-digest?${params}`;
+}
+
+export function buildCreatePoolPayload(input: {
+  id: string;
+  clusterId: string;
+  queueId: string;
+  queueKey: string;
+  generateAgentToken: boolean;
+  agentToken: string;
+  namePattern: string;
+  region: string;
+  registryId: string;
+  image: BunnyImageRepository & { tag: string; digest: string };
+  adminCeiling: number;
+  limits: RunnerResourceLimits;
+  scalingPolicy?: Record<string, unknown>;
+}): Record<string, unknown> {
+  return {
+    id: input.id.trim(),
+    clusterId: input.clusterId,
+    queueId: input.queueId,
+    queueKey: input.queueKey,
+    ...(input.generateAgentToken ? { generateAgentToken: true } : { agentToken: input.agentToken.trim() }),
+    namePattern: input.namePattern.trim(),
+    region: input.region.trim(),
+    registryId: input.registryId.trim(),
+    image: {
+      namespace: input.image.namespace,
+      name: input.image.name,
+      tag: input.image.tag.trim(),
+      digest: input.image.digest.trim(),
+    },
+    adminCeiling: input.adminCeiling,
+    runnerResources: { limits: input.limits, overrides: [] },
+    ...(input.scalingPolicy ? { scalingPolicy: input.scalingPolicy } : {}),
+  };
+}
+
+export interface PoolCreateSummaryInput {
+  poolId: string;
+  namePattern: string;
+  queueKey: string;
+  hasQueue: boolean;
+  generateToken: boolean;
+  hasAgentToken: boolean;
+  registryLabel: string;
+  imageRepository: BunnyImageRepository | null;
+  tag: string;
+  digest: string;
+  digestLoading: boolean;
+  region: string;
+  regions: readonly BunnyRegionChoice[] | null | undefined;
+  size: RunnerSizeChoice;
+  customCpu: string;
+  customMemory: string;
+  podCeiling: PodResourceCeiling;
+  maxRunners: number | null;
+  initialPolicy: boolean;
+  scalingMode: string;
+  fixedCount: string;
+  idleMin: string;
+  busyTarget: string;
+  poolIdleMinutes: string;
+}
+
+export interface PoolCreateSummary {
+  poolText: string;
+  queueText: string;
+  imageText: string;
+  digestText: string;
+  regionText: string;
+  sizeText: string;
+  capacityText: string;
+  scalingText: string;
+  missing: string[];
+  ready: boolean;
+}
+
+/** Build a concise operator summary and readiness checklist for Create pool. */
+export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSummary {
+  const missing: string[] = [];
+
+  if (!input.hasQueue) missing.push("Buildkite queue");
+  if (!input.generateToken && !input.hasAgentToken) missing.push("agent token");
+  if (!input.registryLabel) missing.push("registry");
+  if (!input.imageRepository) missing.push("image repository");
+  if (!input.tag.trim()) missing.push("image tag");
+  if (!digestPattern.test(input.digest)) {
+    missing.push(input.digestLoading ? "digest resolution" : "Linux AMD64 digest");
+  }
+  if (!input.region.trim()) missing.push("Bunny region");
+  if (!input.poolId.trim() || !poolIdPattern.test(input.poolId.trim())) missing.push("pool ID");
+  if (!isValidRunnerNamePattern(input.namePattern.trim())) missing.push("runner name pattern");
+  if (input.maxRunners === null) missing.push("maximum runners");
+
+  const resolvedSize = resolveCreateResourceLimits(
+    { size: input.size, customCpu: input.customCpu, customMemory: input.customMemory },
+    input.podCeiling,
+  );
+  if ("error" in resolvedSize) missing.push("runner size");
+
+  const poolId = input.poolId.trim();
+  const namePattern = input.namePattern.trim();
+  const poolText = poolId
+    ? `${poolId}${namePattern ? ` (${namePattern})` : ""}`
+    : "Choose a queue to auto-fill";
+
+  const tokenStatus = input.generateToken ? "auto-generated token" : input.hasAgentToken ? "token provided" : "token required";
+  const queueText = input.hasQueue ? `${input.queueKey.trim()} · ${tokenStatus}` : "Not selected";
+
+  const repoText = input.imageRepository ? `${input.imageRepository.namespace}/${input.imageRepository.name}` : "";
+  const tagText = input.tag.trim();
+  const imageText = repoText
+    ? `${repoText}${tagText ? `:${tagText}` : ""}${input.registryLabel ? ` · ${input.registryLabel}` : ""}`
+    : input.registryLabel ? `${input.registryLabel} · choose repository` : "Not selected";
+
+  const digestText = digestPattern.test(input.digest)
+    ? `Verified (${input.digest.slice(0, 19)}…)`
+    : input.digestLoading ? "Resolving Linux AMD64 digest…" : "Pending image selection";
+
+  const regionLabel = describeBunnyRegionCode(input.region, input.regions);
+  const regionText = regionLabel || "Not selected";
+
+  let sizeText = "Check custom CPU and memory";
+  let capacityText = input.maxRunners !== null ? `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"}` : "Not set";
+  if (!("error" in resolvedSize)) {
+    sizeText = resolvedSize.label;
+    if (input.maxRunners !== null) {
+      const totalCpu = Math.round((resolvedSize.value.cpuMillis / 1_000) * input.maxRunners * 1_000) / 1_000;
+      const totalMem = formatMemoryMiB(resolvedSize.value.memoryMiB * input.maxRunners);
+      capacityText = `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"} (${totalCpu} vCPU / ${totalMem} max)`;
+    }
+  }
+
+  let scalingText = "No initial policy (set later in Settings)";
+  if (input.initialPolicy) {
+    if (input.scalingMode === "fixed") {
+      scalingText = `Fixed · ${input.fixedCount.trim() || "?"} running`;
+    } else if (input.scalingMode === "activity") {
+      scalingText = `Scale on activity · ${input.idleMin.trim() || "?"}–${input.busyTarget.trim() || "?"} runners, ${input.poolIdleMinutes.trim() || "?"}m idle`;
+    } else {
+      scalingText = `Queue scale to zero · up to ${input.busyTarget.trim() || "?"}, ${input.poolIdleMinutes.trim() || "?"}m idle`;
+    }
+  }
+
+  return {
+    poolText,
+    queueText,
+    imageText,
+    digestText,
+    regionText,
+    sizeText,
+    capacityText,
+    scalingText,
+    missing,
+    ready: missing.length === 0,
+  };
+}

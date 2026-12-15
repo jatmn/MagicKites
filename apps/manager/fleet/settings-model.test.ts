@@ -55,19 +55,19 @@ test("describes specific clamped scaling fields and which limit enforces them", 
     scaling: { mode: "fixed", fixedCount: 5 },
     effectiveScaling: { mode: "fixed", fixedCount: 3 },
     operatingMaximum: 3, adminCeiling: 5, effectiveOperatingMaximum: 3,
-  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 3 by the operating maximum."]);
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 3 by the maximum runners right now."]);
   expect(describeScalingClamps({
     scaling: { mode: "fixed", fixedCount: 5 },
     effectiveScaling: { mode: "fixed", fixedCount: 2 },
     operatingMaximum: 4, adminCeiling: 2, effectiveOperatingMaximum: 2,
-  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 2 by the admin ceiling."]);
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 2 by the maximum runners."]);
   expect(describeScalingClamps({
     scaling: { mode: "activity", idleMin: 3, busyTarget: 6 },
     effectiveScaling: { mode: "activity", idleMin: 2, busyTarget: 2 },
     operatingMaximum: 2, adminCeiling: 2, effectiveOperatingMaximum: 2,
   }, labels)).toEqual([
-    "Minimum running while idle is saved as 3, clamped to 2 by the operating maximum and admin ceiling.",
-    "Target while jobs are running is saved as 6, clamped to 2 by the operating maximum and admin ceiling.",
+    "Minimum running while idle is saved as 3, clamped to 2 by the maximum runners right now and maximum runners.",
+    "Target while jobs are running is saved as 6, clamped to 2 by the maximum runners right now and maximum runners.",
   ]);
 });
 

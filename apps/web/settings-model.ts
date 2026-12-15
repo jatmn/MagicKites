@@ -152,9 +152,9 @@ export function describeScalingClamps(
   if (!scaling || !effectiveScaling) return [];
   const opAtEffective = operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
   const ceilingAtEffective = adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
-  const limitSource = opAtEffective && ceilingAtEffective ? "operating maximum and admin ceiling"
-    : opAtEffective ? "operating maximum"
-    : ceilingAtEffective ? "admin ceiling"
+  const limitSource = opAtEffective && ceilingAtEffective ? "maximum runners right now and maximum runners"
+    : opAtEffective ? "maximum runners right now"
+    : ceilingAtEffective ? "maximum runners"
     : "effective runner limit";
   const orderedKeys = [
     "fixedCount",
