@@ -3237,8 +3237,13 @@ test("fresh install prices usage with built-in Bunny default rates, and Admins c
   });
   expect(afterAdd.provider.monthlyCost).toBe(10.5);
 
-  // Replacing at the same effectiveFrom succeeds, archives the previous card, and updates pricing.
-  const replaced = await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 30_000 }, "PUT"));
+  // Plain PUT at an existing effectiveFrom returns 409 instead of silently replacing.
+  const duplicate = await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 30_000 }, "PUT"));
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toEqual({ error: "rate-card-exists" });
+
+  // Explicit replace at the same effectiveFrom succeeds, archives the previous card, and updates pricing.
+  const replaced = await f.send("/v1/rate-card", write({ ...card, cpuCoreHour: 30_000, replaceEffectiveFrom: 0 }, "PUT"));
   expect(replaced.status).toBe(200);
   const replacedBody = await replaced.json();
   expect(replacedBody).toMatchObject({

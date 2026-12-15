@@ -36,7 +36,7 @@ function reply(data: unknown, status = 200): Response {
 const assumptions = [
   "CPU is priced per consumed core-hour, from Bunny's CPU percent of each pod's allocation.",
   `Memory is priced per 64 MB block-hour, rounding each measured bucket's average up to whole ${ramBlockBytes / 1024 / 1024} MiB blocks. Bunny's own rounding and overhead are pilot checks.`,
-  "Egress is Bunny's traffic chart, priced per decimal GB at one rate for every region. Whether it counts only billable outbound traffic is a pilot check.",
+  "Egress is Bunny's traffic chart, priced per decimal GB using Bunny's regional tiers on the built-in default card ($0.01 EU/NA, $0.03 Asia/Oceania, $0.045 South America, $0.06 Middle East/Africa and unknown regions), or a single fleet-wide rate when a custom rate card is active. Whether it counts only billable outbound traffic is a pilot check.",
   "Volumes, reserved IPs, Buildkite, the manager and its database are outside the runner estimate.",
   "Missing minutes are reported as gaps and are not priced as zero.",
 ];
@@ -48,6 +48,8 @@ const defaultRateCardPayload = {
   cpuCoreHour: bunnyDefaultRateCard.cpuCoreHour,
   ramBlockHour: bunnyDefaultRateCard.ramBlockHour,
   egressGb: bunnyDefaultRateCard.egressGb,
+  regionalEgress: bunnyDefaultRateCard.regionalEgress,
+  unknownRegionEgressGb: bunnyDefaultRateCard.unknownRegionEgressGb,
   source: bunnyDefaultRateCard.source,
   updatedAt: bunnyDefaultRateCard.updatedAt,
 };
@@ -189,6 +191,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       },
       replaceEffectiveFrom === undefined ? undefined : { replaceEffectiveFrom },
     );
+    if (action === "conflict") return reply({ error: "rate-card-exists" }, 409);
     options.onChanged?.();
     const [rateCards, rateCardHistory] = await Promise.all([
       readRateCards(options.store),

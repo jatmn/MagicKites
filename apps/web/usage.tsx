@@ -116,11 +116,20 @@ function SavedNotice({ text, tone = "success" }: { text: string; tone?: NoticeTo
   return <p className="notice" role="status" data-tone={tone} tabIndex={-1} ref={target}>{text}</p>;
 }
 
-function Prices({ card }: { card: Pick<RateCardView, "cpuCoreHour" | "ramBlockHour" | "egressGb"> }) {
+function Prices({ card }: {
+  card: Pick<RateCardView, "cpuCoreHour" | "ramBlockHour" | "egressGb"> & {
+    regionalEgress?: DefaultRateCardView["regionalEgress"];
+    unknownRegionEgressGb?: number;
+  };
+}) {
+  const regional = card.regionalEgress;
+  const egressDisplay = regional
+    ? `Regional: EU/NA ${formatMicrodollars(regional["Europe and North America"])} · Asia/Oceania ${formatMicrodollars(regional["Asia and Oceania"])} · South America ${formatMicrodollars(regional["South America"])} · MEA & other ${formatMicrodollars(card.unknownRegionEgressGb ?? regional["Middle East and Africa"])}`
+    : formatMicrodollars(card.egressGb);
   return <dl className="price-list">
     <div><dt>CPU, per core-hour</dt><dd>{formatMicrodollars(card.cpuCoreHour)}</dd></div>
     <div><dt>Memory, per 64 MB block-hour</dt><dd>{formatMicrodollars(card.ramBlockHour)}</dd></div>
-    <div><dt>Egress, per GB</dt><dd>{formatMicrodollars(card.egressGb)}</dd></div>
+    <div><dt>Egress, per GB</dt><dd>{egressDisplay}</dd></div>
   </dl>;
 }
 
@@ -150,7 +159,7 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
     dirty?.();
     setErrors({});
     setStatus({
-      text: "Filled Bunny published USD defaults. Verify against Bunny’s pricing page before saving.",
+      text: "Filled Bunny published USD defaults (EU/NA egress $0.01/GB — raise Egress if your fleet runs in higher-cost regions). Verify against Bunny’s pricing page before saving.",
       tone: "info",
     });
   }
@@ -182,8 +191,11 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
     if (saved?.ok) {
       return editor.reload(replacing ? "Custom rate card replaced." : "Custom rate card saved.", "rate-card");
     }
+    const conflictText = saved?.status === 409
+      ? "A custom rate card already starts at that time. Use Replace on that card or pick a different start time."
+      : null;
     setStatus({
-      text: saved ? await failure(saved) : "The manager didn't answer.",
+      text: conflictText ?? (saved ? await failure(saved) : "The manager didn't answer."),
       tone: "error",
     });
   }
@@ -203,7 +215,7 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
         hint="Divide the GB-hour price by 16. At $0.005, round up to $0.000313 per block." />
       <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01"
         defaultValue={replacing ? dollars(replacing.egressGb) : undefined} error={errors.egressGb}
-        hint="One rate applies to all regions. For a conservative budget, use the highest rate in your fleet." />
+        hint="One custom rate applies to all regions (overrides Bunny default’s regional egress tiers). For a conservative budget, use the highest rate in your fleet." />
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
@@ -271,7 +283,7 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
             <h4>{defaultCard.name}</h4>
             <Badge label={latest ? "Fallback" : "Active"} tone={latest ? "inactive" : "good"} />
           </div>
-          <span className="muted">Updated {defaultCard.updatedAt}</span>
+          <span className="muted">Verified {defaultCard.updatedAt}</span>
         </div>
         <p className="form-help">
           Built-in published USD rates from{" "}

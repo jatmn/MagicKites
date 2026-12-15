@@ -89,73 +89,127 @@ export async function addRateCard(store: BatchRunner, card: RateCard): Promise<b
 }
 
 /**
- * Add a custom rate card or replace an existing one at the same start time (or
- * at `options.replaceEffectiveFrom`). Superseded active cards are archived in
- * `rate_card_history` and the change is audited in `budget_events`.
+ * Add a custom rate card, or explicitly replace an existing one at
+ * `options.replaceEffectiveFrom`. Plain adds refuse to overwrite an existing
+ * active card at the same start (`action: "conflict"`). Replaced active cards
+ * are archived in `rate_card_history` and audited in `rate_card_events`.
  */
 export async function saveRateCard(
   store: BatchRunner,
   card: RateCard,
   options?: { replaceEffectiveFrom?: number },
-): Promise<{ action: "added" | "replaced"; replaced: RateCard[] }> {
+): Promise<{ action: "added" | "replaced" | "conflict"; replaced: RateCard[] }> {
   const replaceFrom = options?.replaceEffectiveFrom ?? null;
-  const matchPredicate = replaceFrom === null
-    ? "effective_from = $from"
-    : "(effective_from = $from OR effective_from = $replaceFrom)";
-  const matchArgs = replaceFrom === null
-    ? { $from: card.effectiveFrom }
-    : { $from: card.effectiveFrom, $replaceFrom: replaceFrom };
+  if (replaceFrom === null) {
+    try {
+      await store.runBatch([
+        guard(
+          "rate-card-exists",
+          "NOT EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $from)",
+          { $from: card.effectiveFrom },
+        ),
+        {
+          sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
+            VALUES ($at, 'github', $actor, 'rate-card-added',
+              json_object(
+                'effectiveFrom', $from,
+                'cpuCoreHour', $cpu,
+                'ramBlockHour', $ram,
+                'egressGb', $egress,
+                'replacedEffectiveFroms', json('[]')
+              ))`,
+          args: {
+            $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour,
+            $egress: card.egressGb, $actor: card.actorId, $at: card.changedAt,
+          },
+        },
+        {
+          sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+            VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
+          args: {
+            $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour,
+            $egress: card.egressGb, $actor: card.actorId, $at: card.changedAt,
+          },
+        },
+      ]);
+    } catch (error) {
+      if (error instanceof GuardFailedError) return { action: "conflict", replaced: [] };
+      throw error;
+    }
+    return { action: "added", replaced: [] };
+  }
 
-  const [superseded] = await store.runBatch([
-    {
-      sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
-          egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
-        FROM rate_cards WHERE ${matchPredicate} ORDER BY effective_from`,
-      args: matchArgs,
-    },
-    {
-      sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
-        SELECT $at, 'github', $actor,
-          CASE WHEN EXISTS (SELECT 1 FROM rate_cards WHERE ${matchPredicate})
-            THEN 'rate-card-replaced' ELSE 'rate-card-added' END,
-          json_object(
-            'effectiveFrom', $from,
-            'cpuCoreHour', $cpu,
-            'ramBlockHour', $ram,
-            'egressGb', $egress,
-            'replacedEffectiveFroms', coalesce((SELECT json_group_array(effective_from) FROM rate_cards WHERE ${matchPredicate}), json('[]'))
-          )`,
-      args: {
-        ...matchArgs,
-        $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-        $actor: card.actorId, $at: card.changedAt,
-      },
-    },
-    {
-      sql: `INSERT INTO rate_card_history (
-          effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
-          status, retired_at, retired_by
-        )
-        SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
-          'replaced', $at, $actor
-        FROM rate_cards WHERE ${matchPredicate}`,
-      args: { ...matchArgs, $at: card.changedAt, $actor: card.actorId },
-    },
-    {
-      sql: `DELETE FROM rate_cards WHERE ${matchPredicate}`,
-      args: matchArgs,
-    },
-    {
-      sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
-        VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
-      args: {
-        $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-        $actor: card.actorId, $at: card.changedAt,
-      },
-    },
-  ]);
+  const guards = [
+    guard(
+      "rate-card-missing",
+      "EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $replaceFrom)",
+      { $replaceFrom: replaceFrom },
+    ),
+    ...(replaceFrom === card.effectiveFrom ? [] : [
+      guard(
+        "rate-card-exists",
+        "NOT EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $from)",
+        { $from: card.effectiveFrom },
+      ),
+    ]),
+  ];
 
-  const replaced = superseded!.map((row) => ({
+  let results: Array<Array<Record<string, unknown>>>;
+  try {
+    results = await store.runBatch([
+      ...guards,
+      {
+        sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+            egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
+          FROM rate_cards WHERE effective_from = $replaceFrom ORDER BY effective_from`,
+        args: { $replaceFrom: replaceFrom },
+      },
+      {
+        sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
+          SELECT $at, 'github', $actor, 'rate-card-replaced',
+            json_object(
+              'effectiveFrom', $from,
+              'cpuCoreHour', $cpu,
+              'ramBlockHour', $ram,
+              'egressGb', $egress,
+              'replacedEffectiveFroms', json_array($replaceFrom)
+            )`,
+        args: {
+          $from: card.effectiveFrom, $replaceFrom: replaceFrom,
+          $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+          $actor: card.actorId, $at: card.changedAt,
+        },
+      },
+      {
+        sql: `INSERT INTO rate_card_history (
+            effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+            status, retired_at, retired_by
+          )
+          SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
+            'replaced', $at, $actor
+          FROM rate_cards WHERE effective_from = $replaceFrom`,
+        args: { $replaceFrom: replaceFrom, $at: card.changedAt, $actor: card.actorId },
+      },
+      {
+        sql: "DELETE FROM rate_cards WHERE effective_from = $replaceFrom",
+        args: { $replaceFrom: replaceFrom },
+      },
+      {
+        sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
+          VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
+        args: {
+          $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
+          $actor: card.actorId, $at: card.changedAt,
+        },
+      },
+    ]);
+  } catch (error) {
+    if (error instanceof GuardFailedError) return { action: "conflict", replaced: [] };
+    throw error;
+  }
+
+  const superseded = results[guards.length]!;
+  const replaced = superseded.map((row) => ({
     effectiveFrom: Number(row.effectiveFrom),
     cpuCoreHour: Number(row.cpuCoreHour),
     ramBlockHour: Number(row.ramBlockHour),
@@ -163,7 +217,7 @@ export async function saveRateCard(
     actorId: String(row.actorId),
     changedAt: Number(row.changedAt),
   }));
-  return { action: replaced.length > 0 ? "replaced" : "added", replaced };
+  return { action: "replaced", replaced };
 }
 
 /**

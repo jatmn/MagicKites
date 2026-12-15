@@ -4,6 +4,12 @@ const day = 24 * hour;
 /** Bunny bills memory in 64 MB blocks. Whether that is 64 MiB is a pilot check; the estimate assumes it. */
 export { ramBlockBytes } from "../store/metrics.ts";
 import { ramBlockBytes } from "../store/metrics.ts";
+export {
+  bunnyDefaultEgressForRegion, bunnyDefaultEgressSql, bunnyDefaultRateCard,
+  bunnyDefaultUnknownRegionEgressGb, bunnyRegionalEgress, bunnyRegionalEgressForCode,
+  bunnyRegionZoneMap, type BuiltinRateCard, type EgressZone,
+} from "./bunny-rates.ts";
+import { bunnyDefaultEgressForRegion, bunnyDefaultRateCard } from "./bunny-rates.ts";
 /** Egress is priced per decimal GB. */
 const gigabyte = 1e9;
 /** A day counts toward the forecast only when this share of its expected pod-minutes was measured. */
@@ -41,34 +47,6 @@ export interface UsageRateCard {
   egressGb: number;
   kind?: "default" | "custom";
 }
-
-export interface BuiltinRateCard extends UsageRateCard {
-  readonly id: "bunny-default";
-  readonly name: "Bunny default";
-  readonly kind: "default";
-  readonly effectiveFrom: 0;
-  readonly cpuCoreHour: number;
-  readonly ramBlockHour: number;
-  readonly egressGb: number;
-  readonly source: string;
-  readonly updatedAt: string;
-}
-
-/**
- * Built-in Bunny Magic Containers published USD rates, active from install
- * whenever no custom rate card covers a usage bucket.
- */
-export const bunnyDefaultRateCard: BuiltinRateCard = {
-  id: "bunny-default",
-  name: "Bunny default",
-  kind: "default",
-  effectiveFrom: 0,
-  cpuCoreHour: 20_000,
-  ramBlockHour: 313,
-  egressGb: 10_000,
-  source: "https://bunny.net/docs/magic-containers/pricing",
-  updatedAt: "2026-04-01",
-};
 
 /**
  * Combine active custom rate cards with the built-in Bunny default fallback.
@@ -355,7 +333,8 @@ export function estimateUsage(input: {
     contribution.egressMinutes = egressMinutes;
     contribution.cpuCost = card ? coreHours * card.cpuCoreHour : 0;
     contribution.ramCost = card ? ramBlockHours * card.ramBlockHour : 0;
-    contribution.egressCost = card ? egressGb * card.egressGb : 0;
+    const egressRate = card ? (card.kind === "default" ? bunnyDefaultEgressForRegion(region) : card.egressGb) : 0;
+    contribution.egressCost = egressGb * egressRate;
     addGroupContribution(totals, contribution);
     addGroupContribution(getOrCreate(pools, poolId), contribution);
     addGroupContribution(getOrCreate(regions, region), contribution);

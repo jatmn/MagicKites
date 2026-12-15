@@ -753,10 +753,19 @@ test("saveRateCard and retireRateCard preserve full history and audit events, an
     expect(await readRateCards(first)).toHaveLength(1);
     expect(await readRateCardHistory(first)).toEqual([]);
 
-    // Replacing at the same effectiveFrom archives the old card with status='replaced' and writes rate-card-replaced.
+    // A plain add at an existing effectiveFrom conflicts instead of silently overwriting.
+    const conflict = await saveRateCard(first, {
+      effectiveFrom: hour, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 15_000,
+    });
+    expect(conflict).toEqual({ action: "conflict", replaced: [] });
+    expect(await readRateCards(first)).toEqual([
+      { effectiveFrom: hour, cpuCoreHour: 25_000, ramBlockHour: 400, egressGb: 15_000, actorId: "42", changedAt: 10_000 },
+    ]);
+
+    // Replacing with an explicit replaceEffectiveFrom archives the old card with status='replaced' and writes rate-card-replaced.
     const replaced = await saveRateCard(first, {
       effectiveFrom: hour, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 20_000,
-    });
+    }, { replaceEffectiveFrom: hour });
     expect(replaced.action).toBe("replaced");
     expect(replaced.replaced).toEqual([
       { effectiveFrom: hour, cpuCoreHour: 25_000, ramBlockHour: 400, egressGb: 15_000, actorId: "42", changedAt: 10_000 },
@@ -764,6 +773,11 @@ test("saveRateCard and retireRateCard preserve full history and audit events, an
     expect(await readRateCards(first)).toEqual([
       { effectiveFrom: hour, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 20_000 },
     ]);
+
+    // Replacing a nonexistent target also returns conflict without touching existing cards.
+    expect(await saveRateCard(first, {
+      effectiveFrom: hour * 2, cpuCoreHour: 30_000, ramBlockHour: 500, egressGb: 20_000, actorId: "43", changedAt: 25_000,
+    }, { replaceEffectiveFrom: hour * 9 })).toEqual({ action: "conflict", replaced: [] });
 
     // Retiring removes the active card, archives it with status='retired', and records rate-card-retired.
     const retired = await retireRateCard(first, { effectiveFrom: hour, actorId: "44", now: 30_000 });

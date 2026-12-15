@@ -603,3 +603,32 @@ test("sparse metrics are not falsely series-limited by dense sibling metrics", a
     expect(res.reports.oomKills!.current[0]!.points.find(({ value }) => value !== null)?.value).toBe(2);
   });
 });
+
+test("analytics default egress pricing uses Bunny regional tiers and errs conservative for unknown regions", async () => {
+  await withStore(async (db, read) => {
+    const from = now - hour;
+    const to = now;
+    const perMinute1Gb = 1e9 / 60;
+    db.run("INSERT INTO metric_watermarks VALUES ('rollup:hourly', ?), ('rollup:five-minute', ?)", [now, now]);
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-sg', 'a', 'app-a', 'SG', ?, ?)", [from, to - minute]);
+    db.run("INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES ('pod-xx', 'b', 'app-b', 'XX', ?, ?)", [from, to - minute]);
+    for (const pod of ["pod-sg", "pod-xx"]) {
+      for (const [metric, value] of [["cpuCores", 0], ["ramBytes", 0], ["outboundBytes", perMinute1Gb]] as const) {
+        db.run("INSERT INTO metric_buckets VALUES ('hourly', 'pod', ?, ?, ?, ?, ?, 0, 60, 60, ?)", [pod, metric, from, value, value, now]);
+      }
+    }
+
+    // No custom rate card: SG prices at $0.03/GB and unknown XX prices conservatively at $0.06/GB.
+    const byDefault = await report(await read(`metric=cost&group=region&from=${from}&to=${to}`, undefined, true));
+    const defaultByRegion = Object.fromEntries(byDefault.current.map((s) => [s.id, s.points[0]!.value]));
+    expect(defaultByRegion.SG).toBeCloseTo(0.03, 6);
+    expect(defaultByRegion.XX).toBeCloseTo(0.06, 6);
+
+    // Custom rate card overrides every region with its single egress rate ($0.025/GB).
+    db.run("INSERT INTO rate_cards VALUES (?, 0, 0, 25000, 'operator', ?)", [from, from]);
+    const byCustom = await report(await read(`metric=cost&group=region&from=${from}&to=${to}`, undefined, true));
+    const customByRegion = Object.fromEntries(byCustom.current.map((s) => [s.id, s.points[0]!.value]));
+    expect(customByRegion.SG).toBeCloseTo(0.025, 6);
+    expect(customByRegion.XX).toBeCloseTo(0.025, 6);
+  });
+});

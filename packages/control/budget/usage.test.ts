@@ -321,3 +321,39 @@ test("prices usage immediately with the built-in Bunny default card and tracks d
   expect(estimateUsage({ buckets: hour1, rateCards: [], from, through: from + hour, periodEnd }).pricingSource)
     .toBe("none");
 });
+
+test("built-in Bunny default prices egress per region and errs conservative for unknown regions, while custom cards apply one rate", () => {
+  const from = Date.UTC(2026, 4, 1);
+  const periodEnd = Date.UTC(2026, 5, 1);
+  const perMinute1Gb = 1e9 / 60;
+  const podIn = (podId: string, region: string): UsageBucket[] => [
+    { podId, poolId: "pool-a", region, metric: "cpuCores", tier: "hourly", bucketStart: from, average: 0, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId: "pool-a", region, metric: "ramBytes", tier: "hourly", bucketStart: from, average: 0, total: 0, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId: "pool-a", region, metric: "outboundBytes", tier: "hourly", bucketStart: from, average: perMinute1Gb, expectedMinutes: 60, completeMinutes: 60 },
+  ];
+  const buckets = [
+    ...podIn("pod-de", "DE"),
+    ...podIn("pod-sg", "SG"),
+    ...podIn("pod-br", "BR"),
+    ...podIn("pod-za", "ZA"),
+    ...podIn("pod-xx", "XX"),
+  ];
+
+  const byDefault = estimateUsage({ buckets, rateCards: withDefaultRateCard([]), from, through: from + hour, periodEnd });
+  expect(byDefault.pricingSource).toBe("default");
+  const regionCost = Object.fromEntries(byDefault.regions.map((r) => [r.region, r.cost.egress]));
+  expect(regionCost).toEqual({
+    DE: 10_000,
+    SG: 30_000,
+    BR: 45_000,
+    ZA: 60_000,
+    XX: 60_000,
+  });
+  expect(byDefault.totals.cost.egress).toBe(205_000);
+
+  // A custom rate card overrides every region with its single egress rate.
+  const custom = { effectiveFrom: from, cpuCoreHour: 20_000, ramBlockHour: 313, egressGb: 25_000 };
+  const byCustom = estimateUsage({ buckets, rateCards: withDefaultRateCard([custom]), from, through: from + hour, periodEnd });
+  expect(byCustom.pricingSource).toBe("custom");
+  expect(byCustom.totals.cost.egress).toBe(5 * 25_000);
+});

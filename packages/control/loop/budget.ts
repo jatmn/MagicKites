@@ -43,7 +43,7 @@ interface BudgetInputStamp {
   hourlyMark: number | null;
   rateCount: number;
   rateMaxChanged: number | null;
-  rateSum: number;
+  rateSig: string;
   collectedCount: number;
   collectedMax: number;
   collectedSum: number;
@@ -59,8 +59,8 @@ async function readBudgetInputStamp(store: BatchRunner, periodStartMs: number, n
     { sql: "SELECT name, position FROM metric_watermarks WHERE name IN ('rollup:five-minute', 'rollup:hourly')" },
     {
       sql: `SELECT count(*) AS count, max(changed_at) AS maxChanged,
-          coalesce(sum(effective_from + cpu_core_hour + ram_block_hour + egress_gb), 0) AS rateSum
-        FROM rate_cards`,
+          coalesce(group_concat(effective_from || ':' || cpu_core_hour || ':' || ram_block_hour || ':' || egress_gb || ':' || changed_at, ','), '') AS rateSig
+        FROM (SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, changed_at FROM rate_cards ORDER BY effective_from)`,
     },
     {
       sql: `SELECT count(*) AS count, coalesce(max(position), -1) AS maxPos, coalesce(sum(position), 0) AS sumPos
@@ -93,7 +93,7 @@ async function readBudgetInputStamp(store: BatchRunner, periodStartMs: number, n
     hourlyMark: marks.get("rollup:hourly") ?? null,
     rateCount: Number(rates![0]?.count ?? 0),
     rateMaxChanged: optNum(rates![0]?.maxChanged),
-    rateSum: Number(rates![0]?.rateSum ?? 0),
+    rateSig: String(rates![0]?.rateSig ?? ""),
     collectedCount: Number(collected![0]?.count ?? 0),
     collectedMax: Number(collected![0]?.maxPos ?? -1),
     collectedSum: Number(collected![0]?.sumPos ?? 0),
@@ -136,7 +136,7 @@ function buildEvaluationKey(
   return [
     periodStartMs, through, verified ? 1 : 0,
     stamp.fiveMinuteMark ?? "", stamp.hourlyMark ?? "",
-    stamp.rateCount, stamp.rateMaxChanged ?? "", stamp.rateSum,
+    stamp.rateCount, stamp.rateMaxChanged ?? "", stamp.rateSig,
     stamp.collectedCount, stamp.collectedMax, stamp.collectedSum,
     stamp.unmeasuredByPool,
     stamp.podCount, stamp.podMaxLastSeen, stamp.activePodRunners, stamp.bucketMaxFetched,

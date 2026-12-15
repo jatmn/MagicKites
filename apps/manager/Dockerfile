@@ -9,6 +9,7 @@ RUN --mount=type=cache,target=/root/.bun/install/cache \
 # Copy only the runtime modules outside apps/web that Bun bundles into the dashboard
 # so unrelated server/control changes keep this stage cached.
 COPY packages/control/activity/policy.ts packages/control/activity/policy.ts
+COPY packages/control/budget/bunny-rates.ts packages/control/budget/bunny-rates.ts
 COPY packages/control/store/runner-resources.ts packages/control/store/runner-resources.ts
 COPY packages/metrics/analytics.ts packages/metrics/analytics.ts
 COPY apps/manager/fleet/maintenance-preview.ts apps/manager/fleet/maintenance-preview.ts

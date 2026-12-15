@@ -282,11 +282,11 @@ test("UsageDetails splits sections into five tabs, prices immediately with Bunny
   const ratesDefaultPanel = panelHtml(ratesDefault, "rates");
   expect(ratesDefaultPanel).toContain("Bunny default");
   expect(ratesDefaultPanel).toContain("Active");
-  expect(ratesDefaultPanel).toContain("Updated 2026-04-01");
+  expect(ratesDefaultPanel).toContain("Verified 2026-12-14");
   expect(ratesDefaultPanel).toContain("https://bunny.net/docs/magic-containers/pricing");
   expect(ratesDefaultPanel).toContain("$0.02");
   expect(ratesDefaultPanel).toContain("$0.000313");
-  expect(ratesDefaultPanel).toContain("$0.01");
+  expect(ratesDefaultPanel).toContain("Regional: EU/NA $0.01 · Asia/Oceania $0.03 · South America $0.045 · MEA &amp; other $0.06");
   expect(ratesDefaultPanel).toContain("Add custom rate card");
   expect(ratesDefaultPanel).not.toContain("Saved cards cannot be edited");
 

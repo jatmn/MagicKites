@@ -180,7 +180,7 @@ export default function Savings({
   const savedRate = data && activeRateCard(data.rateCards, to);
   const effectiveRate = savedRate ?? data?.defaultRateCard ?? bunnyDefaultRateCardFallback;
   const transferRates: [string, number][] = Object.entries(regionalEgress.microdollarsPerGb);
-  if (data) transferRates.unshift([savedRate ? "Current custom rate" : "Bunny default rate", effectiveRate.egressGb]);
+  if (savedRate) transferRates.unshift(["Current custom rate", savedRate.egressGb]);
   const coverage = totals && coveragePercent(totals);
   const reports = week.data?.seriesLimited.length ? undefined : week.data?.reports;
   const idle = idleSpend(reports?.idleCost);
