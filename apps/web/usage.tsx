@@ -6,7 +6,9 @@ import { Badge } from "./fleet-view.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
-  activeRateCard, coveragePercent, describeBudgetStanding, formatMicrodollars, parseDollars, recentMonths, type BudgetView,
+  activeRateCard, buildUsageCsv, buildUsageJson, computeBudgetRunway, coveragePercent, dailyBurnRate,
+  describeBudgetStanding, detectSpendAnomaly, formatMicrodollars, parseDollars, recentMonths, regionalEgress,
+  regionalEgressForCode, type BudgetView, type PoolJobInsightsView, type SpendAnomaly,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
@@ -18,8 +20,10 @@ export interface UsageResponse {
     through: number;
     totals: UsageTotals;
     pools: Array<{ poolId: string } & UsageTotals>;
+    regions?: Array<{ region: string } & UsageTotals>;
+    days?: Array<{ dayStart: number } & UsageTotals>;
     complete: boolean;
-    forecast: { monthEndMicrodollars: number; lookbackDays: number } | null;
+    forecast: { monthEndMicrodollars: number; lookbackDays: number; dailyAverageMicrodollars?: number } | null;
     forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
     source: "unverified" | "validated-estimate";
     measured: boolean;
@@ -27,6 +31,13 @@ export interface UsageResponse {
   };
   rateCards: Array<{ effectiveFrom: number; cpuCoreHour: number; ramBlockHour: number; egressGb: number }>;
   provider: { monthlyCost: number | null; apps: number; observedAt: number | null; note: string };
+  jobInsights?: {
+    source: "runner-reported";
+    windowDays: number;
+    from: number;
+    to: number;
+    pools: PoolJobInsightsView[];
+  };
   assumptions: string[];
 }
 
@@ -218,7 +229,9 @@ const modeLabels: Record<BudgetView["policy"]["mode"], string> = {
   warn: "Warn only", block: "Block new runners", shutdown: "Drain and shut down",
 };
 
-function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: Editor; close: () => void }) {
+function BudgetDialog({ budget, currentPeriodStart, editor, close }: {
+  budget: BudgetView; currentPeriodStart?: number; editor: Editor; close: () => void;
+}) {
   const [confirmed, setConfirmed] = useState(false);
   const [holdStatus, setHoldStatus] = useState("");
   const [status, setStatus] = useState("");
@@ -280,7 +293,7 @@ function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: E
   }
 
   return <UsageDialog title={`Budget · ${budgetName(budget)}`} close={close}>
-    <p className="form-help">{describeBudgetStanding(budget)}</p>
+    <p className="form-help">{describeBudgetStanding(budget, currentPeriodStart)}</p>
     {budget.hold && capabilities.includes("release-hold") && <section className="dialog-section">
       <h3>Release the hold</h3>
       <label className="field-check">
@@ -315,7 +328,9 @@ function BudgetDialog({ budget, editor, close }: { budget: BudgetView; editor: E
   </UsageDialog>;
 }
 
-function BudgetRow({ budget, editor, edit }: { budget: BudgetView; editor: Editor; edit: () => void }) {
+function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
+  budget: BudgetView; currentPeriodStart?: number; editor: Editor; edit: () => void;
+}) {
   const fleet = budget.scope.kind === "fleet";
   const capabilities = fleet ? editor.session.capabilities.installation : editor.session.capabilities.pool;
   const canEdit = capabilities.includes("edit-budget-policy");
@@ -327,7 +342,7 @@ function BudgetRow({ budget, editor, edit }: { budget: BudgetView; editor: Edito
     <th scope="row">{budgetName(budget)}</th>
     <td>
       <Badge label={state.label} tone={state.tone} />
-      <small>{describeBudgetStanding(budget)}</small>
+      <small>{describeBudgetStanding(budget, currentPeriodStart)}</small>
       {budget.usageStatus === "fresh" && budget.usage && limitMicrodollars !== null && limitMicrodollars > 0 &&
         <meter min={0} max={limitMicrodollars} value={Math.min(budget.usage.spendMicrodollars, limitMicrodollars)}
           aria-label={`Budget used · ${number.format(budget.usage.spendMicrodollars / limitMicrodollars * 100)}%`} />}
@@ -342,7 +357,9 @@ function BudgetRow({ budget, editor, edit }: { budget: BudgetView; editor: Edito
   </tr>;
 }
 
-function Budgets({ budgets, pool, editor, notice }: { budgets: BudgetView[] | null; pool: string; editor: Editor; notice?: string }) {
+function Budgets({ budgets, currentPeriodStart, pool, editor, notice }: {
+  budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; notice?: string;
+}) {
   const [editing, setEditing] = useState<string | null>(null);
   const heading = useId();
   const key = (budget: BudgetView) => budget.scope.kind === "fleet" ? "fleet" : `pool:${budget.scope.poolId}`;
@@ -360,13 +377,13 @@ function Budgets({ budgets, pool, editor, notice }: { budgets: BudgetView[] | nu
           {["Scope", "Standing", "When it runs out", "Warn at", "Safety reserve", ""].map((label, index) =>
             <th key={index} scope="col" className={index === 3 || index === 4 ? "numeric" : undefined}>{label}</th>)}
         </tr></thead>
-        <tbody>{visible.map((budget) => <BudgetRow key={key(budget)} budget={budget} editor={editor}
+        <tbody>{visible.map((budget) => <BudgetRow key={key(budget)} budget={budget} currentPeriodStart={currentPeriodStart} editor={editor}
           edit={() => setEditing(key(budget))} />)}</tbody>
       </table>
     </div>
       : <p className="muted">No budgets available.</p>
       : <p className="muted">Budgets are unavailable right now.</p>}
-    {open && <BudgetDialog budget={open} editor={editor} close={() => {
+    {open && <BudgetDialog budget={open} currentPeriodStart={currentPeriodStart} editor={editor} close={() => {
       setEditing(null);
       editor.discard();
     }} />}
@@ -461,8 +478,217 @@ function UsageSummary({ data }: { data: UsageResponse }) {
   </>;
 }
 
-function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
-  data: UsageResponse; budgets: BudgetView[] | null; pool: string; editor: Editor; dirty: () => void; notice: Notice | null;
+function utcDate(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function downloadText(filename: string, content: string, type: string) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+/** Spend anomaly alert when the newest complete UTC day spikes >= 2x baseline and >= $0.50. */
+export function SpendAnomalyBanner({ anomaly }: { anomaly: SpendAnomaly | null }) {
+  if (!anomaly) return null;
+  return <div className="notice" data-tone="warning" role="alert">
+    <strong>Spend anomaly detected on {utcDate(anomaly.dayStart)} UTC:</strong>{" "}
+    {formatMicrodollars(anomaly.spendMicrodollars)} ({anomaly.multiplier.toFixed(1)}x vs trailing {anomaly.baselineDays}-day average of{" "}
+    {formatMicrodollars(anomaly.baselineAverageMicrodollars)}, +{formatMicrodollars(anomaly.deltaMicrodollars)}).
+  </div>;
+}
+
+/** Daily burn rate and budget runway strip for the current UTC month. */
+export function BudgetRunwayStrip({
+  data,
+  budget,
+}: {
+  data: UsageResponse;
+  budget: BudgetView | null;
+}) {
+  if (!data.period.current) return null;
+  const burn = dailyBurnRate(data.estimate);
+  const limit = budget?.policy.limitMicrodollars ?? null;
+  if (burn === null && limit === null) return null;
+
+  const runway = computeBudgetRunway({
+    limitMicrodollars: limit,
+    spendMicrodollars: data.estimate.totals.cost.total,
+    dailyAverageMicrodollars: burn,
+    projectedMonthEndMicrodollars: data.estimate.forecast?.monthEndMicrodollars ?? null,
+    nowMs: data.estimate.through,
+    periodEndMs: data.period.end,
+  });
+
+  const daysLeftText = runway.status === "exceeded"
+    ? "Budget exceeded"
+    : runway.daysUntilExhaustion === null
+      ? (limit === null ? "No limit set" : burn === 0 ? "No daily burn" : "Needs 1 complete day")
+      : `${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}`;
+
+  const runwayDetail = runway.status === "exceeded"
+    ? `Over limit by ${formatMicrodollars(Math.max(0, data.estimate.totals.cost.total - (limit ?? 0)))}`
+    : runway.status === "projected-overrun"
+      ? `Projected +${formatMicrodollars(runway.projectedOverrunMicrodollars)} overrun before month end`
+      : runway.status === "on-track"
+        ? `On track · ${number.format(runway.daysRemainingInPeriod)} days left in UTC month`
+        : `${number.format(runway.daysRemainingInPeriod)} days left in UTC month`;
+
+  const projectionText = runway.projectedMonthEndMicrodollars !== null
+    ? (limit !== null
+      ? `${formatMicrodollars(runway.projectedMonthEndMicrodollars)} / ${formatMicrodollars(limit)}`
+      : formatMicrodollars(runway.projectedMonthEndMicrodollars))
+    : "—";
+
+  return <section className="panel-section" aria-label="Burn rate and budget runway">
+    <div className="panel-section-heading">
+      <h3>Burn rate &amp; budget runway</h3>
+      {runway.status === "projected-overrun" && <Badge label="Projected overrun" tone="attention" />}
+      {runway.status === "exceeded" && <Badge label="Exceeded" tone="critical" />}
+      {runway.status === "on-track" && <Badge label="On track" tone="good" />}
+    </div>
+    {(runway.status === "projected-overrun" || runway.status === "exceeded") && (
+      <div className="notice" data-tone={runway.status === "exceeded" ? "error" : "warning"} role="status">
+        {runway.status === "exceeded"
+          ? `Month-to-date spend (${formatMicrodollars(data.estimate.totals.cost.total)}) has reached the ${formatMicrodollars(limit!)} monthly budget.`
+          : `${runway.dailyBurnRateMicrodollars !== null ? `At ${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day, spend` : "Spend"} is projected to reach ${formatMicrodollars(runway.projectedMonthEndMicrodollars!)} (+${formatMicrodollars(runway.projectedOverrunMicrodollars)} over the ${formatMicrodollars(limit!)} limit) by month end${runway.daysUntilExhaustion !== null ? `, exhausting the budget in ${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}` : ""}.`}
+      </div>
+    )}
+    <dl className="stat-tiles">
+      <div>
+        <dt>Daily burn rate</dt>
+        <dd className={runway.dailyBurnRateMicrodollars === null ? "stat-empty" : undefined}>
+          {runway.dailyBurnRateMicrodollars === null ? "No burn rate yet" : `${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day`}
+          <small>{data.estimate.forecast ? `Last ${data.estimate.forecast.lookbackDays} complete UTC day${data.estimate.forecast.lookbackDays === 1 ? "" : "s"}` : "From trailing complete UTC days"}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Projected vs budget</dt>
+        <dd className={runway.projectedMonthEndMicrodollars === null ? "stat-empty" : undefined}>
+          {projectionText}
+          <small>{limit !== null ? (budget?.scope.kind === "pool" ? `Pool ${budget.scope.poolId} monthly limit` : "Fleet monthly limit") : "Set a monthly limit in Budgets below"}</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Budget runway</dt>
+        <dd className={runway.status === "insufficient-data" ? "stat-empty" : undefined}>
+          {daysLeftText}
+          <small>{runwayDetail}</small>
+        </dd>
+      </div>
+    </dl>
+  </section>;
+}
+
+/** Lightweight SVG bar visualization of daily estimated spend with anomaly highlighting. */
+export function DailySpendChart({
+  days,
+  anomaly,
+}: {
+  days: ReadonlyArray<{ dayStart: number } & UsageTotals>;
+  anomaly: SpendAnomaly | null;
+}) {
+  if (!days.length) return null;
+  const maxCost = Math.max(...days.map((d) => d.cost.total), 1);
+  const width = 640;
+  const height = 148;
+  const padTop = 14;
+  const padBottom = 22;
+  const plotHeight = height - padTop - padBottom;
+  const slotWidth = width / days.length;
+  const barWidth = Math.max(4, Math.min(28, slotWidth * 0.72));
+  const firstLabel = utcDate(days[0]!.dayStart).slice(5);
+  const lastLabel = utcDate(days[days.length - 1]!.dayStart).slice(5);
+  return <section className="panel-section" aria-label="Daily spend trend">
+    <div className="panel-section-heading">
+      <h3>Daily spend trend (UTC)</h3>
+      <p className="muted">Peak day {formatMicrodollars(maxCost)} · hover bars for CPU / Memory / Egress breakdown</p>
+    </div>
+    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-36 block" role="img"
+        aria-label={`Daily estimated spend across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}>
+        <line x1={0} y1={padTop + plotHeight} x2={width} y2={padTop + plotHeight} stroke="var(--border)" strokeWidth={1} />
+        {days.map((entry, index) => {
+          const ratio = entry.cost.total / maxCost;
+          const barHeight = entry.cost.total > 0 ? Math.max(3, ratio * plotHeight) : 1;
+          const x = index * slotWidth + (slotWidth - barWidth) / 2;
+          const y = padTop + plotHeight - barHeight;
+          const isAnomaly = anomaly !== null && entry.dayStart === anomaly.dayStart;
+          const date = utcDate(entry.dayStart);
+          const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Egress ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Anomaly (${anomaly.multiplier.toFixed(1)}x baseline)` : ""}`;
+          return <g key={entry.dayStart}>
+            <rect
+              x={x}
+              y={y}
+              width={barWidth}
+              height={barHeight}
+              rx={2}
+              fill={isAnomaly ? "var(--warn)" : "var(--accent)"}
+              opacity={entry.cost.total > 0 ? 0.92 : 0.25}
+              data-anomaly={isAnomaly ? "true" : undefined}
+            >
+              <title>{tooltip}</title>
+            </rect>
+          </g>;
+        })}
+        <text x={2} y={height - 4} fontSize={10} fill="var(--muted)">{firstLabel}</text>
+        {days.length > 1 && <text x={width - 2} y={height - 4} fontSize={10} textAnchor="end" fill="var(--muted)">{lastLabel}</text>}
+      </svg>
+    </div>
+  </section>;
+}
+
+/** Regional cost and egress breakdown with Bunny published regional egress reference rates. */
+export function RegionalUsageTable({
+  regions,
+  priced,
+}: {
+  regions: ReadonlyArray<{ region: string } & UsageTotals>;
+  priced: boolean;
+}) {
+  if (!regions.length) return null;
+  const sorted = [...regions].sort((a, b) => b.cost.total - a.cost.total || a.region.localeCompare(b.region));
+  return <section className="panel-section" aria-label="Usage by region">
+    <div className="panel-section-heading">
+      <h3>Regional cost &amp; egress breakdown</h3>
+      <p className="muted">Saved rates apply uniformly; <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
+    </div>
+    <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional breakdown">
+      <table className="data-table">
+        <thead><tr>
+          <th scope="col">Region</th>
+          <th scope="col" className="numeric">CPU</th>
+          <th scope="col" className="numeric">Memory</th>
+          <th scope="col" className="numeric">Egress GB</th>
+          <th scope="col" className="numeric">Estimated cost</th>
+          <th scope="col">Bunny regional egress rate</th>
+        </tr></thead>
+        <tbody>
+          {sorted.map((entry) => {
+            const tier = regionalEgressForCode(entry.region);
+            return <tr key={entry.region}>
+              <th scope="row">{entry.region}</th>
+              <td className="numeric">{priced && entry.pricedMinutes.cpu ? formatMicrodollars(entry.cost.cpu) : `${number.format(entry.coreHours)} core-h`}</td>
+              <td className="numeric">{priced && entry.pricedMinutes.ram ? formatMicrodollars(entry.cost.ram) : `${number.format(entry.ramGbHours)} GB-h`}</td>
+              <td className="numeric">{number.format(entry.egressGb)}</td>
+              <td className="numeric">{priced && entry.pricedMinutes.any ? formatMicrodollars(entry.cost.total) : "—"}</td>
+              <td>{tier ? `${formatMicrodollars(tier.microdollarsPerGb)}/GB · ${tier.zone}` : "—"}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </div>
+  </section>;
+}
+
+function UsageDetails({ data, budgets, currentPeriodStart, pool, editor, dirty, notice }: {
+  data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string; editor: Editor; dirty: () => void; notice: Notice | null;
 }) {
   const [addingRates, setAddingRates] = useState(false);
   const now = Date.now();
@@ -470,11 +696,30 @@ function UsageDetails({ data, budgets, pool, editor, dirty, notice }: {
   const next = data.rateCards.find(({ effectiveFrom }) => effectiveFrom > now);
   const canEditRates = editor.session.capabilities.installation.includes("edit-budget-policy");
   const add = () => setAddingRates(true);
+  const priced = data.estimate.totals.pricedMinutes.any > 0;
+  const days = data.estimate.days ?? [];
+  const regions = data.estimate.regions ?? [];
+  const anomaly = priced ? detectSpendAnomaly(days, data.estimate.through) : null;
+  const activeBudget = budgets?.find((b) =>
+    pool ? (b.scope.kind === "pool" && b.scope.poolId === pool) : b.scope.kind === "fleet") ?? null;
+  const monthSlug = new Date(data.period.start).toISOString().slice(0, 7);
+  const scopeSlug = pool ? `-${pool}` : "";
+  const exportCsv = () => downloadText(`usage-${monthSlug}${scopeSlug}.csv`, buildUsageCsv(data), "text/csv;charset=utf-8");
+  const exportJson = () => downloadText(`usage-${monthSlug}${scopeSlug}.json`, buildUsageJson(data), "application/json;charset=utf-8");
+
   return <div className="usage-details" onInput={dirty}>
     {!latest && <RateCardPrompt next={next} canEdit={canEditRates} add={add} />}
+    <SpendAnomalyBanner anomaly={anomaly} />
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <Button type="button" onClick={exportCsv}>Export CSV</Button>
+      <Button type="button" onClick={exportJson}>Export JSON</Button>
+    </div>
     <UsageSummary data={data} />
+    <BudgetRunwayStrip data={data} budget={activeBudget} />
+    {priced && days.length > 0 && <DailySpendChart days={days} anomaly={anomaly} />}
     {data.estimate.totals.expectedPodMinutes > 0 && <UsageTable estimate={data.estimate} />}
-    <Budgets budgets={budgets} pool={pool} editor={editor} notice={notice?.section === "budgets" ? notice.text : undefined} />
+    {regions.length > 0 && <RegionalUsageTable regions={regions} priced={priced} />}
+    <Budgets budgets={budgets} currentPeriodStart={currentPeriodStart} pool={pool} editor={editor} notice={notice?.section === "budgets" ? notice.text : undefined} />
     {(latest || next || notice?.section === "rate-card") && <RateCardSection latest={latest} next={next} canEdit={canEditRates} add={add}
       notice={notice?.section === "rate-card" ? notice.text : undefined} />}
     <details className="panel-section"><summary>How this is estimated</summary><p className="muted">{data.provider.note}</p>
@@ -499,7 +744,7 @@ export function createUsage(container: HTMLElement) {
   let pool = "";
   let status = "";
   let notice: Notice | null = null;
-  let report: { data: UsageResponse; budgets: BudgetView[] | null; pool: string } | null = null;
+  let report: { data: UsageResponse; budgets: BudgetView[] | null; currentPeriodStart?: number; pool: string } | null = null;
   let request = 0;
   let accessGeneration = 0;
   let renderKey = 0;
@@ -571,9 +816,14 @@ export function createUsage(container: HTMLElement) {
         queryFn: async ({ signal }) => {
           const [data, budgets] = await Promise.all([
             fetchJson<UsageResponse>(`/v1/usage?${params}`, signal),
-            fetchJson<{ budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null),
+            fetchJson<{ period?: { start: number; end: number }; budgets: BudgetView[] }>("/v1/budgets", signal).catch(() => null),
           ]);
-          return { data, budgets: budgets?.budgets ?? null, pool: scope };
+          return {
+            data,
+            budgets: budgets?.budgets ?? null,
+            currentPeriodStart: budgets?.period?.start ?? (data.period.current ? data.period.start : undefined),
+            pool: scope,
+          };
         },
       });
       if (current !== request || (background && editing())) return;
