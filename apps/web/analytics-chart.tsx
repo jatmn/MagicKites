@@ -8,7 +8,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
 import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
-import { analyticsDate, analyticsNumber } from "./analytics-model.ts";
+import { analyticsDate, analyticsNumber, hasMeasurements } from "./analytics-model.ts";
 import { Button } from "./ui/button.tsx";
 
 export { analyticsDate, analyticsNumber };
@@ -24,7 +24,7 @@ const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", ti
 const lightSeriesFallback = ["#0a6e4c", "#1d58c4", "#a84c08", "#a32d6b", "#6f5c08", "#5e3ec2", "#0d6b85", "#b8293d"];
 const darkSeriesFallback = ["#5ee3b3", "#8cb8ff", "#ffb366", "#ff99cc", "#ebd367", "#c4a6ff", "#6bd1ee", "#ff8f9e"];
 
-interface ChartPalette {
+export interface ChartPalette {
   text: string;
   ink: string;
   paper: string;
@@ -124,6 +124,103 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
   };
 }
 
+export function buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow }: {
+  data: AnalyticsResponse; unit: string; stacked: boolean; palette: ChartPalette; isNarrow: boolean;
+}): Options {
+  const textColor = palette.text;
+  const clock = data.width < 60_000 ? preciseDate : analyticsDate;
+  const hasData = hasMeasurements(data);
+  const hasEvents = data.events.length > 0;
+  const interactive = hasData || hasEvents;
+  const groupIndex = new Map<string, number>();
+  for (const { id } of [...data.current, ...(data.previous?.series ?? [])]) {
+    if (!groupIndex.has(id)) groupIndex.set(id, groupIndex.size);
+  }
+  const all = [
+    { from: data.from, lines: data.current, shift: 0, prior: false },
+    ...(data.previous ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }] : []),
+  ];
+  const duplicate = new Map<string, Set<string>>();
+  for (const { lines } of all) for (const { id, label: seriesLabel } of lines) {
+    if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
+    duplicate.get(seriesLabel)!.add(id);
+  }
+  const series: Options["series"] = hasData ? all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
+    const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " · prior" : "");
+    const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
+      const start = Math.max(at, from);
+      return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
+    });
+    const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
+    const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
+    return stacked ? {
+      ...item, type: "bar" as const, stack: prior ? "prior" : "current",
+      itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
+    } : {
+      ...item, type: "line" as const, connectNulls: false, symbolSize: 5, showSymbol: points.filter(({ value }) => value !== null).length < 40,
+      lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: prior ? 1.5 : 2 },
+    };
+  })) : [];
+  if (hasEvents) series.push({
+    id: "events", name: "Activity", type: "scatter", symbol: "triangle", symbolSize: 10, z: 5,
+    tooltip: {
+      trigger: "item",
+      formatter: (item) => {
+        const { event } = item.data as unknown as { event: AnalyticsEvent };
+        return `${analyticsDate.format(event.at)} · ${event.kind}\n${event.action} · ${event.poolId}`.replace(/[{}]/g, "");
+      },
+    },
+    data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
+  });
+  const hasNegative = [...data.current, ...(data.previous?.series ?? [])]
+    .some(({ points }) => points.some(({ value }) => value !== null && value < 0));
+  return {
+    animation: false,
+    grid: { left: 62, right: 20, top: hasData ? 44 : 36, bottom: interactive ? 58 : 34 },
+    legend: {
+      show: interactive,
+      type: "scroll", top: 6, right: 22, textStyle: { color: textColor }, pageTextStyle: { color: textColor },
+    },
+    tooltip: {
+      show: interactive,
+      trigger: "axis", renderMode: "richText", confine: true,
+      backgroundColor: palette.paper, borderColor: palette.fieldBorder,
+      textStyle: { color: palette.ink },
+      formatter: (input) => {
+        const points = (Array.isArray(input) ? input : [input]).filter(({ seriesId, value }) => seriesId !== "events" && Array.isArray(value) && typeof value[1] === "number");
+        return points.map(({ value, seriesName }) => {
+          const [, metric, at, to, sourceFrom, sourceTo] = value as [number, number, number, number, number | null, number | null];
+          const bounds = sourceFrom !== null && sourceTo !== null && (sourceFrom !== at || sourceTo !== to)
+            ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}` : "";
+          return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${analyticsNumber.format(metric)} ${unit}${bounds}`.replace(/[{}]/g, "");
+        }).join("\n");
+      },
+    },
+    xAxis: {
+      type: "time", min: data.from, max: data.to, splitNumber: isNarrow ? 3 : 6,
+      axisLabel: { color: textColor, hideOverlap: true },
+      axisLine: { lineStyle: { color: palette.border } },
+      splitLine: { show: false },
+    },
+    yAxis: {
+      type: "value", name: unit, min: hasNegative ? undefined : 0,
+      ...(hasData ? {} : { max: 1, interval: 1 }),
+      nameTextStyle: { color: textColor },
+      axisLabel: { color: textColor, hideOverlap: true },
+      splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
+    },
+    dataZoom: interactive ? [
+      { type: "inside", filterMode: "none" },
+      { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor }, borderColor: palette.border },
+    ] : [],
+    toolbox: {
+      show: interactive,
+      feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: palette.brush } } },
+    },
+    series,
+  };
+}
+
 export function AnalyticsChart({ data, label, unit, stacked, link }: {
   data: AnalyticsResponse; label: string; unit: string; stacked: boolean; link?: string;
 }) {
@@ -133,6 +230,8 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
   const [brush, setBrush] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
   const [isNarrow, setIsNarrow] = useState(false);
+  const empty = !hasMeasurements(data);
+  const interactive = !empty || data.events.length > 0;
 
   useEffect(() => {
     const host = element.current!;
@@ -188,98 +287,20 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
     const host = element.current;
     if (!instance || !host) return;
     const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
-    const textColor = palette.text;
-    const clock = data.width < 60_000 ? preciseDate : analyticsDate;
-    const groupIndex = new Map<string, number>();
-    for (const { id } of [...data.current, ...(data.previous?.series ?? [])]) {
-      if (!groupIndex.has(id)) groupIndex.set(id, groupIndex.size);
-    }
-    const all = [
-      { from: data.from, lines: data.current, shift: 0, prior: false },
-      ...(data.previous ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }] : []),
-    ];
-    const duplicate = new Map<string, Set<string>>();
-    for (const { lines } of all) for (const { id, label: seriesLabel } of lines) {
-      if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
-      duplicate.get(seriesLabel)!.add(id);
-    }
-    const series: Options["series"] = all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
-      const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " · prior" : "");
-      const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
-        const start = Math.max(at, from);
-        return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
-      });
-      const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
-      const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
-      return stacked ? {
-        ...item, type: "bar" as const, stack: prior ? "prior" : "current",
-        itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
-      } : {
-        ...item, type: "line" as const, connectNulls: false, symbolSize: 5, showSymbol: points.filter(({ value }) => value !== null).length < 40,
-        lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: prior ? 1.5 : 2 },
-      };
-    }));
-    if (data.events.length) series.push({
-      id: "events", name: "Activity", type: "scatter", symbol: "triangle", symbolSize: 10, z: 5,
-      tooltip: {
-        trigger: "item",
-        formatter: (item) => {
-          const { event } = item.data as unknown as { event: AnalyticsEvent };
-          return `${analyticsDate.format(event.at)} · ${event.kind}\n${event.action} · ${event.poolId}`.replace(/[{}]/g, "");
-        },
-      },
-      data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
-    });
-    const hasNegative = [...data.current, ...(data.previous?.series ?? [])]
-      .some(({ points }) => points.some(({ value }) => value !== null && value < 0));
-    const options: Options = {
-      animation: false,
-      grid: { left: 62, right: 20, top: 44, bottom: 58 },
-      legend: { type: "scroll", top: 6, right: 22, textStyle: { color: textColor }, pageTextStyle: { color: textColor } },
-      tooltip: {
-        trigger: "axis", renderMode: "richText", confine: true,
-        backgroundColor: palette.paper, borderColor: palette.fieldBorder,
-        textStyle: { color: palette.ink },
-        formatter: (input) => {
-          const points = (Array.isArray(input) ? input : [input]).filter(({ seriesId, value }) => seriesId !== "events" && Array.isArray(value) && typeof value[1] === "number");
-          return points.map(({ value, seriesName }) => {
-            const [, metric, at, to, sourceFrom, sourceTo] = value as [number, number, number, number, number | null, number | null];
-            const bounds = sourceFrom !== null && sourceTo !== null && (sourceFrom !== at || sourceTo !== to)
-              ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}` : "";
-            return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${analyticsNumber.format(metric)} ${unit}${bounds}`.replace(/[{}]/g, "");
-          }).join("\n");
-        },
-      },
-      xAxis: {
-        type: "time", min: data.from, max: data.to, splitNumber: isNarrow ? 3 : 6,
-        axisLabel: { color: textColor, hideOverlap: true },
-        axisLine: { lineStyle: { color: palette.border } },
-        splitLine: { show: false },
-      },
-      yAxis: {
-        type: "value", name: unit, min: hasNegative ? undefined : 0,
-        nameTextStyle: { color: textColor },
-        axisLabel: { color: textColor, hideOverlap: true },
-        splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
-      },
-      dataZoom: [
-        { type: "inside", filterMode: "none" },
-        { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor }, borderColor: palette.border },
-      ],
-      toolbox: {
-        feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: palette.brush } } },
-      },
-      series,
-    };
-    instance.setOption(options, { replaceMerge: ["series"] });
+    const options = buildAnalyticsChartOptions({ data, unit, stacked, palette, isNarrow });
+    instance.setOption(options, { replaceMerge: ["series", "dataZoom"] });
   }, [data, unit, stacked, themeRevision, isNarrow]);
+
+  useEffect(() => {
+    if (!interactive && brush) setBrush(false);
+  }, [interactive, brush]);
 
   const applyBrush = (active: boolean) => {
     setBrush(active);
     chart.current?.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: active });
   };
   return <>
-    <div className="analytics-actions">
+    {interactive && <div className="analytics-actions">
       <Button aria-pressed={brush} onClick={() => applyBrush(!brush)}>Brush range</Button>
       <Button onClick={() => {
         applyBrush(false);
@@ -287,7 +308,11 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
         chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-slider", start: 0, end: 100 });
       }}>Reset zoom</Button>
       {brush && <span className="muted">Drag across the chart to zoom to a time range.</span>}
+    </div>}
+    <div className="analytics-chart-frame" data-empty={empty ? "true" : undefined}>
+      <div className="history-chart analytics-chart" ref={element} role="img"
+        aria-label={empty ? `${label} by time: no measurements for this range` : `${label} by time`} />
+      {empty && <p className="analytics-chart-empty">No measurements for this range</p>}
     </div>
-    <div className="history-chart analytics-chart" ref={element} role="img" aria-label={`${label} by time`} />
   </>;
 }

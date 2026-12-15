@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import {
-  analyticsJsonReport, computeTrendDelta, formatDurationSeconds, formatPercent,
+  analyticsJsonReport, computeTrendDelta, formatDurationPair, formatDurationSeconds, formatPercent,
   formatTrendDelta, isRunnerReportedMetric, mergeChartReports,
 } from "./analytics-model.ts";
 import { formatBucket, historyLines } from "./history-model.ts";
@@ -46,12 +46,16 @@ test("computes period-over-period trend deltas with polarity and formats them", 
 });
 
 test("formats executive durations and percentages cleanly", () => {
-  expect(formatDurationSeconds(null)).toBe("Unknown");
+  expect(formatDurationSeconds(null)).toBe("—");
+  expect(formatDurationSeconds(0)).toBe("0 s");
   expect(formatDurationSeconds(12.44)).toBe("12.4 s");
   expect(formatDurationSeconds(135)).toBe("2m 15s");
   expect(formatDurationSeconds(3660)).toBe("1h 1m");
+  expect(formatDurationPair(null, null)).toBeNull();
+  expect(formatDurationPair(12.44, 135)).toBe("12.4 s / 2m 15s");
+  expect(formatDurationPair(12.44, null)).toBe("12.4 s / —");
   expect(formatPercent(98.76)).toBe("98.8%");
-  expect(formatPercent(undefined)).toBe("Unknown");
+  expect(formatPercent(undefined)).toBe("—");
 });
 
 test("deduplicates overlapping live cpuPeak/ramPeak lines while keeping both for stored data", () => {
