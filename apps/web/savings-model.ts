@@ -162,7 +162,7 @@ export interface RightSizingAdvice {
     atCeiling: boolean;
     warning: string | null;
   };
-  /** Estimated upper-bound monthly envelope savings computed strictly from Bunny metric buckets. */
+  /** Estimated upper-bound monthly envelope savings sized from Bunny metric buckets (and conservatively suppressed if runner telemetry vetoes shrinking). */
   estimatedMonthlySavingsMicrodollars: number | null;
 }
 
@@ -170,9 +170,12 @@ const bytesPerMiB = 1024 * 1024;
 
 /**
  * Cross-check observed Bunny runner peaks and runner-reported job telemetry (OOM kills,
- * CPU throttling) against pool resource limits. Over-provisioned classification and
- * estimated dollar savings derive strictly from Bunny metric buckets; runner-reported
- * job telemetry is used only for safety guardrails and advisory peak context.
+ * CPU throttling) against pool resource limits. Over-provisioned savings estimates are
+ * sized from Bunny metric buckets and never created or inflated by runner-reported job
+ * telemetry (which never feeds billing or budgets). Runner-reported telemetry acts
+ * conservatively as an advisory safety veto that can suppress shrink recommendations
+ * and savings estimates when OOM kills, CPU throttling, or runner-reported peaks exceed
+ * the metric-derived target.
  */
 export function evaluateRightSizing(input: {
   cpu: SizingResult | null;

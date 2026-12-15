@@ -11,11 +11,13 @@ export const analyticsNumber = new Intl.NumberFormat(undefined, { maximumFractio
 const compactPercent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const compactDelta = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
-function csvField(value: string | number | null) {
-  if (typeof value !== "string") return value ?? "";
+/** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes (including after leading whitespace). */
+export function csvCell(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const raw = String(value);
   // Prevent names supplied by operators or providers from becoming formulas.
-  const safe = /^[\t\r\n]|^\s*[=+\-@]/.test(value) ? `'${value}` : value;
-  return `"${safe.replaceAll('"', '""')}"`;
+  const safe = /^[\t\r\n]|^\s*[=+@]|^\s*-(?!\d+(?:\.\d+)?$)/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
 export function analyticsCsv(report: AnalyticsResponse, metric: AnalyticsMetric, unit: string): string {
@@ -26,7 +28,7 @@ export function analyticsCsv(report: AnalyticsResponse, metric: AnalyticsMetric,
       period, id, label, new Date(Math.max(at, from)).toISOString(), new Date(bound ?? Math.min(at + report.width, to)).toISOString(),
       metric, unit, value, samples, sourceFrom === undefined ? null : new Date(sourceFrom).toISOString(),
       sourceTo === undefined ? null : new Date(sourceTo).toISOString(),
-    ].map(csvField).join(","))));
+    ].map(csvCell).join(","))));
   return ["period,group_id,group,bucket_start_utc,bucket_end_utc,metric,unit,value,samples,source_start_utc,source_end_utc", ...rows].join("\r\n") + "\r\n";
 }
 
@@ -54,6 +56,19 @@ export function formatTrendDelta(delta: TrendDelta, unit?: string): string {
   if (delta.percent !== null) return `${sign}${compactDelta.format(delta.percent)}%`;
   const suffix = unit ? ` ${unit}` : "";
   return `${sign}${compactDelta.format(delta.absolute)}${suffix}`;
+}
+
+export function hasMeasurements(data: AnalyticsResponse | undefined): boolean {
+  return !!data && [...data.current, ...(data.previous?.series ?? [])]
+    .some(({ points }) => points.some(({ value }) => value !== null));
+}
+
+/** Pick the first panel with renderable measurements for event markers, falling back to the first defined panel or 0. */
+export function selectEventPanelIndex(panels: readonly (AnalyticsResponse | undefined)[]): number {
+  const firstWithData = panels.findIndex(hasMeasurements);
+  if (firstWithData >= 0) return firstWithData;
+  const firstDefined = panels.findIndex((panel) => panel !== undefined);
+  return firstDefined >= 0 ? firstDefined : 0;
 }
 
 /**
