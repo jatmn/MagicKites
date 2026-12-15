@@ -497,3 +497,39 @@ test("alert lifecycle API persists acknowledge/dismiss, enforces admin & pool sc
     count: 2,
   }));
 });
+
+test("missing Bunny Statistics permission raises one specific alert and suppresses forbidden-only pool collection warnings while keeping transient ones", () => {
+  const alerts = computeAlerts({
+    pools: [
+      pool([pod()], { id: "pool-a", name: "Linux A" }),
+      pool([pod()], { id: "pool-b", name: "Linux B" }),
+    ],
+    facts: healthy,
+    budgets: [],
+    statisticsPermissionMissing: true,
+    collectionFailures: {
+      metrics: ["pool-a", "pool-b"],
+      costs: ["pool-a"],
+      metricsForbidden: ["pool-a"],
+      costsForbidden: ["pool-a"],
+    },
+    now,
+  });
+
+  expect(alerts).toContainEqual(expect.objectContaining({
+    key: "bunny-statistics-permission-missing",
+    kind: "bunny-statistics-permission-missing",
+    severity: "warning",
+    link: "#/settings",
+    message: expect.stringContaining("Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled"),
+  }));
+  // pool-a's failures were caused by missing Statistics permission, so generic warnings are suppressed.
+  expect(alerts.find((a) => a.kind === "metrics-collection-unavailable" && a.poolId === "pool-a")).toBeUndefined();
+  expect(alerts.find((a) => a.kind === "cost-collection-unavailable" && a.poolId === "pool-a")).toBeUndefined();
+  // pool-b's failure was transient, so its generic collection warning remains visible.
+  expect(alerts).toContainEqual(expect.objectContaining({
+    kind: "metrics-collection-unavailable",
+    poolId: "pool-b",
+    severity: "warning",
+  }));
+});

@@ -159,15 +159,35 @@ Require the intended pipeline, trusted branch and queue in the secret policy.
    homepage. Set **Redirect URI** (also labeled **Authorization callback URL**)
    to `https://ci-admin.example.org/auth/github/callback`. Record its client ID,
    client secret, and the numeric GitHub user ID of the initial Admin. [Create an OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)
-3. Create a Bunny scoped key with `MagicContainers.Create`,
-   `MagicContainers.Read`, and `MagicContainers.Delete` and the resource
-   selection `{"MagicContainers":["*"]}`. An omitted or empty app list grants
-   no inventory access. Leave Global Allow, Update, and other products off.
+3. Create a Bunny scoped API key with Magic Containers **Create**, **Read**,
+   **Delete**, and **Statistics** permissions (`MagicContainers.Create`,
+   `MagicContainers.Read`, `MagicContainers.Delete`, and
+   `MagicContainers.Statistics`), the resource selection
+   `{"MagicContainers":["*"]}`, and `GlobalAllow` off (`false`). An omitted or
+   empty resource list grants nothing. Leave Update and other products off.
+
+   - **Create** (`MagicContainers.Create`): provision runner apps (`POST /mc/apps`).
+   - **Read** (`MagicContainers.Read`): read app inventory, app configuration,
+     pod overviews, container logs, regions, and limits.
+   - **Delete** (`MagicContainers.Delete`): retire and remove runner apps
+     (`DELETE /mc/apps/{id}`).
+   - **Statistics** (`MagicContainers.Statistics`): read CPU, RAM, ephemeral
+     storage, and egress metric charts (`GET /mc/apps/{id}/statistics/charts`)
+     and monthly cost summaries (`GET /mc/apps/{id}/summary`). Requests to
+     `GET /mc/apps/{id}/statistics/charts` require both `fromDate` and
+     `granularity` query parameters; omitting either returns HTTP 400.
+
    Bunny grants the selected permissions for every Magic Containers app in the
    account. Read can expose their environment values and Delete can remove
-   them. Use a CI-only Bunny account where possible. If the key cannot list
-   apps at startup, the manager logs `inventory-startup-failed` and shows a
-   startup check warning in the installation's Alerts.
+   them. Use a CI-only Bunny account where possible. At startup the manager
+   probes app listing, app reads, statistics charts (with `fromDate` and
+   `granularity`), and cost summaries, logs `inventory-startup-failed` or
+   `bunny-permissions-missing` if a required permission is missing, surfaces a
+   specific warning in **Alerts** (for example,
+   `Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled`),
+   and shows each check under **Settings → Bunny API key permissions**. If you
+   need to add a missing permission later, follow
+   [Rotating a Bunny scoped API key](#rotating-a-bunny-scoped-api-key).
    [Scoped-key observations](provider-capabilities.md#bunny-magic-containers)
 4. Create a Buildkite API access token for the chosen organization. Use
    `read_agents` for registration reads and GraphQL access for busy and paused
@@ -679,6 +699,26 @@ reviewing Queue targets. Retirements still require the usual pilot checks.
   still counts against quota until its removal is confirmed. This can delay
   the next create. Replacements and upgrades stay serial.
   Larger windows can spend more if a burst ends before the new agents register.
+
+## Rotating a Bunny scoped API key
+
+Bunny scoped API key permissions cannot be edited after creation (Bunny's API
+has no update call for scoped keys). To add a missing permission such as
+`MagicContainers.Statistics` or rotate the key:
+
+1. Create a new Bunny scoped API key with all four Magic Containers permissions:
+   **Create**, **Read**, **Delete**, and **Statistics**, with resource
+   selection `{"MagicContainers":["*"]}` (an empty resource list grants nothing)
+   and `GlobalAllow` off (`false`).
+2. Update `BUNNY_API_KEY` on the manager container to the new key—keeping
+   `SESSION_KEY`, `SECRETS_KEY`, and database settings unchanged—and redeploy
+   the manager.
+3. Open **Settings → Bunny API key permissions** (click **Re-check permissions**
+   if needed) and confirm that app listing, app reads, metrics charts, and cost
+   summaries all return HTTP 200 and that any missing-permission alert in
+   **Alerts** has resolved.
+4. Delete the old Bunny scoped API key in the Bunny dashboard once the rotated
+   manager is healthy.
 
 ## Troubleshoot runner telemetry
 

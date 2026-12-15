@@ -62,7 +62,7 @@ bash scripts/verify.sh manager
 ```
 
 - [Runner source](runner/) and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
-- [Manager configuration and API](apps/manager/server/README.md) and [dashboard](apps/web/README.md)
+- [Manager configuration and API](apps/manager/server/README.md), [Bunny scoped API key permissions and rotation](docs/managed-deployment.md#rotating-a-bunny-scoped-api-key), and [dashboard](apps/web/README.md)
 - [Release asset tooling](tools/README.md) and [deployment templates](templates/)
 
 ## License

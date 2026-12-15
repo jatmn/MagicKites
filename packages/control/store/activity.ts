@@ -440,6 +440,7 @@ export interface ReconcileAlertsOptions {
 /** Fleet-wide alert kinds visible only to callers with wildcard (`*`) pool access. */
 export const fleetOnlyAlertKinds = new Set([
   "inventory-startup-failed",
+  "bunny-statistics-permission-missing",
   "budget-hold",
   "budget-warning",
   "budget-usage-stale",

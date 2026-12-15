@@ -8,7 +8,12 @@ import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.
 import { readArchivedPools, readFleetCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolControlFacts } from "../../../packages/control/store/activity.ts";
 import { readPoolPolicySummaries } from "../../../packages/control/store/policy.ts";
+import { listActiveRunnerApps } from "../../../packages/control/store/loop.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
+import {
+  missingBunnyPermissions, probeBunnyPermissions,
+  type BunnyPermissionCheck, type BunnyPermissionCheckId, type BunnyPermissionsReport,
+} from "../../../packages/providers/bunny.ts";
 import { createManagerApp, RateLimiter, type StaticAsset } from "./app.ts";
 import type { ManagerConfig } from "./config.ts";
 import { LeaseKeeper, type LeaseStore } from "./lease.ts";
@@ -210,9 +215,91 @@ export function createManager(parts: ManagerParts) {
   let invalidateActivity = () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
+  const bunnyRotationRunbookPath = "docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
+  let bunnyPermissions: BunnyPermissionsReport | null = null;
+  let permissionProbeInFlight: Promise<BunnyPermissionsReport> | null = null;
+  const checkVersions: Record<BunnyPermissionCheckId, number> = {
+    listApps: 0, getApp: 0, getCharts: 0, getSummary: 0,
+  };
+
+  function defaultPermissionChecks(): BunnyPermissionCheck[] {
+    const detail = "Permission check has not run yet.";
+    return [
+      { id: "listApps", label: "List apps", permission: "Read", status: "skipped", detail },
+      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail },
+    ];
+  }
+
+  function logMissingBunnyPermissions(missing: readonly string[]) {
+    if (missing.length === 0) return;
+    parts.log?.("bunny-permissions-missing", {
+      level: "warn",
+      missing: missing.join(","),
+      runbook: bunnyRotationRunbookPath,
+      message: `Bunny API key is missing Magic Containers ${missing.join(", ")} permission. Rotate the scoped key: ${bunnyRotationRunbookPath}`,
+    });
+  }
+
+  function updatePermissionFromLive(
+    id: BunnyPermissionCheckId,
+    update: Pick<BunnyPermissionCheck, "status" | "failure" | "detail">,
+    appId?: string,
+  ) {
+    checkVersions[id]++;
+    const hadStatisticsMissing = bunnyPermissions?.missingPermissions.includes("Statistics") ?? false;
+    const prevMissing = bunnyPermissions?.missingPermissions.join(",") ?? "";
+    const existingChecks = bunnyPermissions?.checks ?? defaultPermissionChecks();
+    const checks = existingChecks.map((check): BunnyPermissionCheck => {
+      if (check.id === id) {
+        return {
+          id: check.id,
+          label: check.label,
+          permission: check.permission,
+          status: update.status,
+          ...(update.failure ? { failure: update.failure } : {}),
+          ...(update.detail ? { detail: update.detail } : {}),
+        };
+      }
+      // If one Statistics endpoint succeeded with 200, clear any stale missing-permission flag on its sibling.
+      if (
+        update.status === "ok" &&
+        (id === "getCharts" || id === "getSummary") &&
+        check.permission === "Statistics" &&
+        check.status === "missing-permission"
+      ) {
+        checkVersions[check.id]++;
+        return {
+          id: check.id,
+          label: check.label,
+          permission: check.permission,
+          status: "skipped",
+          detail: "Pending next check after Statistics read succeeded.",
+        };
+      }
+      return check;
+    });
+    const missing = missingBunnyPermissions(checks);
+    bunnyPermissions = {
+      checkedAt: now(),
+      probedAppId: appId ?? bunnyPermissions?.probedAppId ?? null,
+      checks,
+      missingPermissions: missing,
+    };
+    const hasStatisticsMissing = missing.includes("Statistics");
+    if (!hadStatisticsMissing && hasStatisticsMissing) {
+      logMissingBunnyPermissions(missing);
+    }
+    if (prevMissing !== missing.join(",")) {
+      invalidateActivity();
+    }
+  }
+
   async function listInventory(signal?: AbortSignal) {
     const apps = await parts.bunny.listApps(signal);
     inventorySuccesses++;
+    updatePermissionFromLive("listApps", { status: "ok" });
     if (inventoryStartupFailure !== null) {
       inventoryStartupFailure = null;
       invalidateActivity();
@@ -265,6 +352,15 @@ export function createManager(parts: ManagerParts) {
     } : undefined,
     holdsLease: () => lease.lease !== null && lease.schemaReady,
     onSubmitted: () => pump.kick(),
+    onStatisticsObservation: (observation) => {
+      updatePermissionFromLive(
+        observation.check,
+        observation.status === "ok"
+          ? { status: "ok" }
+          : { status: "missing-permission", failure: observation.failure },
+        observation.appId,
+      );
+    },
     log: parts.log,
   });
   const operations = createOperationRoutes({
@@ -278,6 +374,10 @@ export function createManager(parts: ManagerParts) {
     organization: config.buildkiteOrg,
     listApps: listInventory,
     readPodCeiling: () => readPodCeiling(minimumPodResourceCeiling),
+    readBunnyPermissions: async ({ refresh, signal }) => {
+      if (refresh) return runPermissionProbe({ signal });
+      return bunnyPermissions;
+    },
     poolSaveBudgetMs: parts.poolSaveBudgetMs,
     preflightAgentToken: parts.buildkite.preflightAgentToken.bind(parts.buildkite),
     queueKey: (clusterId, queueId, signal) => parts.buildkite.getQueueKey
@@ -324,22 +424,75 @@ export function createManager(parts: ManagerParts) {
     now,
     log: parts.log,
   });
-  async function checkInventoryAtStartup(): Promise<void> {
-    const successesBeforeProbe = inventorySuccesses;
-    try {
-      await listInventory();
-    } catch (error) {
-      const failure = providerFailure(error);
-      if (inventorySuccesses === successesBeforeProbe) inventoryStartupFailure = failure;
-      parts.log?.("inventory-startup-failed", {
-        level: "error", ...failure,
-        message: "Could not list Bunny apps. Check the Magic Containers read scope and wildcard app resource.",
+  async function runPermissionProbe(options: { isStartup?: boolean; signal?: AbortSignal } = {}): Promise<BunnyPermissionsReport> {
+    if (!options.isStartup && permissionProbeInFlight) return permissionProbeInFlight;
+    const probe = (async () => {
+      const successesBeforeProbe = inventorySuccesses;
+      const versionsBeforeProbe = { ...checkVersions };
+      const preferredAppId = lease.schemaReady
+        ? await listActiveRunnerApps(parts.store).then((apps) => apps[0]?.appId ?? null, () => null)
+        : null;
+      const report = await probeBunnyPermissions({
+        listApps: (signal) => listInventory(signal),
+        getApp: (appId, signal) => parts.bunny.getApp(appId, signal),
+        getCharts: (appId, query, signal) => parts.bunny.getCharts(appId, query, signal),
+        getSummary: (appId, signal) => parts.bunny.getSummary(appId, signal),
+      }, { preferredAppId, now, signal: options.signal });
+
+      const listCheck = report.checks.find((check) => check.id === "listApps");
+      if (listCheck && listCheck.status !== "ok" && listCheck.failure) {
+        if (inventorySuccesses === successesBeforeProbe) inventoryStartupFailure = listCheck.failure;
+        if (options.isStartup) {
+          parts.log?.("inventory-startup-failed", {
+            level: "error", ...listCheck.failure,
+            message: "Could not list Bunny apps. Check the Magic Containers read scope and wildcard app resource.",
+          });
+        }
+      }
+
+      const prevMissing = bunnyPermissions?.missingPermissions.join(",") ?? "";
+      const existingById = new Map((bunnyPermissions?.checks ?? []).map((check) => [check.id, check]));
+      const mergedChecks = report.checks.map((check) => {
+        // Keep any newer live observation that occurred while this probe was in flight.
+        if (checkVersions[check.id] !== versionsBeforeProbe[check.id] && existingById.has(check.id)) {
+          return existingById.get(check.id)!;
+        }
+        checkVersions[check.id]++;
+        return check;
       });
+      const missing = missingBunnyPermissions(mergedChecks);
+      const next: BunnyPermissionsReport = {
+        checkedAt: report.checkedAt,
+        probedAppId: report.probedAppId ?? bunnyPermissions?.probedAppId ?? null,
+        checks: mergedChecks,
+        missingPermissions: missing,
+      };
+      bunnyPermissions = next;
+      if (!missing.includes("Statistics")) {
+        loop.clearStatisticsForbidden();
+      }
+      if (missing.length > 0 && (options.isStartup || prevMissing !== missing.join(","))) {
+        logMissingBunnyPermissions(missing);
+      }
+      invalidateActivity();
+      return next;
+    })();
+    if (!options.isStartup) {
+      permissionProbeInFlight = probe.finally(() => {
+        if (permissionProbeInFlight === probe) permissionProbeInFlight = null;
+      });
+      return permissionProbeInFlight;
     }
+    return probe;
+  }
+
+  async function checkInventoryAtStartup(): Promise<void> {
+    await runPermissionProbe({ isStartup: true });
   }
   const activity = createActivityRoutes({
     readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
     readPools, bunny: parts.bunny, now, inventoryStartupFailure: () => inventoryStartupFailure,
+    statisticsPermissionMissing: () => bunnyPermissions?.missingPermissions.includes("Statistics") ?? false,
     collectionFailures: () => loop.collectionFailures(),
   });
   invalidateActivity = activity.invalidate;

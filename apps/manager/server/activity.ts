@@ -18,6 +18,13 @@ import { isBunnyReadyStatus, withFleetDeadline } from "./observe.ts";
 const alertsBudgetMs = 7_000;
 const responseReserveMs = 500;
 
+export interface CollectionFailures {
+  metrics: readonly string[];
+  costs: readonly string[];
+  metricsForbidden?: readonly string[];
+  costsForbidden?: readonly string[];
+}
+
 export interface ActivityRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
@@ -26,7 +33,8 @@ export interface ActivityRoutesOptions {
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
   bunny: Pick<BunnyClient, "getLogs">;
   inventoryStartupFailure?: () => ProviderFailure | null;
-  collectionFailures?(): { metrics: readonly string[]; costs: readonly string[] };
+  statisticsPermissionMissing?: () => boolean;
+  collectionFailures?(): CollectionFailures;
   now?: () => number;
   /** The whole alerts request's budget. Seven seconds by default. */
   alertsBudgetMs?: number;
@@ -178,7 +186,8 @@ export function computeAlerts(input: {
   facts: AlertFacts;
   budgets: readonly StoredBudget[] | null;
   inventoryStartupFailure?: ProviderFailure | null;
-  collectionFailures?: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>>;
+  statisticsPermissionMissing?: boolean;
+  collectionFailures?: CollectionFailures;
   now: number;
 }): Alert[] {
   const alerts: RawAlert[] = [];
@@ -206,6 +215,18 @@ export function computeAlerts(input: {
       link: "#/settings",
       eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
       message: `The startup check could not list Bunny apps (${details.join(", ")}). Check the Magic Containers read scope and wildcard app resource.`,
+    });
+  }
+  const metricsForbidden = new Set(input.collectionFailures?.metricsForbidden);
+  const costsForbidden = new Set(input.collectionFailures?.costsForbidden);
+  if (input.statisticsPermissionMissing || metricsForbidden.size > 0 || costsForbidden.size > 0) {
+    alerts.push({
+      key: "bunny-statistics-permission-missing",
+      kind: "bunny-statistics-permission-missing",
+      severity: "warning",
+      link: "#/settings",
+      eventFingerprint: "bunny-statistics-permission-missing",
+      message: "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled. Rotate the Bunny scoped API key to include Statistics; see Settings for details.",
     });
   }
   if (facts.heartbeatAt === null || now - facts.heartbeatAt > heartbeatLateMs) {
@@ -416,7 +437,7 @@ export function computeAlerts(input: {
         message: `Could not read Bunny app inventory for ${pool.name} (${inventoryFailure.kind}, ${inventoryFailure.retries} failed ${inventoryFailure.retries === 1 ? "attempt" : "attempts"}).`,
       });
     }
-    if (failedMetrics.has(pool.id)) alerts.push({
+    if (failedMetrics.has(pool.id) && !metricsForbidden.has(pool.id)) alerts.push({
       key: stableAlertKey(["metrics-collection-unavailable", pool.id]),
       kind: "metrics-collection-unavailable",
       severity: poolIdleOff ? "info" : "warning",
@@ -426,7 +447,7 @@ export function computeAlerts(input: {
       eventFingerprint: "metrics-collection-unavailable",
       message: "Some resource measurements for this pool could not be collected in the last attempt.",
     });
-    if (failedCosts.has(pool.id)) alerts.push({
+    if (failedCosts.has(pool.id) && !costsForbidden.has(pool.id)) alerts.push({
       key: stableAlertKey(["cost-collection-unavailable", pool.id]),
       kind: "cost-collection-unavailable",
       severity: poolIdleOff ? "info" : "warning",
@@ -569,12 +590,15 @@ function setBounded<V>(cache: Map<string, V>, key: string, value: V, max = maxSc
 
 function alertsStateSignature(
   startupFailure: ProviderFailure | null | undefined,
-  collectionFailures: ReturnType<NonNullable<ActivityRoutesOptions["collectionFailures"]>> | undefined,
+  statisticsPermissionMissing: boolean,
+  collectionFailures: CollectionFailures | undefined,
 ): string {
   const startup = startupFailure ? `${startupFailure.kind}:${startupFailure.status ?? ""}:${startupFailure.providerCode ?? ""}` : "";
   const metrics = collectionFailures?.metrics.length ? [...collectionFailures.metrics].sort().join(",") : "";
   const costs = collectionFailures?.costs.length ? [...collectionFailures.costs].sort().join(",") : "";
-  return `${startup}|${metrics}|${costs}`;
+  const metricsForbidden = collectionFailures?.metricsForbidden?.length ? [...collectionFailures.metricsForbidden].sort().join(",") : "";
+  const costsForbidden = collectionFailures?.costsForbidden?.length ? [...collectionFailures.costsForbidden].sort().join(",") : "";
+  return `${startup}|${statisticsPermissionMissing ? 1 : 0}|${metrics}|${costs}|${metricsForbidden}|${costsForbidden}`;
 }
 
 /**
@@ -641,9 +665,13 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
     deadline: number,
   ): Promise<AlertsSnapshot> {
     const time = now();
-    const collectionFailures = options.collectionFailures?.();
+    const rawCollectionFailures = options.collectionFailures?.();
+    const collectionFailures = poolIds === "*"
+      ? rawCollectionFailures
+      : rawCollectionFailures ? { metrics: rawCollectionFailures.metrics, costs: rawCollectionFailures.costs } : undefined;
     const startupFailure = poolIds === "*" ? options.inventoryStartupFailure?.() : null;
-    const cacheKey = `${scopeKey}#${alertsStateSignature(startupFailure, collectionFailures)}`;
+    const statisticsPermissionMissing = poolIds === "*" ? Boolean(options.statisticsPermissionMissing?.()) : false;
+    const cacheKey = `${scopeKey}#${alertsStateSignature(startupFailure, statisticsPermissionMissing, collectionFailures)}`;
     const cached = alertsCache.get(cacheKey);
     if (cached && time < cached.expiresAt) return Promise.resolve(cached.value);
     const pending = alertsInFlight.get(cacheKey);
@@ -662,6 +690,7 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       const activeAlerts: ActiveAlertInput[] = computeAlerts({
         pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, now: time, collectionFailures,
         inventoryStartupFailure: startupFailure,
+        statisticsPermissionMissing,
       });
       const unobservedPoolIds = new Set(pools.filter((pool) => pool.current === null).map((pool) => pool.id));
       const reconciled = await reconcileAlertStates(options.store, poolIds, activeAlerts, time, {

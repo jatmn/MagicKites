@@ -21,7 +21,7 @@ import {
   type StoredMetric,
 } from "../store/metrics.ts";
 import { reconcileMissingApp } from "./missing-app.ts";
-import { providerErrorKind } from "../../providers/http.ts";
+import { providerErrorKind, providerFailure, type ProviderFailure } from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const minute = 60_000;
@@ -36,12 +36,26 @@ const pruneIntervalMs = 30 * minute;
 const overviewCacheTtlMs = 10 * minute;
 const cpuLimitCache = new WeakMap<object, Map<string, { cpuCores: number; fetchedAt: number }>>();
 
+export interface MetricsCollectionOutcome {
+  /** Pools that failed for reasons other than a 403 forbidden response on statistics/charts. */
+  nonForbiddenFailedPools: string[];
+  /** Pools where statistics/charts returned 403 forbidden. */
+  forbiddenPools: string[];
+  /** True if at least one statistics/charts call succeeded in this round. */
+  chartsSucceeded: boolean;
+  /** Safe failure details when statistics/charts returned 403 forbidden. */
+  forbiddenFailure?: ProviderFailure;
+  /** One app ID touched by statistics/charts during this round, if any. */
+  appId?: string;
+}
+
 export interface MetricsDependencies {
   store: BatchRunner;
   lease(): LeaseIdentity | null;
   bunny: Pick<BunnyClient, "getApp" | "getOverview" | "getCharts">;
   now(): number;
   log?: (event: string, detail: Record<string, string>) => void;
+  onOutcome?: (outcome: MetricsCollectionOutcome) => void;
 }
 
 /**
@@ -63,7 +77,10 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
       if (!activeAppIds.has(cachedAppId)) allocationCache.delete(cachedAppId);
     }
   }
-  if (!targets.length) return { apps: 0, minutes: 0, failed: 0, failedPools: [] };
+  if (!targets.length) {
+    deps.onOutcome?.({ nonForbiddenFailedPools: [], forbiddenPools: [], chartsSucceeded: false });
+    return { apps: 0, minutes: 0, failed: 0, failedPools: [] };
+  }
   if (!allocationCache) {
     allocationCache = new Map();
     cpuLimitCache.set(deps.bunny, allocationCache);
@@ -73,14 +90,31 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
   let stored = 0;
   let failed = 0;
   const failedPools = new Set<string>();
+  const nonForbiddenFailedPools = new Set<string>();
+  const forbiddenPools = new Set<string>();
+  let chartsSucceeded = false;
+  let forbiddenFailure: ProviderFailure | undefined;
+  let observedAppId: string | undefined;
   for (let offset = 0; offset < targets.length; offset += collectConcurrency) {
     await Promise.all(targets.slice(offset, offset + collectConcurrency).map(async (runner) => {
       const { poolId, appId } = runner;
+      let chartsError: unknown;
       try {
         const collected = watermarks.get(`collected:${appId}`) ?? null;
         const from = Math.max(now - backfillMs, Math.min(now, collected ?? now) - overlapMs);
         const cached = allocationCache.get(appId);
-        const chartsPromise = deps.bunny.getCharts(appId, { from: new Date(from), to: new Date(now), granularity: "Minute" });
+        const chartsPromise = deps.bunny.getCharts(appId, { from: new Date(from), to: new Date(now), granularity: "Minute" })
+          .then(
+            (value) => {
+              chartsSucceeded = true;
+              observedAppId ??= appId;
+              return value;
+            },
+            (error: unknown) => {
+              chartsError = error;
+              throw error;
+            },
+          );
         let allocation: number | null;
         let charts;
         if (cached && now >= cached.fetchedAt && now - cached.fetchedAt < overviewCacheTtlMs) {
@@ -137,6 +171,7 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
         });
         if (invalidCpu) {
           failedPools.add(poolId);
+          nonForbiddenFailedPools.add(poolId);
           deps.log?.("metrics-cpu-conversion-error", { pool: poolId, app: appId });
         }
         add("ramBytes", charts.ramBytes, (value) => value);
@@ -153,10 +188,24 @@ export async function collectMetrics(deps: MetricsDependencies): Promise<{ apps:
         }
         failed++;
         failedPools.add(poolId);
+        if (chartsError !== undefined && providerErrorKind(chartsError) === "forbidden") {
+          forbiddenPools.add(poolId);
+          forbiddenFailure ??= providerFailure(chartsError);
+          observedAppId ??= appId;
+        } else {
+          nonForbiddenFailedPools.add(poolId);
+        }
         deps.log?.("metrics-app-error", { pool: poolId, app: appId, error: kind });
       }
     }));
   }
+  deps.onOutcome?.({
+    nonForbiddenFailedPools: [...nonForbiddenFailedPools],
+    forbiddenPools: [...forbiddenPools],
+    chartsSucceeded,
+    ...(forbiddenFailure ? { forbiddenFailure } : {}),
+    ...(observedAppId ? { appId: observedAppId } : {}),
+  });
   return { apps, minutes: stored, failed, failedPools: [...failedPools] };
 }
 

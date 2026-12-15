@@ -10,7 +10,11 @@ import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
-import { createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
+import {
+  bunnyKeyRotationRunbookUrl, BunnyPermissionsHealth, createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization,
+  type BunnyPermissionsReportView,
+} from "./fleet-capacity.tsx";
+import { safeAlertLink } from "./activity-model.ts";
 import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-maintenance.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage, type PoolPowerState, type PoolPowerTarget, type PowerControls } from "./fleet-view.tsx";
@@ -581,4 +585,149 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   expect(unobservedStrip).not.toContain("0 runners");
   expect(unobservedStrip).not.toContain("0 busy");
   expect(unobservedStrip).not.toContain("0 idle");
+});
+
+test("BunnyPermissionsHealth renders all checks, warning banner with runbook link when Statistics is missing, and avoids ceiling prose", () => {
+  const missingStats: BunnyPermissionsReportView = {
+    checkedAt: 1_800_000_000_000,
+    probedAppId: "app-1",
+    missingPermissions: ["Statistics"],
+    checks: [
+      { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+      { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
+      {
+        id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "missing-permission",
+        failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" },
+      },
+      {
+        id: "getSummary", label: "Cost summary", permission: "Statistics", status: "missing-permission",
+        failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" },
+      },
+    ],
+  };
+  const missingHtml = renderToStaticMarkup(<BunnyPermissionsHealth report={missingStats} onRecheck={() => {}} />);
+  expect(missingHtml).toContain("Bunny API key permissions");
+  expect(missingHtml).toContain("List apps (Read)");
+  expect(missingHtml).toContain("Read app (Read)");
+  expect(missingHtml).toContain("Metrics charts (Statistics)");
+  expect(missingHtml).toContain("Cost summary (Statistics)");
+  expect(missingHtml).toContain("Missing Statistics");
+  expect(missingHtml).toContain("CPU, RAM and cost readings are disabled until the key is rotated");
+  expect(missingHtml).toContain("HTTP 403 · scopedApiKey.forbidden");
+  expect(missingHtml).toContain(bunnyKeyRotationRunbookUrl);
+  expect(missingHtml).toContain("Re-check permissions");
+  expect(missingHtml.toLowerCase()).not.toContain("ceiling");
+
+  const zeroApp: BunnyPermissionsReportView = {
+    checkedAt: 1_800_000_000_000,
+    probedAppId: null,
+    missingPermissions: [],
+    checks: [
+      { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
+    ],
+  };
+  const zeroHtml = renderToStaticMarkup(<BunnyPermissionsHealth report={zeroApp} />);
+  expect(zeroHtml).toContain("Partially verified");
+  expect(zeroHtml).toContain("Skipped");
+  expect(zeroHtml).not.toContain('role="alert"');
+
+  expect(safeAlertLink({
+    kind: "bunny-statistics-permission-missing",
+    severity: "warning",
+    message: "Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled.",
+  })).toEqual({ href: "#/settings", label: "Open settings →" });
+});
+
+test("createFleetCapacity displays Bunny permissions health for installation viewers and re-checks via ?checkPermissions=1", async () => {
+  const originalFetch = globalThis.fetch;
+  cleanup.push(() => {
+    globalThis.fetch = originalFetch;
+    resetQueries();
+  });
+
+  const missingReport: BunnyPermissionsReportView = {
+    checkedAt: 1_800_000_000_000,
+    probedAppId: "app-1",
+    missingPermissions: ["Statistics"],
+    checks: [
+      { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+      { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "missing-permission" },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "missing-permission" },
+    ],
+  };
+  const okReport: BunnyPermissionsReportView = {
+    checkedAt: 1_800_000_010_000,
+    probedAppId: "app-1",
+    missingPermissions: [],
+    checks: [
+      { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+      { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "ok" },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "ok" },
+    ],
+  };
+
+  const requestedUrls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    requestedUrls.push(url);
+    if (url === "/v1/policies/fleet") {
+      return Response.json({ revision: 1, applicationQuota: 20, fleetCeiling: 10, actorId: null, bunnyPermissions: missingReport });
+    }
+    if (url === "/v1/policies/fleet?checkPermissions=1") {
+      return Response.json({ revision: 1, applicationQuota: 20, fleetCeiling: 10, actorId: null, bunnyPermissions: okReport });
+    }
+    if (url === "/v1/fleet") return Response.json({ pools: [] });
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  let rendered: ReactNode = null;
+  const container = {
+    hidden: true,
+    querySelector: () => null,
+  } as unknown as HTMLElement;
+  const view = createFleetCapacity(container, {
+    createContainerRoot: () => ({ render(node) { rendered = node; } }),
+  });
+
+  // Installation read-only viewer sees Bunny API key permissions without the editable capacity form.
+  await view.update({ csrfToken: "tok", capabilities: { installation: ["view-policy"], pool: [] } });
+  expect(container.hidden).toBe(false);
+  const viewerHtml = renderToStaticMarkup(rendered);
+  expect(viewerHtml).toContain("Bunny API key permissions");
+  expect(viewerHtml).toContain("Missing Statistics");
+  expect(viewerHtml).not.toContain("Save fleet capacity");
+
+  // Triggering Re-check permissions hits ?checkPermissions=1 and updates the rendered status to OK.
+  const findButton = (node: ReactNode): { props: { onClick?: () => void } } | null => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        const hit = findButton(child);
+        if (hit) return hit;
+      }
+      return null;
+    }
+    const element = node as { props?: { children?: ReactNode; onClick?: () => void }; type?: unknown };
+    if (typeof element.type === "function") {
+      const renderedChild = (element.type as (props: unknown) => ReactNode)(element.props);
+      return findButton(renderedChild);
+    }
+    if (element.type === "button" && typeof element.props?.onClick === "function") {
+      return { props: element.props };
+    }
+    return element.props?.children ? findButton(element.props.children) : null;
+  };
+  const button = findButton(rendered);
+  expect(button).not.toBeNull();
+  button!.props.onClick!();
+  await Bun.sleep(10);
+  expect(requestedUrls).toContain("/v1/policies/fleet?checkPermissions=1");
+  expect(renderToStaticMarkup(rendered)).toContain("All checked permissions OK");
+
+  view.hide();
 });

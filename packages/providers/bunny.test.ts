@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BunnyClient } from "./bunny.ts";
+import { BunnyClient, probeBunnyPermissions } from "./bunny.ts";
 
 const fixtureKey = "fixture-access-key";
 const bucket = "2026-11-28T12:00:00Z";
@@ -284,5 +284,136 @@ test("reads the account's per-pod ceilings from Bunny limits", async () => {
     return Response.json({ maxCpuMilliCoresPerPod: 1_000, maxMemoryBytesPerPod: 4 * 2 ** 30 });
   }, async (client) => {
     expect(await client.getPodLimits()).toEqual({ cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 });
+  });
+});
+
+test("probeBunnyPermissions verifies listApps, getApp, statistics charts with fromDate and granularity, and cost summary", async () => {
+  const fixedNow = Date.parse("2026-11-28T12:15:00Z");
+  await withBunny((url) => {
+    if (url.pathname === "/mc/apps") {
+      return Response.json({
+        items: [
+          { id: "other-app", name: "other", status: "active" },
+          { id: "runner-a", name: "ci-01", status: "active" },
+        ],
+        cursor: null,
+      });
+    }
+    if (url.pathname === "/mc/apps/runner-a") {
+      return Response.json({ id: "runner-a", name: "ci-01", status: "active", containerTemplates: [] });
+    }
+    if (url.pathname === "/mc/apps/runner-a/statistics/charts") {
+      expect(url.searchParams.get("fromDate")).toBe("2026-11-28T12:00:00.000Z");
+      expect(url.searchParams.get("toDate")).toBe("2026-11-28T12:15:00.000Z");
+      expect(url.searchParams.get("granularity")).toBe("Minute");
+      return Response.json({ instancesChart: {} });
+    }
+    if (url.pathname === "/mc/apps/runner-a/summary") {
+      return Response.json({ monthlyCost: 1.5 });
+    }
+    return new Response("unexpected", { status: 404 });
+  }, async (client) => {
+    const report = await probeBunnyPermissions(client, { preferredAppId: "runner-a", now: () => fixedNow });
+    expect(report).toEqual({
+      checkedAt: fixedNow,
+      probedAppId: "runner-a",
+      checks: [
+        { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+        { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
+        { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "ok" },
+        { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "ok" },
+      ],
+      missingPermissions: [],
+    });
+  });
+});
+
+test("probeBunnyPermissions reports missing Statistics permission on 403 scopedApiKey.forbidden while distinguishing 5xx errors", async () => {
+  const fixedNow = Date.parse("2026-11-28T12:15:00Z");
+  await withBunny((url) => {
+    if (url.pathname === "/mc/apps") {
+      return Response.json({ items: [{ id: "runner-a", name: "ci-01", status: "active" }], cursor: null });
+    }
+    if (url.pathname === "/mc/apps/runner-a") {
+      return Response.json({ id: "runner-a", name: "ci-01", status: "active", containerTemplates: [] });
+    }
+    if (url.pathname === "/mc/apps/runner-a/statistics/charts" || url.pathname === "/mc/apps/runner-a/summary") {
+      return Response.json({ errorKey: "scopedApiKey.forbidden", detail: "fixture-secret" }, { status: 403 });
+    }
+    return new Response("unexpected", { status: 404 });
+  }, async (client) => {
+    const report = await probeBunnyPermissions(client, { now: () => fixedNow });
+    expect(report.probedAppId).toBe("runner-a");
+    expect(report.missingPermissions).toEqual(["Statistics"]);
+    expect(report.checks).toEqual([
+      { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
+      { id: "getApp", label: "Read app", permission: "Read", status: "ok" },
+      {
+        id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "missing-permission",
+        failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" },
+      },
+      {
+        id: "getSummary", label: "Cost summary", permission: "Statistics", status: "missing-permission",
+        failure: { kind: "forbidden", status: 403, providerCode: "scopedApiKey.forbidden" },
+      },
+    ]);
+  });
+
+  await withBunny((url) => {
+    if (url.pathname === "/mc/apps") {
+      return Response.json({ items: [{ id: "runner-a", name: "ci-01", status: "active" }], cursor: null });
+    }
+    if (url.pathname === "/mc/apps/runner-a") {
+      return Response.json({ id: "runner-a", name: "ci-01", status: "active", containerTemplates: [] });
+    }
+    if (url.pathname === "/mc/apps/runner-a/statistics/charts") {
+      return new Response("upstream error", { status: 503 });
+    }
+    if (url.pathname === "/mc/apps/runner-a/summary") {
+      return Response.json({ monthlyCost: 0.25 });
+    }
+    return new Response("unexpected", { status: 404 });
+  }, async (client) => {
+    const report = await probeBunnyPermissions(client, { now: () => fixedNow, signal: AbortSignal.timeout(5_000) });
+    expect(report.missingPermissions).toEqual([]);
+    expect(report.checks.find((check) => check.id === "getCharts")).toMatchObject({
+      status: "unavailable",
+      failure: { kind: "unavailable", status: 503 },
+    });
+  });
+});
+
+test("probeBunnyPermissions handles zero-app accounts gracefully without falsely flagging missing Statistics", async () => {
+  const fixedNow = Date.parse("2026-11-28T12:15:00Z");
+  await withBunny((url) => {
+    expect(url.pathname).toBe("/mc/apps");
+    return Response.json({ items: [], cursor: null });
+  }, async (client, requested) => {
+    const report = await probeBunnyPermissions(client, { now: () => fixedNow });
+    expect(requested).toHaveLength(1);
+    expect(report.probedAppId).toBeNull();
+    expect(report.missingPermissions).toEqual([]);
+    expect(report.checks.map((check) => [check.id, check.status])).toEqual([
+      ["listApps", "ok"],
+      ["getApp", "skipped"],
+      ["getCharts", "skipped"],
+      ["getSummary", "skipped"],
+    ]);
+  });
+});
+
+test("probeBunnyPermissions flags missing Read on 403 listApps and skips per-app probes when no app ID is known", async () => {
+  const fixedNow = Date.parse("2026-11-28T12:15:00Z");
+  await withBunny(() => Response.json({ errorKey: "scopedApiKey.forbidden" }, { status: 403 }), async (client, requested) => {
+    const report = await probeBunnyPermissions(client, { now: () => fixedNow });
+    expect(requested).toHaveLength(1);
+    expect(report.probedAppId).toBeNull();
+    expect(report.missingPermissions).toEqual(["Read"]);
+    expect(report.checks.map((check) => [check.id, check.status])).toEqual([
+      ["listApps", "missing-permission"],
+      ["getApp", "skipped"],
+      ["getCharts", "skipped"],
+      ["getSummary", "skipped"],
+    ]);
   });
 });

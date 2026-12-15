@@ -2,9 +2,17 @@ import { collectAnalyticsJobs, type AnalyticsCollection } from "../../../package
 import { runPass, type LoopDependencies } from "../../../packages/control/loop/loop.ts";
 import { collectMetrics, rollupTiers, type MetricsDependencies } from "../../../packages/control/loop/metrics.ts";
 import { collectCostSnapshots, type UsageDependencies } from "../../../packages/control/loop/usage.ts";
+import type { ProviderFailure } from "../../../packages/providers/http.ts";
 
 const hintIntervalMs = 30_000;
 const minRecheckMs = 10_000;
+
+export interface StatisticsObservation {
+  check: "getCharts" | "getSummary";
+  status: "ok" | "missing-permission";
+  appId?: string;
+  failure?: ProviderFailure;
+}
 
 export interface ControlLoopOptions {
   loop: LoopDependencies;
@@ -20,6 +28,8 @@ export interface ControlLoopOptions {
   holdsLease(): boolean;
   /** Called after a pass submitted an operation, so the engine starts at once. */
   onSubmitted(): void;
+  /** Called when live metrics or cost collection succeeds or encounters 403 forbidden. */
+  onStatisticsObservation?: (observation: StatisticsObservation) => void;
   intervalMs?: number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
 }
@@ -38,7 +48,9 @@ export class ControlLoop {
   #costJob: Promise<void> | null = null;
   #analyticsJob: Promise<void> | null = null;
   #failedMetricsPools: readonly string[] = [];
+  #metricsForbiddenPools: readonly string[] = [];
   #failedCostPools: readonly string[] = [];
+  #costsForbiddenPools: readonly string[] = [];
   #again = false;
   #timerAt = Infinity;
   #hint: "fresh" | "recheck" | null = null;
@@ -72,9 +84,24 @@ export class ControlLoop {
     this.#schedule(0);
   }
 
-  collectionFailures(): { metrics: readonly string[]; costs: readonly string[] } {
-    if (!this.#options.holdsLease()) return { metrics: [], costs: [] };
-    return { metrics: this.#failedMetricsPools, costs: this.#failedCostPools };
+  clearStatisticsForbidden(): void {
+    this.#metricsForbiddenPools = [];
+    this.#costsForbiddenPools = [];
+  }
+
+  collectionFailures(): {
+    metrics: readonly string[];
+    costs: readonly string[];
+    metricsForbidden: readonly string[];
+    costsForbidden: readonly string[];
+  } {
+    if (!this.#options.holdsLease()) return { metrics: [], costs: [], metricsForbidden: [], costsForbidden: [] };
+    return {
+      metrics: this.#failedMetricsPools,
+      costs: this.#failedCostPools,
+      metricsForbidden: this.#metricsForbiddenPools,
+      costsForbidden: this.#costsForbiddenPools,
+    };
   }
 
   /** One pass. Exposed for tests. */
@@ -101,8 +128,32 @@ export class ControlLoop {
     const { metrics, usage, analytics } = this.#options;
     if (metrics && !this.#metricsJob && !this.#stopped) {
       this.#metricsJob = (async () => {
-        const collected = await collectMetrics({ ...metrics, log: this.#options.log });
-        if (this.#options.holdsLease()) this.#failedMetricsPools = collected.failedPools;
+        const collected = await collectMetrics({
+          ...metrics,
+          log: this.#options.log,
+          onOutcome: (outcome) => {
+            if (this.#options.holdsLease()) {
+              this.#failedMetricsPools = outcome.nonForbiddenFailedPools;
+              const nonForbidden = new Set(outcome.nonForbiddenFailedPools);
+              this.#metricsForbiddenPools = outcome.forbiddenPools.filter((poolId) => !nonForbidden.has(poolId));
+            }
+            if (outcome.forbiddenPools.length > 0) {
+              this.#options.onStatisticsObservation?.({
+                check: "getCharts",
+                status: "missing-permission",
+                appId: outcome.appId,
+                failure: outcome.forbiddenFailure,
+              });
+            } else if (outcome.chartsSucceeded) {
+              if (this.#options.holdsLease()) this.#costsForbiddenPools = [];
+              this.#options.onStatisticsObservation?.({
+                check: "getCharts",
+                status: "ok",
+                appId: outcome.appId,
+              });
+            }
+          },
+        });
         const buckets = await rollupTiers(metrics);
         this.#options.log?.("metrics", { apps: collected.apps, minutes: collected.minutes, failed: collected.failed, buckets });
       })().catch((error: unknown) => {
@@ -112,9 +163,33 @@ export class ControlLoop {
       });
     }
     if (usage && !this.#costJob && !this.#stopped) {
-      this.#costJob = collectCostSnapshots({ ...usage, log: this.#options.log }).then((snapshots) => {
+      this.#costJob = collectCostSnapshots({
+        ...usage,
+        log: this.#options.log,
+        onOutcome: (outcome) => {
+          if (this.#options.holdsLease()) {
+            this.#failedCostPools = outcome.nonForbiddenFailedPools;
+            const nonForbidden = new Set(outcome.nonForbiddenFailedPools);
+            this.#costsForbiddenPools = outcome.forbiddenPools.filter((poolId) => !nonForbidden.has(poolId));
+          }
+          if (outcome.forbiddenPools.length > 0) {
+            this.#options.onStatisticsObservation?.({
+              check: "getSummary",
+              status: "missing-permission",
+              appId: outcome.appId,
+              failure: outcome.forbiddenFailure,
+            });
+          } else if (outcome.summarySucceeded) {
+            if (this.#options.holdsLease()) this.#metricsForbiddenPools = [];
+            this.#options.onStatisticsObservation?.({
+              check: "getSummary",
+              status: "ok",
+              appId: outcome.appId,
+            });
+          }
+        },
+      }).then((snapshots) => {
         if (!snapshots) return;
-        if (this.#options.holdsLease()) this.#failedCostPools = snapshots.failedPools;
         this.#options.log?.("cost-snapshots", { apps: snapshots.apps, failed: snapshots.failed });
       }).catch((error: unknown) => {
         this.#options.log?.("cost-snapshots-error", { error: error instanceof Error ? error.name : "unknown" });
