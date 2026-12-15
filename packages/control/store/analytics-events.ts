@@ -1,6 +1,6 @@
 import type { AnalyticsEvent } from "../../metrics/analytics.ts";
 import type { BatchRunner, BatchStatement } from "./batch.ts";
-import { analyticFilter, releaseValue, type AnalyticsSelection } from "./analytics-scope.ts";
+import { analyticFilter, releaseValue, sizeValue, type AnalyticsSelection } from "./analytics-scope.ts";
 
 export const analyticsEventLimit = 60;
 
@@ -8,7 +8,8 @@ export function buildAnalyticsEventsQuery(
   selection: AnalyticsSelection, from: number, to: number, id: string | null = null,
 ): BatchStatement {
   const operationScope = analyticFilter(selection, {
-    pool: "o.pool_id", runner: "r.runner_id", region: "(SELECT region FROM pods WHERE runner_id = r.runner_id AND first_seen_at <= e.occurred_at ORDER BY first_seen_at DESC LIMIT 1)",
+    pool: "o.pool_id", runner: "r.runner_id", size: sizeValue,
+    region: "(SELECT region FROM pods WHERE runner_id = r.runner_id AND first_seen_at <= e.occurred_at ORDER BY first_seen_at DESC LIMIT 1)",
     release: releaseValue,
   });
   const releaseScope = analyticFilter(selection, { pool: "release.pool_id", release: "release.version" });

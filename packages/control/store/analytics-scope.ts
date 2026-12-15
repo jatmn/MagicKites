@@ -9,6 +9,7 @@ export interface AnalyticsSelection {
 
 type Dimensions = Partial<Record<AnalyticsFilter, string>> & { pool: string };
 export const releaseValue = "coalesce(r.release_version, r.release_digest)";
+export const sizeValue = "coalesce(r.size_label, 'Unknown')";
 
 export function analyticFilter(selection: AnalyticsSelection, columns: Dimensions) {
   const args: Record<string, unknown> = { $all: selection.pools === "*" ? 1 : 0, $pools: JSON.stringify(selection.pools === "*" ? [] : selection.pools) };

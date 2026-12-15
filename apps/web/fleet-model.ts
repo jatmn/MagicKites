@@ -1,3 +1,6 @@
+import {
+  bytesPerMiB, deriveRunnerSize, deriveSizeLabel, summarizeRunnerSizes,
+} from "../../packages/control/store/runner-resources.ts";
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
@@ -362,16 +365,76 @@ function sumReadings(readings: readonly (number | null)[]): number | null {
   return total;
 }
 
+export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">): string {
+  return row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits) ?? "No limit";
+}
+
+export function runnerConfiguredLimits(row: Pick<ContainerRow, "runner" | "pool">): {
+  cpuCores: number | null;
+  ramBytes: number | null;
+} {
+  const cpuMillis = row.runner.resourceLimits?.cpuMillis ?? row.pool.resourceLimits?.cpuMillis;
+  const memoryMiB = row.runner.resourceLimits?.memoryMiB ?? row.pool.resourceLimits?.memoryMiB;
+  return {
+    cpuCores: cpuMillis !== undefined ? cpuMillis / 1_000 : null,
+    ramBytes: memoryMiB !== undefined ? memoryMiB * bytesPerMiB : null,
+  };
+}
+
+export function summarizeFleetSizes(pools: readonly Pool[]) {
+  const labels: Array<string | null | undefined> = [];
+  for (const pool of pools) {
+    for (const runner of pool.runners ?? []) {
+      labels.push(runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits));
+    }
+  }
+  return summarizeRunnerSizes(labels);
+}
+
 export function poolOverview(pool: Pool) {
-  const pods = pool.runners?.flatMap((runner) => runner.pods) ?? [];
+  const runners = pool.runners ?? [];
+  const pods = runners.flatMap((runner) => runner.pods);
   const represented = new Set(pods.flatMap(({ agent, containers }) =>
     agent && agent !== "unknown" && containers.length ? [agent.id] : []));
+  const configuredCpuPerPod: Array<number | null> = [];
+  const configuredRamPerPod: Array<number | null> = [];
+  for (const runner of runners) {
+    const cpuMillis = runner.resourceLimits?.cpuMillis ?? pool.resourceLimits?.cpuMillis;
+    const memoryMiB = runner.resourceLimits?.memoryMiB ?? pool.resourceLimits?.memoryMiB;
+    for (let i = 0; i < runner.pods.length; i++) {
+      configuredCpuPerPod.push(cpuMillis !== undefined ? cpuMillis / 1_000 : null);
+      configuredRamPerPod.push(memoryMiB !== undefined ? memoryMiB * bytesPerMiB : null);
+    }
+  }
+  const cpuCores = sumReadings(pods.map((pod) => pod.cpuCores));
+  // Pool CPU and memory bars always measure against configured limits, never provider pod maximums.
+  const cpuLimitCores = sumReadings(configuredCpuPerPod);
+  const ramBytes = sumReadings(pods.map((pod) => pod.ramBytes));
+  const ramLimitBytes = sumReadings(configuredRamPerPod);
+  const perRunnerCpuCores = pool.resourceLimits?.cpuMillis !== undefined ? pool.resourceLimits.cpuMillis / 1_000 : null;
+  const perRunnerRamBytes = pool.resourceLimits?.memoryMiB !== undefined ? pool.resourceLimits.memoryMiB * bytesPerMiB : null;
+  const poolDesiredCpuCores = pool.desired !== null && perRunnerCpuCores !== null ? perRunnerCpuCores * pool.desired : null;
+  const poolDesiredRamBytes = pool.desired !== null && perRunnerRamBytes !== null ? perRunnerRamBytes * pool.desired : null;
+  const cpuRatio = cpuCores !== null && cpuLimitCores !== null && cpuLimitCores > 0 ? cpuCores / cpuLimitCores : null;
+  const ramRatio = ramBytes !== null && ramLimitBytes !== null && ramLimitBytes > 0 ? ramBytes / ramLimitBytes : null;
+  const poolSize = deriveRunnerSize(pool.resourceLimits);
+  const runnersBySize = summarizeRunnerSizes(
+    runners.map((runner) => runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits)),
+  );
   return {
     agentsWithoutContainer: pool.queueAgents?.filter((agent) => !represented.has(agent.id)) ?? [],
-    cpuCores: sumReadings(pods.map((pod) => pod.cpuCores)),
-    cpuLimitCores: sumReadings(pods.map((pod) => pod.cpuLimitCores)),
-    ramBytes: sumReadings(pods.map((pod) => pod.ramBytes)),
-    ramLimitBytes: sumReadings(pods.map((pod) => pod.ramLimitBytes)),
+    cpuCores,
+    cpuLimitCores,
+    cpuRatio,
+    ramBytes,
+    ramLimitBytes,
+    ramRatio,
+    perRunnerCpuCores,
+    perRunnerRamBytes,
+    poolDesiredCpuCores,
+    poolDesiredRamBytes,
+    poolSize,
+    runnersBySize,
   };
 }
 
@@ -388,6 +451,7 @@ export type QuickStatusFilter = "" | "busy" | "idle" | "draining" | "attention";
 export interface Filters {
   worker: string;
   pool: string;
+  size?: string;
   region: string;
   state: string;
   release: string;
@@ -395,7 +459,7 @@ export interface Filters {
 }
 
 export interface HealthBadge {
-  kind: "restarts" | "oom" | "mem-pressure" | "disk" | "cleanup";
+  kind: "restarts" | "oom" | "mem-pressure" | "disk" | "cleanup" | "cpu-limit" | "ram-limit";
   label: string;
   tone: "attention" | "critical";
   title?: string;
@@ -559,6 +623,29 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
       });
     }
   }
+  const configured = runnerConfiguredLimits(row);
+  if (row.pod.cpuCores !== null && configured.cpuCores !== null && configured.cpuCores > 0) {
+    const ratio = row.pod.cpuCores / configured.cpuCores;
+    if (ratio > 0.9) {
+      badges.push({
+        kind: "cpu-limit",
+        label: ratio > 1 ? "CPU >100%" : "CPU >90%",
+        tone: ratio > 1 ? "critical" : "attention",
+        title: `CPU usage at ${Math.round(ratio * 100)}% of configured limit`,
+      });
+    }
+  }
+  if (row.pod.ramBytes !== null && configured.ramBytes !== null && configured.ramBytes > 0) {
+    const ratio = row.pod.ramBytes / configured.ramBytes;
+    if (ratio > 0.9) {
+      badges.push({
+        kind: "ram-limit",
+        label: ratio > 1 ? "Memory >100%" : "Memory >90%",
+        tone: ratio > 1 ? "critical" : "attention",
+        title: `Memory usage at ${Math.round(ratio * 100)}% of configured limit`,
+      });
+    }
+  }
   if (row.pod.reported?.cleanupOutcome === "failed") {
     badges.push({
       kind: "cleanup",
@@ -601,14 +688,16 @@ export function matchesSearch(row: ContainerRow, rawQuery: string): boolean {
     row.pod.id.toLowerCase().includes(query) ||
     row.runner.id.toLowerCase().includes(query) ||
     row.pool.name.toLowerCase().includes(query) ||
+    runnerSizeLabel(row).toLowerCase().includes(query) ||
     row.runner.release.toLowerCase().includes(query);
 }
 
-export type SortField = "worker" | "state" | "cpu" | "ram" | "release";
+export type SortField = "worker" | "size" | "state" | "cpu" | "ram" | "release";
 export type SortDirection = "ascending" | "descending";
 
 const sortValues: Record<SortField, (row: ContainerRow) => number | string | null> = {
   worker: (row) => row.worker,
+  size: (row) => runnerSizeLabel(row),
   state: (row) => row.state,
   cpu: (row) => row.pod.cpuCores,
   ram: (row) => row.pod.ramBytes,
@@ -632,6 +721,7 @@ export function filterContainers(row: ContainerRow, filters: Filters): boolean {
   return matchesSearch(row, filters.worker) &&
     matchesQuickStatus(row, filters.quickStatus) &&
     (!filters.pool || pool.id === filters.pool) &&
+    (!filters.size || runnerSizeLabel(row) === filters.size) &&
     (!filters.region || pod.region === filters.region) &&
     (!filters.state || state === filters.state) &&
     (!filters.release || runner.release === filters.release);
@@ -650,6 +740,7 @@ export function selectRows(
     (!query || matchesSearch(row, query)) &&
     matchesQuickStatus(row, filters.quickStatus) &&
     (!filters.pool || row.pool.id === filters.pool) &&
+    (!filters.size || runnerSizeLabel(row) === filters.size) &&
     (!filters.region || row.pod.region === filters.region) &&
     (!filters.state || row.state === filters.state) &&
     (!filters.release || row.runner.release === filters.release));
@@ -693,8 +784,11 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.runner.state === b.runner.state &&
     a.runner.upgradeRegistrationTimedOut === b.runner.upgradeRegistrationTimedOut &&
     a.runner.release === b.runner.release &&
+    a.runner.sizeLabel === b.runner.sizeLabel &&
     a.runner.resourceLimits?.cpuMillis === b.runner.resourceLimits?.cpuMillis &&
     a.runner.resourceLimits?.memoryMiB === b.runner.resourceLimits?.memoryMiB &&
+    a.pool.resourceLimits?.cpuMillis === b.pool.resourceLimits?.cpuMillis &&
+    a.pool.resourceLimits?.memoryMiB === b.pool.resourceLimits?.memoryMiB &&
     a.pod.id === b.pod.id &&
     a.pod.status === b.pod.status &&
     a.pod.region === b.pod.region &&
@@ -749,16 +843,18 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
 
 export function runnersToCsv(rows: readonly ContainerRow[]): string {
   const header = [
-    "Worker", "Pool", "Pool ID", "Region", "State", "Job", "Job Started",
+    "Worker", "Pool", "Pool ID", "Size", "Region", "State", "Job", "Job Started",
     "Pod ID", "Runner ID", "Release", "CPU Cores", "CPU Limit", "RAM Bytes", "RAM Limit",
     "Restarts", "OOM Kills", "Memory Pressure %", runnerCsvDiskLabels.tempDiskUsed, runnerCsvDiskLabels.tempDiskLimit,
   ];
   const lines = [header.join(",")];
   for (const row of rows) {
+    const configured = runnerConfiguredLimits(row);
     lines.push([
       row.worker,
       row.pool.name,
       row.pool.id,
+      runnerSizeLabel(row),
       row.pod.region,
       row.state,
       row.agent?.job?.label ?? "",
@@ -767,9 +863,9 @@ export function runnersToCsv(rows: readonly ContainerRow[]): string {
       row.runner.id,
       row.runner.release,
       row.pod.cpuCores,
-      row.pod.cpuLimitCores,
+      configured.cpuCores,
       row.pod.ramBytes,
-      row.pod.ramLimitBytes,
+      configured.ramBytes,
       row.container.restarts,
       row.pod.reported?.oomKills ?? null,
       row.pod.reported?.memoryPressure ?? null,
@@ -781,34 +877,40 @@ export function runnersToCsv(rows: readonly ContainerRow[]): string {
 }
 
 export function runnersToJson(rows: readonly ContainerRow[]): string {
-  return JSON.stringify(rows.map((row) => ({
-    worker: row.worker,
-    poolId: row.pool.id,
-    poolName: row.pool.name,
-    region: row.pod.region,
-    state: row.state,
-    job: row.agent?.job ? {
-      id: row.agent.job.id,
-      label: row.agent.job.label,
-      startedAt: row.agent.job.startedAt,
-      webUrl: row.agent.job.webUrl,
-    } : null,
-    podId: row.pod.id,
-    runnerId: row.runner.id,
-    release: row.runner.release,
-    firstSeenAt: row.pod.firstSeenAt,
-    cpuCores: row.pod.cpuCores,
-    cpuLimitCores: row.pod.cpuLimitCores,
-    ramBytes: row.pod.ramBytes,
-    ramLimitBytes: row.pod.ramLimitBytes,
-    ephemeralBytes: row.pod.ephemeralBytes,
-    ephemeralLimitBytes: row.pod.ephemeralLimitBytes,
-    restarts: row.container.restarts,
-    reported: row.pod.reported ? {
-      oomKills: row.pod.reported.oomKills,
-      memoryPressure: row.pod.reported.memoryPressure,
-    } : null,
-  })), null, 2);
+  return JSON.stringify(rows.map((row) => {
+    const configured = runnerConfiguredLimits(row);
+    return {
+      worker: row.worker,
+      poolId: row.pool.id,
+      poolName: row.pool.name,
+      size: runnerSizeLabel(row),
+      region: row.pod.region,
+      state: row.state,
+      job: row.agent?.job ? {
+        id: row.agent.job.id,
+        label: row.agent.job.label,
+        startedAt: row.agent.job.startedAt,
+        webUrl: row.agent.job.webUrl,
+      } : null,
+      podId: row.pod.id,
+      runnerId: row.runner.id,
+      release: row.runner.release,
+      firstSeenAt: row.pod.firstSeenAt,
+      cpuCores: row.pod.cpuCores,
+      cpuLimitCores: configured.cpuCores,
+      configuredCpuLimitCores: configured.cpuCores,
+      ramBytes: row.pod.ramBytes,
+      ramLimitBytes: configured.ramBytes,
+      configuredRamLimitBytes: configured.ramBytes,
+      ephemeralBytes: row.pod.ephemeralBytes,
+      ephemeralLimitBytes: row.pod.ephemeralLimitBytes,
+      restarts: row.container.restarts,
+      reported: row.pod.reported ? {
+        oomKills: row.pod.reported.oomKills,
+        memoryPressure: row.pod.reported.memoryPressure,
+      } : null,
+    };
+  }), null, 2);
 }
 
 const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });

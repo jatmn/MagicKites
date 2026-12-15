@@ -1,8 +1,9 @@
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
 import { GitHubAuth, type SessionStore } from "../auth/github.ts";
 import type { Capability } from "../auth/grants.ts";
-import { minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
-import { createFleetRoutes, classifyFleetError, type PoolSnapshot } from "../fleet/routes.ts";
+import { defaultPodResourceCeiling, minimumPodResourceCeiling, type PodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { createFleetRoutes, classifyFleetError, fleetPeriodMs, type FleetPeriod, type PoolPeriodJobs, type PoolSnapshot } from "../fleet/routes.ts";
+import { parsePoolPeriodJobCounts, poolPeriodJobCountsStatement, readPoolPeriodJobCounts } from "../../../packages/control/store/analytics.ts";
 import { missingPilotGates, type EngineDependencies } from "../../../packages/control/engine/engine.ts";
 import { poolObservationFreshnessMs } from "../../../packages/control/loop/loop.ts";
 import { bunnyDefaultRateCard } from "../../../packages/control/budget/usage.ts";
@@ -174,12 +175,14 @@ export function createManager(parts: ManagerParts) {
   async function readFleetBatch(
     scope: { readonly allPools: true } | { readonly poolIds: readonly string[] },
     options: { includeTargetLimit: boolean; includeArchived: boolean },
+    period?: FleetPeriod,
   ) {
     const poolScope = "allPools" in scope ? "*" : scope.poolIds;
     let facts = new Map<string, ReturnType<typeof parsePoolControlFacts> extends Map<string, infer V> ? V : never>();
     let policySummaries = new Map<string, ReturnType<typeof parsePoolPolicySummaries> extends Map<string, infer V> ? V : never>();
     let targetLimit: number | null = null;
     let archivedPools: string[] | undefined;
+    let periodJobs: Map<string, PoolPeriodJobs> | null | undefined;
     let storeMs = 0;
 
     const observeStart = performance.now();
@@ -196,13 +199,33 @@ export function createManager(parts: ManagerParts) {
       ];
       const capacityIndex = options.includeTargetLimit ? statements.push(fleetCapacityStatement()) - 1 : -1;
       const archivedIndex = options.includeArchived ? statements.push(archivedPoolsStatement(poolScope)) - 1 : -1;
-      const rows = await parts.store.runBatch(statements);
+      const jobsTime = now();
+      const jobsIndex = period
+        ? statements.push(poolPeriodJobCountsStatement(poolScope, jobsTime - fleetPeriodMs[period], jobsTime)) - 1
+        : -1;
+      let rows: Awaited<ReturnType<typeof parts.store.runBatch>>;
+      let jobsAvailable = jobsIndex !== -1;
+      try {
+        rows = await parts.store.runBatch(statements);
+      } catch (error) {
+        if (jobsIndex === -1) throw error;
+        // Isolate period job count failures (e.g. broken analytics_jobs) so Fleet still loads.
+        rows = await parts.store.runBatch(statements.slice(0, jobsIndex));
+        jobsAvailable = false;
+        periodJobs = null;
+        parts.log?.("fleet-period-jobs-unavailable", {
+          level: "warn",
+          period: period ?? "24h",
+          error: error instanceof Error ? error.name : "unknown",
+        });
+      }
       storeMs = performance.now() - storeStart;
 
       facts = parsePoolControlFacts(rows[2]!, rows[3]!);
       policySummaries = parsePoolPolicySummaries(rows[4]!);
       if (capacityIndex !== -1) targetLimit = parseFleetCapacity(rows[capacityIndex]!).fleetCeiling;
       if (archivedIndex !== -1) archivedPools = parseArchivedPools(rows[archivedIndex]!);
+      if (jobsAvailable) periodJobs = parsePoolPeriodJobCounts(rows[jobsIndex]!);
       return assemblePools(
         rows[0]! as unknown as PoolRecordRow[],
         rows[1]! as unknown as RunnerRecordRow[],
@@ -253,6 +276,7 @@ export function createManager(parts: ManagerParts) {
       pools: enriched,
       targetLimit,
       archivedPools,
+      ...(periodJobs !== undefined ? { periodJobs } : {}),
       timings: { storeMs, observeMs },
     };
   }
@@ -263,6 +287,11 @@ export function createManager(parts: ManagerParts) {
   };
   const fleetRoutes = createFleetRoutes({
     readPodCeiling,
+    readJobCounts: (scope, period) => {
+      const time = now();
+      const selection = "allPools" in scope ? "*" : scope.poolIds;
+      return readPoolPeriodJobCounts(parts.store, selection, time - fleetPeriodMs[period], time);
+    },
     reported: (podId) => telemetry.latest(podId),
     poolArchiveEnabled: config.poolArchiveEnabled,
     runnerActions: { writesEnabled: config.writesEnabled, missingRetirementChecks: missingPilotGates(config.verified) },

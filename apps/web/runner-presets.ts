@@ -1,22 +1,18 @@
 import {
   bytesPerMiB,
   ephemeralStorageLimitGiB,
+  formatCores,
+  formatMemoryMiB,
+  RUNNER_SIZE_PRESETS,
   type PodResourceCeiling,
   type PoolExtraContainer,
   type PoolVolume,
+  type RunnerPresetDefinition,
+  type RunnerPresetId,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 
-export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
-
-export interface RunnerPresetDefinition {
-  id: RunnerPresetId;
-  name: string;
-  cpuMillis: number;
-  memoryMiB: number;
-  ephemeralGiB: number;
-  githubLabel: string;
-}
+export { formatCores, formatMemoryMiB, RUNNER_SIZE_PRESETS, type RunnerPresetDefinition, type RunnerPresetId };
 
 export interface ResourcePreset extends RunnerPresetDefinition {
   available: boolean;
@@ -58,17 +54,6 @@ export interface ResourceEnvelopeSummary {
 
 /** Default memory ratio when an operator enters only custom CPU cores (4 GiB per vCPU). */
 export const DEFAULT_MEMORY_MIB_PER_VCPU = 4_096;
-
-/**
- * Shared runner size presets aligned with GitHub-hosted Linux runner shapes.
- * Every built-in preset fits within Bunny's standard per-pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral disk).
- */
-export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
-  { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-slim" },
-  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (private)" },
-  { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (public) / 4-core" },
-  { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like 8-core larger" },
-];
 
 /** Built-in pod layout templates (single-container default and common localhost sidecars). */
 export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
@@ -147,17 +132,6 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
     volumes: [],
   },
 ];
-
-export function formatCores(cores: number): string {
-  const rounded = Math.round(cores * 1_000) / 1_000;
-  return `${rounded} vCPU`;
-}
-
-export function formatMemoryMiB(mib: number): string {
-  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GiB`;
-  if (mib >= 1_024) return `${mib} MiB (${(mib / 1_024).toFixed(1)} GiB)`;
-  return `${mib} MiB`;
-}
 
 export function parseCpuCores(text: string): number | null {
   const trimmed = text.trim();

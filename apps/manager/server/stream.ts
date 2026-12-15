@@ -26,8 +26,10 @@ export function createStreamRoute(options: {
     const url = new URL(request.url);
     const dedupe = url.searchParams.get("dedupe") === "1";
     const skipInitial = url.searchParams.get("skipInitial") === "1" && Boolean(options.authorize);
+    const period = url.searchParams.get("period");
+    const fleetPath = period ? `/v1/fleet?period=${encodeURIComponent(period)}` : "/v1/fleet";
     const routed = (path: string) => new Request(new URL(path, request.url), { headers: request.headers, signal: request.signal });
-    const snapshot = () => options.fleet(routed("/v1/fleet"));
+    const snapshot = () => options.fleet(routed(fleetPath));
 
     let first: Response | null = null;
     if (skipInitial) {

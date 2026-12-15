@@ -11,7 +11,7 @@ import { collectFleetAttentionItems, CommandStrip } from "./dashboard-pages.tsx"
 import type { FleetResponse } from "./fleet-model.ts";
 import {
   AnalyticsPanel, AnalyticsTabs, ContainerTimes, DrilldownKpis, jobPanels, OverviewNeedsAttention,
-  overviewSparkSpecs, OverviewStatusHeader, tabApplicableFilters, visibleAnalyticsTabs,
+  overviewSparkSpecs, OverviewStatusHeader, runnerPanels, tabApplicableFilters, visibleAnalyticsTabs,
 } from "./history.tsx";
 import { queries } from "./queries.ts";
 import { TabBar } from "./ui/tabs.tsx";
@@ -260,9 +260,39 @@ test("DrilldownKpis populated state renders numeric stats, compact job breakdown
   expect(jobsHtml).toContain("vs prior");
 
   const runnersHtml = renderToStaticMarkup(
-    <DrilldownKpis tab="runners" summary={populated} reports={{}} containers={{ observedRunnerHours: 12.5 }} canSeeCost compare />,
+    <DrilldownKpis tab="runners" summary={populated} reports={{}} containers={{ observedRunnerHours: 12.5 }} canSeeCost compare
+      fleet={{
+        ...activeFleet,
+        pools: [{
+          ...activeFleet.pools[0]!,
+          // Deliberately different from the range-scoped analytics series to prove the KPI uses the selected range, not live fleet.
+          runners: [
+            { id: "r99", name: "ci-99", state: "ready", release: "1.0", digest: null, sizeLabel: "XL · 8 vCPU / 32 GiB", pods: [] },
+          ],
+        }],
+      }}
+      runnersBySize={{
+        from: 0,
+        to: 3_600_000,
+        width: 300_000,
+        source: "stored",
+        current: [
+          { id: "Slim · 1 vCPU / 5 GiB", label: "Slim · 1 vCPU / 5 GiB", points: [{ at: 0, to: 300_000, value: 1, samples: 1 }] },
+          { id: "Standard · 2 vCPU / 8 GiB", label: "Standard · 2 vCPU / 8 GiB", points: [{ at: 0, to: 300_000, value: 2, samples: 1 }] },
+        ],
+        previous: null,
+        events: [],
+        moreEvents: false,
+        rateCardMissing: false,
+      }}
+    />,
   );
   expect(runnersHtml).toContain(">3</span>");
+  expect(runnersHtml).toContain("Runners by size");
+  expect(runnersHtml).toContain("1 × Slim, 2 × Standard");
+  expect(runnersHtml).not.toContain("1 × XL");
+  expect(runnersHtml).toContain("Jobs run");
+  expect(runnersHtml).toContain("9 passed · 1 failed");
   expect(runnersHtml).toContain(">6 s / 18 s</span>");
   expect(runnersHtml).toContain(">25%</span>");
   expect(runnersHtml).toContain(">12.5 h</span>");
@@ -404,12 +434,18 @@ test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {
   expect(html).toContain(">0</span>");
 });
 
-test("per-tab filter scoping hides inapplicable filters and Cost tab hides when caller lacks cost access", () => {
-  expect(tabApplicableFilters("jobs")).toEqual(["pool", "runner", "release"]);
-  expect(tabApplicableFilters("cost")).toEqual(["pool", "region"]);
-  expect(tabApplicableFilters("regions")).toEqual(["pool", "region"]);
-  expect(tabApplicableFilters("overview")).toEqual(["pool", "runner", "region", "release"]);
-  expect(tabApplicableFilters("resources")).toEqual(["pool", "runner", "region", "release"]);
+test("per-tab filter scoping includes Size and hides inapplicable filters while Cost tab hides when caller lacks cost access", () => {
+  expect(tabApplicableFilters("jobs")).toEqual(["pool", "runner", "size", "release"]);
+  expect(tabApplicableFilters("cost")).toEqual(["pool", "size", "region"]);
+  expect(tabApplicableFilters("regions")).toEqual(["pool", "size", "region"]);
+  expect(tabApplicableFilters("overview")).toEqual(["pool", "runner", "size", "region", "release"]);
+  expect(tabApplicableFilters("resources")).toEqual(["pool", "runner", "size", "region", "release"]);
+  expect(tabApplicableFilters("runners")).toEqual(["pool", "runner", "size", "region", "release"]);
+  expect(runnerPanels.find((panel) => panel.title === "Jobs over time")).toMatchObject({
+    metrics: ["passed", "failed", "canceled"],
+    stack: true,
+    defaultStacked: true,
+  });
 
   expect(visibleAnalyticsTabs(true).map((t) => t.id)).toEqual([
     "overview", "jobs", "resources", "runners", "cost", "regions", "operations",

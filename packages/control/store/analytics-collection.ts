@@ -15,6 +15,7 @@ export interface AnalyticsRunnerSample {
   activity: "idle" | "busy" | "paused" | null;
   state?: string;
   region?: string;
+  sizeLabel?: string | null;
   agent?: { id: string; graphqlId: string };
 }
 
@@ -22,6 +23,7 @@ export interface AnalyticsAgent {
   runnerId: string;
   poolId: string;
   region: string;
+  sizeLabel?: string | null;
   createdAt: number;
   id: string;
   graphqlId: string;
@@ -38,6 +40,7 @@ function analyticsAgentsStatement(now: number): BatchStatement {
   return {
     sql: `SELECT r.runner_id AS runnerId, latest.pool_id AS poolId, r.created_at AS createdAt,
         sample.value ->> '$.region' AS region,
+        coalesce(sample.value ->> '$.sizeLabel', r.size_label) AS sizeLabel,
         sample.value ->> '$.agent.id' AS id, sample.value ->> '$.agent.graphqlId' AS graphqlId
       FROM pool_activity AS latest
       JOIN pools AS p ON p.pool_id = latest.pool_id AND p.archived_at IS NULL
@@ -54,6 +57,7 @@ function analyticsAgentsStatement(now: number): BatchStatement {
 function parseAnalyticsAgents(rows: readonly BatchRow[]): AnalyticsAgent[] {
   return rows.map((row) => ({
     runnerId: String(row.runnerId), poolId: String(row.poolId), region: String(row.region),
+    sizeLabel: typeof row.sizeLabel === "string" ? row.sizeLabel : null,
     createdAt: Number(row.createdAt), id: String(row.id), graphqlId: String(row.graphqlId),
   }));
 }
@@ -98,12 +102,12 @@ function analyticsJobStatements({ agent, result, readStartedAt, now }: Analytics
       args: { ...scope, $connected: connectedAt, $duration: connectedAt - agent.createdAt },
     }] : []),
     ...(eligibleJobs.length > 0 ? [{
-      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome)
+      sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, size_label)
         SELECT value ->> '$.id', $runner, $pool, $region, value ->> '$.runnableAt', value ->> '$.startedAt',
-          value ->> '$.finishedAt', value ->> '$.outcome'
+          value ->> '$.finishedAt', value ->> '$.outcome', $sizeLabel
         FROM json_each($jobs) WHERE value ->> '$.startedAt' >= $created AND value ->> '$.finishedAt' BETWEEN $cutoff AND $at
         ON CONFLICT (job_id) DO NOTHING`,
-      args: { ...scope, $jobs: JSON.stringify(eligibleJobs), $created: agent.createdAt, $at: now, $cutoff: cutoff },
+      args: { ...scope, $jobs: JSON.stringify(eligibleJobs), $created: agent.createdAt, $at: now, $cutoff: cutoff, $sizeLabel: agent.sizeLabel ?? null },
     }] : []),
     // A complete connection page can fill recent, closed slots for this registration.
     ...(complete && connectedAt !== null && connectedAt >= agent.createdAt && connectedAt <= lastClosedSlot ? [{

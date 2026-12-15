@@ -1,7 +1,7 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import {
-  redactExtraContainers,
+  deriveSizeLabel, redactExtraContainers,
   type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
@@ -114,6 +114,8 @@ export interface EngineRunner {
   activityGeneration: number;
   /** Effective CPU/memory limits captured when the runner was created, if any. */
   resourceLimits?: RunnerResourceLimits;
+  /** Effective size label captured when the runner was created, if any. */
+  sizeLabel?: string;
 }
 
 export interface EngineOperation {
@@ -239,7 +241,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           release_digest AS releaseDigest, release_version AS releaseVersion, state,
           registration_timeout AS registrationTimeout, power_drain_retry_at AS powerDrainRetryAt,
           coalesce(runner_activity.generation, 0) AS activityGeneration,
-          runners.resource_limits_json AS resourceLimitsJson
+          runners.resource_limits_json AS resourceLimitsJson,
+          runners.size_label AS sizeLabel
         FROM runners LEFT JOIN runner_activity ON runner_activity.runner_id = runners.runner_id
         WHERE deleted_at IS NULL
           AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
@@ -301,6 +304,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       ...(typeof runner.resourceLimitsJson === "string"
         ? { resourceLimits: JSON.parse(runner.resourceLimitsJson) as RunnerResourceLimits }
         : {}),
+      ...(typeof runner.sizeLabel === "string" ? { sizeLabel: runner.sizeLabel } : {}),
     })),
     limits: {
       applicationQuota: optionalInteger(limit.applicationQuota),
@@ -352,6 +356,7 @@ export interface NewRunner {
   /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
   telemetryTokenHash?: Uint8Array;
   resourceLimits?: RunnerResourceLimits;
+  sizeLabel?: string | null;
 }
 
 export interface RunnerChange {
@@ -492,13 +497,14 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     `, { $poolId: runner.poolId, $target: runner.target, $accountApps: runner.accountApps,
       $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, telemetry_token_hash, resource_limits_json)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits)`,
+          create_request_key, created_at, telemetry_token_hash, resource_limits_json, size_label)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $resourceLimits, $sizeLabel)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
         $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
         $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
         $resourceLimits: runner.resourceLimits ? JSON.stringify(runner.resourceLimits) : null,
+        $sizeLabel: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
       },
     });
   }

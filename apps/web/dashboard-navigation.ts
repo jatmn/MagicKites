@@ -35,12 +35,20 @@ export const analyticsTabs = [
 
 export type AnalyticsTab = typeof analyticsTabs[number]["id"];
 
+export const fleetPeriods = ["1h", "24h", "7d", "30d"] as const;
+export type FleetPeriod = typeof fleetPeriods[number];
+
+export function isFleetPeriod(value: string | null | undefined): value is FleetPeriod {
+  return value === "1h" || value === "24h" || value === "7d" || value === "30d";
+}
+
 export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "pools" | "activity" | "usage" | "history" | "jobs"> }
+  | { section: Exclude<DashboardSection, "fleet" | "pools" | "activity" | "usage" | "history" | "jobs"> }
+  | { section: "fleet"; period?: FleetPeriod }
   | { section: "jobs"; poolId?: string }
   | { section: "activity"; event?: ActivityLink }
-  | { section: "pools"; poolId?: string }
+  | { section: "pools"; poolId?: string; period?: FleetPeriod }
   | { section: "usage"; tab?: UsageTab }
   | { section: "history"; tab?: AnalyticsTab };
 
@@ -69,6 +77,18 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     }
     return { section: "activity" };
   }
+  const queryStart = fragment.indexOf("?");
+  const baseFragment = queryStart >= 0 ? fragment.slice(0, queryStart) : fragment;
+  const queryParams = queryStart >= 0 ? new URLSearchParams(fragment.slice(queryStart + 1)) : null;
+  const rawPeriod = queryParams?.get("period");
+  const period = isFleetPeriod(rawPeriod) ? rawPeriod : undefined;
+
+  if (baseFragment === "#/fleet") {
+    return period ? { section: "fleet", period } : { section: "fleet" };
+  }
+  if (baseFragment === "#/pools") {
+    return period ? { section: "pools", period } : { section: "pools" };
+  }
   const section = dashboardSections.find(({ id }) => fragment === `#/${id}`);
   if (section) return { section: section.id };
   if (fragment === "#/analytics") return { section: "history" };
@@ -82,13 +102,13 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
     const tab = usageTabs.find(({ id }) => id === usageTab[1]);
     if (tab) return { section: "usage", tab: tab.id };
   }
-  const pool = /^#\/pools\/([^/]+)$/.exec(fragment);
+  const pool = /^#\/pools\/([^/]+)$/.exec(baseFragment);
   if (pool) {
     try {
       const poolId = decodeURIComponent(pool[1]!);
       // Match the manager's pool detail route, including IDs created before the current editor.
       if (/^[^/\\,*:\s\x00-\x1f\x7f]{1,128}$/.test(poolId) && poolId !== "." && poolId !== "..") {
-        return { section: "pools", poolId };
+        return period ? { section: "pools", poolId, period } : { section: "pools", poolId };
       }
     } catch {
       // Treat a malformed fragment as an unknown dashboard route.
@@ -102,8 +122,15 @@ export function dashboardHref(route: DashboardRoute): string {
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;
   if (route.section === "history" && route.tab !== undefined) return `#/analytics/${route.tab}`;
-  const suffix = route.section === "pools" && route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
-  return `#/${route.section}${suffix}`;
+  if (route.section === "fleet") {
+    return route.period && route.period !== "24h" ? `#/fleet?period=${route.period}` : "#/fleet";
+  }
+  if (route.section === "pools") {
+    const suffix = route.poolId !== undefined ? `/${encodeURIComponent(route.poolId)}` : "";
+    const query = route.period && route.period !== "24h" ? `?period=${route.period}` : "";
+    return `#/pools${suffix}${query}`;
+  }
+  return `#/${route.section}`;
 }
 
 const signInDestination = "magickites.dashboard-destination";

@@ -357,3 +357,60 @@ test("built-in Bunny default prices egress per region and errs conservative for 
   expect(byCustom.pricingSource).toBe("custom");
   expect(byCustom.totals.cost.egress).toBe(5 * 25_000);
 });
+
+test("tracks per-(pool, size) usage and jobs with exact integer cost reconciliation for Pool->Size and Size->Pool rollups", () => {
+  const from = Date.UTC(2026, 4, 1);
+  const periodEnd = Date.UTC(2026, 5, 1);
+  const card = { effectiveFrom: from, cpuCoreHour: 100, ramBlockHour: 33, egressGb: 77 };
+  // Construct fractional microdollar costs (e.g. 0.004 * 100 = 0.4 microdollars per size) that would drift under naive rounding.
+  const makePodBuckets = (podId: string, poolId: string, size: string, cpuAvg: number, ramBlocks: number, egressBytesPerMin: number): UsageBucket[] => [
+    { podId, poolId, region: "DE", size, metric: "cpuCores", tier: "hourly", bucketStart: from, average: cpuAvg, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId, region: "DE", size, metric: "ramBytes", tier: "hourly", bucketStart: from, average: ramBlocks * ramBlockBytes, total: ramBlocks * 60, expectedMinutes: 60, completeMinutes: 60 },
+    { podId, poolId, region: "DE", size, metric: "outboundBytes", tier: "hourly", bucketStart: from, average: egressBytesPerMin, expectedMinutes: 60, completeMinutes: 60 },
+  ];
+  const buckets: UsageBucket[] = [
+    ...makePodBuckets("p1", "pool-a", "Slim · 1 vCPU / 5 GiB", 0.334, 1, 1e9 / 180),
+    ...makePodBuckets("p2", "pool-a", "Standard · 2 vCPU / 8 GiB", 0.334, 2, 1e9 / 180),
+    ...makePodBuckets("p3", "pool-a", "Large · 4 vCPU / 16 GiB", 0.334, 3, 1e9 / 180),
+    ...makePodBuckets("p4", "pool-b", "Standard · 2 vCPU / 8 GiB", 1.5, 4, 1e9 / 60),
+  ];
+
+  const estimate = estimateUsage({
+    buckets,
+    jobs: [
+      { poolId: "pool-a", size: "Slim · 1 vCPU / 5 GiB", jobs: 7 },
+      { poolId: "pool-a", size: "Standard · 2 vCPU / 8 GiB", jobs: 5 },
+      { poolId: "pool-a", size: "Large · 4 vCPU / 16 GiB", jobs: 2 },
+      { poolId: "pool-b", size: "Standard · 2 vCPU / 8 GiB", jobs: 9 },
+    ],
+    rateCards: [card],
+    from,
+    through: from + hour,
+    periodEnd,
+  });
+
+  // Pool -> Size subtotals sum cleanly to each pool total (exact integer microdollars, runner-hours, jobs).
+  for (const pool of estimate.pools) {
+    expect(pool.sizes.reduce((s, x) => s + x.cost.cpu, 0)).toBe(pool.cost.cpu);
+    expect(pool.sizes.reduce((s, x) => s + x.cost.ram, 0)).toBe(pool.cost.ram);
+    expect(pool.sizes.reduce((s, x) => s + x.cost.egress, 0)).toBe(pool.cost.egress);
+    expect(pool.sizes.reduce((s, x) => s + x.cost.total, 0)).toBe(pool.cost.total);
+    expect(pool.sizes.reduce((s, x) => s + x.runnerHours, 0)).toBeCloseTo(pool.runnerHours, 10);
+    expect(pool.sizes.reduce((s, x) => s + x.jobs, 0)).toBe(pool.jobs);
+  }
+
+  // Size -> Pool subtotals sum cleanly to each size total and across sizes match pool sums.
+  expect(estimate.sizes.map((s) => s.size)).toEqual([
+    "Large · 4 vCPU / 16 GiB",
+    "Slim · 1 vCPU / 5 GiB",
+    "Standard · 2 vCPU / 8 GiB",
+  ]);
+  for (const sizeEntry of estimate.sizes) {
+    expect(sizeEntry.pools.reduce((s, x) => s + x.cost.total, 0)).toBe(sizeEntry.cost.total);
+    expect(sizeEntry.pools.reduce((s, x) => s + x.jobs, 0)).toBe(sizeEntry.jobs);
+  }
+  const stdSize = estimate.sizes.find((s) => s.size === "Standard · 2 vCPU / 8 GiB")!;
+  expect(stdSize.pools.map((p) => p.poolId)).toEqual(["pool-a", "pool-b"]);
+  expect(stdSize.jobs).toBe(14);
+  expect(estimate.totals.jobs).toBe(23);
+});

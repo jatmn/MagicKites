@@ -20,6 +20,7 @@ export interface UsageBucket {
   podId: string;
   poolId: string;
   region: string;
+  size?: string;
   metric: "cpuCores" | "ramBytes" | "outboundBytes";
   tier: "five-minute" | "hourly";
   bucketStart: number;
@@ -36,8 +37,15 @@ export interface UsagePod {
   podId: string;
   poolId: string;
   region: string;
+  size?: string;
   activeFrom: number;
   activeUntil: number;
+}
+
+export interface UsageJobCount {
+  poolId: string;
+  size?: string;
+  jobs: number;
 }
 
 export interface UsageRateCard {
@@ -68,6 +76,8 @@ export interface UsageTotals {
   ramGbHours: number;
   egressGb: number;
   runnerHours: number;
+  /** Completed jobs attributed to this scope in the period. */
+  jobs?: number;
   /** Pod-minutes a runner existed, and how many of them every priced metric measured. */
   expectedPodMinutes: number;
   completePodMinutes: number;
@@ -77,6 +87,23 @@ export interface UsageTotals {
   pricedMinutes: { any: number; cpu: number; ram: number; egress: number };
   /** Integer microdollars for the priced, measured minutes. */
   cost: { cpu: number; ram: number; egress: number; total: number };
+}
+
+export interface UsageSizeBreakdown extends UsageTotals {
+  size: string;
+  jobs: number;
+}
+
+export interface PoolUsageSummary extends UsageTotals {
+  poolId: string;
+  jobs: number;
+  sizes: UsageSizeBreakdown[];
+}
+
+export interface SizeUsageSummary extends UsageTotals {
+  size: string;
+  jobs: number;
+  pools: Array<{ poolId: string; jobs: number } & UsageTotals>;
 }
 
 export interface UsageForecast {
@@ -90,7 +117,8 @@ export interface UsageEstimate {
   /** Measured through this time; later minutes aren't rolled up yet. */
   through: number;
   totals: UsageTotals;
-  pools: Array<{ poolId: string } & UsageTotals>;
+  pools: PoolUsageSummary[];
+  sizes: SizeUsageSummary[];
   regions: Array<{ region: string } & UsageTotals>;
   days: Array<{ dayStart: number } & UsageTotals>;
   /** True when every expected minute was measured and priced. */
@@ -101,22 +129,67 @@ export interface UsageEstimate {
   forecastUnavailable: "too-early" | "insufficient-coverage" | "unpriced" | null;
 }
 
-type Accumulator = Omit<UsageTotals, "cost"> & { cpuCost: number; ramCost: number; egressCost: number };
+type Accumulator = Omit<UsageTotals, "cost" | "jobs"> & { jobs: number; cpuCost: number; ramCost: number; egressCost: number };
 
 function empty(): Accumulator {
   return {
-    coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0,
+    coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, jobs: 0,
     expectedPodMinutes: 0, completePodMinutes: 0, unpricedPodMinutes: 0,
     pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 }, cpuCost: 0, ramCost: 0, egressCost: 0,
   };
 }
 
-function finish(total: Accumulator): UsageTotals {
+function finish(total: Accumulator): UsageTotals & { jobs: number } {
   const { cpuCost, ramCost, egressCost, ...rest } = total;
   const cost = { cpu: Math.round(cpuCost), ram: Math.round(ramCost), egress: Math.round(egressCost), total: 0 };
   cost.total = cost.cpu + cost.ram + cost.egress;
   // Derived from whole pod-minutes, so it doesn't drift with summed fractions.
   return { ...rest, runnerHours: rest.expectedPodMinutes / 60, cost };
+}
+
+/** Allocate integer microdollars across sub-entries using largest-remainder rounding so subtotals sum exactly to targetTotal. */
+function allocateRounded(rawValues: readonly number[], targetTotal: number): number[] {
+  const rounded = rawValues.map((value) => Math.round(value));
+  const diff = targetTotal - rounded.reduce((sum, value) => sum + value, 0);
+  if (diff === 0 || rounded.length === 0) return rounded;
+  const ranked = rawValues.map((raw, index) => ({
+    index,
+    residual: diff > 0 ? raw - rounded[index]! : rounded[index]! - raw,
+  })).sort((a, b) => b.residual - a.residual || a.index - b.index);
+  const step = diff > 0 ? 1 : -1;
+  for (let i = 0; i < Math.abs(diff); i++) {
+    rounded[ranked[i % ranked.length]!.index]! += step;
+  }
+  return rounded;
+}
+
+function sumFinishedEntries(entries: readonly (UsageTotals & { jobs: number })[]): UsageTotals & { jobs: number } {
+  const acc: UsageTotals & { jobs: number } = {
+    coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, runnerHours: 0, jobs: 0,
+    expectedPodMinutes: 0, completePodMinutes: 0, unpricedPodMinutes: 0,
+    pricedMinutes: { any: 0, cpu: 0, ram: 0, egress: 0 },
+    cost: { cpu: 0, ram: 0, egress: 0, total: 0 },
+  };
+  for (const entry of entries) {
+    acc.coreHours += entry.coreHours;
+    acc.ramBlockHours += entry.ramBlockHours;
+    acc.ramGbHours += entry.ramGbHours;
+    acc.egressGb += entry.egressGb;
+    acc.jobs += entry.jobs;
+    acc.expectedPodMinutes += entry.expectedPodMinutes;
+    acc.completePodMinutes += entry.completePodMinutes;
+    acc.unpricedPodMinutes += entry.unpricedPodMinutes;
+    acc.pricedMinutes.any += entry.pricedMinutes.any;
+    acc.pricedMinutes.cpu += entry.pricedMinutes.cpu;
+    acc.pricedMinutes.ram += entry.pricedMinutes.ram;
+    acc.pricedMinutes.egress += entry.pricedMinutes.egress;
+    acc.cost.cpu += entry.cost.cpu;
+    acc.cost.ram += entry.cost.ram;
+    acc.cost.egress += entry.cost.egress;
+    acc.cost.total += entry.cost.total;
+  }
+  acc.runnerHours = acc.expectedPodMinutes / 60;
+  return acc;
 }
 
 function sortRateCards(cards: readonly UsageRateCard[]): readonly UsageRateCard[] {
@@ -153,6 +226,7 @@ function cardAt(sortedCards: readonly UsageRateCard[], at: number): UsageRateCar
 interface BucketGroup {
   poolId: string;
   region: string;
+  size: string;
   bucketStart: number;
   hourly: boolean;
   expected: number;
@@ -224,6 +298,8 @@ export function estimateUsage(input: {
   buckets: readonly UsageBucket[];
   /** The pods the buckets belong to, so a span with no bucket at all reads as missing, not as no runner. */
   pods?: readonly UsagePod[];
+  /** Completed jobs per (poolId, size) in the period. */
+  jobs?: readonly UsageJobCount[];
   rateCards: readonly UsageRateCard[];
   from: number;
   through: number;
@@ -263,6 +339,7 @@ export function estimateUsage(input: {
       group = {
         poolId: bucket.poolId,
         region: bucket.region,
+        size: bucket.size && bucket.size.trim() ? bucket.size : "Unknown",
         bucketStart: bucket.bucketStart,
         hourly: isHourly,
         expected: bucket.expectedMinutes,
@@ -289,8 +366,17 @@ export function estimateUsage(input: {
   let usedCustom = false;
   const totals = empty();
   const pools = new Map<string, Accumulator>();
+  const poolSizes = new Map<string, Map<string, Accumulator>>();
   const regions = new Map<string, Accumulator>();
   const days = new Map<number, Accumulator>();
+  const getPoolSize = (poolId: string, size: string) => {
+    let bySize = poolSizes.get(poolId);
+    if (!bySize) {
+      bySize = new Map();
+      poolSizes.set(poolId, bySize);
+    }
+    return getOrCreate(bySize, size);
+  };
   // Reuse one structured contribution record across groups so named fields cannot be transposed.
   const contribution: GroupContribution = {
     coreHours: 0, ramBlockHours: 0, ramGbHours: 0, egressGb: 0, expected: 0, complete: 0,
@@ -299,7 +385,7 @@ export function estimateUsage(input: {
   };
   for (let i = 0; i < groupList.length; i++) {
     const group = groupList[i]!;
-    const { poolId, region, bucketStart, expected, cpu, ram, egress } = group;
+    const { poolId, region, size, bucketStart, expected, cpu, ram, egress } = group;
     // Minutes where all three were measured. Buckets don't say which minutes each metric missed, so
     // count the fewest the three can share.
     const cpuMinutes = measuredMinutes(cpu);
@@ -337,6 +423,7 @@ export function estimateUsage(input: {
     contribution.egressCost = egressGb * egressRate;
     addGroupContribution(totals, contribution);
     addGroupContribution(getOrCreate(pools, poolId), contribution);
+    addGroupContribution(getPoolSize(poolId, size), contribution);
     addGroupContribution(getOrCreate(regions, region), contribution);
     addGroupContribution(getOrCreate(days, dayStart), contribution);
   }
@@ -346,7 +433,9 @@ export function estimateUsage(input: {
     const start = Math.max(from, Math.floor(pod.activeFrom / (5 * minute)) * 5 * minute);
     const limit = Math.min(through, pod.activeUntil);
     const podGroups = groupsByPod.get(pod.podId);
+    const podSizeLabel = pod.size && pod.size.trim() ? pod.size : "Unknown";
     let podPool: Accumulator | undefined;
+    let podPoolSize: Accumulator | undefined;
     let podRegion: Accumulator | undefined;
     for (let at = start; at < limit; ) {
       const hourStart = Math.floor(at / hour) * hour;
@@ -361,12 +450,21 @@ export function estimateUsage(input: {
           const dayStart = Math.floor(at / day) * day;
           totals.expectedPodMinutes += missing;
           (podPool ??= getOrCreate(pools, pod.poolId)).expectedPodMinutes += missing;
+          (podPoolSize ??= getPoolSize(pod.poolId, podSizeLabel)).expectedPodMinutes += missing;
           (podRegion ??= getOrCreate(regions, pod.region)).expectedPodMinutes += missing;
           getOrCreate(days, dayStart).expectedPodMinutes += missing;
         }
       }
       at += 5 * minute;
     }
+  }
+
+  for (const entry of input.jobs ?? []) {
+    if (!Number.isFinite(entry.jobs) || entry.jobs <= 0) continue;
+    const size = entry.size && entry.size.trim() ? entry.size : "Unknown";
+    totals.jobs += entry.jobs;
+    getOrCreate(pools, entry.poolId).jobs += entry.jobs;
+    getPoolSize(entry.poolId, size).jobs += entry.jobs;
   }
 
   const finished = finish(totals);
@@ -405,11 +503,51 @@ export function estimateUsage(input: {
     };
   }
 
+  // Build pool rows with reconciled per-size breakdowns so size subtotals sum cleanly to each pool total.
+  const sizePoolMap = new Map<string, Array<{ poolId: string; jobs: number } & UsageTotals>>();
+  const poolSummaries: PoolUsageSummary[] = [...pools]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([poolId, total]) => {
+      const poolFinished = finish(total);
+      const rawSizes = [...(poolSizes.get(poolId)?.entries() ?? [])].sort(([a], [b]) => a.localeCompare(b));
+      const cpuAlloc = allocateRounded(rawSizes.map(([, acc]) => acc.cpuCost), poolFinished.cost.cpu);
+      const ramAlloc = allocateRounded(rawSizes.map(([, acc]) => acc.ramCost), poolFinished.cost.ram);
+      const egressAlloc = allocateRounded(rawSizes.map(([, acc]) => acc.egressCost), poolFinished.cost.egress);
+      const sizes: UsageSizeBreakdown[] = rawSizes.map(([size, acc], index) => {
+        const base = finish(acc);
+        const cpu = cpuAlloc[index]!;
+        const ram = ramAlloc[index]!;
+        const egress = egressAlloc[index]!;
+        const reconciled: UsageSizeBreakdown = {
+          ...base,
+          size,
+          cost: { cpu, ram, egress, total: cpu + ram + egress },
+        };
+        const forSize = sizePoolMap.get(size) ?? [];
+        forSize.push({ ...base, poolId, cost: reconciled.cost });
+        sizePoolMap.set(size, forSize);
+        return reconciled;
+      });
+      return { poolId, ...poolFinished, sizes };
+    });
+
+  const sizeSummaries: SizeUsageSummary[] = [...sizePoolMap]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([size, poolEntries]) => {
+      const sortedPools = [...poolEntries].sort((a, b) => a.poolId.localeCompare(b.poolId));
+      return {
+        size,
+        ...sumFinishedEntries(sortedPools),
+        pools: sortedPools,
+      };
+    });
+
   return {
     from,
     through,
     totals: finished,
-    pools: [...pools].sort(([a], [b]) => a.localeCompare(b)).map(([poolId, total]) => ({ poolId, ...finish(total) })),
+    pools: poolSummaries,
+    sizes: sizeSummaries,
     regions: [...regions].sort(([a], [b]) => a.localeCompare(b)).map(([region, total]) => ({ region, ...finish(total) })),
     days: [...days].sort(([a], [b]) => a - b).map(([dayStart, total]) => ({ dayStart, ...finish(total) })),
     complete,

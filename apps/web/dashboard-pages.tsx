@@ -3,12 +3,13 @@ import type { AnalyticsSummary } from "../../packages/metrics/analytics.ts";
 import { countOpenAlerts, type AlertsPayload } from "./activity-model.ts";
 import { commandStripLabels } from "./analytics-labels.ts";
 import { analyticsNumber, formatDurationSeconds } from "./analytics-model.ts";
-import { dashboardHref, dashboardSections, type DashboardRoute } from "./dashboard-navigation.ts";
+import { dashboardHref, dashboardSections, type DashboardRoute, type FleetPeriod } from "./dashboard-navigation.ts";
 import {
-  bytes, cores, count, formatDuration, metricFraction, poolLimitEnforcement, poolOverview, type FleetResponse, type Pool,
+  bytes, cores, count, formatDuration, poolLimitEnforcement, poolOverview, type FleetResponse, type Pool,
 } from "./fleet-model.ts";
 import {
-  Badge, MetricTrack, PoolObservation, PoolPowerFeedback, PoolPowerSwitch, useSecondClock, type PowerControls,
+  Badge, FleetPeriodPicker, LimitAttentionBadge, MetricTrack, PoolObservation, PoolPowerFeedback,
+  PoolPowerSwitch, useSecondClock, type PowerControls,
 } from "./fleet-view.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
@@ -284,8 +285,10 @@ function CommandStripAlerts() {
 }
 
 function formatPercent(value: number | null, limit: number | null): string {
-  const fraction = metricFraction(value, limit);
-  return fraction === null ? "—" : `${Math.round(fraction * 100)}%`;
+  if (value === null || limit === null || !Number.isFinite(value) || !Number.isFinite(limit) || value < 0 || limit <= 0) {
+    return "—";
+  }
+  return `${Math.round((value / limit) * 100)}%`;
 }
 
 export function CommandStrip({ data }: { data: FleetResponse }) {
@@ -299,9 +302,21 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
   const runnersTitle = runnersAllMissing
     ? commandStripLabels.unavailableRunnersTooltip
     : "Busy / Idle / Connected runners";
-  const cpuText = formatPercent(totals.cpuCores, totals.cpuLimitCores);
-  const ramText = formatPercent(totals.ramBytes, totals.ramLimitBytes);
+  const configuredCpu = totals.configuredCpuCores ?? null;
+  const configuredRam = totals.configuredRamBytes ?? null;
+  const cpuUsed = configuredCpu !== null ? (totals.configuredUsedCpuCores ?? totals.cpuCores) : totals.cpuCores;
+  const ramUsed = configuredRam !== null ? (totals.configuredUsedRamBytes ?? totals.ramBytes) : totals.ramBytes;
+  const cpuText = formatPercent(cpuUsed, configuredCpu);
+  const ramText = formatPercent(ramUsed, configuredRam);
+  const formatLimitCoverage = (configuredCount?: number, unconfiguredCount?: number): string | null => {
+    if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0) return null;
+    const total = configuredCount + unconfiguredCount;
+    return `over ${count(configuredCount)} of ${count(total)} runners (${count(unconfiguredCount)} without limit)`;
+  };
+  const cpuCoverage = formatLimitCoverage(totals.configuredCpuRunners, totals.unconfiguredCpuRunners);
+  const ramCoverage = formatLimitCoverage(totals.configuredRamRunners, totals.unconfiguredRamRunners);
   const shuttingDownValue = formatDashCount(totals.drainingRunners);
+  const unreporting = totals.unreportingPools ?? Math.max(0, totals.totalPools - totals.observedPools);
 
   return <div className="command-strip" role="region" aria-label="Fleet status summary">
     <div className="command-kpi">
@@ -317,18 +332,20 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetCpu}</span>
       <strong className={`command-kpi-value${cpuText === "—" ? " command-kpi-empty" : ""}`}
-        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : undefined}>
+        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : (cpuCoverage ?? undefined)}>
         {cpuText}
       </strong>
-      <MetricTrack metric="cpu" label="Fleet CPU utilization" value={totals.cpuCores} limit={totals.cpuLimitCores} format={cores} />
+      {cpuCoverage && <small className="muted">{cpuCoverage}</small>}
+      <MetricTrack metric="cpu" label="Fleet CPU utilization against configured limit" value={cpuUsed} limit={configuredCpu} format={cores} />
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetRam}</span>
       <strong className={`command-kpi-value${ramText === "—" ? " command-kpi-empty" : ""}`}
-        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : undefined}>
+        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : (ramCoverage ?? undefined)}>
         {ramText}
       </strong>
-      <MetricTrack metric="ram" label="Fleet RAM utilization" value={totals.ramBytes} limit={totals.ramLimitBytes} format={bytes} />
+      {ramCoverage && <small className="muted">{ramCoverage}</small>}
+      <MetricTrack metric="ram" label="Fleet RAM utilization against configured limit" value={ramUsed} limit={configuredRam} format={bytes} />
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.shuttingDown}</span>
@@ -337,6 +354,9 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
         {shuttingDownValue}
       </strong>
     </div>
+    {unreporting > 0 && <div className="command-kpi">
+      <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`} />
+    </div>}
     {health.attentionPools > 0 && <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.poolsNeedingAttention}</span>
       <strong className="command-kpi-value kpi-attention">
@@ -426,8 +446,18 @@ function poolAgentCounts(pool: Pool): { busy: number | null; idle: number | null
 function poolCountSummary(pool: Pool): string {
   const desired = pool.desired === null ? "—" : String(pool.desired);
   const parts = [`${pool.inFlight}/${desired} runners`];
-  const { busy, idle } = poolAgentCounts(pool);
-  if ((busy ?? 0) > 0 || (idle ?? 0) > 0) parts.push(`${busy ?? 0} busy, ${idle ?? 0} idle`);
+  if (pool.counts) {
+    const states: string[] = [];
+    if (pool.counts.active > 0) states.push(`${pool.counts.active} active`);
+    if (pool.counts.busy !== null && pool.counts.busy > 0) states.push(`${pool.counts.busy} busy`);
+    if (pool.counts.idle !== null && pool.counts.idle > 0) states.push(`${pool.counts.idle} idle`);
+    if (pool.counts.starting > 0) states.push(`${pool.counts.starting} starting`);
+    if (pool.counts.draining > 0) states.push(`${pool.counts.draining} shutting down`);
+    if (states.length > 0) parts.push(states.join(", "));
+  } else {
+    const { busy, idle } = poolAgentCounts(pool);
+    if ((busy ?? 0) > 0 || (idle ?? 0) > 0) parts.push(`${busy ?? 0} busy, ${idle ?? 0} idle`);
+  }
   return parts.join(" · ");
 }
 
@@ -437,9 +467,10 @@ function poolNeedsAttention(pool: Pool): boolean {
   return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
 }
 
-export function PoolDirectory({ pools, settings, power, canCreate = false, title, queueSummaries }: {
+export function PoolDirectory({ pools, settings, power, canCreate = false, title, queueSummaries, period = "24h", onPeriodChange }: {
   pools: readonly Pool[]; settings?: (pool: Pool) => void; power?: PowerControls; canCreate?: boolean; title?: string;
   queueSummaries?: ReadonlyMap<string, PoolQueueSummaryView>;
+  period?: FleetPeriod; onPeriodChange?: (period: FleetPeriod) => void;
 }) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<PoolStatusFilter>("all");
@@ -454,6 +485,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
     }
     return { all: pools.length, active, off, attention };
   }, [pools]);
+  const unreporting = useMemo(() => pools.filter((pool) => pool.status !== "observed").length, [pools]);
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
     return pools.filter((pool) => {
@@ -470,8 +502,14 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
 
   return <Card className="pool-directory" aria-labelledby="pool-directory-heading">
     <div className="panel-section-heading">
-      <CardTitle id="pool-directory-heading">{title ?? (settings ? "Pool settings" : "Runner pools")}</CardTitle>
-      {canCreate && <Button variant="default" asChild><a href="#/setup">New pool</a></Button>}
+      <div className="pool-directory-title">
+        <CardTitle id="pool-directory-heading">{title ?? (settings ? "Pool settings" : "Runner pools")}</CardTitle>
+        {unreporting > 0 && <Badge tone="attention" label={`${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`} />}
+      </div>
+      <div className="table-heading-actions">
+        {onPeriodChange && <FleetPeriodPicker period={period} onChange={onPeriodChange} />}
+        {canCreate && <Button variant="default" asChild><a href="#/setup">New pool</a></Button>}
+      </div>
     </div>
     {pools.length > 0 && <div className="pool-directory-controls">
       <div className="quick-filters" role="group" aria-label="Filter pools by status">
@@ -502,10 +540,18 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
             .map((p) => (p.agent && p.agent !== "unknown" ? p.agent.job : null))
             .find((j) => j !== null) ??
           null;
+        const sizeLine = overview.poolSize ? overview.poolSize.label : "No limit set";
+        const sizeBreakdown = overview.runnersBySize.counts.length > 0 ? overview.runnersBySize.summary : null;
+        const poolTotalSummary = overview.poolDesiredCpuCores !== null && overview.poolDesiredRamBytes !== null
+          ? `Pool total ${cores(overview.poolDesiredCpuCores)} / ${bytes(overview.poolDesiredRamBytes)}`
+          : null;
+        const jobsSummary = pool.jobs?.jobsRun != null
+          ? `${count(pool.jobs.jobsRun)} jobs (${pool.jobs.period})${pool.jobs.runningNow != null ? ` · ${count(pool.jobs.runningNow)} running` : ""}`
+          : null;
         return <li key={pool.id} className="pool-directory-item">
           <div className="pool-directory-main">
             <div className="pool-directory-title-row">
-              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>{pool.name}</a>
+              <a href={dashboardHref({ section: "pools", poolId: pool.id, period })}>{pool.name}</a>
               <span className="pool-directory-job-pill">
                 {firstRunningJob
                   ? <Badge label={`Running: ${firstRunningJob.label}`} tone="active" />
@@ -517,19 +563,34 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
                 {queueSummary?.intakePaused && <Badge label="Intake paused" tone="attention" />}
               </span>
             </div>
-            <p className="muted">{pool.queue} · {pool.region} · {poolCountSummary(pool)}</p>
+            <p className="muted">
+              {pool.queue} · {pool.region} · {poolCountSummary(pool)}
+              {jobsSummary ? ` · ${jobsSummary}` : ""}
+            </p>
+            <p className="muted">
+              Size: {sizeLine}
+              {sizeBreakdown ? ` · ${sizeBreakdown}` : ""}
+              {poolTotalSummary ? ` · ${poolTotalSummary}` : ""}
+              {pool.effectiveOperatingMaximum !== undefined ? ` · max ${count(pool.effectiveOperatingMaximum)} runners` : ""}
+            </p>
             <div className="pool-directory-metrics">
               <div className="mini-metric">
                 <span>Busy / Conn: <strong>{count(agents.busy)}/{count(agents.connected)}</strong></span>
                 <MetricTrack metric="jobs" label={`${pool.name} busy agents`} value={agents.busy} limit={agents.connected} format={count} />
               </div>
               <div className="mini-metric">
-                <span>CPU: <strong>{formatPercent(overview.cpuCores, overview.cpuLimitCores)}</strong></span>
-                <MetricTrack metric="cpu" label={`${pool.name} CPU utilization`} value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
+                <span className="runner-metric-value">
+                  CPU: <strong>{formatPercent(overview.cpuCores, overview.cpuLimitCores)}</strong>
+                  <LimitAttentionBadge ratio={overview.cpuRatio} metric="cpu" />
+                </span>
+                <MetricTrack metric="cpu" label={`${pool.name} CPU utilization against configured limit`} value={overview.cpuCores} limit={overview.cpuLimitCores} format={cores} />
               </div>
               <div className="mini-metric">
-                <span>RAM: <strong>{formatPercent(overview.ramBytes, overview.ramLimitBytes)}</strong></span>
-                <MetricTrack metric="ram" label={`${pool.name} RAM utilization`} value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
+                <span className="runner-metric-value">
+                  RAM: <strong>{formatPercent(overview.ramBytes, overview.ramLimitBytes)}</strong>
+                  <LimitAttentionBadge ratio={overview.ramRatio} metric="ram" />
+                </span>
+                <MetricTrack metric="ram" label={`${pool.name} RAM utilization against configured limit`} value={overview.ramBytes} limit={overview.ramLimitBytes} format={bytes} />
               </div>
             </div>
           </div>

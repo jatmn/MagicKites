@@ -203,10 +203,12 @@ export const analyticsPanelTitles = {
   cpu: "CPU",
   memory: "Memory",
   runnerStatus: "Runners by status",
+  runnersBySize: "Runners by size",
   runnerActivity: "Busy vs idle runners",
   dataSentOut: "Data sent out",
   runnerDisk: "Runner disk (temporary)",
   jobOutcomes: "Job outcomes",
+  jobsOverTime: "Jobs over time",
   timedOutJobs: "Timed-out jobs",
   jobDurationWait: "Job duration and queue wait",
   timeUntilReady: "Time until a runner is ready",
@@ -241,12 +243,20 @@ export const analyticsKpiLabels = {
     label: "Runners",
     tooltip: "Live runner count across visible pools.",
   },
+  runnersBySize: {
+    label: "Runners by size",
+    tooltip: "Active runners grouped by their configured runner size.",
+  },
   queueDepth: {
     label: "Queue depth",
     tooltip: "Runners needed to reach target, alongside typical (p50) and slowest 5% (p95) wait for a runner.",
   },
   jobs: {
     label: "Jobs",
+    tooltip: "Completed Buildkite command jobs in the selected range.",
+  },
+  jobsRun: {
+    label: "Jobs run",
     tooltip: "Completed Buildkite command jobs in the selected range.",
   },
   alerts: {
@@ -349,15 +359,20 @@ export const analyticsMetaLabels = {
 
 export const fleetSummaryLabels = {
   readyRunners: "Ready runners",
+  activeRunners: "Active runners",
   targetRunners: "Target runners",
   startingOrStopping: "Starting or stopping",
+  starting: "Starting",
   runnersSeen: "Runners seen",
   shuttingDown: "Shutting down",
   waitingForBuildkite: "Waiting for Buildkite",
   connectedRunners: "Connected runners",
+  jobsRunningNow: "Jobs running now",
+  jobsRun: "Jobs run",
   cpuInUse: "CPU in use",
   memoryInUse: "Memory in use",
-  allocated: "Allocated",
+  allocated: "Configured limit",
+  noLimitSet: "No limit set",
   busy: "Busy",
   idle: "Idle",
   paused: "Paused",
@@ -374,6 +389,7 @@ export const commandStripLabels = {
   unavailableCpuTooltip: "Fleet CPU usage is unavailable right now.",
   unavailableRamTooltip: "Fleet RAM usage is unavailable right now.",
   unavailableShuttingDownTooltip: "Shutdown count is unavailable right now.",
+  noPoolsReportingTooltip: "No pools are reporting right now.",
 } as const;
 
 export const runnerCsvDiskLabels = {

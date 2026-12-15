@@ -112,14 +112,20 @@ test("computes runway, detects anomalies, maps regional egress, and exports CSV/
     },
   };
   const csv = buildUsageCsv(report);
-  expect(csv).toContain("section,scope,runner_hours,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
-  expect(csv).toContain("pool,pool-a,10.0000");
-  expect(csv).toContain("region,DE,10.0000");
-  expect(csv).toContain("day,2026-11-08,3.0000");
-  const json = JSON.parse(buildUsageJson(report)) as { anomaly: { multiplier: number } | null; dailyBurnRateMicrodollars: number; regions: unknown[] };
+  expect(csv).toContain("section,scope,size,runner_hours,jobs,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
+  expect(csv).toContain("pool,pool-a,,10.0000,0");
+  expect(csv).toContain("region,DE,,10.0000,0");
+  expect(csv).toContain("day,2026-11-08,,3.0000,0");
+  const json = JSON.parse(buildUsageJson(report)) as {
+    anomaly: { multiplier: number } | null;
+    dailyBurnRateMicrodollars: number;
+    regions: unknown[];
+    sizes: unknown[];
+  };
   expect(json.dailyBurnRateMicrodollars).toBe(1_200_000);
   expect(json.anomaly?.multiplier).toBe(2.4);
   expect(json.regions).toHaveLength(1);
+  expect(json.sizes).toEqual([]);
 });
 
 test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge cases", async () => {

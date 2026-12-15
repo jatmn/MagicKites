@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Badge, formatUsage, JobLink, LifecycleBadge, LocalTime, runnerResourceReadings, Stat } from "./fleet-view.tsx";
+import { Badge, formatUsage, JobLink, LifecycleBadge, LimitAttentionBadge, LocalTime, MetricTrack, runnerResourceReadings, Stat } from "./fleet-view.tsx";
 import {
   bytes, cores, count, displayAgent, downloadTextFile, formatDuration, resolveRowLifecycle,
   runnerLimitEnforcement, type ContainerRow,
@@ -268,10 +268,26 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
       ["Agent ID", agent?.id ?? "Not registered"],
     ]),
     section("Pod resources", [
-      ["CPU used / Bunny pod maximum", formatUsage(cpu.used, cpu.ceiling, cores)],
-      ["Configured CPU", cpu.configured],
-      ["RAM used / Bunny pod maximum", formatUsage(ram.used, ram.ceiling, bytes)],
-      ["Configured RAM", ram.configured],
+      ["CPU used / Configured limit", cpu.limit !== null
+        ? <div className="runner-metric">
+          <span className="runner-metric-value">
+            {formatUsage(cpu.used, cpu.limit, cores)}
+            <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
+          </span>
+          <MetricTrack metric="cpu" label="Runner CPU utilization against configured limit" value={cpu.used} limit={cpu.limit} format={cores} />
+        </div>
+        : <>{cpu.used === null ? "—" : cores(cpu.used)} <small className="muted">No limit set</small></>],
+      ["Configured CPU", cpu.limit !== null ? cpu.configured : "No limit set"],
+      ["Memory used / Configured limit", ram.limit !== null
+        ? <div className="runner-metric">
+          <span className="runner-metric-value">
+            {formatUsage(ram.used, ram.limit, bytes)}
+            <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
+          </span>
+          <MetricTrack metric="ram" label="Runner memory utilization against configured limit" value={ram.used} limit={ram.limit} format={bytes} />
+        </div>
+        : <>{ram.used === null ? "—" : bytes(ram.used)} <small className="muted">No limit set</small></>],
+      ["Configured memory", ram.limit !== null ? ram.configured : "No limit set"],
       ...(enforcement
         ? [["Limit enforcement", <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />] as [string, ReactNode]] : []),
       ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],

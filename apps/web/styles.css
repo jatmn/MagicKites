@@ -1900,3 +1900,68 @@ a.meta-pill:hover { border-color: var(--accent); color: var(--accent); }
 .runner-current-job-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .runner-current-job-body { font-size: .88rem; }
 .runner-current-job-idle { margin: 0; font-size: .85rem; }
+
+/* Runner sizes, fleet period picker & usage drill-down */
+.total-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.total-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.fleet-period-picker {
+  padding: 0;
+  gap: var(--space-1);
+}
+.fleet-period-picker .filter-pill {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--text-xs);
+}
+.pool-directory-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.runner-metric-value {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.runner-size {
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+.usage-group-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+}
+.usage-group-bar .quick-filters { padding: 0; }
+.usage-expand-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.usage-subrow { background: var(--surface); }
+.usage-subrow-label {
+  padding-inline-start: var(--space-5);
+  font-weight: 500;
+  color: var(--muted);
+}

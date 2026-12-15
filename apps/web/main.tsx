@@ -6,7 +6,8 @@ import {
 } from "./fleet-view.tsx";
 import { createRouteDialogs, type openDialog } from "./dialog-view.tsx";
 import {
-  dashboardHref, dashboardSections, isShortcutIgnoredTarget, parseDashboardRoute, resolveGoShortcut, takeDashboardDestination,
+  dashboardHref, dashboardSections, isShortcutIgnoredTarget, parseDashboardRoute, resolveGoShortcut,
+  takeDashboardDestination, type FleetPeriod,
 } from "./dashboard-navigation.ts";
 import {
   CommandStrip, DashboardNav, FleetAttention, PoolDirectory, PoolUnavailable, SetupPage, StreamStatusPill, type StreamMode,
@@ -123,6 +124,8 @@ export function startDashboard(options?: StartDashboardOptions) {
   const navigationRoot = makeRoot(navigation);
   const introRoot = makeRoot(intro);
   let route = parseDashboardRoute(window.location.hash);
+  let fleetPeriod: FleetPeriod = (route.section === "fleet" || route.section === "pools") && route.period ? route.period : "24h";
+  let lastTotalsPeriod: FleetPeriod = fleetPeriod;
   const deletingPools = new Set<string>();
   const poolPowerChanges = new Map<string, { pending: boolean; message: string }>();
   const powerListeners = new Set<() => void>();
@@ -436,9 +439,29 @@ export function startDashboard(options?: StartDashboardOptions) {
     renderStreamStatus();
   }
 
+  function fleetEndpoint(): string {
+    return fleetPeriod === "24h" ? "/v1/fleet" : `/v1/fleet?period=${fleetPeriod}`;
+  }
+
+  function changeFleetPeriod(next: FleetPeriod) {
+    if (next === fleetPeriod) return;
+    fleetPeriod = next;
+    const href = route.section === "pools"
+      ? dashboardHref({ section: "pools", ...(route.poolId ? { poolId: route.poolId } : {}), period: next })
+      : dashboardHref({ section: "fleet", period: next });
+    if (window.location.hash !== href) {
+      window.location.hash = href;
+    }
+    closeFleetStream();
+    lastFleetJson = null;
+    if (currentSession) openFleetStream(currentSession, true);
+    void poll(true);
+  }
+
   function openFleetStream(session: Session, skipInitial = false) {
     if (fleetStream || typeof EventSource === "undefined" || Date.now() < nextStreamAttempt) return;
-    const source = new EventSource(skipInitial ? "/v1/stream?dedupe=1&skipInitial=1" : "/v1/stream?dedupe=1");
+    const periodParam = fleetPeriod === "24h" ? "" : `&period=${fleetPeriod}`;
+    const source = new EventSource(skipInitial ? `/v1/stream?dedupe=1&skipInitial=1${periodParam}` : `/v1/stream?dedupe=1${periodParam}`);
     fleetStream = source;
     streamMode = "reconnecting";
     renderStreamStatus();
@@ -748,6 +771,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     poolsMounted = true;
     pools.render(<PoolsPanel pool={pool} writesEnabled={data.runnerActions?.writesEnabled}
       queueSummary={poolQueueSummaries()?.get(pool.id)}
+      period={fleetPeriod} onPeriodChange={changeFleetPeriod}
       status={poolActionStatus.get(pool.id) ?? ""} actions={{
       deleting: deletingPools,
       power: poolPowerControls(session, data),
@@ -886,10 +910,11 @@ export function startDashboard(options?: StartDashboardOptions) {
     }
     const showTotals = section === "fleet" && data !== null && data.pools.length > 0;
     if (showTotals) {
-      if (!totalsMounted || lastTotalsData !== data.totals) {
-        totals.render(<FleetTotals values={data.totals} />);
+      if (!totalsMounted || lastTotalsData !== data.totals || lastTotalsPeriod !== fleetPeriod) {
+        totals.render(<FleetTotals values={data.totals} period={fleetPeriod} onPeriodChange={changeFleetPeriod} />);
         totalsMounted = true;
         lastTotalsData = data.totals;
+        lastTotalsPeriod = fleetPeriod;
       }
     } else if (totalsMounted) {
       totals.render(null);
@@ -915,6 +940,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         <FleetAttention data={data} canCreate={canCreate} canSeeUsage={canSeeUsage} />
         {data.pools.length > 0 && fleetRows.length === 0 && <PoolDirectory pools={data.pools} title="Pools (scaled to zero)"
           queueSummaries={poolQueueSummaries()}
+          period={fleetPeriod} onPeriodChange={changeFleetPeriod}
           power={powerControls}
           settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "fleet") : undefined} />}
       </>;
@@ -922,6 +948,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       lead = poolId ? <PoolUnavailable status={poolActionStatus.get(poolId) ?? ""} /> : <PoolDirectory
         pools={data.pools} title="Runner pools" canCreate={canCreate}
         queueSummaries={poolQueueSummaries()}
+        period={fleetPeriod} onPeriodChange={changeFleetPeriod}
         power={powerControls}
         settings={canViewPolicy && session ? (target) => openSettingsDialog(target, session, "pools") : undefined}
       />;
@@ -1182,7 +1209,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       // On cold boot or forced refresh, fetch session and fleet in parallel to cut an entire roundtrip.
       const readOpts = forceFleet ? { fresh: true } : undefined;
       const useStreamed = !forceFleet && streamedFleet && Date.now() - streamedFleet.at < 15_000;
-      const fleetPromise = useStreamed ? null : read("/v1/fleet", controller.signal, readOpts);
+      const fleetPromise = useStreamed ? null : read(fleetEndpoint(), controller.signal, readOpts);
       fleetPromise?.catch(() => {});
       const sessionResponse = await read("/v1/session", controller.signal, readOpts);
       if (controller.signal.aborted) return;
@@ -1248,7 +1275,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (useStreamed && streamedFleet) {
         data = streamedFleet.data;
       } else {
-        const response = await (fleetPromise ?? read("/v1/fleet", controller.signal, readOpts));
+        const response = await (fleetPromise ?? read(fleetEndpoint(), controller.signal, readOpts));
         if (controller.signal.aborted) return;
         if (response.status === 401 || response.status === 403) {
           showSignedOut();
@@ -1348,7 +1375,10 @@ export function startDashboard(options?: StartDashboardOptions) {
       } else if (data.pools.some((pool) => Boolean(pool.observationStale))) {
         renderNotice("Showing last known observations while live updates refresh.", "warning");
       } else if (data.totals.observedPools < data.totals.totalPools) {
-        renderNotice("Some pool observations are unavailable. Fleet totals may be unknown.", "warning");
+        const missing = data.totals.totalPools - data.totals.observedPools;
+        renderNotice(data.totals.observedPools === 0
+          ? "No pools are reporting right now."
+          : `${missing} ${missing === 1 ? "pool is" : "pools are"} not reporting. Fleet totals reflect reporting pools.`, "warning");
       } else renderNotice();
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -1422,9 +1452,13 @@ export function startDashboard(options?: StartDashboardOptions) {
   });
   const onHashChange = () => {
     const previousSection = route.section;
+    const previousPeriod = fleetPeriod;
     editorOpenSeq++;
     creationOpenSeq++;
     route = parseDashboardRoute(window.location.hash);
+    if (route.section === "fleet" || route.section === "pools") {
+      fleetPeriod = route.period ?? "24h";
+    }
     if (detail.open) {
       detailKey = null;
       detail.close();
@@ -1432,6 +1466,12 @@ export function startDashboard(options?: StartDashboardOptions) {
     const intraUsageTab = previousSection === "usage" && route.section === "usage";
     const intraHistoryTab = previousSection === "history" && route.section === "history";
     renderPage(!(intraUsageTab || intraHistoryTab));
+    if (fleetPeriod !== previousPeriod && currentSession) {
+      closeFleetStream();
+      lastFleetJson = null;
+      openFleetStream(currentSession, true);
+      void poll(true);
+    }
   };
   window.addEventListener("hashchange", onHashChange);
   function triggerRefresh() {

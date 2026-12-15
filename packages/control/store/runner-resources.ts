@@ -61,6 +61,24 @@ export interface PodResourceCeiling {
   memoryBytes: number;
 }
 
+export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
+
+export interface RunnerPresetDefinition {
+  id: RunnerPresetId;
+  name: string;
+  cpuMillis: number;
+  memoryMiB: number;
+  ephemeralGiB: number;
+  githubLabel: string;
+}
+
+export interface DerivedRunnerSize {
+  presetId: RunnerPresetId | "custom";
+  name: string;
+  specLabel: string;
+  label: string;
+}
+
 export const bytesPerMiB = 2 ** 20;
 export const bytesPerGiB = 2 ** 30;
 /** Standard Bunny Magic Containers per-pod hard maximum: 8 vCPU / 32 GiB. */
@@ -84,6 +102,94 @@ export const persistentVolumeMicrodollarsPerGbMonth = 100_000;
 export const persistentVolumeThroughputMBps = 10;
 export const maxExtraContainersPerApp = 4;
 export const maxRunnerSlot = 1_000;
+
+/**
+ * Shared runner size presets aligned with GitHub-hosted Linux runner shapes.
+ * Every built-in preset fits within Bunny's standard per-pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral disk).
+ */
+export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
+  { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-slim" },
+  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (private)" },
+  { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (public) / 4-core" },
+  { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like 8-core larger" },
+];
+
+export function formatCores(cores: number): string {
+  const rounded = Math.round(cores * 1_000) / 1_000;
+  return `${rounded} vCPU`;
+}
+
+export function formatMemoryMiB(mib: number): string {
+  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GiB`;
+  if (mib >= 1_024) return `${mib} MiB (${(mib / 1_024).toFixed(1)} GiB)`;
+  return `${mib} MiB`;
+}
+
+/**
+ * Derive a canonical runner size descriptor from effective CPU/memory limits.
+ * Matches shared presets (Slim / Standard / Large / XL) or falls back to
+ * `"Custom · X vCPU / Y GiB"`. Returns null when neither limit is set.
+ */
+export function deriveRunnerSize(
+  limits?: RunnerResourceLimits | null,
+  fallbackCeiling?: PodResourceCeiling,
+): DerivedRunnerSize | null {
+  const cpuMillis = limits?.cpuMillis ?? fallbackCeiling?.cpuMillis;
+  const memoryMiB = limits?.memoryMiB ?? (fallbackCeiling ? Math.floor(fallbackCeiling.memoryBytes / bytesPerMiB) : undefined);
+  if (cpuMillis === undefined && memoryMiB === undefined) return null;
+  if (cpuMillis !== undefined && memoryMiB !== undefined) {
+    const preset = RUNNER_SIZE_PRESETS.find((entry) => entry.cpuMillis === cpuMillis && entry.memoryMiB === memoryMiB);
+    const specLabel = `${formatCores(cpuMillis / 1_000)} / ${formatMemoryMiB(memoryMiB)}`;
+    if (preset) {
+      return { presetId: preset.id, name: preset.name, specLabel, label: `${preset.name} · ${specLabel}` };
+    }
+    return { presetId: "custom", name: "Custom", specLabel, label: `Custom · ${specLabel}` };
+  }
+  const specLabel = cpuMillis !== undefined ? formatCores(cpuMillis / 1_000) : formatMemoryMiB(memoryMiB!);
+  return { presetId: "custom", name: "Custom", specLabel, label: `Custom · ${specLabel}` };
+}
+
+export function deriveSizeLabel(
+  limits?: RunnerResourceLimits | null,
+  fallbackCeiling?: PodResourceCeiling,
+): string | null {
+  return deriveRunnerSize(limits, fallbackCeiling)?.label ?? null;
+}
+
+/** Short display name for compact count summaries (e.g. "Standard · 2 vCPU / 8 GiB" -> "Standard"). */
+export function shortSizeName(sizeLabel: string | null | undefined): string {
+  if (!sizeLabel) return "No limit";
+  const sep = sizeLabel.indexOf(" · ");
+  return sep > 0 ? sizeLabel.slice(0, sep) : sizeLabel;
+}
+
+/** Group runner size labels into sorted count entries and a compact string such as "3 × Slim, 1 × Standard". */
+export function summarizeRunnerSizes(sizeLabels: readonly (string | null | undefined)[]): {
+  counts: Array<{ label: string; shortName: string; count: number }>;
+  summary: string;
+} {
+  const map = new Map<string, number>();
+  for (const raw of sizeLabels) {
+    const label = raw && raw.trim() ? raw : "No limit";
+    map.set(label, (map.get(label) ?? 0) + 1);
+  }
+  const presetOrder = new Map<string, number>(RUNNER_SIZE_PRESETS.map((preset, index) => [preset.name, index]));
+  const counts = [...map.entries()]
+    .map(([label, count]) => ({ label, shortName: shortSizeName(label), count }))
+    .sort((a, b) => {
+      const ao = presetOrder.get(a.shortName) ?? 99;
+      const bo = presetOrder.get(b.shortName) ?? 99;
+      return ao - bo || a.label.localeCompare(b.label);
+    });
+  // If multiple distinct custom sizes exist, disambiguate with their spec label.
+  const shortCounts = new Map<string, number>();
+  for (const entry of counts) shortCounts.set(entry.shortName, (shortCounts.get(entry.shortName) ?? 0) + 1);
+  const summary = counts.map(({ label, shortName, count }) => {
+    const display = (shortCounts.get(shortName) ?? 0) > 1 ? label : shortName;
+    return `${count} × ${display}`;
+  }).join(", ");
+  return { counts, summary };
+}
 
 /**
  * Strip plaintext environment values and sealed ciphertexts from extra containers

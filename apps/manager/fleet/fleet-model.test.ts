@@ -75,7 +75,7 @@ test("lists observed containers and combines the worker, pool, region, state and
   expect(selectRows(rows, { ...filters, pool: "mac" }, "worker", "ascending")).toEqual([]);
 });
 
-test("retains unmanaged queue agents and reports only readings from observed managed pods", () => {
+test("retains unmanaged queue agents and measures pool usage strictly against configured limits, never provider maximums", () => {
   const [pool] = samplePools();
   const runner = pool.runners![1]!;
   const managed = {
@@ -83,10 +83,43 @@ test("retains unmanaged queue agents and reports only readings from observed man
     job: null, managed: true, podId: "pod-2", region: "LA",
   } as const;
   const unmanaged = { ...managed, id: "manual-agent", name: "Manual runner", managed: false, podId: null };
-  expect(poolOverview({ ...pool, runners: [runner], queueAgents: [managed, unmanaged] })).toEqual({
-    agentsWithoutContainer: [unmanaged], cpuCores: 0, cpuLimitCores: 2, ramBytes: null, ramLimitBytes: 1024,
+  // Without configured resourceLimits, cpuLimitCores / ramLimitBytes stay null rather than using pod.cpuLimitCores (Bunny pod maximum).
+  expect(poolOverview({ ...pool, runners: [runner], queueAgents: [managed, unmanaged] })).toMatchObject({
+    agentsWithoutContainer: [unmanaged], cpuCores: 0, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
+    poolSize: null,
+    runnersBySize: { counts: [{ label: "No limit", shortName: "No limit", count: 1 }], summary: "1 × No limit" },
   });
-  expect(poolOverview({ ...pool, runners: null, queueAgents: [managed, unmanaged] })).toEqual({
+  // JSON export also strictly reports configured limits (null when unset), never Bunny pod maximums.
+  const exported = JSON.parse(runnersToJson(containerRows([{ ...pool, runners: [runner] }])));
+  expect(exported[0]).toMatchObject({ size: "No limit", cpuLimitCores: null, ramLimitBytes: null });
+  // With configured resourceLimits, poolOverview computes limits from configured values, not Bunny's pod maximum.
+  const configuredPool = {
+    ...pool,
+    desired: 3,
+    resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+    runners: [{
+      ...runner,
+      resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      pods: [{ ...runner.pods[0]!, cpuCores: 1.9, cpuLimitCores: 8, ramBytes: 9 * 2 ** 30, ramLimitBytes: 32 * 2 ** 30 }],
+    }],
+    queueAgents: [managed, unmanaged],
+  };
+  expect(poolOverview(configuredPool)).toMatchObject({
+    agentsWithoutContainer: [unmanaged],
+    cpuCores: 1.9,
+    cpuLimitCores: 2,
+    cpuRatio: 0.95,
+    ramBytes: 9 * 2 ** 30,
+    ramLimitBytes: 8 * 2 ** 30,
+    ramRatio: 1.125,
+    perRunnerCpuCores: 2,
+    perRunnerRamBytes: 8 * 2 ** 30,
+    poolDesiredCpuCores: 6,
+    poolDesiredRamBytes: 24 * 2 ** 30,
+    poolSize: { presetId: "standard", name: "Standard", label: "Standard · 2 vCPU / 8 GiB" },
+    runnersBySize: { counts: [{ label: "Standard · 2 vCPU / 8 GiB", shortName: "Standard", count: 1 }], summary: "1 × Standard" },
+  });
+  expect(poolOverview({ ...pool, runners: null, queueAgents: [managed, unmanaged] })).toMatchObject({
     agentsWithoutContainer: [managed, unmanaged], cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
   });
 });
