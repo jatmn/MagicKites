@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { defaultPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import type { AnalyticsResponse } from "../../../packages/metrics/analytics.ts";
+import { analyticsCsv, csvCell as sharedCsvCell, selectEventPanelIndex } from "../../web/analytics-model.ts";
 import {
   bytes, containerRows, containerStatusLabel, cores, count, csvCell, formatDuration, metricFraction, poolOverview,
   rowHealthBadges, rowNeedsAttention, runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows,
@@ -228,11 +230,40 @@ test("formats durations, compares rows for memoization, and exports CSV/JSON saf
   };
   const csv = runnersToCsv([formulaRow]);
   expect(csv).toContain("\"'=cmd|'/C calc'!A0, build\"");
+  expect(csvCell).toBe(sharedCsvCell);
+  expect(csvCell(null)).toBe("");
+  expect(csvCell(undefined)).toBe("");
   expect(csvCell(" =SUM(A1)")).toBe("' =SUM(A1)");
   expect(csvCell("\t+1+1")).toBe("'\t+1+1");
+  expect(csvCell("\n=1+1")).toBe("\"'\n=1+1\"");
   expect(csvCell(" -cmd")).toBe("' -cmd");
   expect(csvCell("-42.5")).toBe("-42.5");
   const json = JSON.parse(runnersToJson([formulaRow])) as Array<{ worker: string; job: { label: string } }>;
   expect(json[0]?.worker).toBe("Build Agent 2");
   expect(json[0]?.job.label).toBe("=cmd|'/C calc'!A0, build");
+});
+
+test("selectEventPanelIndex targets the first panel with renderable measurements and analyticsCsv shares formula-safe escaping", () => {
+  const makeReport = (value: number | null, label = "pool-a"): AnalyticsResponse => ({
+    from: 0, to: 60_000, width: 60_000, source: "stored",
+    current: [{ id: "p", label, points: [{ at: 0, to: 60_000, value, samples: value === null ? 0 : 1 }] }],
+    previous: null, events: [], moreEvents: false, rateCardMissing: false,
+  });
+
+  // Panel 0 has no measurements (or is undefined); event markers attach to panel 1 which renders data.
+  expect(selectEventPanelIndex([makeReport(null), makeReport(3), makeReport(5)])).toBe(1);
+  expect(selectEventPanelIndex([undefined, makeReport(null), makeReport(2)])).toBe(2);
+  // Previous-period-only measurements also count as renderable data.
+  expect(selectEventPanelIndex([
+    makeReport(null),
+    { ...makeReport(null), previous: { from: 0, to: 60_000, series: makeReport(4).current } },
+  ])).toBe(1);
+  // When no panel has measurements, fall back to the first defined panel (or 0 if none are defined).
+  expect(selectEventPanelIndex([undefined, makeReport(null)])).toBe(1);
+  expect(selectEventPanelIndex([makeReport(null), makeReport(null)])).toBe(0);
+  expect(selectEventPanelIndex([undefined, undefined])).toBe(0);
+
+  const csv = analyticsCsv(makeReport(-42.5, " =SUM(A1)"), "cpuCores", "cores");
+  expect(csv).toContain(",' =SUM(A1),");
+  expect(csv).toContain(",-42.5,1,");
 });

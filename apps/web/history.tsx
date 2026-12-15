@@ -8,7 +8,8 @@ import {
 } from "../../packages/metrics/analytics.ts";
 import {
   analyticsCsv, analyticsDate, analyticsJsonReport, analyticsNumber, computeTrendDelta,
-  formatDurationSeconds, formatPercent, formatTrendDelta, mergeChartReports,
+  formatDurationSeconds, formatPercent, formatTrendDelta, hasMeasurements, mergeChartReports,
+  selectEventPanelIndex,
 } from "./analytics-model.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { formatBucket } from "./history-model.ts";
@@ -158,11 +159,6 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
       </table>
     </div>}
   </details>;
-}
-
-function hasMeasurements(data: AnalyticsResponse | undefined) {
-  return !!data && [...data.current, ...(data.previous?.series ?? [])]
-    .some(({ points }) => points.some(({ value }) => value !== null));
 }
 
 function ReportChart({ data, title, unit, stack, link }: {
@@ -414,14 +410,20 @@ export function AnalyticsDashboard({ pools, active, billing, canSeeCost }: {
     () => (data ? (showEvents ? data : { ...data, events: [] }) : undefined),
     [data, showEvents],
   );
-  const mergedPanels = useMemo(
-    () => panels.map((panel, index) => ({
+  const mergedPanels = useMemo(() => {
+    const base = panels.map((panel) => ({
       ...panel,
-      merged: mergeChartReports(panel.metrics, reports, index === 0 ? visibleEvents : []),
+      merged: mergeChartReports(panel.metrics, reports, []),
       runnerReported: panel.metrics.some(isRunnerReportedMetric),
-    })),
-    [panels, reports, visibleEvents],
-  );
+    }));
+    const eventPanelIndex = selectEventPanelIndex(base.map(({ merged }) => merged));
+    if (!visibleEvents.length || !base[eventPanelIndex]?.merged) return base;
+    return base.map((panel, index) => (
+      index === eventPanelIndex && panel.merged
+        ? { ...panel, merged: { ...panel.merged, events: visibleEvents } }
+        : panel
+    ));
+  }, [panels, reports, visibleEvents]);
   const ratesMissing = Object.values(reports).some(({ rateCardMissing }) => rateCardMissing);
   const hasPrior = Object.values(reports).find(({ previous }) => previous)?.previous;
 

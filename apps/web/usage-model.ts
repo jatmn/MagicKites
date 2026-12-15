@@ -1,4 +1,7 @@
 /** Usage figures for display. Amounts arrive as integer USD microdollars. */
+import { csvCell } from "./analytics-model.ts";
+
+export { csvCell };
 
 /** Usage returns installation rates in ascending effective order, including future changes. */
 export function activeRateCard<T extends { effectiveFrom: number }>(cards: readonly T[], now: number) {
@@ -330,15 +333,6 @@ export interface UsageExportInput {
     forecast: { monthEndMicrodollars: number; lookbackDays: number; dailyAverageMicrodollars?: number } | null;
   };
   jobInsights?: { source: "runner-reported"; windowDays: number; from: number; to: number; pools: PoolJobInsightsView[] };
-}
-
-/** Escape a CSV cell per RFC 4180 and neutralize spreadsheet formula prefixes (including after leading whitespace). */
-export function csvCell(value: string | number): string {
-  const raw = String(value);
-  const safe = /^[\t\r\n ]*[=+@]|^[\t\r\n ]*-(?!\d+(?:\.\d+)?$)|^[\t\r]/.test(raw)
-    ? `'${raw}`
-    : raw;
-  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function usdFixed(microdollars: number): string {

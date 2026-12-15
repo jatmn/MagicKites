@@ -1,5 +1,7 @@
 import type { FleetResponse } from "../manager/fleet/routes.ts";
+import { csvCell } from "./analytics-model.ts";
 
+export { csvCell };
 export type { FleetResponse };
 
 export type Pool = FleetResponse["pools"][number];
@@ -276,15 +278,6 @@ export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
     a.agent?.job?.webUrl === b.agent?.job?.webUrl &&
     a.pod.reported?.oomKills === b.pod.reported?.oomKills &&
     a.pod.reported?.memoryPressure === b.pod.reported?.memoryPressure;
-}
-
-export function csvCell(value: unknown): string {
-  if (value === null || value === undefined) return "";
-  let text = String(value);
-  if (/^[\s\t\r]*[=+@]/.test(text) || /^[\s\t\r]*-(?!\d+(?:\.\d+)?$)/.test(text)) {
-    text = `'${text}`;
-  }
-  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string) {

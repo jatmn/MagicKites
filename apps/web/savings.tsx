@@ -454,7 +454,7 @@ function ObservedSizing({
       </li>
     </ul>
     <p className="muted">
-      Over-provisioned savings estimates derive strictly from Bunny metric buckets (adding 25% headroom). Runner-reported job telemetry provides advisory safety guardrails and peak context only.
+      Over-provisioned savings estimates are sized from Bunny metric buckets (adding 25% headroom) and are never created or inflated by runner-reported job telemetry, which never feeds billing or budgets. Runner-reported telemetry acts conservatively as an advisory safety veto that can suppress shrink recommendations and savings estimates when OOM kills, CPU throttling, or runner-reported peaks exceed the metric-derived target.
       Compare with pod limits before changing new runners. A lower CPU limit can extend builds.
     </p>
   </>;

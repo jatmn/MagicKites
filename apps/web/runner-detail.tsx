@@ -55,19 +55,38 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
   const [autoTail, setAutoTail] = useState(false);
   const [loading, setLoading] = useState(false);
   const appliedQueryRef = useRef<AppliedLogQuery>({ search: "", windowId: "15m", limit: "200" });
+  const hasStartedLoadRef = useRef(false);
   const hasLinesRef = useRef(false);
   const nextOffsetRef = useRef<number | null>(null);
   const anchorRef = useRef<{ from: number; to: number } | null>(null);
   const inFlight = useRef<AbortController | null>(null);
   const tailTimer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
-  useEffect(() => () => {
-    inFlight.current?.abort();
-    clearInterval(tailTimer.current);
-  }, []);
+  useEffect(() => {
+    hasStartedLoadRef.current = false;
+    hasLinesRef.current = false;
+    nextOffsetRef.current = null;
+    anchorRef.current = null;
+    appliedQueryRef.current = { search: "", windowId: "15m", limit: "200" };
+    setSearch("");
+    setWindowId("15m");
+    setLimit("200");
+    setLogs(null);
+    setHasLines(false);
+    setNextOffset(null);
+    setMessage("");
+    setAutoTail(false);
+    setLoading(false);
+    return () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+      clearInterval(tailTimer.current);
+    };
+  }, [runnerId, pod, container]);
 
   const readLogs = useCallback(async (mode: "fresh" | "older" | "tail" = "fresh", queryOverride?: AppliedLogQuery) => {
     if (mode === "tail" && document.hidden) return;
+    if (mode === "fresh") hasStartedLoadRef.current = true;
     inFlight.current?.abort();
     const controller = new AbortController();
     inFlight.current = controller;
@@ -140,17 +159,20 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
     } catch {
       if (!controller.signal.aborted) setMessage("Logs are unavailable right now.");
     } finally {
-      if (inFlight.current === controller) setLoading(false);
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setLoading(false);
+      }
     }
   }, [container, pod, runnerId]);
 
   useEffect(() => {
     clearInterval(tailTimer.current);
-    if (!autoTail) return;
+    if (!autoTail || !hasStartedLoadRef.current) return;
     const tick = () => {
       if (!document.hidden) void readLogs("tail");
     };
-    tick();
+    if (!inFlight.current) tick();
     tailTimer.current = setInterval(tick, 5_000);
     const onVisibility = () => {
       if (!document.hidden) tick();
@@ -185,8 +207,8 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
       <label className="field-check log-tail-toggle">
         <input type="checkbox" checked={autoTail} onChange={(event) => {
           const enabled = event.target.checked;
-          if (enabled && logs === null) {
-            appliedQueryRef.current = { search: search.trim(), windowId, limit };
+          if (enabled && !hasStartedLoadRef.current) {
+            void readLogs("fresh", { search: search.trim(), windowId, limit });
           }
           setAutoTail(enabled);
         }} />

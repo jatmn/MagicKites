@@ -1,7 +1,11 @@
 -- Runner telemetry. Values are reported by the runner, which job code can
--- tamper with, so nothing that decides scaling, drains, budgets or cost reads
--- them. Times are UTC Unix milliseconds of the manager's receipt unless
--- named otherwise.
+-- tamper with, so nothing that decides scaling, drains, billing, or budgets
+-- reads them, and they never create or inflate a cost or savings estimate.
+-- In advisory right-sizing they act only as a conservative safety veto that
+-- can suppress shrink recommendations and savings estimates when OOM kills,
+-- CPU throttling, or runner-reported peaks exceed the metric-derived target.
+-- Times are UTC Unix milliseconds of the manager's receipt unless named
+-- otherwise.
 
 -- One row per finished job a runner reported, kept 400 days. A row belongs
 -- to the runner that reported it, so one runner's claim can't take another's

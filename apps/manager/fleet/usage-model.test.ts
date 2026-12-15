@@ -202,7 +202,11 @@ test("dailyBurnRate, computeBudgetRunway, and detectSpendAnomaly cover all edge 
 });
 
 test("neutralizes CSV formula prefixes (including leading whitespace) while preserving negative numbers", async () => {
+  const { csvCell: sharedCsvCell } = await import("../../web/analytics-model.ts");
   const { buildUsageCsv, csvCell } = await import("../../web/usage-model.ts");
+  expect(csvCell).toBe(sharedCsvCell);
+  expect(csvCell(null)).toBe("");
+  expect(csvCell(undefined)).toBe("");
   expect(csvCell("=CMD|' /C calc'!A0")).toBe("'=CMD|' /C calc'!A0");
   expect(csvCell("  =1+1")).toBe("'  =1+1");
   expect(csvCell(" +SUM(A1:A2)")).toBe("' +SUM(A1:A2)");

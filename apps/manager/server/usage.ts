@@ -102,7 +102,10 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
         observedAt: snapshots.length ? Math.max(...snapshots.map(({ observedAt }) => observedAt)) : null,
         note: "Bunny's monthlyCost per app. Its currency, period and whether it is accrued spend or a projection are pilot checks, so it is shown beside the estimate and not used for budgets.",
       },
-      // Runner-reported per-pool telemetry for advisory right-sizing only; never used for budgets or cost estimates.
+      // Runner-reported per-pool telemetry never feeds billing or budgets and never creates or inflates
+      // cost or savings estimates; it acts conservatively as an advisory safety veto that can suppress
+      // over-provisioned shrink recommendations and savings estimates when OOM kills, CPU throttling,
+      // or runner-reported peaks exceed the metric-derived target.
       jobInsights: {
         source: "runner-reported" as const,
         windowDays: jobInsightsWindowDays,
