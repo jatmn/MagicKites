@@ -2,7 +2,7 @@ import type { AnalyticsMetric } from "../../../packages/metrics/analytics.ts";
 import type { AnalyticsSelection } from "../../../packages/control/store/analytics-scope.ts";
 import type { AnalyticsValue } from "../../../packages/control/store/analytics.ts";
 import { isBunnyReadyStatus } from "./observe.ts";
-import type { PoolSnapshot } from "../fleet/routes.ts";
+import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
 
 export const liveAnalyticsBucket = 10_000;
 const retentionMs = 12 * 60_000;
@@ -21,10 +21,34 @@ interface LiveRunner {
   cpu: number | null;
   ram: number | null;
   ephemeral: number | null;
+  outbound: number | null;
+  restarts: number | null;
+  oomKills: number | null;
 }
 
 interface LivePool { runners: LiveRunner[] | null }
 interface LiveSample { at: number; allPools: boolean; pools: Map<string, LivePool> }
+
+const liveResourceMetrics = new Set<AnalyticsMetric>([
+  "cpuCores", "cpuPeak", "ramBytes", "ramPeak", "ephemeralStorageBytes", "outboundBytes",
+]);
+
+const liveGetters: Partial<Record<AnalyticsMetric, (runner: LiveRunner) => number | null>> = {
+  cpuCores: (runner) => runner.cpu,
+  cpuPeak: (runner) => runner.cpu,
+  ramBytes: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
+  ramPeak: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
+  ephemeralStorageBytes: (runner) => runner.ephemeral === null ? null : runner.ephemeral / 1073741824,
+  outboundBytes: (runner) => runner.outbound === null ? null : runner.outbound / 1e9,
+  activePods: (runner) => runner.activePods,
+  runners: () => 1,
+  running: ({ state }) => Number(state === "ready"),
+  starting: ({ state }) => Number(state === "creating" || state === "starting"),
+  draining: ({ state }) => Number(state === "draining" || state === "deleting"),
+  busy: (runner) => runner.busy,
+  idle: (runner) => runner.idle,
+  paused: (runner) => runner.paused,
+};
 
 function addKnown(values: readonly (number | null)[]) {
   if (values.some((value) => value === null)) return null;
@@ -35,18 +59,29 @@ function addKnown(values: readonly (number | null)[]) {
 export class AnalyticsLive {
   readonly #samples = new Map<number, LiveSample>();
 
-  record(pools: readonly PoolSnapshot[], now: number, allPools = false): void {
+  record(
+    pools: readonly PoolSnapshot[], now: number, allPools = false,
+    reported?: (podId: string) => ReportedSnapshot | null,
+  ): void {
     const at = Math.floor(now / liveAnalyticsBucket) * liveAnalyticsBucket;
-    for (const key of this.#samples.keys()) {
-      if (key < at - retentionMs || key > at) this.#samples.delete(key);
-    }
-    if (this.#samples.size > maxPoints) this.#samples.delete(Math.min(...this.#samples.keys()));
+    const evict = () => {
+      for (const key of this.#samples.keys()) {
+        if (key < at - retentionMs || key > at) this.#samples.delete(key);
+      }
+      while (this.#samples.size > maxPoints) {
+        let oldest = Infinity;
+        for (const key of this.#samples.keys()) if (key < oldest) oldest = key;
+        this.#samples.delete(oldest);
+      }
+    };
+    evict();
     const frameAt = (stamp: number) => {
       const frame = this.#samples.get(stamp) ?? { at: stamp, allPools: false, pools: new Map() };
       this.#samples.set(stamp, frame);
       return frame;
     };
     const completedFrames = new Map<number, number>();
+    const bucketSeconds = liveAnalyticsBucket / 1000;
     for (const pool of pools) {
       if (!pool.current || pool.lastObservedAt === null) {
         const frame = frameAt(at);
@@ -63,6 +98,13 @@ export class AnalyticsLive {
           agent?.connection === "connected" ? agent.activity === "busy" ? "busy" : agent.paused ? "paused" : "idle" : "offline");
         const onlyRegion = new Set(runner.pods.map(({ region }) => region));
         const [region] = onlyRegion;
+        const containerRestarts = runner.pods.flatMap((pod) => pod.containers.map(({ restarts }) => restarts));
+        const reportedOoms = reported ? runner.pods.map((pod) => reported(pod.id)?.oomKills ?? null) : null;
+        const exit137Count = runner.pods.reduce((sum, pod) =>
+          sum + pod.containers.filter(({ exitCode }) => exitCode === 137).length, 0);
+        const oomKills = reportedOoms && runner.pods.length && !reportedOoms.includes(null)
+          ? addKnown(reportedOoms)
+          : exit137Count > 0 ? exit137Count : null;
         return {
           id: runner.id, region: onlyRegion.size === 1 ? region! : onlyRegion.size === 0 ? pool.region : "", release: runner.release || runner.digest || "",
           state: runner.state,
@@ -74,6 +116,11 @@ export class AnalyticsLive {
           cpu: runner.pods.length ? addKnown(runner.pods.map(({ cpuCores }) => cpuCores)) : null,
           ram: runner.pods.length ? addKnown(runner.pods.map(({ ramBytes }) => ramBytes)) : null,
           ephemeral: runner.pods.length ? addKnown(runner.pods.map(({ ephemeralBytes }) => ephemeralBytes)) : null,
+          outbound: runner.pods.length
+            ? addKnown(runner.pods.map(({ egressBytesPerSecond }) => egressBytesPerSecond === null ? null : egressBytesPerSecond * bucketSeconds))
+            : null,
+          restarts: containerRestarts.length ? addKnown(containerRestarts) : null,
+          oomKills,
         };
       });
       frame.pools.set(pool.id, { runners });
@@ -88,13 +135,24 @@ export class AnalyticsLive {
       }
       if (!pools.length) frameAt(at).allPools = true;
     }
+    evict();
   }
 
   #matchingFrames(selection: AnalyticsSelection, from: number, to: number) {
-    return [...this.#samples.values()].filter(({ at }) => at >= from && at < to).sort((a, b) => a.at - b.at)
-      .map(({ at, pools, allPools }) => ({ at, allPools, pools: [...pools].filter(([id]) => (
-        (selection.pools === "*" || selection.pools.includes(id)) && (!selection.filters.pool || selection.filters.pool === id))
-      ) }));
+    const matched: Array<{ at: number; allPools: boolean; pools: [string, LivePool][] }> = [];
+    for (const sample of this.#samples.values()) {
+      if (sample.at < from || sample.at >= to) continue;
+      const pools: [string, LivePool][] = [];
+      for (const entry of sample.pools) {
+        const [id] = entry;
+        if ((selection.pools === "*" || selection.pools.includes(id)) && (!selection.filters.pool || selection.filters.pool === id)) {
+          pools.push(entry);
+        }
+      }
+      matched.push({ at: sample.at, allPools: sample.allPools, pools });
+    }
+    matched.sort((a, b) => a.at - b.at);
+    return matched;
   }
 
   #coversScope(selection: AnalyticsSelection, frame: { allPools: boolean; pools: [string, LivePool][] }): boolean {
@@ -129,32 +187,44 @@ export class AnalyticsLive {
     return groups;
   }
 
-  read(selection: AnalyticsSelection, from: number, to: number, metric: AnalyticsMetric): AnalyticsValue[] | null {
-    const getter: Partial<Record<AnalyticsMetric, (runner: LiveRunner) => number | null>> = {
-      cpuCores: (runner) => runner.cpu, cpuPeak: (runner) => runner.cpu,
-      ramBytes: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
-      ramPeak: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
-      ephemeralStorageBytes: (runner) => runner.ephemeral === null ? null : runner.ephemeral / 1073741824,
-      activePods: (runner) => runner.activePods,
-      runners: () => 1, running: ({ state }) => Number(state === "ready"),
-      starting: ({ state }) => Number(state === "creating" || state === "starting"),
-      draining: ({ state }) => Number(state === "draining" || state === "deleting"),
-      busy: (runner) => runner.busy, idle: (runner) => runner.idle, paused: (runner) => runner.paused,
-    };
-    const valueFor = getter[metric];
-    if (!valueFor) return null;
-    const values: AnalyticsValue[] = [];
-    for (const frame of this.#matchingFrames(selection, from, to)) {
-      if (selection.group !== "pool" && selection.group !== "runner" && !this.#coversScope(selection, frame)) continue;
-      const { at, pools } = frame;
-      for (const [id, runners] of this.#grouped(selection, pools)) {
-        const value = runners.includes(null) ? null : addKnown(runners.flatMap((rows) => rows!.map(valueFor)));
-        const withoutRunner = runners.every((rows) => !rows?.length);
-        const resource = metric === "cpuCores" || metric === "cpuPeak" || metric === "ramBytes" || metric === "ramPeak" || metric === "ephemeralStorageBytes";
-        values.push({ id, at, value: resource && withoutRunner ? null : value, samples: value === null || (resource && withoutRunner) ? 0 : 1 });
+  /** Read multiple live metrics in one pass over matched, grouped frames. */
+  readMany(
+    selection: AnalyticsSelection, from: number, to: number, metrics: readonly AnalyticsMetric[],
+  ): Partial<Record<AnalyticsMetric, AnalyticsValue[] | null>> {
+    const out: Partial<Record<AnalyticsMetric, AnalyticsValue[] | null>> = {};
+    const supported = metrics.filter((metric) => {
+      if (!liveGetters[metric]) {
+        out[metric] = null;
+        return false;
       }
+      return true;
+    });
+    if (!supported.length) return out;
+    const frames = this.#matchingFrames(selection, from, to)
+      .filter((frame) => selection.group === "pool" || selection.group === "runner" || this.#coversScope(selection, frame))
+      .map((frame) => ({ at: frame.at, groups: [...this.#grouped(selection, frame.pools)] }));
+    for (const metric of supported) {
+      const valueFor = liveGetters[metric]!;
+      const isResource = liveResourceMetrics.has(metric);
+      const values: AnalyticsValue[] = [];
+      for (const { at, groups } of frames) {
+        for (const [id, runners] of groups) {
+          const value = runners.includes(null) ? null : addKnown(runners.flatMap((rows) => rows!.map(valueFor)));
+          const withoutRunner = runners.every((rows) => !rows?.length);
+          values.push({
+            id, at,
+            value: isResource && withoutRunner ? null : value,
+            samples: value === null || (isResource && withoutRunner) ? 0 : 1,
+          });
+        }
+      }
+      out[metric] = values.some(({ value }) => value !== null) ? values : null;
     }
-    return values.some(({ value }) => value !== null) ? values : null;
+    return out;
+  }
+
+  read(selection: AnalyticsSelection, from: number, to: number, metric: AnalyticsMetric): AnalyticsValue[] | null {
+    return this.readMany(selection, from, to, [metric])[metric] ?? null;
   }
 
   currentContainers(selection: AnalyticsSelection, now: number): number | null {

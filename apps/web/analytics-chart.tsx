@@ -3,8 +3,8 @@ import {
   DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent,
   type DataZoomComponentOption, type GridComponentOption, type LegendComponentOption, type ToolboxComponentOption, type TooltipComponentOption,
 } from "echarts/components";
-import { connect, init, use, type ComposeOption, type EChartsType } from "echarts/core";
-import { SVGRenderer } from "echarts/renderers";
+import { connect, disconnect, init, use, type ComposeOption, type EChartsType } from "echarts/core";
+import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
 import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
@@ -13,41 +13,151 @@ import { Button } from "./ui/button.tsx";
 
 export { analyticsDate, analyticsNumber };
 
-use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, SVGRenderer]);
+use([BarChart, LineChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
 type Options = ComposeOption<
   BarSeriesOption | LineSeriesOption | ScatterSeriesOption | DataZoomComponentOption | GridComponentOption |
   LegendComponentOption | ToolboxComponentOption | TooltipComponentOption
 >;
 
 const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-const colors = Array.from({ length: 8 }, (_, index) => `var(--analytics-series-${index + 1})`);
-const eventColors = {
-  scale: "var(--analytics-series-7)", upgrade: "var(--analytics-series-6)", pause: "var(--analytics-series-3)",
-  drain: "var(--muted)", error: "var(--analytics-series-8)",
+
+const lightSeriesFallback = ["#138067", "#4c76d9", "#bd5a10", "#bb4f81", "#827011", "#6b5ac5", "#237d9a", "#ba5060"];
+const darkSeriesFallback = ["#72d4b8", "#9bb9ff", "#ffbb78", "#ffa6d3", "#e7d273", "#c9b0ff", "#73c5e1", "#ff9da9"];
+
+interface ChartPalette {
+  text: string;
+  ink: string;
+  paper: string;
+  border: string;
+  fieldBorder: string;
+  series: string[];
+  events: Record<AnalyticsEvent["kind"], string>;
+}
+
+// Single shared theme subscription for all mounted charts.
+const themeListeners = new Set<() => void>();
+let themeObserver: MutationObserver | null = null;
+let colorSchemeQuery: MediaQueryList | null = null;
+const notifyTheme = () => {
+  for (const listener of themeListeners) listener();
 };
+
+function subscribeTheme(listener: () => void): () => void {
+  if (themeListeners.size === 0 && typeof document !== "undefined") {
+    themeObserver = new MutationObserver(notifyTheme);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    if (typeof matchMedia === "function") {
+      colorSchemeQuery = matchMedia("(prefers-color-scheme: dark)");
+      colorSchemeQuery.addEventListener("change", notifyTheme);
+    }
+  }
+  themeListeners.add(listener);
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0) {
+      themeObserver?.disconnect();
+      themeObserver = null;
+      colorSchemeQuery?.removeEventListener("change", notifyTheme);
+      colorSchemeQuery = null;
+    }
+  };
+}
+
+// Refcount ECharts link groups so disconnect(group) runs when the last chart unmounts.
+const linkGroupRefs = new Map<string, number>();
+
+function retainLinkGroup(group: string): () => void {
+  linkGroupRefs.set(group, (linkGroupRefs.get(group) ?? 0) + 1);
+  connect(group);
+  return () => {
+    const next = (linkGroupRefs.get(group) ?? 1) - 1;
+    if (next <= 0) {
+      linkGroupRefs.delete(group);
+      disconnect(group);
+    } else {
+      linkGroupRefs.set(group, next);
+    }
+  };
+}
+
+function isDarkTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  const explicit = document.documentElement.getAttribute("data-theme");
+  if (explicit === "dark") return true;
+  if (explicit === "light") return false;
+  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+}
+
+function resolveCssColor(raw: string, dark: boolean, fallback: string): string {
+  const value = raw.trim();
+  if (!value) return fallback;
+  const match = /^light-dark\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)$/.exec(value);
+  if (match) return (dark ? match[2]! : match[1]!).trim();
+  return value.startsWith("var(") ? fallback : value;
+}
+
+function resolveChartPalette(host: HTMLElement): ChartPalette {
+  const dark = isDarkTheme();
+  const style = getComputedStyle(host);
+  const rootStyle = getComputedStyle(document.documentElement);
+  const readVar = (name: string, fallback: string) =>
+    resolveCssColor(style.getPropertyValue(name) || rootStyle.getPropertyValue(name), dark, fallback);
+  const fallbackSeries = dark ? darkSeriesFallback : lightSeriesFallback;
+  const series = fallbackSeries.map((fallback, index) => readVar(`--analytics-series-${index + 1}`, fallback));
+  const muted = readVar("--muted", dark ? "#a6b6cc" : "#52657d");
+  return {
+    text: resolveCssColor(style.color, dark, muted),
+    ink: readVar("--ink", dark ? "#eff5ff" : "#14233b"),
+    paper: readVar("--paper", dark ? "#172236" : "#ffffff"),
+    border: readVar("--border", dark ? "#334560" : "#dce3ec"),
+    fieldBorder: readVar("--field-border", dark ? "#637998" : "#a8b6c8"),
+    series,
+    events: {
+      scale: series[6]!,
+      upgrade: series[5]!,
+      pause: series[2]!,
+      drain: muted,
+      error: series[7]!,
+    },
+  };
+}
 
 export function AnalyticsChart({ data, label, unit, stacked, link }: {
   data: AnalyticsResponse; label: string; unit: string; stacked: boolean; link?: string;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType>(null);
+  const paletteRef = useRef<ChartPalette | null>(null);
   const [brush, setBrush] = useState(false);
   const [themeRevision, setThemeRevision] = useState(0);
+  const [isNarrow, setIsNarrow] = useState(false);
+
   useEffect(() => {
     const host = element.current!;
-    const instance = init(host, undefined, { renderer: "svg" });
+    const instance = init(host, undefined, { renderer: "canvas" });
     chart.current = instance;
+    paletteRef.current = resolveChartPalette(host);
+
+    let releaseLink: (() => void) | null = null;
     if (link) {
       instance.group = link;
-      connect(link);
+      releaseLink = retainLinkGroup(link);
     }
-    const updateColor = () => setThemeRevision((n) => n + 1);
-    const theme = new MutationObserver(updateColor);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const scheme = matchMedia("(prefers-color-scheme: dark)");
-    scheme.addEventListener("change", updateColor);
+
+    const unsubscribeTheme = subscribeTheme(() => {
+      paletteRef.current = resolveChartPalette(host);
+      setThemeRevision((n) => n + 1);
+    });
+
     let rafId = 0;
-    const size = new ResizeObserver(() => {
+    let lastWidth = -1;
+    const size = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? -1;
+      if (width >= 0) {
+        const narrow = width < 560;
+        if (lastWidth < 0 || (lastWidth < 560) !== narrow) setIsNarrow(narrow);
+        lastWidth = width;
+      }
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
@@ -55,22 +165,28 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       });
     });
     size.observe(host);
-    instance.on("click", { seriesId: "events" }, ({ data }) => {
-      const event = (data as { event: AnalyticsEvent }).event;
+
+    instance.on("click", { seriesId: "events" }, ({ data: pointData }) => {
+      const event = (pointData as { event: AnalyticsEvent }).event;
       window.location.hash = analyticsEventHref(event);
     });
+
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       size.disconnect();
-      theme.disconnect();
-      scheme.removeEventListener("change", updateColor);
+      unsubscribeTheme();
+      releaseLink?.();
       instance.dispose();
       chart.current = null;
     };
   }, [link]);
+
   useEffect(() => {
-    const host = element.current!;
-    const textColor = getComputedStyle(host).color;
+    const instance = chart.current;
+    const host = element.current;
+    if (!instance || !host) return;
+    const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
+    const textColor = palette.text;
     const clock = data.width < 60_000 ? preciseDate : analyticsDate;
     const groupIndex = new Map<string, number>();
     for (const { id } of [...data.current, ...(data.previous?.series ?? [])]) {
@@ -81,42 +197,47 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
       ...(data.previous ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }] : []),
     ];
     const duplicate = new Map<string, Set<string>>();
-    for (const { lines } of all) for (const { id, label } of lines) {
-      if (!duplicate.has(label)) duplicate.set(label, new Set());
-      duplicate.get(label)!.add(id);
+    for (const { lines } of all) for (const { id, label: seriesLabel } of lines) {
+      if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
+      duplicate.get(seriesLabel)!.add(id);
     }
-    const series: Options["series"] = all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label, points }) => {
-      const name = (duplicate.get(label)!.size > 1 ? `${label} (${id})` : label) + (prior ? " · prior" : "");
+    const series: Options["series"] = all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
+      const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " · prior" : "");
       const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
         const start = Math.max(at, from);
         return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
       });
-      const color = colors[(groupIndex.get(id) ?? 0) % colors.length];
+      const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
       const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
       return stacked ? {
         ...item, type: "bar" as const, stack: prior ? "prior" : "current",
         itemStyle: prior ? { color: "transparent", borderColor: color, borderWidth: 2 } : undefined,
       } : {
         ...item, type: "line" as const, connectNulls: false, symbolSize: 5, showSymbol: points.filter(({ value }) => value !== null).length < 40,
-        lineStyle: { type: prior ? "dashed" as const : "solid" as const },
+        lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: prior ? 1.5 : 2 },
       };
     }));
     if (data.events.length) series.push({
       id: "events", name: "Activity", type: "scatter", symbol: "triangle", symbolSize: 10, z: 5,
-      tooltip: { trigger: "item", formatter: (item) => {
-        const { event } = item.data as unknown as { event: AnalyticsEvent };
-        return `${analyticsDate.format(event.at)} · ${event.kind}\n${event.action} · ${event.poolId}`.replace(/[{}]/g, "");
-      } },
-      data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: eventColors[event.kind] } })),
+      tooltip: {
+        trigger: "item",
+        formatter: (item) => {
+          const { event } = item.data as unknown as { event: AnalyticsEvent };
+          return `${analyticsDate.format(event.at)} · ${event.kind}\n${event.action} · ${event.poolId}`.replace(/[{}]/g, "");
+        },
+      },
+      data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
     });
-    const isNarrow = element.current!.clientWidth < 560;
+    const hasNegative = [...data.current, ...(data.previous?.series ?? [])]
+      .some(({ points }) => points.some(({ value }) => value !== null && value < 0));
     const options: Options = {
       animation: false,
       grid: { left: 62, right: 20, top: 44, bottom: 58 },
-      legend: { type: "scroll", top: 6, right: 22, textStyle: { color: textColor } },
+      legend: { type: "scroll", top: 6, right: 22, textStyle: { color: textColor }, pageTextStyle: { color: textColor } },
       tooltip: {
         trigger: "axis", renderMode: "richText", confine: true,
-        backgroundColor: "var(--paper)", borderColor: "var(--field-border)",
+        backgroundColor: palette.paper, borderColor: palette.fieldBorder,
+        textStyle: { color: palette.ink },
         formatter: (input) => {
           const points = (Array.isArray(input) ? input : [input]).filter(({ seriesId, value }) => seriesId !== "events" && Array.isArray(value) && typeof value[1] === "number");
           return points.map(({ value, seriesName }) => {
@@ -127,16 +248,30 @@ export function AnalyticsChart({ data, label, unit, stacked, link }: {
           }).join("\n");
         },
       },
-      xAxis: { type: "time", min: data.from, max: data.to, splitNumber: isNarrow ? 3 : 6, axisLabel: { color: textColor, hideOverlap: true } },
-      yAxis: { type: "value", name: unit, min: 0, nameTextStyle: { color: textColor }, axisLabel: { color: textColor, hideOverlap: true } },
-      dataZoom: [{ type: "inside", filterMode: "none" }, { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor } }],
+      xAxis: {
+        type: "time", min: data.from, max: data.to, splitNumber: isNarrow ? 3 : 6,
+        axisLabel: { color: textColor, hideOverlap: true },
+        axisLine: { lineStyle: { color: palette.border } },
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: "value", name: unit, min: hasNegative ? undefined : 0,
+        nameTextStyle: { color: textColor },
+        axisLabel: { color: textColor, hideOverlap: true },
+        splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
+      },
+      dataZoom: [
+        { type: "inside", filterMode: "none" },
+        { id: "analytics-slider", type: "slider", filterMode: "none", textStyle: { color: textColor }, borderColor: palette.border },
+      ],
       toolbox: {
         feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: "#4c76d944" } } },
       },
       series,
     };
-    chart.current?.setOption(options, { replaceMerge: ["series"] });
-  }, [data, unit, stacked, themeRevision]);
+    instance.setOption(options, { replaceMerge: ["series"] });
+  }, [data, unit, stacked, themeRevision, isNarrow]);
+
   const applyBrush = (active: boolean) => {
     setBrush(active);
     chart.current?.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: active });

@@ -1,7 +1,15 @@
-import type { AnalyticsMetric, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import {
+  analyticsMetrics, computeTrendDelta, isRunnerReportedMetric,
+  type AnalyticsDashboardResponse, type AnalyticsDimension, type AnalyticsEvent, type AnalyticsFilters,
+  type AnalyticsMetric, type AnalyticsResponse, type AnalyticsSummary, type TrendDelta, type TrendPolarity,
+} from "../../packages/metrics/analytics.ts";
+
+export { computeTrendDelta, isRunnerReportedMetric, type TrendDelta, type TrendPolarity };
 
 export const analyticsDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const analyticsNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 });
+const compactPercent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const compactDelta = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
 function csvField(value: string | number | null) {
   if (typeof value !== "string") return value ?? "";
@@ -20,4 +28,97 @@ export function analyticsCsv(report: AnalyticsResponse, metric: AnalyticsMetric,
       sourceTo === undefined ? null : new Date(sourceTo).toISOString(),
     ].map(csvField).join(","))));
   return ["period,group_id,group,bucket_start_utc,bucket_end_utc,metric,unit,value,samples,source_start_utc,source_end_utc", ...rows].join("\r\n") + "\r\n";
+}
+
+export function formatDurationSeconds(seconds: number | null | undefined): string {
+  if (seconds == null || !Number.isFinite(seconds)) return "Unknown";
+  if (seconds < 60) return `${compactDelta.format(seconds)} s`;
+  if (seconds < 3600) {
+    const mins = Math.floor(seconds / 60);
+    const secs = Math.round(seconds % 60);
+    return secs === 60 ? `${mins + 1}m` : secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+  }
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.round((seconds % 3600) / 60);
+  return mins === 60 ? `${hrs + 1}h` : mins === 0 ? `${hrs}h` : `${hrs}h ${mins}m`;
+}
+
+export function formatPercent(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "Unknown";
+  return `${compactPercent.format(value)}%`;
+}
+
+export function formatTrendDelta(delta: TrendDelta, unit?: string): string {
+  if (delta.direction === "flat") return "0%";
+  const sign = delta.absolute > 0 ? "+" : "";
+  if (delta.percent !== null) return `${sign}${compactDelta.format(delta.percent)}%`;
+  const suffix = unit ? ` ${unit}` : "";
+  return `${sign}${compactDelta.format(delta.absolute)}${suffix}`;
+}
+
+/**
+ * Merge multiple metric reports into one chart panel. In live 10s mode,
+ * cpuCores/cpuPeak and ramBytes/ramPeak carry identical instantaneous samples,
+ * so drop the redundant peak line when paired with its average.
+ */
+export function mergeChartReports(
+  metrics: readonly AnalyticsMetric[],
+  reports: AnalyticsDashboardResponse["reports"],
+  events: AnalyticsEvent[],
+): AnalyticsResponse | undefined {
+  let available = metrics.flatMap((metric) => reports[metric] ? [{ metric, data: reports[metric]! }] : []);
+  const first = available[0]?.data;
+  if (!first) return undefined;
+  if (first.source === "live") {
+    const hasCpuAvg = available.some(({ metric }) => metric === "cpuCores");
+    const hasRamAvg = available.some(({ metric }) => metric === "ramBytes");
+    available = available.filter(({ metric }) => !(hasCpuAvg && metric === "cpuPeak") && !(hasRamAvg && metric === "ramPeak"));
+  }
+  const single = available.length === 1;
+  const lines = (previous: boolean) => available.flatMap(({ metric, data }) =>
+    (previous ? data.previous?.series ?? [] : data.current).map((series) => single ? series : {
+      ...series, id: `${metric}:${series.id}`, label: `${analyticsMetrics[metric].label} · ${series.label}`,
+    }));
+  return {
+    ...first,
+    current: lines(false),
+    previous: first.previous && { ...first.previous, series: lines(true) },
+    events,
+    rateCardMissing: available.some(({ data }) => data.rateCardMissing),
+  };
+}
+
+export function analyticsJsonReport(input: {
+  exportedAt?: string;
+  view: string;
+  group: AnalyticsDimension;
+  range: string;
+  filters: AnalyticsFilters;
+  summary?: AnalyticsSummary;
+  events: readonly AnalyticsEvent[];
+  reports: AnalyticsDashboardResponse["reports"];
+}): string {
+  const reports: Record<string, unknown> = {};
+  for (const [key, data] of Object.entries(input.reports)) {
+    if (!data) continue;
+    const metric = key as AnalyticsMetric;
+    const def = analyticsMetrics[metric];
+    reports[metric] = {
+      label: def.label,
+      unit: def.unit,
+      type: def.type,
+      runnerReported: isRunnerReportedMetric(metric),
+      ...data,
+    };
+  }
+  return JSON.stringify({
+    exportedAt: input.exportedAt ?? new Date().toISOString(),
+    view: input.view,
+    group: input.group,
+    range: input.range,
+    filters: input.filters,
+    ...(input.summary ? { summary: input.summary } : {}),
+    events: input.events,
+    reports,
+  }, null, 2) + "\n";
 }

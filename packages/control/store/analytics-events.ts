@@ -1,19 +1,19 @@
 import type { AnalyticsEvent } from "../../metrics/analytics.ts";
-import type { BatchRunner } from "./batch.ts";
+import type { BatchRunner, BatchStatement } from "./batch.ts";
 import { analyticFilter, releaseValue, type AnalyticsSelection } from "./analytics-scope.ts";
 
 export const analyticsEventLimit = 60;
 
-export async function readAnalyticsEvents(
-  store: BatchRunner, selection: AnalyticsSelection, from: number, to: number, id: string | null = null,
-): Promise<AnalyticsEvent[]> {
+export function buildAnalyticsEventsQuery(
+  selection: AnalyticsSelection, from: number, to: number, id: string | null = null,
+): BatchStatement {
   const operationScope = analyticFilter(selection, {
     pool: "o.pool_id", runner: "r.runner_id", region: "(SELECT region FROM pods WHERE runner_id = r.runner_id AND first_seen_at <= e.occurred_at ORDER BY first_seen_at DESC LIMIT 1)",
     release: releaseValue,
   });
   const releaseScope = analyticFilter(selection, { pool: "release.pool_id", release: "release.version" });
   const powerScope = analyticFilter(selection, { pool: "power.pool_id" });
-  const [rows] = await store.runBatch([{
+  return {
     sql: `WITH events AS (
       SELECT 'op:' || e.operation_id || ':' || e.sequence AS id, e.occurred_at AS at, o.pool_id AS poolId,
         CASE WHEN e.to_phase = 'needs_attention' OR e.outcome_code LIKE '%timeout%' OR e.outcome_code LIKE '%error%' THEN 'error'
@@ -40,9 +40,19 @@ export async function readAnalyticsEvents(
     ) SELECT * FROM events WHERE kind IS NOT NULL AND ($id IS NULL OR id = $id)
       ORDER BY at DESC, id LIMIT $limit`,
     args: { ...operationScope.args, ...releaseScope.args, ...powerScope.args, $from: from, $to: to, $id: id, $limit: id ? 1 : analyticsEventLimit + 1 },
-  }]);
-  return rows!.map((row) => ({
+  };
+}
+
+export function parseAnalyticsEventRows(rows: readonly Record<string, unknown>[]): AnalyticsEvent[] {
+  return rows.map((row) => ({
     id: String(row.id), at: Number(row.at), poolId: String(row.poolId), kind: row.kind as AnalyticsEvent["kind"],
     action: String(row.action), outcome: row.outcome === null ? null : String(row.outcome),
   }));
+}
+
+export async function readAnalyticsEvents(
+  store: BatchRunner, selection: AnalyticsSelection, from: number, to: number, id: string | null = null,
+): Promise<AnalyticsEvent[]> {
+  const [rows] = await store.runBatch([buildAnalyticsEventsQuery(selection, from, to, id)]);
+  return parseAnalyticsEventRows(rows!);
 }
