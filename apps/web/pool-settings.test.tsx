@@ -141,7 +141,7 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
     .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*>Open Settings</);
   expect(renderToStaticMarkup(panel(missing!))).not.toContain("Open Settings");
   expect(renderToStaticMarkup(panel(capped!, () => {})))
-    .toContain("Scaling asks for 3 runners, but the pool’s operating maximum is 2.");
+    .toContain("Scaling asks for 3 runners, but the pool’s maximum runners right now is 2.");
 
   for (const pool of [missing!, capped!]) {
     const open = mock((_pool: Pool) => {});
@@ -363,7 +363,7 @@ test("clamped saved scaling values name the specific field, saved value, and bin
   const clampedByOpMax = await pool.settings();
   const opMaxHtml = renderToStaticMarkup(<Scaling current={clampedByOpMax} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by the maximum runners right now.");
+  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by Maximum runners right now.");
   expect(opMaxHtml).not.toContain("Some saved values are above today's limits");
 
   // Lowering admin ceiling also lowers the stored operating maximum, clamping by both limits.
@@ -371,12 +371,12 @@ test("clamped saved scaling values name the specific field, saved value, and bin
   const clampedByCeiling = await pool.settings();
   const ceilingHtml = renderToStaticMarkup(<Scaling current={clampedByCeiling} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the maximum runners right now and maximum runners.");
+  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by both the pool Maximum runners cap and Maximum runners right now.");
 
   // When operatingMaximum is unset (null) and adminCeiling clamps, names the maximum runners limit specifically.
   const ceilingOnlyHtml = renderToStaticMarkup(<Scaling current={{ ...clampedByCeiling, operatingMaximum: null }}
     draft={{}} setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the maximum runners.");
+  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the pool Maximum runners cap.");
 });
 
 test("Pool settings header updates live from On to Draining to Off via PoolPowerBridge without reopening", async () => {
@@ -522,12 +522,12 @@ test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omi
   const afterError = renderToStaticMarkup(rendered);
   expect(afterError).toContain("Save fleet capacity");
   expect(afterError).not.toContain("7 / 10");
-  expect(afterError).not.toContain("Fleet ceiling utilization");
+  expect(afterError).not.toContain("Fleet maximum runners utilization");
 
   // Reload returning without `totals` also keeps fleetSnapshot cleared.
   resetQueries();
   await view.update(session);
-  expect(renderToStaticMarkup(rendered)).not.toContain("Fleet ceiling utilization");
+  expect(renderToStaticMarkup(rendered)).not.toContain("Fleet maximum runners utilization");
 
   view.hide();
 });
@@ -543,7 +543,7 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   const warnMeter = renderToStaticMarkup(
     <FleetCeilingMeter snapshot={{ inFlightRunners: 17, observedRunners: 16 }} fleetCeiling={20} applicationQuota={18} />,
   );
-  expect(warnMeter).toContain("Near ceiling (≥85%)");
+  expect(warnMeter).toContain("Near maximum (≥85%)");
   expect(warnMeter).toContain("17 / 20");
   expect(warnMeter).toContain("85%");
   expect(warnMeter).toContain("3 runner slots remaining");
@@ -558,7 +558,7 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   const zeroMeter = renderToStaticMarkup(
     <FleetCeilingMeter snapshot={{ inFlightRunners: 0, observedRunners: 0 }} fleetCeiling={0} applicationQuota={10} />,
   );
-  expect(zeroMeter).toContain("Ceiling set to 0");
+  expect(zeroMeter).toContain("Maximum set to 0");
   expect(zeroMeter).not.toContain("Headroom available");
 
   const impactHtml = renderToStaticMarkup(

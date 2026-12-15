@@ -81,8 +81,8 @@ export function describePolicyIssues(issues: readonly PoolPolicyIssue[], where?:
   const words: Record<PoolPolicyIssue, string> = {
     "missing-scaling-policy": "no scaling policy is saved",
     "invalid-scaling-policy": "the saved scaling policy is invalid",
-    "missing-pool-ceiling": "no pool ceiling is set",
-    "missing-fleet-ceiling": "no fleet ceiling is set",
+    "missing-pool-ceiling": "no maximum runners limit is set",
+    "missing-fleet-ceiling": "no fleet maximum runners limit is set",
   };
   return `Automatic scaling${where ? ` for ${where}` : ""} is paused because ${issues.map((issue) => words[issue]).join(" and ")}.`;
 }

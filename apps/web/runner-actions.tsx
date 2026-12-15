@@ -1,4 +1,5 @@
 import type { RunnerActionGates } from "../manager/fleet/routes.ts";
+import { describeOperationCode } from "./activity-model.ts";
 import type { ContainerRow } from "./fleet-model.ts";
 import { createRoot } from "react-dom/client";
 import { fetchResponse } from "./queries.ts";
@@ -142,7 +143,8 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
           phase: string; finishedAt: number | null; errorCode: string | null; uncertain: boolean;
         } };
         const phase = operation.phase.replaceAll("_", " ");
-        state.message = `Operation ${phase}${operation.errorCode ? ` (${operation.errorCode})` : ""}.`;
+        const reason = describeOperationCode(operation.errorCode) ?? operation.errorCode;
+        state.message = `Operation ${phase}${reason ? ` (${reason})` : ""}.`;
         if (operation.finishedAt !== null && !operation.uncertain) {
           state.operationId = null;
           setVisibilityListening(false);

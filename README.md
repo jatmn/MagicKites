@@ -28,7 +28,8 @@ or Testcontainers need a different queue or a remote service.
   registration, Bunny app and pod tags, and a smoke pipeline for checkout,
   artifacts, failure, cancellation, and parallel jobs.
 - **Capacity controls** include Fixed or job-activity scaling, time-zone
-  schedules, manual overrides, idle refresh, and pool and fleet limits.
+  schedules, manual overrides, idle refresh, and pool and fleet limits
+  ([Limits glossary](docs/managed-deployment.md#limits-glossary)).
   Activity scaling keeps a warm runner. [Queue scaling](docs/managed-deployment.md#scale-an-idle-queue-to-zero)
   can drain to zero and wake on scheduled jobs with Buildkite advanced queue metrics.
 - **Fleet operations** let you create pools, edit drained pool configuration,

@@ -141,7 +141,7 @@ function Schedule({ current, enabled, save, message, status, invalid, recheck }:
           defaultValue={minutesToTime(schedule?.endMinute ?? 1080)} /></label>
       </div>
       <NumberField label="Runners at opening" name="openingTarget" disabled={!enabled} min={1} aria-invalid={flag("openingTarget")}
-        hint={`Up to ${current.effectiveOperatingMaximum} (maximum right now: ${current.operatingMaximum ?? "not set"}, maximum runners: ${current.adminCeiling ?? "not set"}).`}
+        hint={`Up to ${current.effectiveOperatingMaximum} (Maximum runners right now: ${current.operatingMaximum ?? "not set"}, Maximum runners: ${current.adminCeiling ?? "not set"}).`}
         defaultValue={schedule?.openingTarget ?? 1} />
       {enabled && <div className="form-footer">
         <Button variant="default" type="submit">Save schedule</Button>
@@ -734,8 +734,8 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss, options }: {
       </div>
       <div hidden={page !== "Capacity"}>
         <Section title="Capacity">
-          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (lower of maximum runners right now and maximum runners).</p>
-          <CapacityField label="Maximum runners right now" button="Save limit" hint={`Temporary day-to-day cap. Cannot exceed maximum runners (${view.adminCeiling ?? "not set"}).`}
+          <p className="muted">Effective runner limit: <strong>{view.effectiveOperatingMaximum}</strong> (lower of Maximum runners right now and the pool Maximum runners cap).</p>
+          <CapacityField label="Maximum runners right now" button="Save limit" hint={`Temporary day-to-day cap. Cannot exceed Maximum runners (${view.adminCeiling ?? "not set"}).`}
             value={view.operatingMaximum} enabled={can("set-operating-limit")}
             onSave={numberSave("operating-limit", "operatingMaximum", view.policyRevision, "maximum runners right now")}
             status={statusFor("operating-limit")} invalid={invalid("operating-limit") !== undefined} message={notify("operating-limit")}
