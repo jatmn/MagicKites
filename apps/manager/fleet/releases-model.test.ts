@@ -35,7 +35,7 @@ test("describes a release change in the activity feed", () => {
     .toBe("Release for pool pool-a changed from 0.2.0 to 0.3.0 by GitHub user 7.");
 });
 
-test("summarizes fleet-wide version drift, runner rollout breakdown, and completion percentage", () => {
+test("summarizes fleet-wide version drift, separating latest-release coverage from pool-target convergence", () => {
   const latestDigest = digest("f");
   const pools: PoolReleaseView[] = [
     { ...pool, poolId: "on-latest", version: "0.3.0", digest: latestDigest, runners: 4, outdated: 0, upgradeAvailable: false },
@@ -50,16 +50,40 @@ test("summarizes fleet-wide version drift, runner rollout breakdown, and complet
     totalPools: 5,
     onLatestPools: 2,
     outdatedPools: 1,
+    customPools: 1,
+    unpinnedPools: 1,
     customOrUnpinnedPools: 2,
     upgradingPools: 1,
     totalRunners: 12,
-    upToDateRunners: 9,
+    onLatestRunners: 7,
+    customOrUnpinnedRunners: 2,
+    onTargetRunners: 11,
     outdatedRunners: 2,
     upgradingRunners: 1,
-    rolloutPercent: 75,
+    targetConvergedPercent: 92,
+    rolloutPercent: 58,
   });
 
-  // Scaled-to-zero fleets compute completion from pool targets instead of dividing by zero.
+  // A 100% custom/unpinned fleet is 100% converged on pool targets, but 0% on the latest published release.
+  const customOnly = summarizeFleetRollout(view({
+    pools: [
+      { ...pool, poolId: "pilot", version: "0.3.0-pilot.1", digest: digest("b"), runners: 2, outdated: 0, upgradeAvailable: false },
+      { ...pool, poolId: "unpinned", version: "dev", digest: null, runners: 1, outdated: 0, upgradeAvailable: false },
+    ],
+  }));
+  expect(customOnly).toMatchObject({
+    totalPools: 2,
+    onLatestPools: 0,
+    customPools: 1,
+    unpinnedPools: 1,
+    onLatestRunners: 0,
+    customOrUnpinnedRunners: 3,
+    onTargetRunners: 3,
+    targetConvergedPercent: 100,
+    rolloutPercent: 0,
+  });
+
+  // Scaled-to-zero fleets compute coverage from pool targets instead of dividing by zero.
   const scaledToZero = summarizeFleetRollout(view({
     pools: [
       { ...pool, poolId: "a", digest: latestDigest, runners: 0, outdated: 0, upgradeAvailable: false },
@@ -68,6 +92,7 @@ test("summarizes fleet-wide version drift, runner rollout breakdown, and complet
   }));
   expect(scaledToZero.totalRunners).toBe(0);
   expect(scaledToZero.rolloutPercent).toBe(50);
+  expect(scaledToZero.targetConvergedPercent).toBe(100);
   expect(poolRolloutInfo(pools[1]!, view({}).latest)).toEqual({
     drift: "latest", upgrading: true, onTargetRunners: 3, staleRunners: 1, rolloutPercent: 75,
   });

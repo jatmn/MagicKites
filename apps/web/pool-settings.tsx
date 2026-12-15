@@ -190,17 +190,25 @@ export function PoolBurstinessCard({ summary, idleRate = "" }: {
   summary: PoolBurstinessSummary;
   idleRate?: string;
 }) {
+  const estimate = summary.estimatedIdleHoursSavedPerDay;
   const rate = Number(idleRate);
-  const dailyUsd = idleRate.trim() && Number.isFinite(rate) && rate > 0
-    ? summary.estimatedIdleHoursSavedPerDay * rate : null;
+  const dailyUsd = estimate !== null && idleRate.trim() && Number.isFinite(rate) && rate > 0
+    ? estimate * rate : null;
   const usd = (n: number) => n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
-  const bursty = summary.activePercent <= 50 && summary.estimatedIdleHoursSavedPerDay >= 4;
+  const bursty = estimate !== null && summary.activePercent <= 50 && estimate >= 4;
+  const badge = estimate === null
+    ? { tone: "inactive", label: "Collecting baseline (<12h observed)" }
+    : bursty
+    ? { tone: "good", label: "Strong scale-to-zero candidate" }
+    : summary.activePercent >= 80
+    ? { tone: "active", label: "Steady workload" }
+    : { tone: "active", label: "Moderate burstiness" };
 
   return <div className="mt-2 grid gap-2 rounded-md border border-[var(--border)] bg-[var(--surface)] p-3" aria-label="24h activity and burstiness">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <strong className="text-sm">24h activity &amp; burstiness</strong>
-      <span className={`badge ${bursty ? "good" : "active"}`}>
-        {bursty ? "Strong scale-to-zero candidate" : summary.activePercent >= 80 ? "Steady workload" : "Moderate burstiness"}
+      <span className={`badge ${badge.tone}`}>
+        {badge.label}
       </span>
     </div>
     <dl className="stat-tiles">
@@ -228,15 +236,19 @@ export function PoolBurstinessCard({ summary, idleRate = "" }: {
       <div>
         <dt>Est. idle hours saved / day</dt>
         <dd>
-          {summary.estimatedIdleHoursSavedPerDay}h
+          {estimate !== null ? `${estimate}h` : "—"}
           <small>
-            Queue/Economy vs Fixed ({summary.baselineRunners} {summary.baselineRunners === 1 ? "runner" : "runners"})
-            {dailyUsd !== null ? ` · ~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)` : ""}
+            {estimate !== null ? <>
+              Queue/Economy vs Fixed ({summary.baselineRunners} {summary.baselineRunners === 1 ? "runner" : "runners"})
+              {dailyUsd !== null ? ` · ~${usd(dailyUsd)}/day (${usd(dailyUsd * 30)}/mo)` : ""}
+            </> : `Needs at least 12h observed (${summary.observedHours}h so far)`}
           </small>
         </dd>
       </div>
     </dl>
-    {summary.observedHours < 23.5 && <p className="muted text-xs">
+    {estimate === null ? <p className="muted text-xs">
+      Observed {summary.observedHours}h so far; daily savings estimates appear once at least 12h of activity is recorded.
+    </p> : summary.observedHours < 23.5 && <p className="muted text-xs">
       Extrapolated to 24h from {summary.observedHours}h of observed activity; excludes runner startup time.
     </p>}
   </div>;
@@ -523,12 +535,15 @@ function PoolSettings({ poolId, session, onSaved, active, dismiss }: {
     ? status.field ?? "" : undefined;
   const statusFor = (section: Setting) => <SaveStatus feedback={status} section={section} pending={pending} target={statusTarget} />;
   const powerOff = (view as (SettingsView & { powerOff?: boolean }) | null)?.powerOff;
+  const hasPendingDraft = Object.keys(draft).length > 0;
   return <>
-    <DialogHeading id={heading} close={dismiss}>Pool settings · {poolId}</DialogHeading>
+    <DialogHeading id={heading} close={dismiss} disabled={pending}>Pool settings · {poolId}</DialogHeading>
     <p className="notice" role="status" tabIndex={-1} ref={status.section ? undefined : statusTarget}
       data-tone={retry ? "error" : pending || !view ? "loading" : status.tone}>{status.section ? "" : status.text}</p>
     {retry && !pending && <Button onClick={() => void reload()}>Reload settings</Button>}
-    {view && <div inert={pending || retry} key={formKey}>
+    {view && <div inert={pending || retry} key={formKey}
+      data-dirty={hasPendingDraft ? "true" : undefined}
+      data-busy={pending ? "true" : undefined}>
       {powerOff && <p className="notice">This pool is off. Saved settings apply when it is turned on.</p>}
       <Section title="Availability"><p>{describeAvailability(view, (at) => dateTime.format(new Date(at)))}</p></Section>
       {!can("edit-schedule") && !can("edit-scaling-policy") &&

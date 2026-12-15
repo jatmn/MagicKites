@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { FleetResponse } from "./fleet-model.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
@@ -131,8 +131,12 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
 
 const path = "/v1/policies/fleet";
 
-export function createFleetCapacity(container: HTMLElement) {
-  const root = createRoot(container);
+export interface FleetCapacityOptions {
+  createContainerRoot?: (container: HTMLElement) => { render(node: ReactNode): void };
+}
+
+export function createFleetCapacity(container: HTMLElement, options?: FleetCapacityOptions) {
+  const root = (options?.createContainerRoot ?? createRoot)(container);
   let session: EditorSession | null = null;
   let policy: Policy | null = null;
   let fleetSnapshot: FleetCapacitySnapshot | null = null;
@@ -196,11 +200,14 @@ export function createFleetCapacity(container: HTMLElement) {
       }).catch(() => null),
     ]);
     if (current !== request) return true;
+    const prevSnapshot = fleetSnapshot;
     if (fleet?.totals) {
       fleetSnapshot = {
         inFlightRunners: fleet.totals.inFlightRunners,
         observedRunners: fleet.totals.observedRunners,
       };
+    } else {
+      fleetSnapshot = null;
     }
     if (!next || !Number.isSafeInteger(next.revision) ||
         (next.applicationQuota !== null && !Number.isSafeInteger(next.applicationQuota)) ||
@@ -212,9 +219,14 @@ export function createFleetCapacity(container: HTMLElement) {
       return false;
     }
     if (preserveDraft && policy && !obsolete && editing()) {
+      const snapshotChanged = prevSnapshot?.inFlightRunners !== fleetSnapshot?.inFlightRunners
+        || prevSnapshot?.observedRunners !== fleetSnapshot?.observedRunners
+        || (prevSnapshot === null) !== (fleetSnapshot === null);
       if (retry) {
         retry = false;
         status = message;
+        render();
+      } else if (snapshotChanged) {
         render();
       }
       return true;

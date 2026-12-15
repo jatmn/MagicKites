@@ -153,24 +153,30 @@ the manager template. Use at least 32 printable ASCII characters without spaces.
 The manager rejects tokens with fewer than eight distinct characters or a
 repeated pattern covering the whole token. In Buildkite's
 [webhook notification service](https://buildkite.com/docs/apis/webhooks/pipelines)
-select signature mode with the same value, `job.scheduled`, and only the managed
-queues. Send POSTs to `PUBLIC_URL/v1/buildkite/events`. Forward the unchanged
-body and `X-Buildkite-Signature` through the CDN. The manager's 64 KiB request
-limit applies. Leave the secret unset to disable the endpoint. After 30 failed
+select signature mode with the same value, subscribe to both `job.scheduled`
+and `job.finished`, and select only the managed queues. Send POSTs to
+`PUBLIC_URL/v1/buildkite/events`. Forward the unchanged body and
+`X-Buildkite-Signature` through the CDN. The manager's 64 KiB request limit
+applies. Leave the secret unset to disable the endpoint. After 30 failed
 signature checks from one connection peer in a minute, the endpoint returns
 429 with `Retry-After` until the window resets. If the CDN routes other traffic
 through the same peer address as Buildkite, failed checks on that traffic can
 also block valid Buildkite deliveries for up to a minute. The manager still
-polls every minute, so queued jobs may wait until the next poll for detection.
-Other manager routes have independent limits.
+polls every minute, so queued or newly idle jobs may wait until the next poll
+for detection. Other manager routes have independent limits.
 
-A signed hint wakes the leader immediately if its last pass started at least
-30 seconds ago. Otherwise the hint waits for the rest of that interval. The
-loop schedules one recheck for lagging metrics, also at least 30 seconds from
-the latest pass start. A regular poll or manual change can satisfy a
-pending wake sooner. A recheck requires at least ten seconds for metrics to
-catch up. Hints during a pass coalesce without overlapping it.
-The normal one-minute poll and collection cadence remain in place.
+`job.scheduled` and `job.finished` use independent 15-second throttle windows at
+the webhook endpoint so a finish event arriving shortly after a schedule event
+is not dropped. In the control loop, `wake()` schedules at most once per
+`hintIntervalMs` (30 seconds), cutting worst-case wake delay for scale-out and
+idle scale-down from the 60-second regular poll to 30 seconds: a signed hint
+wakes the leader immediately if its last pass started at least 30 seconds ago,
+and otherwise waits for the rest of that interval. The loop schedules one
+recheck for lagging metrics, also at least 30 seconds from the latest pass
+start. A regular poll or manual change can satisfy a pending wake sooner. A
+recheck requires at least ten seconds for metrics to catch up. Hints during a
+pass coalesce without overlapping it. The normal one-minute poll and collection
+cadence remain in place.
 
 Each extra pass reads Buildkite status and demand across the fleet. Allow for
 up to two extra passes per minute and check the fleet’s provider request rate

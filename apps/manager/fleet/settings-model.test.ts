@@ -57,7 +57,7 @@ test("describes availability with its source and end", () => {
     .toBe("Open (no schedule)");
 });
 
-test("summarizes 24h job burstiness and estimated daily idle hours saved without bridging gaps", () => {
+test("summarizes 24h job burstiness and gates daily savings extrapolation on >= 12h observed", () => {
   const width = 300_000; // 5 minutes
   const makeReport = (values: Array<number | null>): AnalyticsResponse => ({
     from: 0, to: values.length * width, width,
@@ -68,9 +68,10 @@ test("summarizes 24h job burstiness and estimated daily idle hours saved without
     previous: null, events: [], moreEvents: false, rateCardMissing: false,
   });
 
-  // 2 bursts (2 buckets, 1 bucket) separated by 3 idle buckets, then a missing gap, then 2 idle buckets.
-  const summary = summarizePoolBurstiness(makeReport([1, 2, 0, 0, 0, 1, 0, null, 0, 0]), 2, 2);
-  expect(summary).toEqual({
+  // < 12h observed: 2 bursts separated by 3 idle buckets, then a missing gap, then 2 idle buckets.
+  // No daily savings extrapolation until >= 12h of valid observations exist.
+  const shortSummary = summarizePoolBurstiness(makeReport([1, 2, 0, 0, 0, 1, 0, null, 0, 0]), 2, 2);
+  expect(shortSummary).toEqual({
     measuredBuckets: 9,
     activeBuckets: 3,
     activePercent: 33,
@@ -78,9 +79,30 @@ test("summarizes 24h job burstiness and estimated daily idle hours saved without
     burstCount: 2,
     peakBusy: 2,
     observedHours: 0.8,
-    // Idle buckets: 6 * 5m = 30m minus 2 post-burst cooldowns (2m each) = 26m saved per runner out of 45m observed
-    // (26/60)*2 * (1440/45) = 27.733... -> 27.7h/day
-    estimatedIdleHoursSavedPerDay: 27.7,
+    estimatedIdleHoursSavedPerDay: null,
+    baselineRunners: 2,
+  });
+
+  // Boundary check: 143 measured 5m buckets (11h 55m) still suppresses extrapolation; 144 (12h) enables it.
+  const almost12h = [1, 2, ...Array<number>(141).fill(0)];
+  expect(summarizePoolBurstiness(makeReport(almost12h), 2, 2)?.estimatedIdleHoursSavedPerDay).toBeNull();
+
+  // 144 measured buckets (12h) with 2 bursts (2 buckets, 1 bucket), a missing gap, and 141 idle buckets.
+  const twelveHourValues: Array<number | null> = [
+    1, 2, 0, 0, 0, 1, null, ...Array<number>(138).fill(0),
+  ];
+  const fullSummary = summarizePoolBurstiness(makeReport(twelveHourValues), 2, 2);
+  expect(fullSummary).toEqual({
+    measuredBuckets: 144,
+    activeBuckets: 3,
+    activePercent: 2,
+    longestIdleGapMinutes: 138 * 5,
+    burstCount: 2,
+    peakBusy: 2,
+    observedHours: 12,
+    // Idle buckets: 141 * 5m = 705m minus 1 post-burst cooldown (2m; burst #2 is followed by null gap) = 703m saved per runner in 720m
+    // (703/60)*2 * (1440/720) = 46.866... -> 46.9h/day
+    estimatedIdleHoursSavedPerDay: 46.9,
     baselineRunners: 2,
   });
 

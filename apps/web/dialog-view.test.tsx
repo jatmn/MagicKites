@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   DialogHeading,
   isBackdropClick,
+  isDialogDirty,
   isDialogDismissBlocked,
   openDialog,
   type DialogRect,
@@ -44,7 +45,7 @@ function fakeFocusable(isConnected = true): FakeFocusable {
   };
 }
 
-function fakeDialog(options: { activeElement?: FakeFocusable | null; rect?: DialogRect; busySelectorMatch?: boolean } = {}) {
+function fakeDialog(options: { activeElement?: FakeFocusable | null; rect?: DialogRect; busySelectorMatch?: boolean; dirtySelectorMatch?: boolean } = {}) {
   const listeners = new Map<string, Set<EventListener>>();
   const attributes = new Map<string, string>();
   const events: string[] = [];
@@ -53,6 +54,7 @@ function fakeDialog(options: { activeElement?: FakeFocusable | null; rect?: Dial
   let closeCalls = 0;
   let showModalCalls = 0;
   let busySelectorMatch = options.busySelectorMatch ?? false;
+  let dirtySelectorMatch = options.dirtySelectorMatch ?? false;
 
   const body = { tagName: "BODY" };
   const ownerDocument = {
@@ -76,7 +78,8 @@ function fakeDialog(options: { activeElement?: FakeFocusable | null; rect?: Dial
     contains(node: unknown) {
       return node === dialog;
     },
-    querySelector(_selector: string) {
+    querySelector(selector: string) {
+      if (selector.includes("data-dirty")) return dirtySelectorMatch ? {} : null;
       return busySelectorMatch ? {} : null;
     },
     getBoundingClientRect() {
@@ -129,6 +132,9 @@ function fakeDialog(options: { activeElement?: FakeFocusable | null; rect?: Dial
     dispatch,
     setBusySelectorMatch(value: boolean) {
       busySelectorMatch = value;
+    },
+    setDirtySelectorMatch(value: boolean) {
+      dirtySelectorMatch = value;
     },
     listenerCount(type: string) {
       return listeners.get(type)?.size ?? 0;
@@ -326,6 +332,23 @@ test("openDialog dismisses on real backdrop clicks unless dragging from inside, 
   // Resetting the form clears the dirty guard so clean dialogs can dismiss on backdrop click again.
   harness.dispatch("reset", {});
 
+  // Button-driven drafts marked via data-dirty="true" on the dialog or a descendant also block backdrop-click dismissal.
+  harness.dialog.setAttribute("data-dirty", "true");
+  expect(isDialogDirty(harness.dialog)).toBe(true);
+  harness.dispatch("pointerdown", { target: harness.dialog, clientX: 20, clientY: 20, detail: 0, button: 0 });
+  harness.dispatch("click", { target: harness.dialog, clientX: 20, clientY: 20, detail: 1, button: 0 });
+  expect(harness.unmountCalls).toBe(0);
+  harness.dialog.removeAttribute("data-dirty");
+  expect(isDialogDirty(harness.dialog)).toBe(false);
+
+  harness.setDirtySelectorMatch(true);
+  expect(isDialogDirty(harness.dialog)).toBe(true);
+  harness.dispatch("pointerdown", { target: harness.dialog, clientX: 20, clientY: 20, detail: 0, button: 0 });
+  harness.dispatch("click", { target: harness.dialog, clientX: 20, clientY: 20, detail: 1, button: 0 });
+  expect(harness.unmountCalls).toBe(0);
+  harness.setDirtySelectorMatch(false);
+  expect(isDialogDirty(harness.dialog)).toBe(false);
+
   // Genuine backdrop pointerdown (detail === 0 per Pointer Events spec) + click (detail === 1) dismisses cleanly.
   harness.dispatch("pointerdown", { target: harness.dialog, clientX: 20, clientY: 20, detail: 0, button: 0 });
   harness.dispatch("click", { target: harness.dialog, clientX: 20, clientY: 20, detail: 1, button: 0 });
@@ -363,6 +386,11 @@ test("openDialog blocks native Escape cancel events when busy or dismiss is bloc
   harness.setBusySelectorMatch(true);
   expect(fireCancel()).toBe(true);
   harness.setBusySelectorMatch(false);
+
+  // Dirty drafts guard backdrop clicks only; explicit Escape cancel still works while not busy.
+  harness.setDirtySelectorMatch(true);
+  expect(fireCancel()).toBe(false);
+  harness.setDirtySelectorMatch(false);
 
   controls.suspend();
   expect(fireCancel()).toBe(true);

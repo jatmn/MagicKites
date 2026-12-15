@@ -10,11 +10,12 @@ import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
-import { FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
+import { createFleetCapacity, FleetCeilingMeter, fleetCeilingUtilization } from "./fleet-capacity.tsx";
 import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-maintenance.tsx";
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage } from "./fleet-view.tsx";
 import { Override, PoolBurstinessCard, refusal, SaveStatus, Scaling } from "./pool-settings.tsx";
+import { resetQueries } from "./queries.ts";
 import { policyFromFields, scalingFields, scalingProfileDraft, type SettingsView } from "./settings-model.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 import { Button } from "./ui/button.tsx";
@@ -202,10 +203,10 @@ test("Queue settings save without a hidden warm minimum and round trip through t
   expect(form).not.toMatch(/name="(fixedCount|idleMin)"/);
 });
 
-test("renders 24h activity and burstiness card with estimated idle runner-hours saved", async () => {
+test("renders 24h activity and burstiness card, gating savings extrapolation until >= 12h observed", async () => {
   const current = { ...await (await poolRoutes(4)).settings(), scaling: fixedPolicy(2) };
   const width = 300_000;
-  // 24 buckets (2h) with 4 bursts separated by 10m gaps, rest idle -> unlocks Balanced and shows burstiness.
+  // 24 buckets (2h < 12h) with 4 bursts separated by 10m gaps -> unlocks Balanced, shows collecting baseline (no extrapolation).
   const values = [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const report: AnalyticsResponse = {
     from: 0, to: values.length * width, width,
@@ -215,12 +216,29 @@ test("renders 24h activity and burstiness card with estimated idle runner-hours 
   const html = renderToStaticMarkup(<Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} activityReport={report} />);
   expect(html).toContain("24h activity &amp; burstiness");
+  expect(html).toContain("Collecting baseline (&lt;12h observed)");
+  expect(html).not.toContain("Strong scale-to-zero candidate");
+  expect(html).not.toContain("Extrapolated to 24h");
   expect(html).toContain("17%");
   expect(html).toContain("4 of 24 intervals busy");
   expect(html).toContain("1h 10m");
-  expect(html).toContain("Queue/Economy vs Fixed (2 runners)");
+  expect(html).toContain("2h so far");
   expect(html).toContain("Balanced · 15 min");
 
+  // Even when an idle rate is entered, < 12h observed must never show a dollar extrapolation.
+  const shortWithRate = renderToStaticMarkup(<PoolBurstinessCard
+    summary={{
+      measuredBuckets: 24, activeBuckets: 4, activePercent: 17, longestIdleGapMinutes: 70,
+      burstCount: 4, peakBusy: 1, observedHours: 2, estimatedIdleHoursSavedPerDay: null, baselineRunners: 2,
+    }}
+    idleRate="0.05"
+  />);
+  expect(shortWithRate).toContain("Collecting baseline (&lt;12h observed)");
+  expect(shortWithRate).not.toContain("Strong scale-to-zero candidate");
+  expect(shortWithRate).not.toContain("/day");
+  expect(shortWithRate).not.toContain("/mo");
+
+  // >= 12h observed unlocks the full estimate, Strong badge, and dollar extrapolation.
   const withRate = renderToStaticMarkup(<PoolBurstinessCard
     summary={{
       measuredBuckets: 288, activeBuckets: 24, activePercent: 8, longestIdleGapMinutes: 600,
@@ -229,9 +247,65 @@ test("renders 24h activity and burstiness card with estimated idle runner-hours 
     idleRate="0.05"
   />);
   expect(withRate).toContain("Strong scale-to-zero candidate");
+  expect(withRate).toContain("Queue/Economy vs Fixed (1 runner)");
   expect(withRate).toContain("10h");
   expect(withRate).toContain("22h");
   expect(withRate).toContain("$1.10/day");
+});
+
+test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omits totals on reload", async () => {
+  const originalFetch = globalThis.fetch;
+  cleanup.push(() => {
+    globalThis.fetch = originalFetch;
+    resetQueries();
+  });
+
+  let fleetCall = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === "/v1/policies/fleet") {
+      return Response.json({ revision: 1, applicationQuota: 20, fleetCeiling: 10, actorId: null });
+    }
+    if (url === "/v1/fleet") {
+      fleetCall++;
+      if (fleetCall === 1) {
+        return Response.json({ pools: [], totals: { inFlightRunners: 7, observedRunners: 7 } });
+      }
+      if (fleetCall === 2) {
+        return new Response("unavailable", { status: 503 });
+      }
+      return Response.json({ pools: [] });
+    }
+    return new Response("not found", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  let rendered: ReactNode = null;
+  const container = {
+    hidden: true,
+    querySelector: () => null,
+  } as unknown as HTMLElement;
+  const view = createFleetCapacity(container, {
+    createContainerRoot: () => ({ render(node) { rendered = node; } }),
+  });
+  const session = { csrfToken: "tok", capabilities: { installation: ["set-application-quota"], pool: [] } };
+
+  await view.update(session);
+  expect(renderToStaticMarkup(rendered)).toContain("7 / 10");
+
+  // Force a reload where /v1/fleet returns 503 while /v1/policies/fleet succeeds: stale utilization must clear.
+  resetQueries();
+  await view.update(session);
+  const afterError = renderToStaticMarkup(rendered);
+  expect(afterError).toContain("Save fleet capacity");
+  expect(afterError).not.toContain("7 / 10");
+  expect(afterError).not.toContain("Fleet ceiling utilization");
+
+  // Reload returning without `totals` also keeps fleetSnapshot cleared.
+  resetQueries();
+  await view.update(session);
+  expect(renderToStaticMarkup(rendered)).not.toContain("Fleet ceiling utilization");
+
+  view.hide();
 });
 
 test("fleet ceiling utilization warns at >=85% and maintenance impact preview quantifies blast radius", () => {

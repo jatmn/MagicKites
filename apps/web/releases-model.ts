@@ -72,13 +72,22 @@ export interface FleetRolloutSummary {
   totalPools: number;
   onLatestPools: number;
   outdatedPools: number;
+  customPools: number;
+  unpinnedPools: number;
   customOrUnpinnedPools: number;
   upgradingPools: number;
   totalRunners: number;
-  upToDateRunners: number;
+  /** Runners on target only for pools targeting the latest published release. */
+  onLatestRunners: number;
+  /** Runners on target for custom-pinned or unpinned pools. */
+  customOrUnpinnedRunners: number;
+  /** Runners on their pool's configured target (not stale/upgrading). */
+  onTargetRunners: number;
   outdatedRunners: number;
   upgradingRunners: number;
-  /** Fleet-wide rollout completion percentage (0..100). */
+  /** Percentage of runners converged on their pool's configured target (0..100). */
+  targetConvergedPercent: number;
+  /** Fleet-wide latest-release coverage percentage (0..100). */
   rolloutPercent: number;
 }
 
@@ -110,10 +119,13 @@ export function poolRolloutInfo(pool: PoolReleaseView, latest: ReleasesView["lat
 export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
   let onLatestPools = 0;
   let outdatedPools = 0;
-  let customOrUnpinnedPools = 0;
+  let customPools = 0;
+  let unpinnedPools = 0;
   let upgradingPools = 0;
   let totalRunners = 0;
-  let upToDateRunners = 0;
+  let onLatestRunners = 0;
+  let customOrUnpinnedRunners = 0;
+  let onTargetRunners = 0;
   let outdatedRunners = 0;
   let upgradingRunners = 0;
 
@@ -121,31 +133,43 @@ export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
     const info = poolRolloutInfo(pool, view.latest);
     if (info.drift === "latest") onLatestPools++;
     else if (info.drift === "outdated") outdatedPools++;
-    else customOrUnpinnedPools++;
+    else if (info.drift === "custom") customPools++;
+    else unpinnedPools++;
     if (info.upgrading) upgradingPools++;
 
     const total = info.onTargetRunners + info.staleRunners;
     totalRunners += total;
+    onTargetRunners += info.onTargetRunners;
     upgradingRunners += info.staleRunners;
-    if (pool.upgradeAvailable) outdatedRunners += info.onTargetRunners;
-    else upToDateRunners += info.onTargetRunners;
+    if (info.drift === "latest") onLatestRunners += info.onTargetRunners;
+    else if (info.drift === "outdated") outdatedRunners += info.onTargetRunners;
+    else customOrUnpinnedRunners += info.onTargetRunners;
   }
 
   const totalPools = view.pools.length;
+  const customOrUnpinnedPools = customPools + unpinnedPools;
+  const targetConvergedPercent = totalRunners > 0
+    ? Math.round((onTargetRunners / totalRunners) * 100)
+    : totalPools > 0 ? Math.round(((totalPools - upgradingPools) / totalPools) * 100) : 100;
   const rolloutPercent = totalRunners > 0
-    ? Math.round((upToDateRunners / totalRunners) * 100)
-    : totalPools > 0 ? Math.round(((totalPools - outdatedPools) / totalPools) * 100) : 100;
+    ? Math.round((onLatestRunners / totalRunners) * 100)
+    : totalPools > 0 ? Math.round((onLatestPools / totalPools) * 100) : 100;
 
   return {
     totalPools,
     onLatestPools,
     outdatedPools,
+    customPools,
+    unpinnedPools,
     customOrUnpinnedPools,
     upgradingPools,
     totalRunners,
-    upToDateRunners,
+    onLatestRunners,
+    customOrUnpinnedRunners,
+    onTargetRunners,
     outdatedRunners,
     upgradingRunners,
+    targetConvergedPercent,
     rolloutPercent,
   };
 }

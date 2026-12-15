@@ -30,6 +30,7 @@ export interface OpenDialogOptions {
 }
 
 const dismissBlockSelector = '[data-busy="true"], [data-dialog-dismiss]:disabled, .dialog-head button:disabled';
+const dirtySelector = '[data-dirty="true"]';
 
 function isPointOutsideRect(rect: DialogRect, clientX: number, clientY: number): boolean {
   if (rect.width <= 0 || rect.height <= 0) return false;
@@ -46,6 +47,10 @@ export function isBackdropClick(rect: DialogRect, pointer: DialogPointer): boole
 export function isDialogDismissBlocked(dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">): boolean {
   if (dialog.getAttribute("closedby") === "none" || dialog.getAttribute("data-busy") === "true") return true;
   return Boolean(dialog.querySelector?.(dismissBlockSelector));
+}
+
+export function isDialogDirty(dialog: Pick<HTMLDialogElement, "getAttribute" | "querySelector">): boolean {
+  return dialog.getAttribute("data-dirty") === "true" || Boolean(dialog.querySelector?.(dirtySelector));
 }
 
 function activeFocusable(dialog: HTMLDialogElement): HTMLElement | null {
@@ -145,7 +150,7 @@ export function openDialog(
     pointerDownInside = false;
     if (startedInside || suspended || !dialog.open || event.target !== dialog) return;
     if (!isBackdropClick(dialog.getBoundingClientRect(), event)) return;
-    if (formDirty || isDialogDismissBlocked(dialog)) return;
+    if (formDirty || isDialogDirty(dialog) || isDialogDismissBlocked(dialog)) return;
     dismiss();
   }
 
