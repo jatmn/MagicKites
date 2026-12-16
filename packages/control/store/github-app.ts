@@ -36,9 +36,10 @@ export async function appDirectory(store: BatchRunner) {
 }
 
 export async function changeApp(store: BatchRunner, expected: BatchStatement, changes: BatchStatement[]) {
-  await store.runBatch([expected, ...changes,
-    { sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1" },
+  const results = await store.runBatch([expected, ...changes,
+    { sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1 RETURNING revision" },
   ]);
+  return Number(results.at(-1)![0]!.revision);
 }
 
 /** Apply complete snapshots only. A suspended installation retains its visible, disabled repository list. */

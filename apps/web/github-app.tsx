@@ -54,14 +54,16 @@ export default function GitHubApp({ session }: { session: EditorSession }) {
         : await fetchResponse(path, signal);
       const result = await response.json();
       if (!response.ok) {
-        if ([401, 403, 409].includes(response.status)) setData(undefined);
+        if ([401, 403].includes(response.status)) setData(undefined);
         setMessage(result.message ?? "Couldn’t load GitHub App settings.");
-        return;
+        return false;
       }
       setData(result);
       if (change) setMessage("GitHub App settings updated.");
+      return true;
     } catch {
       if (!signal?.aborted) setMessage("Couldn’t confirm the settings. Reload to check the current selection.");
+      return false;
     } finally {
       if (!signal?.aborted) setBusy(false);
     }
@@ -90,8 +92,10 @@ export default function GitHubApp({ session }: { session: EditorSession }) {
         }
         let privateKey: string;
         try { privateKey = await key.text(); } catch { setMessage("Couldn’t read the private key."); return; }
-        form.reset();
-        await update({ action: "configure", appId: values.get("appId"), privateKey, webhookSecret: values.get("webhookSecret") });
+        const saved = await update({
+          action: "configure", appId: values.get("appId"), privateKey, webhookSecret: values.get("webhookSecret"),
+        });
+        if (saved) form.reset();
       }}>
         <label className="field">App ID<input name="appId" inputMode="numeric" pattern="[1-9][0-9]*" required /></label>
         <label className="field">Private key (.pem)<input name="privateKey" type="file" required /></label>

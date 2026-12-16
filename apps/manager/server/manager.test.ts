@@ -6114,6 +6114,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   const logs: unknown[] = [];
   let failInventory = false;
   let removed = [{ id: 2 }];
+  let duringDiscovery: (() => Promise<void>) | undefined;
   let mutateDuringRequest: (() => Promise<void>) | undefined;
   const f = await fixture({
     grants: "1234:admin:*", extraHosts: ["old.example.test"], log: (...row) => logs.push(row),
@@ -6136,7 +6137,10 @@ test("GitHub App settings discover selected repositories, isolate token permissi
       expect(claims.iss).toBe(config.appId);
       expect(claims.exp - claims.iat).toBeLessThanOrEqual(600);
       if (pathname === "/app/installations") return Response.json(installations);
-      if (pathname === "/app/installations/20") return Response.json(installations[1]);
+      if (pathname === "/app/installations/20") {
+        await duringDiscovery?.();
+        return Response.json(installations[1]);
+      }
       expect(pathname).toMatch(/^\/app\/installations\/(10|20)\/access_tokens$/);
       const body = JSON.parse(String(init.body));
       const expires_at = new Date(f.parts.now!() + 3_600_000).toISOString();
@@ -6217,14 +6221,37 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect((await event("removed", "installation_repositories")).status).toBe(503);
   await expect(token(2, "jobs")).rejects.toThrow();
   failInventory = false;
+  // An administrator updates another installation after signature verification but before revocation.
+  const runBatch = f.store.runBatch.bind(f.store);
+  f.store.runBatch = async statements => {
+    if (statements.some(s => s.sql.includes("DELETE FROM github_repositories"))) {
+      f.store.runBatch = runBatch;
+      await change({ action: "repository", id: 1, enabled: false });
+    }
+    return runBatch(statements);
+  };
   expect((await event("removed", "installation_repositories")).status).toBe(204);
-  expect((await read()).repositories[1].enabled).toBe(0);
+  expect((await read()).repositories.map((row: { enabled: number }) => row.enabled)).toEqual([0, 0, 0]);
+
+  // A concurrent edit during discovery invalidates that snapshot. Fetch a fresh one before applying it.
+  let discoveries = 0;
+  duringDiscovery = async () => { if (++discoveries === 1) await enable(1); };
+  expect((await event("added", "installation_repositories")).status).toBe(204);
+  expect(discoveries).toBe(2);
+  duringDiscovery = undefined;
   await enable(2);
   mutateDuringRequest = async () => { expect((await event("deleted")).status).toBe(204); };
   await expect(token(2, "jobs")).rejects.toThrow();
   expect((await read()).repositories).toEqual([expect.objectContaining({ id: 1, enabled: 1 })]);
   await expect(token(2, "jobs")).rejects.toThrow();
-  expect((await change({ action: "configure", ...config })).repositories[0].enabled).toBe(0);
+  // A replacement App invalidates the original delivery even when its ID is the same.
+  discoveries = 0;
+  duringDiscovery = async () => {
+    discoveries++;
+    expect((await change({ action: "configure", ...config })).repositories[0].enabled).toBe(0);
+  };
+  expect((await event("created")).status).toBe(503);
+  expect(discoveries).toBe(1);
   await expect(token(1, "jobs")).rejects.toThrow();
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });

@@ -141,21 +141,34 @@ export function createGitHubApp(options: {
         // GitHub sends an empty list when an installation switches from all repositories to selected.
         const removed = payload.repositories_removed?.map((repo: { id: number }) => repo.id);
         if (!Array.isArray(removed) || !removed.every(id)) return reply(400);
-        await changeApp(store, sameApp, [{
+        const revision = await changeApp(store, sameApp, [{
           sql: `DELETE FROM github_repositories WHERE installation_id = $id
                 AND ($removed = '[]' OR repository_id IN (SELECT value FROM json_each($removed)))`,
           args: { ...args, $removed: JSON.stringify(removed) },
         }]);
         // Re-discover just the selected repositories as disabled after the revocation commits.
-        if (!removed.length) refreshAt = app.revision + 1;
+        if (!removed.length) refreshAt = revision;
       } else {
         // Fetch current membership instead of trusting additions or unsuspension in a delayed delivery.
         refreshAt = app.revision;
       }
       tokens.clear();
       if (refreshAt !== undefined) {
-        const { installations, repositories } = await provider.inventory(config, AbortSignal.timeout(8000), installation);
-        await changeApp(store, revisionGuard(refreshAt), syncInventory(installations, repositories, installation));
+        const signal = AbortSignal.timeout(8000);
+        const refresh = async (revision: number) => {
+          const { installations, repositories } = await provider.inventory(config, signal, installation);
+          signal.throwIfAborted();
+          await changeApp(store, revisionGuard(revision), syncInventory(installations, repositories, installation));
+        };
+        try {
+          await refresh(refreshAt);
+        } catch (error) {
+          if (!(error instanceof GuardFailedError) || error.guard !== "github-revision") throw error;
+          // A concurrent edit invalidated the snapshot. Retry once under the original App and deadline.
+          const current = await readApp(store);
+          if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
+          await refresh(current.revision);
+        }
       }
       return reply(204);
     } catch (error) {
