@@ -15,6 +15,12 @@ origin `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID` and the bootstrap
 and the usual agent name and resource settings. Omit persistent provider
 credentials, JIT configuration and legacy telemetry secrets.
 
+Run the Linux image as its unprivileged user without `CAP_SYS_PTRACE`.
+Before reading the bootstrap credential, the supervisor makes itself
+[non-dumpable](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html)
+and registers as a [child subreaper](https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html).
+If either operation fails, startup stops before the first renewal or claim.
+
 The supervisor owns [runner credential renewal](../apps/manager/server/README.md).
 It rotates on startup and after ten minutes, including during a job. The
 reporter sends JSON over private pipes and the supervisor posts it to
@@ -22,7 +28,10 @@ reporter sends JSON over private pipes and the supervisor posts it to
 `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` over HTTPS. The runner
 retries initial renewal while the manager records its app ID. A refused
 rotated credential ends dispatch. A lost rotation needs manager replacement
-after expiry.
+after expiry. During a job the supervisor checks the reporter on each
+heartbeat. While idle it checks before each poll. If the reporter exits,
+the supervisor restarts it at the next check, with at least five seconds
+between launches.
 
 ## Manager protocol for #225
 
@@ -72,10 +81,21 @@ and accept a terminal report even after a failed start. A launch failure
 reports 127. A signal exit reports 128 plus the signal number. GitHub status
 is the wrapper exit code. Provider events determine workflow conclusions.
 
+A running job requires a confirmed claim. A refused renewal or report,
+or three failed attempts to renew or report a start or heartbeat, stops
+the agent and retires the container. This prevents continued work after
+the manager may have reassigned a claim. The supervisor still attempts
+cleanup and a final report. If only the finish report fails, the job has
+already exited and the manager must reconcile its outcome.
+
 A drain lets the current agent finish. Cancellation and SIGTERM forward a
 stop, with 30 seconds for the agent and 12 for cleanup within the managed
-60-second termination grace. The supervisor calls `bunny-cleanup-job --post-job`
-after the agent exits and waits for the finish acknowledgement before polling
-again. A forced stop, failed cleanup or unacknowledged finish prevents reuse.
+60-second termination grace. After the agent exits, the supervisor stops
+its process group and checks `/proc/thread-self/children` for adopted
+helpers, including those in separate sessions. It allows up to two seconds
+to terminate and reap them. Missing process information or survivors make
+cleanup unsuccessful. The supervisor runs `bunny-cleanup-job --post-job`
+and waits for the finish acknowledgement before polling again. A forced
+stop, failed cleanup or unacknowledged finish prevents reuse.
 Only reuse a container across jobs in the same trust boundary. Workspace
 cleanup does not isolate arbitrary code running under the same OS user.

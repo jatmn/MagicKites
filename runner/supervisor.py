@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """One runner identity, one outstanding claim and one agent at a time."""
 
+import ctypes
 import http.client
 import json
 import os
@@ -18,6 +19,9 @@ BIN = "/usr/local/bin/"
 POLL_SECONDS = 20
 HEARTBEAT_SECONDS = 5
 RENEW_SECONDS = 600
+REPORTER_RETRY_SECONDS = 5
+PR_SET_DUMPABLE = 4
+PR_SET_CHILD_SUBREAPER = 36
 STOP_SECONDS = 30  # Leave room for cleanup and reporting within Bunny's 60 seconds.
 MAX_BODY = 96 * 1024
 ID = re.compile(r"[a-zA-Z0-9._-]{1,128}")
@@ -39,6 +43,12 @@ class Refused(Exception):
 
 class Manager:
     def __init__(self):
+        # Protect the supervisor before accepting any credentials. Adopt detached
+        # descendants so job teardown also works under a container init process.
+        prctl = ctypes.CDLL(None).prctl
+        if (prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 or
+                prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0):
+            raise ValueError("supervisor process protections unavailable")
         url = urlsplit(os.environ["MAGICKITES_MANAGER_URL"])
         runner = os.environ["MAGICKITES_RUNNER_ID"]
         app = os.environ["BUNNYNET_MC_APPID"]
@@ -123,6 +133,12 @@ def relay_telemetry(manager, reporter):
             reporter.stdin.flush()
     except OSError:
         pass
+    finally:
+        reporter.stdout.close()
+        try:
+            reporter.stdin.close()
+        except BrokenPipeError:
+            pass
 
 
 def start_reporter(manager):
@@ -181,6 +197,28 @@ def stop_group(process, timeout):
     return forced
 
 
+def reap_helpers(reporter):
+    # The agent has been waited for. The reporter is the only persistent
+    # direct child. Re-scan as each generation of orphans is adopted.
+    deadline = time.monotonic() + 2
+    try:
+        while time.monotonic() < deadline:
+            with open("/proc/thread-self/children", encoding="ascii") as children:
+                helpers = set(map(int, children.read().split()))
+            if reporter is not None:
+                helpers.discard(reporter.pid)
+            if not helpers:
+                return True
+            for pid in helpers:
+                # Only signal our own live, unreaped children. No other thread waits on them.
+                if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(0.01)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def cleanup(source):
     env = dict(os.environ, MAGICKITES_SUPERVISED_JOB="1")
     if source == "github" and env.get("GITHUB_ACTIONS_WORK_DIR"):
@@ -202,6 +240,16 @@ class Supervisor:
         self.manager = manager
         self.stopping = threading.Event()
         self.interruptible = False
+        self.reporter = None
+        self.reporter_retry_at = 0
+
+    def ensure_reporter(self):
+        if self.reporter is not None and self.reporter.poll() is not None:
+            stop_group(self.reporter, 0)
+            self.reporter = None
+        if self.reporter is None and time.monotonic() >= self.reporter_retry_at:
+            self.reporter = start_reporter(self.manager)
+            self.reporter_retry_at = time.monotonic() + REPORTER_RETRY_SECONDS
 
     def stop(self, _signal, _frame):
         self.stopping.set()
@@ -233,6 +281,7 @@ class Supervisor:
             order.clear()
             event = "started"
             while True:
+                self.ensure_reporter()
                 action = self.report(claim, event)
                 drain |= action == "drain"
                 if action == "cancel" or self.stopping.is_set():
@@ -258,7 +307,8 @@ class Supervisor:
                 drain |= stop_group(child, STOP_SECONDS)
                 code = child.returncode
                 status = code if code >= 0 else 128 - code
-            cleaned = cleanup(source)
+            stopped = reap_helpers(self.reporter)
+            cleaned = cleanup(source) and stopped
         action = self.report(claim, "finished", exitStatus=status, cancelled=cancelled, cleanupOk=cleaned)
         if not cleaned or not child:
             raise Refused
@@ -266,13 +316,11 @@ class Supervisor:
 
     def run(self):
         delay = 1
-        reporter = None
         try:
             while not self.stopping.is_set():
                 try:
                     self.manager.renew()
-                    if reporter is None:
-                        reporter = start_reporter(self.manager)
+                    self.ensure_reporter()
                     started = time.monotonic()
                     try:
                         self.interruptible = True
@@ -300,8 +348,9 @@ class Supervisor:
                 if self.execute(order):
                     break
         finally:
-            if reporter:
-                stop_group(reporter, 1)
+            if self.reporter:
+                stop_group(self.reporter, 1)
+            reap_helpers(None)
 
 
 def main():
@@ -315,8 +364,8 @@ def main():
         return 64
     try:
         supervisor = Supervisor(Manager())
-    except (KeyError, ValueError):
-        print("bunny runner: invalid supervisor configuration", file=sys.stderr)
+    except (AttributeError, KeyError, OSError, ValueError):
+        print("bunny runner: invalid supervisor configuration or unavailable process protections", file=sys.stderr)
         return 64
     signal.signal(signal.SIGTERM, supervisor.stop)
     signal.signal(signal.SIGINT, supervisor.stop)

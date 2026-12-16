@@ -34,6 +34,10 @@ interface Options {
   lateAdoption?: boolean;
   wakeReporter?: boolean;
   ignoreStop?: boolean;
+  rejectHeartbeat?: boolean;
+  crashReporter?: boolean;
+  detachedHelper?: boolean;
+  noChildList?: boolean;
 }
 
 async function run(orders: object[], options: Options = {}) {
@@ -52,17 +56,24 @@ async function run(orders: object[], options: Options = {}) {
     .replaceAll("/usr/local/bin/", dir + "/").replaceAll("/etc/buildkite-agent/runner-release", join(dir, "release")));
   writeFileSync(join(dir, "release"), "test\n");
   executable("bunny-github-actions-entrypoint", file("github-actions-entrypoint.sh"));
-  executable("bunny-telemetry-reporter", file("telemetry.sh"));
+  const reporter = file("telemetry.sh");
+  executable("bunny-telemetry-reporter", options.crashReporter
+    ? reporter.replace("#!/bin/sh", '#!/bin/sh\nif mkdir "$TEST/first-reporter" 2>/dev/null; then exit 1; fi')
+    : reporter);
   executable("bunny-runner-supervisor", file("supervisor.py")
     .replace("/usr/local/bin/", dir + "/")
+    .replace("/proc/thread-self/children", options.noChildList ? join(dir, "missing") : "/proc/thread-self/children")
     .replace("STOP_SECONDS = 30", options.ignoreStop ? "STOP_SECONDS = 0.15" : "STOP_SECONDS = 30")
     .replace("HEARTBEAT_SECONDS = 5", "HEARTBEAT_SECONDS = 0.15")
+    .replace("REPORTER_RETRY_SECONDS = 5", "REPORTER_RETRY_SECONDS = 0.1")
+    .replace("self.stopping.wait(1 << attempt)", "self.stopping.wait(0.05)")
     .replace("RENEW_SECONDS = 600", options.rotate ? "RENEW_SECONDS = 0.1" : "RENEW_SECONDS = 600"));
   executable("pre-exit", file("hooks/pre-exit").replaceAll("/usr/local/bin/", dir + "/"));
   executable("cleanup", file("cleanup-job.sh"));
   executable("bunny-cleanup-job", [
     "#!/bin/bash", "set -eu", '[[ $* == --post-job && -z ${BUILDKITE_AGENT_TOKEN-}${GITHUB_ACTIONS_JIT_CONFIG-}${MAGICKITES_RUNNER_TOKEN-} ]]',
     'if [[ -e $TEST/active ]]; then ! kill -0 "$(tail -1 "$TEST/pids")" 2>/dev/null || exit 1; fi', 'echo cleanup >> "$TEST/trace"',
+    'if [[ -e $TEST/helper ]]; then [[ ! -e /proc/$(cat "$TEST/helper") ]] || exit 1; fi',
     options.failCleanup ? "exit 1" : 'exec "$TEST/cleanup" "$@"',
   ].join("\n"));
   const start = [
@@ -75,6 +86,11 @@ async function run(orders: object[], options: Options = {}) {
   const wait = ["if [[ $TEST_WAIT == 1 ]]; then while true; do sleep .02; done; fi"];
   executable("buildkite-agent-entrypoint", [
     ...start, '[[ "$*" == "start --acquire-job ' + buildkite.jobId + ' --reflect-exit-status" ]]',
+    ...(options.detachedHelper ? [
+      `setsid sh -c 'echo $$ > "$TEST/helper"; exec sleep 2' </dev/null >/dev/null 2>&1 &`,
+      'for i in {1..100}; do [[ -s $TEST/helper ]] && break; sleep .01; done',
+      '[[ -s $TEST/helper ]]',
+    ] : []),
     ...(options.ignoreStop ? ["trap '' TERM"] : []),
     '[[ $BUILDKITE_AGENT_QUEUE == my-queue && $BUILDKITE_AGENT_SPAWN == 1 && $BUILDKITE_AGENT_TOKEN == order-only ]]',
     '[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-} ]]', 'echo buildkite >> "$TEST/trace"', ...wait,
@@ -132,7 +148,9 @@ async function run(orders: object[], options: Options = {}) {
       }
       if (path === "/v1/runner/report") {
         reports.push(body);
+        if (body.event === "heartbeat" && options.rejectHeartbeat) return new Response(null, { status: 503 });
         if (body.event === "heartbeat" && timeline().length) {
+          if (options.crashReporter && !telemetry) return Response.json({ action: "continue" });
           if (options.signal) proc.kill("SIGTERM");
           if (options.cancel) return Response.json({ action: "cancel" });
         }
@@ -149,7 +167,7 @@ async function run(orders: object[], options: Options = {}) {
     stdout: "pipe", stderr: "pipe",
     env: {
       PATH: "/usr/bin:/bin", HOME: join(dir, "home"), TMPDIR: tmp, TEST: dir,
-      TEST_WAIT: options.cancel || options.signal ? "1" : "0", SSL_CERT_FILE: cert,
+      TEST_WAIT: options.cancel || options.signal || options.rejectHeartbeat ? "1" : "0", SSL_CERT_FILE: cert,
       RUNNER_MODE: "supervised", MAGICKITES_MANAGER_URL: server.url.origin,
       MAGICKITES_RUNNER_TOKEN: bootstrap, MAGICKITES_RUNNER_ID: "runner",
       BUNNYNET_MC_APPID: "app", BUNNYNET_MC_PODID: "pod", BUILDKITE_AGENT_QUEUE: "my-queue",
@@ -231,4 +249,56 @@ test("a forced stop reports SIGKILL and retires the container even after success
   const result = await run([buildkite, github], { cancel: true, ignoreStop: true });
   expect(result).toMatchObject({ code: 0, claims: 1, timeline: ["buildkite", "cleanup"] });
   expect(result.reports.at(-1)).toMatchObject({ exitStatus: 137, cancelled: true, cleanupOk: true });
+});
+
+test("the supervisor is non-dumpable before it reads the bootstrap input and fails closed if setup fails", () => {
+  const result = Bun.spawnSync(["/usr/bin/python3", "-I", "-c", `
+import ctypes, runpy, sys
+module = runpy.run_path(sys.argv[1])
+prctl = ctypes.CDLL(None).prctl
+class Probe:
+    buffer = property(lambda self: self)
+    def readline(self, limit):
+        assert prctl(3, 0, 0, 0, 0) == 0  # PR_GET_DUMPABLE
+        return b"a" * 43
+    def close(self):
+        pass
+sys.stdin = Probe()
+module["Manager"]()
+ctypes.CDLL = lambda *args, **kwargs: type("Denied", (), {"prctl": lambda *args: -1})()
+class Unreadable:
+    @property
+    def buffer(self):
+        raise AssertionError("read input before protection")
+sys.stdin = Unreadable()
+assert module["main"]() == 64
+`, join(import.meta.dir, "../runner/supervisor.py")], {
+    env: { MAGICKITES_MANAGER_URL: "https://localhost", MAGICKITES_RUNNER_ID: "runner", BUNNYNET_MC_APPID: "app" },
+  });
+  expect(result.exitCode).toBe(0);
+});
+
+test("exhausted heartbeat retries cancel the running job, report cleanup and retire the runner", async () => {
+  const result = await run([buildkite, github], { rejectHeartbeat: true });
+  expect(result.reports.filter(row => row.event === "heartbeat")).toHaveLength(3);
+  expect(result).toMatchObject({ claims: 1, timeline: ["buildkite", "stopped", "cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({ event: "finished", cancelled: true, cleanupOk: true });
+});
+
+test("a crashed reporter restarts while the same job is running", async () => {
+  const result = await run([buildkite], { crashReporter: true, cancel: true });
+  expect(result.telemetry).toBeGreaterThan(0);
+  expect(result).toMatchObject({ code: 0, claims: 2, timeline: ["buildkite", "stopped", "cleanup"] });
+});
+
+test("detached job helpers are reaped before workspace cleanup and reuse", async () => {
+  const result = await run([buildkite, github], { detachedHelper: true });
+  expect(result).toMatchObject({ code: 0, claims: 3, timeline: ["buildkite", "cleanup", "github", "cleanup"] });
+  expect(result.reports.filter(row => row.event === "finished").map(row => row.cleanupOk)).toEqual([true, true]);
+});
+
+test("missing child process information fails cleanup and prevents reuse", async () => {
+  const result = await run([buildkite, github], { noChildList: true });
+  expect(result).toMatchObject({ code: 1, claims: 1, timeline: ["buildkite", "cleanup"] });
+  expect(result.reports.at(-1)).toMatchObject({ event: "finished", exitStatus: 7, cleanupOk: false });
 });
