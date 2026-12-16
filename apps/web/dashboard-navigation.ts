@@ -44,10 +44,16 @@ export function isFleetPeriod(value: string | null | undefined): value is FleetP
 }
 
 export type DashboardSection = typeof dashboardSections[number]["id"];
+export type BuildRef = { source: "buildkite" | "github"; id: string };
+
+export function buildHref(source: BuildRef["source"], id: string) {
+  return dashboardHref({ section: "jobs", build: { source, id } });
+}
+
 export type DashboardRoute =
   | { section: Exclude<DashboardSection, "fleet" | "pools" | "activity" | "usage" | "history" | "jobs"> }
   | { section: "fleet"; period?: FleetPeriod }
-  | { section: "jobs"; poolId?: string; historyQuery?: string }
+  | { section: "jobs"; poolId?: string; historyQuery?: string; build?: BuildRef }
   | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string; period?: FleetPeriod }
   | { section: "usage"; tab?: UsageTab }
@@ -63,6 +69,15 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   if (fragment === "#/jobs/history" || fragment.startsWith("#/jobs/history?")) {
     const params = new URLSearchParams(fragment.slice("#/jobs/history".length));
     return { section: "jobs", historyQuery: params.toString() };
+  }
+  if (fragment.startsWith("#/jobs/build?")) {
+    const params = new URLSearchParams(fragment.slice("#/jobs/build?".length));
+    const source = params.get("source");
+    const id = params.get("build");
+    if (id && id.length <= 1024 && (source === "buildkite" || source === "github")) {
+      return { section: "jobs", build: { source, id } };
+    }
+    return { section: "jobs" };
   }
   if (fragment.startsWith("#/jobs?")) {
     const params = new URLSearchParams(fragment.slice("#/jobs?".length));
@@ -129,6 +144,9 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 }
 
 export function dashboardHref(route: DashboardRoute): string {
+  if (route.section === "jobs" && route.build) {
+    return "#/jobs/build?" + new URLSearchParams({ source: route.build.source, build: route.build.id });
+  }
   if (route.section === "jobs" && route.historyQuery !== undefined) {
     return "#/jobs/history" + (route.historyQuery ? "?" + route.historyQuery : "");
   }

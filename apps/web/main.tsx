@@ -235,6 +235,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (!container) return null;
     const { createJobs } = await import("./jobs.tsx");
     jobsView = createJobs(container, {
+      runners: { rows: ensureRows, open: openRunner },
       ...(options?.createContainerRoot ? { createContainerRoot: makeRoot } : {}),
       onMutated: () => {
         void poll(true);

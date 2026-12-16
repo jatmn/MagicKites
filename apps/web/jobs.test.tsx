@@ -172,6 +172,7 @@ const sampleJobsResponse: JobsResponse = {
 
 test("JobsPanel renders running jobs, waiting queue, recent failed retries, and ensures every icon button has aria-label and title", () => {
   const html = renderToStaticMarkup(<JobsPanel data={sampleJobsResponse} session={managerSession} />);
+  expect(html).toContain('href="#/jobs/build?source=buildkite&amp;build=' + sampleRunning.buildId + '"');
 
   // Running job content
   expect(html).toContain("Running jobs");

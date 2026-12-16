@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type { FinishedJob, JobHistoryPage } from "../../packages/control/store/job-history.ts";
-import { dashboardHref } from "./dashboard-navigation.ts";
+import { buildHref, dashboardHref } from "./dashboard-navigation.ts";
 import { csvCell, downloadTextFile, formatDuration } from "./fleet-model.ts";
 import { LocalTime } from "./fleet-view.tsx";
 import { safeExternalJobUrl, type JobsResponse } from "./jobs-model.ts";
@@ -11,8 +11,8 @@ import { Card, CardTitle } from "./ui/card.tsx";
 
 type Access = JobsResponse["access"];
 type HistoryResponse = JobHistoryPage & { access: Access };
-const states = { passed: "Passed", failed: "Failed", "soft-failed": "Soft-failed", "timed-out": "Timed out", canceled: "Canceled" };
-const sources = { buildkite: "Buildkite", github: "GitHub" };
+export const states = { passed: "Passed", failed: "Failed", "soft-failed": "Soft-failed", "timed-out": "Timed out", canceled: "Canceled" };
+export const sources = { buildkite: "Buildkite", github: "GitHub" };
 const missing = "Not recorded";
 
 export function jobHistoryHref(params: URLSearchParams) {
@@ -26,10 +26,13 @@ function pageLink(query: string, cursor?: string) {
   return jobHistoryHref(params);
 }
 
+export function sameJobsAccess(actual: Access, access: Access) {
+  return actual.githubUserId === access.githubUserId && JSON.stringify(actual.pools) === JSON.stringify(access.pools);
+}
+
 async function loadPage(params: URLSearchParams, access: Access, signal: AbortSignal) {
   const response = await fetchJson<HistoryResponse>("/v1/jobs/history?" + params, signal);
-  const actual = response.access;
-  if (actual.githubUserId !== access.githubUserId || JSON.stringify(actual.pools) !== JSON.stringify(access.pools)) {
+  if (!sameJobsAccess(response.access, access)) {
     throw new Error("Session changed");
   }
   return response;
@@ -76,7 +79,7 @@ export function JobHistoryTable({ jobs }: { jobs: FinishedJob[] }) {
           <td>{job.source ? sources[job.source] : missing}</td>
           <td>{job.pipelineName ?? job.pipelineSlug ?? missing}</td>
           <td>{job.source && job.buildId
-            ? <a href={jobHistoryHref(new URLSearchParams({ source: job.source, build: job.buildId }))}>{build}</a> : build}</td>
+            ? <a href={buildHref(job.source, job.buildId)}>{build}</a> : build}</td>
           <td>{job.repository ?? missing}</td><td>{job.branch ?? missing}</td>
           <td>{job.poolId}</td><td>{job.runnerId}</td><td>{job.sizeLabel ?? missing}</td>
           <td>{job.queuedAt === null ? missing : <LocalTime value={job.queuedAt} />}</td>

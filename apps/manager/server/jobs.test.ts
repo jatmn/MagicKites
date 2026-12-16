@@ -1040,3 +1040,37 @@ test("history scopes every cursor before limiting and rejects invalid fields", a
   expect(second.jobs.map(row => row.id)).toEqual(["id-001"]);
   expect(second.next).toBeNull();
 });
+
+test("build detail joins only the same job, runner and pool and scopes every attempt and cursor", async () => {
+  const { store, get } = await createTestHarness({ grants: "100:admin:*,200:read-only:pool-a" });
+  await store.runBatch([{
+    sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+      SELECT 'runner-b', 'pool-b', 1, 'gpu-01', 'app-b', release_digest, 'ready', 'seed-b', 0 FROM runners`,
+  }, {
+    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, runnable_at, started_at, finished_at, outcome, source, build_id)
+      VALUES ($job, 'runner-1', 'pool-a', 'DE', 1000, 4000, 9000, 'failed', 'buildkite', 'run'),
+             ('retry', 'runner-b', 'pool-b', 'DE', 9000, 10000, 12000, 'passed', 'buildkite', 'run'),
+             ('other', 'runner-1', 'pool-a', 'DE', 1000, 4000, 9000, 'passed', 'github', 'run')`,
+    args: { $job: runningJobId },
+  }, {
+    sql: `INSERT INTO job_resources (job_id,runner_id,pool_id,pod_id,started_at,finished_at,checkout_seconds,artifact_seconds,reported_at)
+      VALUES ($job, 'runner-1', 'pool-a', 'one', 4, 9, 0.25, 1, 9000),
+             ($job, 'runner-b', 'pool-b', 'two', 4, 9, 9, 9, 9000)`,
+    args: { $job: runningJobId },
+  }, {
+    sql: "INSERT INTO analytics_registrations VALUES ('runner-1','pool-a','DE',3000,1500)",
+  }]);
+  const path = "/v1/jobs/build?source=buildkite&build=run";
+  expect((await get(path, 0)).status).toBe(401);
+  for (const query of ["source=github", "build=run", "source=other&build=run", "source=github&build=run&state=failed"]) {
+    expect((await get("/v1/jobs/build?" + query, 100)).status).toBe(400);
+  }
+  const first = { id: runningJobId, checkoutMs: 250, artifactMs: 1000, connectedAt: 3000, startupMs: 1500 };
+  expect(await (await get(path, 100)).json()).toMatchObject({
+    jobs: [{ id: "retry", checkoutMs: null, artifactMs: null, connectedAt: null, startupMs: null }, first], next: null,
+  });
+  for (const cursor of ["", "&before=12000:retry"]) {
+    expect(await (await get(path + cursor, 200)).json()).toMatchObject({ jobs: [first], access: { pools: ["pool-a"] } });
+  }
+  expect(await (await get(path + "&before=12000:retry", 100)).json()).toMatchObject({ jobs: [first] });
+});

@@ -24,6 +24,13 @@ export interface FinishedJob {
   exitStatus: number | null;
 }
 
+export interface BuildJob extends FinishedJob {
+  checkoutMs: number | null;
+  artifactMs: number | null;
+  connectedAt: number | null;
+  startupMs: number | null;
+}
+
 export interface JobHistoryPage {
   jobs: FinishedJob[];
   next: string | null;
@@ -48,7 +55,7 @@ const pageSize = 100;
 
 /** Filter before seeking. The unique job ID breaks ties across pages even if newer jobs arrive. */
 export async function readJobHistory(
-  store: BatchRunner, pools: PoolSelection, filters: JobHistoryFilters,
+  store: BatchRunner, pools: PoolSelection, filters: JobHistoryFilters, includePhases = false,
 ): Promise<JobHistoryPage> {
   const predicates: string[] = [];
   const args: Record<string, unknown> = { $limit: pageSize + 1 };
@@ -85,16 +92,23 @@ export async function readJobHistory(
     args.$finished = filters.before.finishedAt;
     args.$id = filters.before.id;
   }
-  const [rows] = await store.runBatch([{
-    sql: `SELECT job_id AS id, source, pipeline_name AS pipelineName, pipeline_slug AS pipelineSlug,
+  const page = `SELECT job_id AS id, source, pipeline_name AS pipelineName, pipeline_slug AS pipelineSlug,
       repository, branch, build_number AS buildNumber, build_id AS buildId, label, web_url AS webUrl,
       pool_id AS poolId, runner_id AS runnerId, size_label AS sizeLabel,
       runnable_at AS queuedAt, started_at AS startedAt, finished_at AS finishedAt,
       started_at - runnable_at AS waitMs, finished_at - started_at AS durationMs, outcome, exit_status AS exitStatus
       FROM analytics_jobs ${predicates.length ? "WHERE " + predicates.join(" AND ") : ""}
-      ORDER BY finished_at DESC, job_id DESC LIMIT $limit`,
-    args,
-  }]);
+      ORDER BY finished_at DESC, job_id DESC LIMIT $limit`;
+  // Bound the page before looking up optional runner telemetry. A job ID alone
+  // cannot identify the reporting runner or authorize its resource data.
+  const sql = includePhases ? `SELECT page.*,
+      j.checkout_seconds * 1000 AS checkoutMs, j.artifact_seconds * 1000 AS artifactMs,
+      r.connected_at AS connectedAt, r.duration_ms AS startupMs
+    FROM (${page}) AS page
+    LEFT JOIN job_resources j ON j.job_id = page.id AND j.runner_id = page.runnerId AND j.pool_id = page.poolId
+    LEFT JOIN analytics_registrations r ON r.runner_id = page.runnerId AND r.pool_id = page.poolId
+    ORDER BY page.finishedAt DESC, page.id DESC` : page;
+  const [rows] = await store.runBatch([{ sql, args }]);
   const jobs = rows!.slice(0, pageSize) as unknown as FinishedJob[];
   const last = jobs.at(-1);
   return { jobs, next: last && rows!.length > pageSize ? `${last.finishedAt}:${last.id}` : null };

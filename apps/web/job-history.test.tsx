@@ -44,7 +44,7 @@ test("history shows known job and build links, refuses foreign origins and disti
     expect(html).toContain(value);
   }
   expect(html).toContain('href="' + job.webUrl + '"');
-  expect(html).toContain('href="#/jobs/history?source=github&amp;build=run-5"');
+  expect(html).toContain('href="#/jobs/build?source=github&amp;build=run-5"');
   expect(html).not.toContain("github.com.example.com");
 });
 
