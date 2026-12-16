@@ -10,14 +10,21 @@ import {
 
 const filters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
 
-test("labels projected container statuses and keeps readiness for older snapshots", () => {
+test("labels projected runner statuses in plain language and keeps readiness for older snapshots", () => {
   const { container } = containerRows(samplePools())[0]!;
-  expect(containerStatusLabel({ ...container, status: "ACTIVE" })).toBe("Container ready");
-  for (const status of ["PullingImage", "Unknown", "Failed"]) {
-    expect(containerStatusLabel({ ...container, status, ready: false })).toBe(`Container ${status}`);
-  }
-  expect(containerStatusLabel(container)).toBe("Container ready");
-  expect(containerStatusLabel({ ...container, ready: false })).toBe("Container unready");
+  expect(containerStatusLabel({ ...container, status: "ACTIVE" })).toBe("Ready");
+  expect(containerStatusLabel({ ...container, status: "PullingImage", ready: false })).toBe("Downloading image");
+  expect(containerStatusLabel({ ...container, status: "Starting", ready: false })).toBe("Starting");
+  expect(containerStatusLabel({ ...container, status: "Initializing", ready: false })).toBe("Starting");
+  expect(containerStatusLabel({ ...container, status: "Pending", ready: false })).toBe("Waiting to start");
+  expect(containerStatusLabel({ ...container, status: "Waiting", ready: false })).toBe("Waiting to start");
+  expect(containerStatusLabel({ ...container, status: "Unknown", ready: false })).toBe("Status unavailable");
+  expect(containerStatusLabel({ ...container, status: "Failed", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "CrashLoopBackOff", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "ImagePullBackOff", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "CustomProviderState", ready: false })).toBe("Custom provider state");
+  expect(containerStatusLabel(container)).toBe("Ready");
+  expect(containerStatusLabel({ ...container, ready: false })).toBe("Not ready");
 });
 
 function samplePools(): Pool[] {
@@ -64,10 +71,10 @@ function samplePools(): Pool[] {
   return pools;
 }
 
-test("lists observed containers and combines the worker, pool, region, state and release filters", () => {
+test("lists observed runners and combines the worker, pool, region, state and release filters", () => {
   const rows = containerRows(samplePools());
   expect(rows.map(({ worker, state }) => [worker, state])).toEqual([
-    ["ci-1", "Registering with Buildkite"], ["Build Agent 2", "Idle"], ["ci-3", "Draining"],
+    ["ci-1", "Connecting to Buildkite"], ["Build Agent 2", "Idle"], ["ci-3", "Shutting down"],
   ]);
   expect(selectRows(rows, {
     worker: " build agent ", pool: "linux", region: "LA", state: "Idle", release: "0.2.0",
@@ -116,8 +123,8 @@ test("retains unmanaged queue agents and measures pool usage strictly against co
     perRunnerRamBytes: 8 * 2 ** 30,
     poolDesiredCpuCores: 6,
     poolDesiredRamBytes: 24 * 2 ** 30,
-    poolSize: { presetId: "standard", name: "Standard", label: "Standard · 2 vCPU / 8 GiB" },
-    runnersBySize: { counts: [{ label: "Standard · 2 vCPU / 8 GiB", shortName: "Standard", count: 1 }], summary: "1 × Standard" },
+    poolSize: { presetId: "standard", name: "Standard", label: "Standard · 2 cores / 8 GB" },
+    runnersBySize: { counts: [{ label: "Standard · 2 cores / 8 GB", shortName: "Standard", count: 1 }], summary: "1 × Standard" },
   });
   expect(poolOverview({ ...pool, runners: null, queueAgents: [managed, unmanaged] })).toMatchObject({
     agentsWithoutContainer: [managed, unmanaged], cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
@@ -130,7 +137,7 @@ test("sorts actual zero values numerically and keeps missing values last in both
   expect(selectRows(rows, filters, "cpu", "descending").map(({ runner }) => runner.id)).toEqual(["r3", "r2", "r1"]);
   const zero = new Intl.NumberFormat().format(0);
   expect([count(0), cores(0), bytes(0)]).toEqual([zero, `${zero} cores`, `${zero} B`]);
-  expect([count(null), cores(null), bytes(null)]).toEqual(["Unknown", "Unknown", "Unknown"]);
+  expect([count(null), cores(null), bytes(null)]).toEqual(["—", "—", "—"]);
 });
 
 test("uses observed zero and bounds over-limit usage, leaving missing or invalid ratios unmeasured", () => {
@@ -144,7 +151,7 @@ test("uses observed zero and bounds over-limit usage, leaving missing or invalid
   expect(metricFraction(1, Infinity)).toBeNull();
 });
 
-test("retains the runner name and pod measurements while Buildkite registration is unavailable, and reserves Unknown for unobserved runners", () => {
+test("retains the runner name and pod measurements while Buildkite connection is unavailable, and reserves Status unavailable for unchecked runners", () => {
   const [pool] = samplePools();
   const [runner] = pool!.runners!;
   const [pod] = runner!.pods;
@@ -153,8 +160,8 @@ test("retains the runner name and pod measurements while Buildkite registration 
   }]);
   expect(rows[0]).toMatchObject({
     worker: "ci-1",
-    state: "Registering with Buildkite",
-    lifecycle: { detail: "Buildkite unreachable", stale: false },
+    state: "Connecting to Buildkite",
+    lifecycle: { detail: "Couldn't reach Buildkite", stale: false },
     pod: { cpuCores: 0 },
   });
 
@@ -171,16 +178,16 @@ test("retains the runner name and pod measurements while Buildkite registration 
       }],
     }],
   }]);
-  expect(unobserved[0]).toMatchObject({ worker: "ci-1", state: "Unknown" });
+  expect(unobserved[0]).toMatchObject({ worker: "ci-1", state: "Status unavailable" });
 });
 
-test("includes draining runners with unavailable registration in the Draining filter", () => {
+test("includes shutting-down runners with unavailable connection in the Shutting down filter", () => {
   const [pool] = samplePools();
   const [runner] = pool.runners!.filter((runner) => runner.state === "draining");
   const pods = runner.pods.map((pod) => ({ ...pod, agent: "unknown" as const }));
   const rows = containerRows([{ ...pool, runners: [{ ...runner, pods }] }]);
 
-  const draining = selectRows(rows, { ...filters, state: "Draining" }, "worker", "ascending");
+  const draining = selectRows(rows, { ...filters, state: "Shutting down" }, "worker", "ascending");
   expect(draining.map(({ worker, agent }) => ({ worker, agent }))).toEqual([{ worker: "ci-3", agent: null }]);
 });
 
@@ -247,13 +254,13 @@ test("derives inline health badges and quick status filters including Attention"
   expect(rowNeedsAttention(rows[0]!)).toBe(false);
   expect(rowHealthBadges(rows[1]!).map(({ label, tone }) => [label, tone])).toEqual([
     ["Restarts: 4", "critical"],
-    ["OOM: 2", "critical"],
-    ["Mem Pressure", "attention"],
-    ["Disk ≥90%", "critical"],
+    ["Out of memory ×2", "critical"],
+    ["High memory use", "attention"],
+    ["Disk almost full (90% or more)", "critical"],
   ]);
   const warnDiskRow = { ...rows[0]!, pod: { ...healthyPod, ephemeralBytes: 82, ephemeralLimitBytes: 100 } };
   expect(rowHealthBadges(warnDiskRow).map(({ label, tone }) => [label, tone])).toEqual([
-    ["Disk ≥80%", "attention"],
+    ["Disk almost full (over 80%)", "attention"],
   ]);
   expect(rowNeedsAttention(rows[1]!)).toBe(true);
   expect(selectRows(rows, { ...filters, quickStatus: "busy" }, "worker", "ascending").map(({ runner }) => runner.id)).toEqual(["r-sick"]);
@@ -263,11 +270,11 @@ test("derives inline health badges and quick status filters including Attention"
 });
 
 test("formats durations, compares rows for memoization, and exports CSV/JSON safely", () => {
-  expect(formatDuration(-5)).toBe("0s");
-  expect(formatDuration(45_000)).toBe("45s");
-  expect(formatDuration(252_000)).toBe("4m 12s");
-  expect(formatDuration(3_720_000)).toBe("1h 2m");
-  expect(formatDuration(90_000_000)).toBe("1d 1h");
+  expect(formatDuration(-5)).toBe("0 s");
+  expect(formatDuration(45_000)).toBe("45 s");
+  expect(formatDuration(252_000)).toBe("4 min 12 s");
+  expect(formatDuration(3_720_000)).toBe("1 h 2 min");
+  expect(formatDuration(90_000_000)).toBe("1 d 1 h");
 
   const rows = containerRows(samplePools());
   const clone = containerRows(samplePools());
@@ -337,10 +344,10 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
     lifecycle: { label: "Queued", stale: false },
   });
 
-  // 2. Creating container: starting with no pod yet, or pod/container pending/creating.
+  // 2. Creating runner: starting with no pod yet, or pod/container pending/creating.
   expect(containerRows([{ ...basePool!, runners: [{ ...baseRunner, state: "starting", pods: [] }] }], now)[0]).toMatchObject({
-    state: "Creating container",
-    lifecycle: { label: "Creating container", stale: false },
+    state: "Creating runner",
+    lifecycle: { label: "Creating runner", stale: false },
   });
   expect(containerRows([{
     ...basePool!,
@@ -348,7 +355,7 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
       ...baseRunner, state: "starting",
       pods: [{ ...basePod, status: "Pending", containers: [{ ...basePod.containers[0]!, status: "ContainerCreating", ready: false }] }],
     }],
-  }], now)[0]).toMatchObject({ state: "Creating container" });
+  }], now)[0]).toMatchObject({ state: "Creating runner" });
 
   // 3. Pulling image: container or pod pulling image.
   expect(containerRows([{
@@ -368,11 +375,11 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
     }],
   }], now)[0]).toMatchObject({ state: "Booting", lifecycle: { tone: "active" } });
 
-  // 5. Registering with Buildkite: pod running & ready while waiting for Buildkite registration.
+  // 5. Connecting to Buildkite: pod running & ready while waiting for Buildkite connection.
   expect(containerRows([{
     ...basePool!,
     runners: [{ ...baseRunner, state: "starting", pods: [{ ...basePod, status: "Running", agent: "unknown" }] }],
-  }], now)[0]).toMatchObject({ state: "Registering with Buildkite", lifecycle: { tone: "active" } });
+  }], now)[0]).toMatchObject({ state: "Connecting to Buildkite", lifecycle: { tone: "active" } });
 
   // 6. Idle: connected Buildkite agent with no job.
   const idleAgent = { id: "a-1", name: "bk-1", connection: "connected" as const, activity: "idle" as const, paused: false, job: null };
@@ -391,21 +398,21 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
     runners: [{ ...baseRunner, state: "ready", pods: [{ ...basePod, agent: busyAgent }] }],
   }], now)[0]).toMatchObject({ state: "Running job", lifecycle: { label: "Running job", tone: "active", stale: false } });
 
-  // 8. Draining: draining runner OR paused Buildkite agent.
+  // 8. Shutting down: draining runner OR paused Buildkite agent.
   expect(containerRows([{
     ...basePool!,
     runners: [{ ...baseRunner, state: "draining", pods: [{ ...basePod, agent: busyAgent }] }],
-  }], now)[0]).toMatchObject({ state: "Draining", lifecycle: { tone: "attention", detail: "Finishing current job" } });
+  }], now)[0]).toMatchObject({ state: "Shutting down", lifecycle: { tone: "attention", detail: "Finishing current job" } });
   expect(containerRows([{
     ...basePool!,
     runners: [{ ...baseRunner, state: "ready", pods: [{ ...basePod, agent: { ...idleAgent, paused: true } }] }],
-  }], now)[0]).toMatchObject({ state: "Draining", lifecycle: { tone: "attention", detail: "Agent paused" } });
+  }], now)[0]).toMatchObject({ state: "Shutting down", lifecycle: { tone: "attention", detail: "Runner paused" } });
 
   // 9. Stopped: deleted/deleting runner, cleanly stopped pod, or pool powered off.
   expect(containerRows([{
     ...basePool!,
     runners: [{ ...baseRunner, state: "deleting", pods: [{ ...basePod, status: "Running" }] }],
-  }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { detail: "Deleting container" } });
+  }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { detail: "Removing runner" } });
   expect(containerRows([{
     ...basePool!,
     runners: [{
@@ -414,33 +421,33 @@ test("derives every real runner lifecycle state from combined Bunny, manager, an
     }],
   }], now)[0]).toMatchObject({ state: "Stopped", lifecycle: { tone: "inactive", detail: "Exited" } });
 
-  // 10. Failed: image pull error, CrashLoopBackOff, OOM/exit code, and registration timeout.
+  // 10. Failed: image pull error, CrashLoopBackOff, OOM/exit code, and connection timeout.
   expect(describeRunnerLifecycle({
     pool: basePool!, runner: { state: "starting" },
     pod: { ...basePod, status: "Pending" },
     container: { ...basePod.containers[0]!, status: "ImagePullBackOff", ready: false },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Image pull failed (ImagePullBackOff)" });
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Image pull failed" });
   expect(describeRunnerLifecycle({
     pool: basePool!, runner: { state: "ready" },
     pod: { ...basePod, status: "Running" },
     container: { ...basePod.containers[0]!, status: "CrashLoopBackOff", ready: false },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "CrashLoopBackOff" });
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Restarting repeatedly" });
   expect(describeRunnerLifecycle({
     pool: basePool!, runner: { state: "ready" },
     pod: { ...basePod, status: "Running" },
     container: { ...basePod.containers[0]!, status: undefined, ready: false, exitCode: 137 },
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Exited with code 137 (OOM killed)" });
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Ran out of memory (exit code 137)" });
   expect(describeRunnerLifecycle({
     pool: basePool!, runner: { state: "starting", upgradeRegistrationTimedOut: true },
     pod: basePod,
     container: basePod.containers[0]!,
-  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Buildkite registration timed out" });
+  }, now)).toMatchObject({ state: "Failed", tone: "critical", detail: "Didn't connect to Buildkite in time" });
 
-  // 11. Unknown: strictly reserved for runners never observed by either Bunny or Buildkite.
+  // 11. Status unavailable: strictly reserved for runners not yet reported by either Bunny or Buildkite.
   expect(containerRows([{
     ...basePool!,
     runners: [{ ...baseRunner, state: "ready", pods: [] }],
-  }], now)[0]).toMatchObject({ state: "Unknown", lifecycle: { label: "Unknown", detail: "Not yet observed by Bunny or Buildkite" } });
+  }], now)[0]).toMatchObject({ state: "Status unavailable", lifecycle: { label: "Status unavailable", detail: "Not yet reported by Bunny or Buildkite" } });
 });
 
 test("preserves stale last-known lifecycle state with age during transient Buildkite or Bunny outages", () => {
@@ -454,7 +461,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
     job: { id: "j-1", label: "Build", startedAt: now - 60_000, webUrl: "https://buildkite.com/org/pipe/builds/1" },
   };
 
-  // Buildkite list fails (agentsReadable: false), lastKnownAgent observed 40s ago -> "Idle, last seen 40s ago".
+  // Buildkite list fails (agentsReadable: false), lastKnownAgent observed 40s ago -> "Idle, last seen 40 s ago".
   const bkOutageRows = containerRows([{
     ...basePool!,
     agentsReadable: false,
@@ -470,7 +477,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
     state: "Idle",
     lifecycle: {
       state: "Idle",
-      label: "Idle, last seen 40s ago",
+      label: "Idle, last seen 40 s ago",
       tone: "attention",
       stale: true,
       lastSeenAt: now - 40_000,
@@ -496,7 +503,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
   expect(bkStatusOutageRows[0]).toMatchObject({
     state: "Running job",
     lifecycle: {
-      label: "Running job, last seen 25s ago",
+      label: "Running job, last seen 25 s ago",
       stale: true,
       detail: "Buildkite status temporarily unreachable",
     },
@@ -519,7 +526,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
     worker: "bk-2",
     state: "Running job",
     lifecycle: {
-      label: "Running job, last seen 30s ago",
+      label: "Running job, last seen 30 s ago",
       tone: "attention",
       stale: true,
       lastSeenAt: now - 30_000,

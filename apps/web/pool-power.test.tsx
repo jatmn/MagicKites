@@ -92,7 +92,7 @@ test("renders one inline power switch with On, Off and Draining states on both t
   expect(listHtml.match(/class="muted pool-power-status" role="status"><\/p>/g)).toHaveLength(3);
   expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="true"[^>]*aria-label="Pool Linux On power"[^>]*data-state="on"[^>]*>.*?>On<\/span><\/button>/);
   expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Off power"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/);
-  expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Draining power \(Draining 2 managed runners\)"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);
+  expect(listHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Draining power \(Shutting down 2 runners\)"[^>]*data-state="draining"[^>]*>.*?>Shutting down<\/span><\/button>/);
 
   // No separate power status labels or legacy buttons beside the switch.
   expect(listHtml).not.toContain("Turn pool off");
@@ -100,13 +100,13 @@ test("renders one inline power switch with On, Off and Draining states on both t
   expect(listHtml).not.toContain("Pool on.");
   expect(listHtml).not.toContain("Pool off.");
   expect(listHtml).not.toContain("Powered off");
-  expect(listHtml).not.toMatch(/<span class="badge[^"]*"[^>]*>(Off|Draining)<\/span>/);
+  expect(listHtml).not.toMatch(/<span class="badge[^"]*"[^>]*>(Off|Shutting down)<\/span>/);
 
   // Detail page uses the same switch component with no separate "Pool on." / "Turn pool off" text.
   for (const [pool, state, checked, label] of [
     [poolOn, "on", "true", "On"],
     [poolOff, "off", "false", "Off"],
-    [poolDraining, "draining", "false", "Draining"],
+    [poolDraining, "draining", "false", "Shutting down"],
   ] as const) {
     const detailHtml = renderToStaticMarkup(
       <PoolsPanel pool={pool} status="" actions={{ deleting: new Set(), power: controls }} />,
@@ -117,7 +117,7 @@ test("renders one inline power switch with On, Off and Draining states on both t
     expect(detailHtml).not.toContain("Pool off.");
     expect(detailHtml).not.toContain("Turn pool off");
     expect(detailHtml).not.toContain("Turn pool on");
-    expect(detailHtml).not.toMatch(/<span class="badge[^"]*"[^>]*>(Off|Draining)<\/span>/);
+    expect(detailHtml).not.toMatch(/<span class="badge[^"]*"[^>]*>(Off|Shutting down)<\/span>/);
   }
 
   const unpoweredDetail = renderToStaticMarkup(
@@ -136,7 +136,7 @@ test("gates power switching by stop-pool / start-pool capabilities, null revisio
   expect(viewerList.match(/disabled=""/g)).toHaveLength(3);
   expect(viewerList).toContain(">On</span>");
   expect(viewerList).toContain(">Off</span>");
-  expect(viewerList).toContain(">Draining</span>");
+  expect(viewerList).toContain(">Shutting down</span>");
 
   const viewerSwitch = findAll(<PoolPowerSwitch pool={poolOn} controls={viewer} />, (el) => el.props.role === "switch")[0]!;
   expect(viewerSwitch.props.disabled).toBe(true);
@@ -195,9 +195,9 @@ test("shows the draining blocked note when provider writes are off or retirement
     allowed: () => false,
     gates: { writesEnabled: false, missingRetirementChecks: [] },
   });
-  const writesOffMsg = "The manager will drain runners when provider writes are enabled.";
+  const writesOffMsg = "Runners will shut down once changes to Bunny are turned on.";
 
-  // Shown for a draining pool in both Pools list and pool detail page (even for read-only users).
+  // Shown for a shutting-down pool in both Pools list and pool detail page (even for read-only users).
   const drainingList = renderToStaticMarkup(<PoolDirectory pools={[poolOn, poolOff, poolDraining]} power={writesOff} />);
   expect(drainingList.match(new RegExp(writesOffMsg, "g"))).toHaveLength(1);
 
@@ -211,11 +211,11 @@ test("shows the draining blocked note when provider writes are off or retirement
   expect(renderToStaticMarkup(<PoolsPanel pool={poolOff} status="" actions={{ deleting: new Set(), power: writesOff }} />))
     .not.toContain(writesOffMsg);
 
-  // Also shows missing retirement checks warning when writes are enabled.
+  // Also shows missing safety checks warning when writes are enabled.
   const unverified = makeControls({
     gates: { writesEnabled: true, missingRetirementChecks: ["pool-draining"] },
   });
-  const unverifiedMsg = "The manager needs verified retirement checks before it can drain this pool.";
+  const unverifiedMsg = "The safety checks before removing runners need to pass before this pool can shut down.";
   expect(renderToStaticMarkup(<PoolDirectory pools={[poolDraining]} power={unverified} />)).toContain(unverifiedMsg);
   expect(renderToStaticMarkup(<PoolsPanel pool={poolDraining} status="" actions={{ deleting: new Set(), power: unverified }} />))
     .toContain(unverifiedMsg);
@@ -269,7 +269,7 @@ test("toggling the switch sends PUT /v1/pools/{id}/power through the manager ope
   (panelSwitch.props.onClick as () => void)();
   const offResponse = await pendingResponse!;
   expect(offResponse.status).toBe(202);
-  expect(await powerChangeMessage(offResponse, false)).toBe("Pool turned off. Follow its drain progress here.");
+  expect(await powerChangeMessage(offResponse, false)).toBe("Pool turned off. Follow shutdown progress here.");
   expect(store.listPools("*")[0]!.powerOff).toBe(true);
 
   // Toggle back on from the shared PoolPowerSwitch used in Pools list rows.
@@ -284,6 +284,6 @@ test("toggling the switch sends PUT /v1/pools/{id}/power through the manager ope
   const onResponse = await pendingResponse!;
   expect(onResponse.status).toBe(202);
   expect(await powerChangeMessage(onResponse, true))
-    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
+    .toBe("Pool turned on. No scaling settings are saved, so no runners will start.");
   expect(store.listPools("*")[0]!.powerOff).toBeUndefined();
 });

@@ -15,24 +15,25 @@ const view = (overrides: Partial<ReleasesView>): ReleasesView => ({
   checkedAt: 1, error: null, manager: { version: "0.2.0", updateAvailable: true }, registryConfigured: true, pools: [], ...overrides,
 });
 
-test("describes each pool's release and how many runners still run an older one", () => {
+test("describes each pool's version and how many runners still run an older one", () => {
   expect(describePoolRelease({ ...pool, runners: 3, outdated: 0 })).toBe("Pool pool-a runs 0.2.0 (3 runners).");
-  expect(describePoolRelease({ ...pool, runners: 3, outdated: 1 })).toBe("Pool pool-a runs 0.2.0 (3 runners, 1 on an older release).");
-  expect(describePoolRelease({ ...pool, runners: 1, outdated: 1 })).toBe("Pool pool-a runs 0.2.0 (1 runner, all on an older release).");
+  expect(describePoolRelease({ ...pool, runners: 3, outdated: 1 })).toBe("Pool pool-a runs 0.2.0 (3 runners, 1 on an older version).");
+  expect(describePoolRelease({ ...pool, runners: 1, outdated: 1 })).toBe("Pool pool-a runs 0.2.0 (1 runner, all on an older version).");
 });
 
-test("the manager's update notice and a failed check are worded for the reader", () => {
-  expect(managerNotice(view({}))).toContain("Release 0.3.0 is out; this manager runs 0.2.0.");
+test("MagicKites's update notice and a failed check are worded for the reader", () => {
+  expect(managerNotice(view({}))).toContain("Version 0.3.0 is out; MagicKites is running 0.2.0.");
   expect(managerNotice(view({ manager: { version: "0.3.0", updateAvailable: false } }))).toBeNull();
   expect(checkProblem(view({}))).toBeNull();
-  expect(checkProblem(view({ error: "unavailable" }))).toBe("The last update check failed: GitHub couldn't be reached.");
+  expect(checkProblem(view({ error: "unavailable" }))).toBe("Couldn't check for new versions: GitHub couldn't be reached.");
+  expect(checkProblem(view({ error: "unexpected-gateway-error" }))).toBe("Couldn't check for new versions: unexpected gateway error.");
   expect(registryNotice(view({}))).toBeNull();
-  expect(registryNotice(view({ registryConfigured: false }))).toContain("BK_BUNNY_RELEASE_REGISTRY_ID");
+  expect(registryNotice(view({ registryConfigured: false }))).toContain("Bunny image registry");
 });
 
-test("describes a release change in the activity feed", () => {
+test("describes a version change in the activity feed", () => {
   expect(describeActivity({ at: 1, kind: "release", poolId: "pool-a", actor: "github:7", action: "release-changed", detail: { version: "0.3.0", previousVersion: "0.2.0" } }))
-    .toBe("Release for pool pool-a changed from 0.2.0 to 0.3.0 by GitHub user 7.");
+    .toBe("Version for pool pool-a changed from 0.2.0 to 0.3.0 by GitHub user 7.");
 });
 
 test("summarizes fleet-wide version drift, separating latest-release coverage from pool-target convergence", () => {
@@ -138,5 +139,5 @@ test("filters pools by status and search text, formats short digests, and explai
   expect(shortDigest(digest("a"))).toBe("sha256:aaaaaaaaaaaa");
   expect(shortDigest(null)).toBeNull();
   expect(describeRolloutSafety(pools[2]!)).toContain("one at a time");
-  expect(describeRolloutSafety(pools[2]!)).toContain("Rollback restores 0.2.0 (sha256:eeeeeeeeeeee)");
+  expect(describeRolloutSafety(pools[2]!)).toContain("Going back restores 0.2.0 (sha256:eeeeeeeeeeee)");
 });

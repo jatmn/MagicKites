@@ -49,10 +49,10 @@ test("formats executive durations and percentages cleanly", () => {
   expect(formatDurationSeconds(null)).toBe("—");
   expect(formatDurationSeconds(0)).toBe("0 s");
   expect(formatDurationSeconds(12.44)).toBe("12.4 s");
-  expect(formatDurationSeconds(135)).toBe("2m 15s");
-  expect(formatDurationSeconds(3660)).toBe("1h 1m");
+  expect(formatDurationSeconds(135)).toBe("2 min 15 s");
+  expect(formatDurationSeconds(3660)).toBe("1 h 1 min");
   expect(formatDurationPair(null, null)).toBeNull();
-  expect(formatDurationPair(12.44, 135)).toBe("12.4 s / 2m 15s");
+  expect(formatDurationPair(12.44, 135)).toBe("12.4 s / 2 min 15 s");
   expect(formatDurationPair(12.44, null)).toBe("12.4 s / —");
   expect(formatPercent(98.76)).toBe("98.8%");
   expect(formatPercent(undefined)).toBe("—");
@@ -100,6 +100,6 @@ test("exports structured JSON report preserving runnerReported metadata", () => 
     reports: { oomKills: report, cpuCores: report },
   }));
   expect(parsed.exportedAt).toBe("2026-01-01T00:00:00.000Z");
-  expect(parsed.reports.oomKills).toMatchObject({ label: "Jobs stopped for running out of memory", unit: "kills", runnerReported: true });
+  expect(parsed.reports.oomKills).toMatchObject({ label: "Jobs stopped for running out of memory", unit: "jobs", runnerReported: true });
   expect(parsed.reports.cpuCores).toMatchObject({ label: "CPU average", unit: "cores", runnerReported: false });
 });

@@ -6,10 +6,11 @@ import {
   type AnalyticsFilter, type AnalyticsFilters, type AnalyticsMetric, type AnalyticsResponse,
   type AnalyticsDashboardResponse, type AnalyticsSummary, type AnalyticsEvent, type TrendPolarity,
 } from "../../packages/metrics/analytics.ts";
-import { countOpenAlerts } from "./activity-model.ts";
+import { countOpenAlerts, describeEventKind, describeOperationAction } from "./activity-model.ts";
 import {
   analyticsKpiLabels, analyticsMetaLabels, analyticsPanelTitles, metricDisplay, metricGroupLabels,
 } from "./analytics-labels.ts";
+import { formatDisplaySizeLabel } from "./dashboard-labels.ts";
 import {
   analyticsCsv, analyticsDate, analyticsJsonReport, analyticsNumber, computeTrendDelta,
   formatDurationPair, formatDurationSeconds, formatPercent, formatTrendDelta, hasMeasurements,
@@ -185,10 +186,10 @@ export function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[
       title: "Memory",
       tab: "resources",
       metrics: ["ramBytes"],
-      unit: "GiB",
+      unit: "GB",
       summaryText: (r) => {
         const val = latestPointValue(r.ramBytes);
-        return val === null ? "—" : `${analyticsNumber.format(Math.round(val * 100) / 100)} GiB`;
+        return val === null ? "—" : `${analyticsNumber.format(Math.round(val * 100) / 100)} GB`;
       },
     },
     {
@@ -238,14 +239,14 @@ export function overviewSparkSpecs(canSeeCost: boolean): readonly SparkTileSpec[
 }
 
 const metricCoverage: Record<typeof analyticsMetrics[AnalyticsMetric]["type"], string> = {
-  utilization: "Stored runner counts sample every five minutes. Busy and idle counts need readable Buildkite activity.",
-  registration: "Time from creating a runner to its first verified Buildkite connection.",
-  jobs: "From completed command jobs visible to Buildkite’s API. Unseen jobs and gaps without reads leave spaces.",
+  utilization: "Runner counts are saved every 5 minutes. Busy and idle counts need Buildkite job data.",
+  registration: "Time from starting a runner until it first connects to Buildkite.",
+  jobs: "From completed jobs reported by Buildkite. Missing reads leave gaps.",
   jobTelemetry: analyticsMetaLabels.runnerReportedTooltip,
-  resources: "From Bunny container measurements. Missing readings leave gaps.",
-  lifetime: "Container runtime uses the span between first and last seen Bunny minutes. Runner hours sum those times.",
-  operations: "Uses recorded lifecycle action outcomes. Pool-wide actions can lack a runner, region, or release.",
-  cost: "Uses measured Bunny usage and the active rate card. Build minutes come from completed Buildkite command jobs.",
+  resources: "From Bunny runner measurements. Missing readings leave gaps.",
+  lifetime: "Time from when a runner starts to when it stops on Bunny. Runner hours add those up.",
+  operations: "From recorded runner and scaling actions. Pool-wide actions don't belong to one runner, region or version.",
+  cost: "From Bunny usage and your saved Bunny prices. Build minutes come from completed Buildkite jobs.",
 };
 
 const nonStackableMetrics = new Set<AnalyticsMetric>([
@@ -262,7 +263,7 @@ async function fetchAnalytics<T>(path: string, signal: AbortSignal): Promise<T> 
     signal: AbortSignal.any([AbortSignal.timeout(9_000), signal]),
   });
   if (response.status === 401) throw new Error("Sign in again to view analytics.");
-  if (response.status === 422) throw new Error("Too many series. Filter by pool, runner, size, region, or release, or select a shorter range.");
+  if (response.status === 422) throw new Error("Too many series. Filter by pool, runner, size, region, or version, or select a shorter range.");
   if (response.status === 400) throw new Error("Choose a valid date range within retained history, up to one year.");
   if (!response.ok) throw new Error("Analytics is unavailable right now.");
   return await response.json() as T;
@@ -290,8 +291,8 @@ function EventLinks({ events, moreEvents }: { events: AnalyticsEvent[]; moreEven
   return <details className="analytics-detail">
     <summary>Activity markers ({events.length}{moreEvents ? "+" : ""})</summary>
     <ul>{events.map((event) => <li key={event.id}>
-      <a href={analyticsEventHref(event)}>{analyticsDate.format(event.at)} · {event.poolId} · {event.kind}</a>
-      {" "} {event.action}{event.outcome ? ` · ${event.outcome}` : ""}
+      <a href={analyticsEventHref(event)}>{analyticsDate.format(event.at)} · {event.poolId} · {describeEventKind(event.kind)}</a>
+      {" "}· {describeOperationAction(event.action)}
     </li>)}</ul>
     {moreEvents && <p className="muted">Showing the newest markers. Choose a shorter date range to see earlier events.</p>}
   </details>;
@@ -309,8 +310,8 @@ function RecentMeasurements({ data }: { data: AnalyticsResponse }) {
     ...(data.previous ? recent(data.previous.series, data.previous.from, "Previous") : []),
   ].sort((a, b) => b.time - a.time).slice(0, 25) : [];
   return <details className="analytics-detail" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>Recent plotted values</summary>
-    {open && <div className="table-wrap" tabIndex={0} role="region" aria-label="Recent plotted values">
+    <summary>Recent data points</summary>
+    {open && <div className="table-wrap" tabIndex={0} role="region" aria-label="Recent data points">
       <table><thead><tr>{["When", "Group", "Period", "Value"].map((label) => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{rows.map(({ key, label, time, period, value }) => <tr key={key}>
           <td>{analyticsDate.format(time)}</td><td>{label}</td><td>{period}</td><td>{analyticsNumber.format(value!)}</td>
@@ -330,11 +331,14 @@ function ReportChart({ data, title, unit, stack, link, fullRange }: {
     () => (separate && previous ? { ...data, ...previous, current: previous.series, previous: null, events: [] } : null),
     [data, previous, separate],
   );
+  if (!separate && !hasMeasurements(data) && data.events.length === 0) {
+    return <p className="analytics-chart-empty-row" role="status">{analyticsMetaLabels.noMeasurements}</p>;
+  }
   return <Suspense fallback={<div className="analytics-chart-frame">
     <div className="history-chart analytics-chart" />
     <p className="analytics-chart-empty" role="status">Loading chart…</p>
   </div>}>
-    {separate && <p className="muted">Stored intervals use their original clock boundaries. The periods appear separately so different elapsed intervals are not overlaid.</p>}
+    {separate && <p className="muted">Current and previous periods are shown separately so different time windows aren&apos;t mixed.</p>}
     {separate && <p className="muted">Current period</p>}
     <AnalyticsChart data={currentData} label={title} unit={unit} stacked={stack} link={link} fullRange={fullRange} />
     {previousData && <>
@@ -395,7 +399,7 @@ function formatCostStat(value: number | null, incomplete: boolean): {
     return incomplete
       ? {
         value: formatted,
-        badges: <span className="badge attention" title={analyticsMetaLabels.partialCostTooltip}>{analyticsMetaLabels.partialBadge}</span>,
+        badges: <span className="badge attention" title={analyticsMetaLabels.partialCostTooltip}>{analyticsMetaLabels.someUsageNotPriced}</span>,
       }
       : { value: formatted };
   }
@@ -530,7 +534,7 @@ export function OverviewStatusHeader({ summary, fleet, canSeeCost, compare, live
       empty={queueEmpty}
       tone={queueTone}
       badges={queueBadges}
-      valueTitle={queueEmpty ? "Live queue depth is unavailable until fleet status loads." : undefined}
+      valueTitle={queueEmpty ? "Live count of jobs waiting is unavailable until fleet status loads." : undefined}
       help={analyticsKpiLabels.queueDepth.tooltip}
       detail={queueDetail}
       href={liveQueue !== undefined ? dashboardHref({ section: "jobs" }) : undefined}
@@ -591,7 +595,7 @@ function formatRunnersBySizeSummary(report?: AnalyticsResponse): { value: string
   const chosen = latest.length > 0 ? latest : peaks;
   if (chosen.length > 0) {
     return {
-      value: chosen.map(({ label, count }) => `${analyticsNumber.format(count)} × ${label.split(" · ")[0]}`).join(", "),
+      value: chosen.map(({ label, count }) => `${analyticsNumber.format(count)} × ${formatDisplaySizeLabel(label.split(" · ")[0])}`).join(", "),
       detail: `${chosen.length} ${chosen.length === 1 ? "size" : "sizes"} ${latest.length > 0 ? "in range" : "peak in range"}`,
     };
   }
@@ -659,12 +663,12 @@ export function DrilldownKpis({ tab, summary, reports, containers, canSeeCost, c
         valueTitle={cpuLatest === null ? "No CPU measurements in this range." : undefined}
         help={analyticsKpiLabels.cpuAverage.tooltip} />
       <StatCard label={analyticsKpiLabels.memoryAverage.label}
-        value={ramLatest === null ? "—" : `${analyticsNumber.format(Math.round(ramLatest * 100) / 100)} GiB`}
+        value={ramLatest === null ? "—" : `${analyticsNumber.format(Math.round(ramLatest * 100) / 100)} GB`}
         empty={ramLatest === null}
         valueTitle={ramLatest === null ? "No memory measurements in this range." : undefined}
         help={analyticsKpiLabels.memoryAverage.tooltip} />
       <StatCard label={analyticsKpiLabels.runnerDisk.label}
-        value={diskLatest === null ? "—" : `${analyticsNumber.format(Math.round(diskLatest * 100) / 100)} GiB`}
+        value={diskLatest === null ? "—" : `${analyticsNumber.format(Math.round(diskLatest * 100) / 100)} GB`}
         empty={diskLatest === null}
         valueTitle={diskLatest === null ? "No temporary disk measurements in this range." : undefined}
         help={analyticsKpiLabels.runnerDisk.tooltip} />
@@ -786,16 +790,16 @@ export function ContainerTimes({ summary }: { summary: ContainerSummary }) {
       {["Under 5 min", "5–30 min", "30 min–2 h", "2–12 h", "12 h or more"].map((label, index) => (
         <StatCard key={label} label={label} value={analyticsNumber.format(summary.lifetimeCounts![index] ?? 0)} />
       ))}
-    </div> : <p className="muted">No completed containers in these dates.</p>}
+    </div> : <p className="muted">No finished runners in these dates.</p>}
     <details className="analytics-detail">
-      <summary>Uptime by container</summary>
-      {summary.containersList?.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Container uptime">
-        <table><thead><tr>{["Container", "Runner", "Pool", "Hours running", "Status"].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <summary>Uptime by runner</summary>
+      {summary.containersList?.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Runner uptime">
+        <table><thead><tr>{["Runner", "Pool", "Hours running", "Status"].map((label) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
           <tbody>{summary.containersList.map(({ podId, runner, poolId, hours, ended }) => <tr key={podId}>
-            <td>{podId}</td><td>{runner}</td><td>{poolId}</td><td>{analyticsNumber.format(hours)}</td><td>{ended ? "Completed" : "End unconfirmed"}</td>
+            <td>{runner}</td><td>{poolId}</td><td>{analyticsNumber.format(hours)}</td><td>{ended ? "Finished" : "Still running or not confirmed"}</td>
           </tr>)}</tbody></table>
-      </div> : <p className="muted">No container uptime for these filters and dates.</p>}
-      {summary.moreContainers && <p className="muted">Showing the 50 longest container runtimes. Narrow the filters to inspect others.</p>}
+      </div> : <p className="muted">No runner uptime for these filters and dates.</p>}
+      {summary.moreContainers && <p className="muted">Showing the 50 runners that ran longest. Narrow the filters to see others.</p>}
     </details>
   </div>;
 }
@@ -1140,7 +1144,7 @@ export function AnalyticsDashboard({
       <div className="analytics-actions">
         <label><input type="checkbox" checked={compare} onChange={(event) => setCompare(event.target.checked)} /> Compare previous period</label>
         {allowStack && <label><input type="checkbox" checked={stacked} onChange={(event) => setStacked(event.target.checked)} /> Stacked</label>}
-        <label><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Event markers</label>
+        <label title="Show vertical markers on charts when scaling or runner actions happened."><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Show activity markers</label>
         <label><input type="checkbox" checked={fullRange} onChange={(event) => setFullRange(event.target.checked)} /> {analyticsMetaLabels.fullRangeToggle}</label>
         {hasData && !series.isError && <>
           <Button onClick={() => downloadCsv(exportReports)}>Download CSV</Button>
@@ -1149,7 +1153,7 @@ export function AnalyticsDashboard({
       </div>
       <p className="muted analytics-status" role="status">{status}</p>
       {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
-      {ratesMissing && <p>Add a rate card to price measured usage.</p>}
+      {ratesMissing && <p>Add your Bunny prices in Costs to see costs.</p>}
       {active && detailData && !series.isError && <>
         <ReportChart data={detailData} title={customDefinition.label} unit={customDefinition.unit}
           stack={stacked && allowStack} link={link} fullRange={fullRange} />
@@ -1189,7 +1193,7 @@ export function AnalyticsDashboard({
         <div className="analytics-overflow-menu">
           <label><input type="checkbox" checked={compare} onChange={(event) => setCompare(event.target.checked)} /> Compare previous period</label>
           {allowStack && <label><input type="checkbox" checked={stacked} onChange={(event) => setStacked(event.target.checked)} /> Stacked</label>}
-          <label><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Event markers</label>
+          <label title="Show vertical markers on charts when scaling or runner actions happened."><input type="checkbox" checked={showEvents} onChange={(event) => setShowEvents(event.target.checked)} /> Show activity markers</label>
           <div className="analytics-overflow-actions">
             <Button type="button" disabled={!hasData || series.isError} onClick={() => downloadCsv(exportReports)}>Download CSV</Button>
             <Button type="button" disabled={!hasData || series.isError} onClick={downloadJson}>Download JSON</Button>
@@ -1256,7 +1260,7 @@ export function AnalyticsDashboard({
     <p className="muted analytics-status" role="status">{status}</p>
     {choices.isError && <p className="muted">Some historical filters are unavailable. <Button onClick={() => void choices.refetch()}>Retry filters</Button></p>}
     {series.isError && <Button onClick={() => void series.refetch()}>Retry analytics</Button>}
-    {ratesMissing && <p><a href="#/usage">Add a rate card in Usage</a></p>}
+    {ratesMissing && <p><a href="#/usage">Add your Bunny prices in Costs to see costs</a></p>}
     {hasPrior && <p className="muted">Previous period · {analyticsDate.format(hasPrior.from)} to {analyticsDate.format(hasPrior.to)}</p>}
     <div role="tabpanel" id={`analytics-panel-${shownTab}`} aria-labelledby={`analytics-tab-${shownTab}`} className="analytics-tab-panel">
       {shownTab === "overview" && ready && <>
@@ -1338,7 +1342,7 @@ export function AnalyticsDashboard({
           {shownTab === "resources" && `${metricCoverage.resources} ${analyticsMetaLabels.gapsNote}.`}
           {shownTab === "runners" && `${metricCoverage.lifetime} ${analyticsMetaLabels.gapsNote}.`}
           {shownTab === "cost" && `${metricCoverage.cost} ${analyticsMetaLabels.gapsNote}.`}
-          {shownTab === "regions" && <>Grouped by Bunny region. {analyticsMetaLabels.gapsNote}.{canSeeCost && <>{" "}<a href={dashboardHref({ section: "savings" })}>Compare regional transfer rates in Savings →</a></>}</>}
+          {shownTab === "regions" && <>Grouped by Bunny region. {analyticsMetaLabels.gapsNote}.{canSeeCost && <>{" "}<a href={dashboardHref({ section: "savings" })}>Compare regional data prices in Savings →</a></>}</>}
           {shownTab === "operations" && `${metricCoverage.operations} ${analyticsMetaLabels.gapsNote}.`}
         </p>
 
@@ -1429,7 +1433,7 @@ export function AnalyticsDashboard({
         </section>}
 
         {active && shownTab === "runners" && containers.data && <ContainerTimes summary={containers.data} />}
-        {active && shownTab === "runners" && containers.isError && <p className="muted">Container runtimes are unavailable. <Button onClick={() => void containers.refetch()}>Retry</Button></p>}
+        {active && shownTab === "runners" && containers.isError && <p className="muted">Runner uptime isn&apos;t available right now. <Button onClick={() => void containers.refetch()}>Retry</Button></p>}
       </>}
     </div>
 

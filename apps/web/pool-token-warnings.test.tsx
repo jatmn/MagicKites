@@ -18,33 +18,33 @@ test("preflightWarningDetails prefers structured warningDetails and falls back t
 
 test("classifyPoolTokenWarning prefers stable codes over English prose and falls back for unknown codes", () => {
   expect(classifyPoolTokenWarning("Arbitrary future rewording", "token-missing-run-jobs")).toMatchObject({
-    label: "Token permission",
+    label: "Token permissions",
     tone: "critical",
   });
   expect(classifyPoolTokenWarning("Arbitrary future rewording", "token-unverified")).toMatchObject({
-    label: "Token verification",
+    label: "Token check",
     tone: "attention",
     unverified: true,
   });
   expect(classifyPoolTokenWarning("Arbitrary future rewording", "queue-dispatch-paused")).toMatchObject({
-    label: "Queue dispatch",
+    label: "Queue paused",
     tone: "attention",
   });
   expect(classifyPoolTokenWarning("Arbitrary future rewording", "token-ip-allow-list")).toMatchObject({
-    label: "IP allow list",
+    label: "Allowed IP addresses",
     tone: "attention",
   });
   expect(classifyPoolTokenWarning("Arbitrary future rewording", "scaling-policy-unconfirmed")).toMatchObject({
-    label: "Scaling policy",
+    label: "Scaling settings",
     tone: "attention",
   });
   // Unknown code falls back to prose matching.
   expect(classifyPoolTokenWarning("Queue dispatch is paused in Buildkite.", "future-code")).toMatchObject({
-    label: "Queue dispatch",
+    label: "Queue paused",
     tone: "attention",
   });
   expect(classifyPoolTokenWarning("Completely custom notice.", "future-code")).toEqual({
-    label: "Preflight notice",
+    label: "Check before you scale",
     tone: "attention",
   });
 });
@@ -56,10 +56,10 @@ test("PoolTokenWarnings renders structured warningDetails including scaling-poli
   ]} />);
   expect(html).toContain("Action required");
   expect(html).toContain("Saved with 2 warnings");
-  expect(html).toContain("Token permission");
-  expect(html).toContain("Scaling policy");
+  expect(html).toContain("Token permissions");
+  expect(html).toContain("Scaling settings");
   expect(html).toContain("Reworded permission notice.");
   expect(html).toContain("Reworded scaling notice.");
-  expect(html).toContain("Enable the Run jobs permission");
-  expect(html).toContain("Open the pool’s Settings and save a scaling policy");
+  expect(html).toContain("Turn on the Run jobs permission");
+  expect(html).toContain("Open the pool&#x27;s Settings and save scaling settings");
 });

@@ -62,11 +62,11 @@ function makeRow(
   };
 }
 
-test("labels memory as Supervised job memory under supervisor enforcement and Container memory otherwise", () => {
+test("distinguishes Job memory in use from Runner memory in use and reports plain-language limit enforcement modes", () => {
   const baseReported = {
     receivedAt: 1_700_000_000_000,
     memoryBytes: 64 * 2 ** 20,
-    memoryPressure: null,
+    memoryPressure: 12,
     oomKills: 0,
     throttledSeconds: 0.5,
     buildsBytes: 4096,
@@ -77,36 +77,37 @@ test("labels memory as Supervised job memory under supervisor enforcement and Co
   const supervisorHtml = renderToStaticMarkup(
     <RunnerDetail row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })} viewLogs={false} />,
   );
-  expect(supervisorHtml).toContain("<dt>Supervised job memory</dt><dd>64 MiB</dd>");
+  expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
+  expect(supervisorHtml).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
   expect(supervisorHtml).not.toContain("Container memory");
-  expect(supervisorHtml).toContain("Enforced (in-container supervisor)");
+  expect(supervisorHtml).toContain("Enforced by runner");
   expect(supervisorHtml).toContain('class="badge good"');
   expect(supervisorHtml.toLowerCase()).not.toContain("ceiling");
 
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
     const reported = mode === undefined ? baseReported : { ...baseReported, limitEnforcement: mode };
     const html = renderToStaticMarkup(<RunnerDetail row={makeRow(reported)} viewLogs={false} />);
-    expect(html).toContain("<dt>Container memory</dt><dd>64 MiB</dd>");
-    expect(html).not.toContain("Supervised job memory");
+    expect(html).toContain("<dt>Runner memory in use</dt><dd>64 MB</dd>");
+    expect(html).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
     if (mode === "cgroup-v2") {
-      expect(html).toContain("Enforced (cgroup v2)");
+      expect(html).toContain("Enforced by Linux");
       expect(html).toContain('class="badge good"');
     } else if (mode === "none") {
-      expect(html).toContain("Not enforced (pod maximum applies)");
+      expect(html).toContain("Not enforced (Bunny&#x27;s maximum applies)");
       expect(html).toContain('class="badge attention"');
       expect(html).not.toContain(">Enforced<");
     } else {
-      expect(html).toContain(">Unverified<");
+      expect(html).toContain(">Not checked<");
       expect(html).not.toContain(">Enforced<");
     }
     expect(html.toLowerCase()).not.toContain("ceiling");
   }
 });
 
-test("shows Unverified (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
+test("shows Not checked (never Enforced) when limits are configured but runner telemetry has not arrived yet", () => {
   const html = renderToStaticMarkup(<RunnerDetail row={makeRow(null)} viewLogs={false} />);
   expect(html).toContain("<dt>Limit enforcement</dt>");
-  expect(html).toContain(">Unverified<");
+  expect(html).toContain(">Not checked<");
   expect(html).not.toContain(">Enforced<");
   expect(html).not.toContain("Not enforced");
 });

@@ -107,7 +107,7 @@ export function scalingProfileDraft(
   return { ...next, mode: "queue", poolIdleMinutes: String(minutes) };
 }
 
-export const queueScalingHint = "For a dedicated queue with Buildkite advanced queue metrics. Start one runner per scheduled or running job, up to the target. After continuous idle time, drain to zero. The next build waits for startup. Missing metrics hold capacity.";
+export const queueScalingHint = "Starts one runner for each waiting or running job, up to the maximum, and shuts them all down after the idle time. The next build waits for a runner to start. Needs a dedicated Buildkite queue.";
 
 /** Build a scaling policy payload. Refresh left blank means off. */
 export function policyFromFields(fields: {
@@ -153,10 +153,10 @@ export function describeScalingClamps(
   const opAtEffective = operatingMaximum !== null && operatingMaximum <= effectiveOperatingMaximum;
   const ceilingAtEffective = adminCeiling !== null && adminCeiling <= effectiveOperatingMaximum;
   const limitReason = opAtEffective && ceilingAtEffective
-    ? "by both the pool Maximum runners cap and Maximum runners right now"
+    ? "by both Maximum runners and Maximum runners right now"
     : opAtEffective ? "by Maximum runners right now"
-    : ceilingAtEffective ? "by the pool Maximum runners cap"
-    : "by the effective runner limit";
+    : ceilingAtEffective ? "by Maximum runners"
+    : "by Runners allowed now";
   const orderedKeys = [
     "fixedCount",
     "idleMin",
@@ -171,8 +171,8 @@ export function describeScalingClamps(
       const label = labels[key] ?? key;
       const reason = effective === effectiveOperatingMaximum
         ? limitReason
-        : `(effective limit: ${effectiveOperatingMaximum})`;
-      messages.push(`${label} is saved as ${saved}, clamped to ${effective} ${reason}.`);
+        : `(runners allowed now: ${effectiveOperatingMaximum})`;
+      messages.push(`${label} is saved as ${saved}, limited to ${effective} ${reason}.`);
     }
   }
   return messages;
@@ -208,13 +208,13 @@ export interface PoolBurstinessSummary {
   baselineRunners: number;
 }
 
-/** Format a duration in whole minutes concisely (e.g. "0m", "45m", "2h", "2h 15m"). */
+/** Format a duration in whole minutes concisely (e.g. "0 min", "45 min", "2 h", "2 h 15 min"). */
 export function formatDurationMinutes(minutes: number): string {
   const whole = Math.max(0, Math.round(minutes));
-  if (whole < 60) return `${whole}m`;
+  if (whole < 60) return `${whole} min`;
   const hours = Math.floor(whole / 60);
   const rem = whole % 60;
-  return rem === 0 ? `${hours}h` : `${hours}h ${rem}m`;
+  return rem === 0 ? `${hours} h` : `${hours} h ${rem} min`;
 }
 
 /** Summarize 24h job activity burstiness and estimated daily idle runner-hours saved by scale-to-zero. */

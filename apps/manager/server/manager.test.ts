@@ -2804,7 +2804,10 @@ test("a failed Bunny startup inventory check is logged and visible to installati
     const { alerts } = await response.json();
     const startup = alerts.find(({ kind }: { kind: string }) => kind === "inventory-startup-failed");
     if (grants.endsWith("*")) {
-      expect(startup).toMatchObject({ message: expect.stringContaining("startup check could not list Bunny apps (forbidden, HTTP 403, scopedApiKey.forbidden)") });
+      expect(startup).toMatchObject({
+        message: expect.stringContaining("MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps."),
+        technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
+      });
     } else expect(startup).toBeUndefined();
     expect(f.observe.query("SELECT id FROM operations").all()).toEqual([]);
   }
@@ -4503,7 +4506,7 @@ test("startup Bunny permission probe logs missing Statistics with runbook, expos
     kind: "bunny-statistics-permission-missing",
     severity: "warning",
     link: "#/settings",
-    message: expect.stringContaining("Bunny key lacks Statistics permission: CPU, RAM and cost readings disabled"),
+    message: expect.stringContaining("MagicKites' Bunny key is missing the Statistics permission, so CPU, memory, and cost readings are turned off"),
   }));
 
   // Single-pool viewer does not see fleet-only permission alerts and gets 403 on installation fleet policy.

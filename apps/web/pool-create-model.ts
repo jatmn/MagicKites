@@ -97,7 +97,7 @@ export function resolveCreateResourceLimits(
   if (!cpuText) {
     return {
       field: "poolLimitCpu",
-      error: `Enter maximum CPU in cores (up to ${maxCpuCores}) or choose a preset size.`,
+      error: `Enter CPU limit in cores (up to ${maxCpuCores}) or choose a preset size.`,
     };
   }
   const cpuCores = Number(cpuText);
@@ -106,38 +106,39 @@ export function resolveCreateResourceLimits(
   if (invalidRunnerLimit({ cpuMillis: parsedCpuMillis }, ceiling) === "cpuMillis") {
     return {
       field: "poolLimitCpu",
-      error: `Enter maximum CPU in increments of 0.001 cores, up to ${maxCpuCores} cores.`,
+      error: `Enter CPU limit in increments of 0.001 cores, up to ${maxCpuCores} cores.`,
     };
   }
 
   const memText = input.customMemory.trim();
   const roundedCpu = Math.round((parsedCpuMillis / 1_000) * 1_000) / 1_000;
+  const cpuWord = roundedCpu === 1 ? "core" : "cores";
   if (!memText) {
     const defaulted = defaultMemoryMiBForCpu(parsedCpuMillis / 1_000, ceiling);
     if (!defaulted) {
       return {
         field: "poolLimitMemory",
-        error: `Enter maximum memory in MiB (up to ${maxMemoryMiB} MiB) or choose a preset size.`,
+        error: `Enter memory limit in MB (up to ${maxMemoryMiB} MB) or choose a preset size.`,
       };
     }
     return {
       value: { cpuMillis: parsedCpuMillis, memoryMiB: defaulted.memoryMiB },
       label: defaulted.capped
-        ? `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, capped to pod maximum)`
-        : `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(defaulted.memoryMiB)}, 4 GiB/vCPU default)`,
+        ? `Custom (${roundedCpu} ${cpuWord} / ${formatMemoryMiB(defaulted.memoryMiB)}, limited to Bunny's maximum)`
+        : `Custom (${roundedCpu} ${cpuWord} / ${formatMemoryMiB(defaulted.memoryMiB)}, 4 GB/core default)`,
     };
   }
   const memoryMiB = Number(memText);
   if (invalidRunnerLimit({ memoryMiB }, ceiling) === "memoryMiB") {
     return {
       field: "poolLimitMemory",
-      error: `Enter maximum memory as whole MiB, up to ${maxMemoryMiB} MiB.`,
+      error: `Enter memory limit as whole MB, up to ${maxMemoryMiB} MB.`,
     };
   }
 
   return {
     value: { cpuMillis: parsedCpuMillis, memoryMiB },
-    label: `Custom (${roundedCpu} vCPU / ${formatMemoryMiB(memoryMiB)})`,
+    label: `Custom (${roundedCpu} ${cpuWord} / ${formatMemoryMiB(memoryMiB)})`,
   };
 }
 
@@ -157,12 +158,12 @@ export function validatePoolCreateField(
       if (!poolIdPattern.test(value)) return "Use lowercase letters, digits and hyphens, starting with a letter or digit.";
       return undefined;
     case "namePattern":
-      if (!value) return "Enter a runner name pattern such as ci-%02d.";
-      if (!isValidRunnerNamePattern(value)) return "Use lowercase letters, digits, hyphens and one slot such as %02d.";
+      if (!value) return "Enter a runner name template such as ci-%02d.";
+      if (!isValidRunnerNamePattern(value)) return "Use lowercase letters, digits, hyphens and a number placeholder such as %02d.";
       return undefined;
     case "region":
-      if (!value) return "Choose a Bunny region.";
-      if (!regionCodePattern.test(value)) return "Enter a valid Bunny region code.";
+      if (!value) return "Choose a region.";
+      if (!regionCodePattern.test(value)) return "Enter a valid region code.";
       return undefined;
     case "adminCeiling": {
       const n = Number(value);
@@ -172,22 +173,22 @@ export function validatePoolCreateField(
       return undefined;
     }
     case "registryId":
-      return value ? undefined : "Choose a Bunny registry.";
+      return value ? undefined : "Choose an image registry.";
     case "repository":
       if (!value) return "Choose or enter an image repository.";
-      return parseRepository(value) ? undefined : "Use namespace/name format (for example owner/runner).";
+      return parseRepository(value) ? undefined : "Use owner/name format (for example owner/runner).";
     case "namespace":
-      if (!value) return "Enter an image namespace.";
+      if (!value) return "Enter an image owner.";
       return imagePartPattern.test(value) ? undefined : "Use lowercase letters, digits and separators (., _, -, /).";
     case "imageName":
       if (!value) return "Enter an image name.";
       return imagePartPattern.test(value) ? undefined : "Use lowercase letters, digits and separators (., _, -).";
     case "tag":
-      if (!value) return "Choose or enter an image tag.";
-      return imageTagPattern.test(value) ? undefined : "Enter a valid container image tag.";
+      if (!value) return "Choose or enter an image version name.";
+      return imageTagPattern.test(value) ? undefined : "Enter a valid image version name.";
     case "digest":
       if (!value) return undefined;
-      return digestPattern.test(value) ? undefined : "Enter a Linux AMD64 digest starting with sha256: and 64 hex characters.";
+      return digestPattern.test(value) ? undefined : "Enter a Linux AMD64 image ID starting with sha256: and 64 hex characters.";
     case "poolLimitCpu": {
       const res = resolveCreateResourceLimits({ size: "custom", customCpu: value, customMemory: "" }, context.ceiling);
       return "error" in res && res.field === "poolLimitCpu" ? res.error : undefined;
@@ -197,7 +198,7 @@ export function validatePoolCreateField(
       const memoryMiB = Number(value);
       const maxMemoryMiB = Math.floor(context.ceiling.memoryBytes / bytesPerMiB);
       return invalidRunnerLimit({ memoryMiB }, context.ceiling) === "memoryMiB"
-        ? `Enter maximum memory as whole MiB, up to ${maxMemoryMiB} MiB.`
+        ? `Enter memory limit as whole MB, up to ${maxMemoryMiB} MB.`
         : undefined;
     }
     case "fixedCount":
@@ -206,12 +207,12 @@ export function validatePoolCreateField(
       const n = Number(value);
       if (!value || !Number.isSafeInteger(n) || n < 1) return "Enter a whole number of at least 1.";
       if (context.maxRunners !== null && n > context.maxRunners) {
-        return `Must not exceed maximum runners (${context.maxRunners}).`;
+        return `Can't be above maximum runners (${context.maxRunners}).`;
       }
       if (name === "busyTarget" && context.idleMin !== undefined) {
         const min = Number(context.idleMin.trim());
         if (Number.isSafeInteger(min) && min >= 1 && n < min) {
-          return `Must be at least the minimum running while idle (${min}).`;
+          return `Must be at least runners kept ready when idle (${min}).`;
         }
       }
       return undefined;
@@ -338,16 +339,16 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
   const missing: string[] = [];
 
   if (!input.hasQueue) missing.push("Buildkite queue");
-  if (!input.generateToken && !input.hasAgentToken) missing.push("agent token");
-  if (!input.registryLabel) missing.push("registry");
+  if (!input.generateToken && !input.hasAgentToken) missing.push("Buildkite agent token");
+  if (!input.registryLabel) missing.push("image registry");
   if (!input.imageRepository) missing.push("image repository");
-  if (!input.tag.trim()) missing.push("image tag");
+  if (!input.tag.trim()) missing.push("image version name");
   if (!digestPattern.test(input.digest)) {
-    missing.push(input.digestLoading ? "digest resolution" : "Linux AMD64 digest");
+    missing.push(input.digestLoading ? "exact image version lookup" : "exact image version (Linux AMD64)");
   }
-  if (!input.region.trim()) missing.push("Bunny region");
+  if (!input.region.trim()) missing.push("region");
   if (!input.poolId.trim() || !poolIdPattern.test(input.poolId.trim())) missing.push("pool ID");
-  if (!isValidRunnerNamePattern(input.namePattern.trim())) missing.push("runner name pattern");
+  if (!isValidRunnerNamePattern(input.namePattern.trim())) missing.push("runner name template");
   if (input.maxRunners === null) missing.push("maximum runners");
 
   const resolvedSize = resolveCreateResourceLimits(
@@ -362,7 +363,7 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
       extraContainers: input.extraContainers,
       volumes: input.volumes,
     }, input.podCeiling);
-    if (layoutIssues.length > 0) missing.push("pod layout limits");
+    if (layoutIssues.length > 0) missing.push("runner service limits");
   }
 
   const poolId = input.poolId.trim();
@@ -382,7 +383,7 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
 
   const digestText = digestPattern.test(input.digest)
     ? `Verified (${input.digest.slice(0, 19)}…)`
-    : input.digestLoading ? "Resolving Linux AMD64 digest…" : "Pending image selection";
+    : input.digestLoading ? "Looking up exact Linux AMD64 image version…" : "Pending image selection";
 
   const regionLabel = describeBunnyRegionCode(input.region, input.regions);
   const regionText = regionLabel || "Not selected";
@@ -394,18 +395,18 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
     if (input.maxRunners !== null) {
       const totalCpu = Math.round((resolvedSize.value.cpuMillis / 1_000) * input.maxRunners * 1_000) / 1_000;
       const totalMem = formatMemoryMiB(resolvedSize.value.memoryMiB * input.maxRunners);
-      capacityText = `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"} (${totalCpu} vCPU / ${totalMem} max)`;
+      capacityText = `Up to ${input.maxRunners} ${input.maxRunners === 1 ? "runner" : "runners"} (${totalCpu} ${totalCpu === 1 ? "core" : "cores"} / ${totalMem} max)`;
     }
   }
 
-  let scalingText = "No initial policy (set later in Settings)";
+  let scalingText = "No initial scaling (set later in Settings)";
   if (input.initialPolicy) {
     if (input.scalingMode === "fixed") {
-      scalingText = `Fixed · ${input.fixedCount.trim() || "?"} running`;
+      scalingText = `Always ${input.fixedCount.trim() || "?"} runners`;
     } else if (input.scalingMode === "activity") {
-      scalingText = `Scale on activity · ${input.idleMin.trim() || "?"}–${input.busyTarget.trim() || "?"} runners, ${input.poolIdleMinutes.trim() || "?"}m idle`;
+      scalingText = `Follow running jobs · ${input.idleMin.trim() || "?"}–${input.busyTarget.trim() || "?"} runners, ${input.poolIdleMinutes.trim() || "?"} min idle`;
     } else {
-      scalingText = `Queue scale to zero · up to ${input.busyTarget.trim() || "?"}, ${input.poolIdleMinutes.trim() || "?"}m idle`;
+      scalingText = `Follow waiting jobs, down to zero · up to ${input.busyTarget.trim() || "?"}, ${input.poolIdleMinutes.trim() || "?"} min idle`;
     }
   }
 

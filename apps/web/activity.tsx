@@ -4,10 +4,11 @@ import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   activityCategory, activityToCsv, activityToJson, alertFilterCounts, alertKey, canManageAlert, countOpenAlerts,
-  describeActivity, filterActivityEntries, filterAlertsByStatus, formatOperationDuration, operationDurationMs,
-  safeAlertLink, type ActivityFilter, type ActivityView, type AlertSession, type AlertStatusFilter,
-  type AlertsPayload, type AlertView,
+  describeActivity, describeEventKind, describeOperationAction, describeOperationCode, filterActivityEntries,
+  filterAlertsByStatus, formatOperationDuration, operationDurationMs, safeAlertLink, type ActivityFilter,
+  type ActivityView, type AlertSession, type AlertStatusFilter, type AlertsPayload, type AlertView,
 } from "./activity-model.ts";
+import { activityLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
 import { downloadTextFile } from "./fleet-model.ts";
 import { Badge } from "./fleet-view.tsx";
@@ -142,7 +143,7 @@ export async function sendAlertMutation(
     if (!response.ok) return { ok: false, message: await failure(response) };
     return { ok: true, data: await response.json() as AlertsPayload };
   } catch {
-    return { ok: false, message: "Could not reach the manager to update alerts." };
+    return { ok: false, message: "MagicKites didn't respond. Try updating alerts again." };
   }
 }
 
@@ -256,6 +257,10 @@ export function AlertsPanel({ data, session, onUpdated, initialFilter = "open" }
                 {alert.runnerName && <span className="meta-pill">{alert.runnerName}</span>}
               </div>
               <p className="alert-message">{alert.message}</p>
+              {alert.technicalDetail && <details className="technical-details">
+                <summary>Technical details</summary>
+                <p className="muted"><code>{alert.technicalDetail}</code></p>
+              </details>}
               <div className="alert-meta muted">
                 {alert.firstSeenAt !== undefined && <span>
                   {count > 1 || (alert.lastSeenAt !== undefined && alert.lastSeenAt !== alert.firstSeenAt)
@@ -338,11 +343,11 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
     <div className="activity-toolbar">
       <div className="analytics-actions" role="group" aria-label="Filter activity">
         {([
-          ["all", "All"],
-          ["operation", "Operations"],
-          ["settings", "Settings"],
-          ["budget", "Budgets"],
-          ["attention", "Needs attention"],
+          ["all", activityLabels.filterAll],
+          ["operation", activityLabels.filterActions],
+          ["settings", activityLabels.filterSettings],
+          ["budget", activityLabels.filterBudgets],
+          ["attention", activityLabels.filterAttention],
         ] as const).map(([id, label]) =>
           <Button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>)}
       </div>
@@ -352,8 +357,8 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
       </div>}
     </div>
     <div className="filters panel-filters activity-filters">
-      <label className="search">Search activity
-        <input id="activity-search" type="search" value={search} placeholder="Search events, pool, actor, operation…"
+      <label className="search">{activityLabels.searchPlaceholder}
+        <input id="activity-search" type="search" value={search} placeholder={activityLabels.searchPlaceholder}
           autoComplete="off" onChange={(event) => setSearch(event.target.value)} />
       </label>
       {(poolOptions.ids.length > 1 || (poolOptions.ids.length === 1 && poolOptions.hasFleet)) && <label>Pool
@@ -383,10 +388,28 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
                 {entry.poolId
                   ? <a className="meta-pill" href={dashboardHref({ section: "pools", poolId: entry.poolId })}>{entry.poolId}</a>
                   : <span className="meta-pill">Fleet</span>}
-                {duration !== null && <span className="meta-pill meta-duration" title="Operation duration">{formatOperationDuration(duration)}</span>}
+                {duration !== null && <span className="meta-pill meta-duration" title="Action duration">{formatOperationDuration(duration)}</span>}
               </div>
             </td>
-            <td>{describeActivity(entry)}</td>
+            <td>
+              <span>{describeActivity(entry)}</span>
+              {entry.operation && (entry.operation.errorCode || entry.operation.lastOutcome || entry.operation.inventoryFailure) && (
+                <details className="technical-details">
+                  <summary>Technical details</summary>
+                  <p className="muted">
+                    {[
+                      `action: ${entry.action}`,
+                      `phase: ${entry.operation.phase}`,
+                      entry.operation.errorCode ? `code: ${entry.operation.errorCode}` : null,
+                      entry.operation.lastOutcome ? `outcome: ${entry.operation.lastOutcome}` : null,
+                      entry.operation.inventoryFailure
+                        ? `bunny: ${[entry.operation.inventoryFailure.kind, entry.operation.inventoryFailure.status ? `HTTP ${entry.operation.inventoryFailure.status}` : null, entry.operation.inventoryFailure.providerCode ?? null].filter(Boolean).join(" · ")}`
+                        : null,
+                    ].filter(Boolean).join(" · ")}
+                  </p>
+                </details>
+              )}
+            </td>
           </tr>;
         })}</tbody>
       </table>
@@ -404,11 +427,23 @@ function SelectedActivity({ target }: { target: ActivityTarget }) {
   }, queries);
   return <section className="analytics-detail" aria-label="Selected Activity event">
     <h3>Selected event</h3>
-    {isPending ? <p role="status">Loading event…</p> : isError || !data ? <p role="status">This event is unavailable.</p> :
+    {isPending ? <p role="status">Loading event…</p> : isError || !data ? <p role="status">This event is unavailable.</p> : <>
       <p><time dateTime={new Date(data.event.at).toISOString()}>{dateTime.format(data.event.at)}</time>
-        {" · "}{data.event.poolId}{" · "}{data.event.kind}{" · "}{data.event.action}
-        {data.event.outcome && ` · ${data.event.outcome}`}
-      </p>}
+        {" · "}{data.event.poolId}{" · "}{describeEventKind(data.event.kind)}{" · "}{describeOperationAction(data.event.action)}
+        {data.event.outcome ? ` · ${describeOperationCode(data.event.outcome)}` : ""}
+      </p>
+      <details className="technical-details">
+        <summary>Technical details</summary>
+        <p className="muted">
+          {[
+            `id: ${data.event.id}`,
+            `kind: ${data.event.kind}`,
+            `action: ${data.event.action}`,
+            data.event.outcome ? `outcome: ${data.event.outcome}` : null,
+          ].filter(Boolean).join(" · ")}
+        </p>
+      </details>
+    </>}
     <a href="#/activity">Clear selected event</a>
   </section>;
 }

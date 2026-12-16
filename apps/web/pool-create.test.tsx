@@ -119,14 +119,14 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
 
   // Runner size dropdown uses shared GitHub-matched presets and defaults to Slim.
   expect(html).toContain('name="runnerSize"');
-  expect(html).toMatch(/<option value="slim" selected="">Slim · 1 vCPU \/ 5 GiB \(like ubuntu-slim\) \(default\)<\/option>/);
-  expect(html).toContain('<option value="standard">Standard · 2 vCPU / 8 GiB (like ubuntu-latest (private))</option>');
-  expect(html).toContain('<option value="large">Large · 4 vCPU / 16 GiB (like ubuntu-latest (public) / 4-core)</option>');
-  expect(html).toContain('<option value="xl">XL · 8 vCPU / 32 GiB (like 8-core larger)</option>');
+  expect(html).toMatch(/<option value="slim" selected="">Slim · 1 core \/ 5 GB \(like ubuntu-slim\) \(default\)<\/option>/);
+  expect(html).toContain('<option value="standard">Standard · 2 cores / 8 GB (like ubuntu-latest (private))</option>');
+  expect(html).toContain('<option value="large">Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)</option>');
+  expect(html).toContain('<option value="xl">XL · 8 cores / 32 GB (like 8-core larger)</option>');
   expect(html).toContain('<option value="custom">Custom CPU and memory…</option>');
-  expect(html).toContain("1 vCPU · 5 GiB per runner · like ubuntu-slim");
-  expect(html).toContain("Pool maximum (2 runners): 2 vCPU · 10 GiB");
-  expect(html).toContain("10 GiB per container (fixed, wiped on replacement; smaller than GitHub&#x27;s 14 GB default)");
+  expect(html).toContain("1 core · 5 GB per runner · like ubuntu-slim");
+  expect(html).toContain("Pool total (2 runners): 2 cores · 10 GB");
+  expect(html).toContain("10 GB per runner (fixed, wiped when the runner stops; smaller than GitHub&#x27;s 14 GB default)");
   expect(html).toContain("10 MB/s read/write");
   expect(html).toContain("$0.10/GB-month");
   // Custom CPU/memory inputs stay hidden until Custom is selected.
@@ -164,10 +164,10 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
   expect(trialHtml).toMatch(/<option value="custom" selected="">Custom CPU and memory…<\/option>/);
   expect(trialHtml).toContain('name="poolLimitCpu"');
   expect(trialHtml).toContain('name="poolLimitMemory"');
-  expect(trialHtml).toContain('placeholder="4096 (4 GiB/vCPU default)"');
-  expect(trialHtml).toContain("1 vCPU · 4 GiB per runner · default 4 GiB/vCPU");
+  expect(trialHtml).toContain('placeholder="4096 (4 GB/core default)"');
+  expect(trialHtml).toContain("1 core · 4 GB per runner · default 4 GB/core");
 
-  // On a 4 vCPU / 32 GiB account, XL is disabled while Slim..Large stay selectable.
+  // On a 4 core / 32 GB account, XL is disabled while Slim..Large stay selectable.
   const fourCoreHtml = renderToStaticMarkup(
     <CreatePool
       dialog={fakeDialog}
@@ -178,7 +178,7 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
       initialChoices={{ ...sampleChoices, podCeiling: { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 } }}
     />,
   );
-  expect(fourCoreHtml).toContain('<option value="xl" disabled="">XL · 8 vCPU / 32 GiB (like 8-core larger) — Exceeds pod maximum CPU (4 vCPU)</option>');
+  expect(fourCoreHtml).toContain('<option value="xl" disabled="">XL · 8 cores / 32 GB (like 8-core larger) — Above Bunny&#x27;s maximum CPU (4 cores)</option>');
 });
 
 test("SearchablePicker supports filtering without requiring typing to see options", () => {
@@ -211,46 +211,46 @@ test("runner size defaults to Slim, rejects unavailable presets, and defaults Cu
   expect(defaultRunnerSizeForCeiling(defaultPodResourceCeiling)).toBe("slim");
   expect(defaultRunnerSizeForCeiling(minimumPodResourceCeiling)).toBe("custom");
 
-  // Default Slim, Large (16 GiB), and XL (32 GiB) presets resolve exact GitHub-matched limits.
+  // Default Slim, Large (16 GB), and XL (32 GB) presets resolve exact GitHub-matched limits.
   expect(resolveCreateResourceLimits({ size: defaultRunnerSize, customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 5_120 }, label: "Slim · 1 vCPU / 5 GiB (like ubuntu-slim)" });
+    .toEqual({ value: { cpuMillis: 1_000, memoryMiB: 5_120 }, label: "Slim · 1 core / 5 GB (like ubuntu-slim)" });
   expect(resolveCreateResourceLimits({ size: "large", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 4_000, memoryMiB: 16_384 }, label: "Large · 4 vCPU / 16 GiB (like ubuntu-latest (public) / 4-core)" });
+    .toEqual({ value: { cpuMillis: 4_000, memoryMiB: 16_384 }, label: "Large · 4 cores / 16 GB (like ubuntu-latest (public) / 4-core)" });
   expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, defaultPodResourceCeiling))
-    .toEqual({ value: { cpuMillis: 8_000, memoryMiB: 32_768 }, label: "XL · 8 vCPU / 32 GiB (like 8-core larger)" });
+    .toEqual({ value: { cpuMillis: 8_000, memoryMiB: 32_768 }, label: "XL · 8 cores / 32 GB (like 8-core larger)" });
 
   // Unavailable presets are refused with a clear reason instead of silently clamping.
   expect(resolveCreateResourceLimits({ size: "xl", customCpu: "", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }))
     .toEqual({
       field: "runnerSize",
-      error: "XL (8 vCPU / 32 GiB) is unavailable: Exceeds pod maximum CPU (4 vCPU).",
+      error: "XL (8 cores / 32 GB) is unavailable: Above Bunny's maximum CPU (4 cores).",
     });
   expect(resolveCreateResourceLimits({ size: "slim", customCpu: "", customMemory: "" }, minimumPodResourceCeiling))
     .toMatchObject({ field: "runnerSize" });
 
-  // Custom mode requires CPU; blank memory defaults to 4 GiB per vCPU (capped to pod maximum memory if needed).
+  // Custom mode requires CPU; blank memory defaults to 4 GB per core (capped to Bunny's maximum memory if needed).
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "", customMemory: "2048" }, defaultPodResourceCeiling))
     .toMatchObject({ field: "poolLimitCpu" });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "2", customMemory: "" }, defaultPodResourceCeiling))
     .toEqual({
       value: { cpuMillis: 2_000, memoryMiB: 8_192 },
-      label: "Custom (2 vCPU / 8 GiB, 4 GiB/vCPU default)",
+      label: "Custom (2 cores / 8 GB, 4 GB/core default)",
     });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "4", customMemory: "" }, { cpuMillis: 4_000, memoryBytes: 8 * 2 ** 30 }))
     .toEqual({
       value: { cpuMillis: 4_000, memoryMiB: 8_192 },
-      label: "Custom (4 vCPU / 8 GiB, capped to pod maximum)",
+      label: "Custom (4 cores / 8 GB, limited to Bunny's maximum)",
     });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "16", customMemory: "2048" }, defaultPodResourceCeiling))
     .toMatchObject({ field: "poolLimitCpu" });
   expect(resolveCreateResourceLimits({ size: "custom", customCpu: "1.5", customMemory: "2048" }, defaultPodResourceCeiling))
     .toEqual({
       value: { cpuMillis: 1_500, memoryMiB: 2_048 },
-      label: "Custom (1.5 vCPU / 2 GiB)",
+      label: "Custom (1.5 cores / 2 GB)",
     });
   expect(validatePoolCreateField("poolLimitMemory", "", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
   expect(validatePoolCreateField("poolLimitMemory", "   ", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toBeUndefined();
-  expect(validatePoolCreateField("poolLimitMemory", "1.5", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toContain("whole MiB");
+  expect(validatePoolCreateField("poolLimitMemory", "1.5", { ceiling: defaultPodResourceCeiling, maxRunners: 2 })).toContain("whole MB");
 });
 
 test("inline validation and pre-create summary track readiness accurately", () => {
@@ -292,7 +292,7 @@ test("inline validation and pre-create summary track readiness accurately", () =
   expect(incomplete.ready).toBe(false);
   expect(incomplete.missing).toContain("Buildkite queue");
   expect(incomplete.missing).toContain("image repository");
-  expect(incomplete.missing).toContain("Bunny region");
+  expect(incomplete.missing).toContain("region");
 
   const digest = `sha256:${"a".repeat(64)}`;
   const ready = summarizePoolCreate({
@@ -324,8 +324,8 @@ test("inline validation and pre-create summary track readiness accurately", () =
   expect(ready.ready).toBe(true);
   expect(ready.missing).toEqual([]);
   expect(ready.regionText).toBe("Los Angeles, US (LA)");
-  expect(ready.sizeText).toBe("Slim · 1 vCPU / 5 GiB (like ubuntu-slim)");
-  expect(ready.capacityText).toBe("Up to 2 runners (2 vCPU / 10 GiB max)");
+  expect(ready.sizeText).toBe("Slim · 1 core / 5 GB (like ubuntu-slim)");
+  expect(ready.capacityText).toBe("Up to 2 runners (2 cores / 10 GB max)");
   expect(ready.imageText).toBe("jatmn/runner:0.4.0 · Org Container Registry");
   expect(ready.digestText).toContain("Verified");
 });
@@ -551,10 +551,12 @@ test("Create pool and Pool settings share identical preset lists, GitHub labels,
     expect(settingsHtml).toContain(preset.githubLabel);
     if (!preset.available) {
       expect(preset.unavailableReason).toBeTruthy();
+      const escapedReason = preset.unavailableReason!.replaceAll("'", "&#x27;");
+      const escapedLabel = preset.label.replaceAll("'", "&#x27;");
       expect(createHtml).toContain(`<option value="${preset.id}" disabled="">`);
-      expect(createHtml).toContain(preset.unavailableReason!);
-      expect(settingsHtml).toContain(preset.unavailableReason!);
-      expect(settingsHtml).toContain(`aria-label="${preset.label}"`);
+      expect(createHtml).toContain(escapedReason);
+      expect(settingsHtml).toContain(escapedReason);
+      expect(settingsHtml).toContain(`aria-label="${escapedLabel}"`);
     } else {
       expect(createHtml).toContain(`<option value="${preset.id}"`);
       expect(createHtml).not.toContain(`<option value="${preset.id}" disabled="">`);

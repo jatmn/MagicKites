@@ -181,7 +181,7 @@ test("DrilldownKpis empty state renders zeros, em dashes with tooltip reasons, a
   expect(jobsHtml).toContain('title="No completed jobs in this range."');
   expect(jobsHtml).toContain('title="No completed jobs with queue wait times in this range."');
 
-  expect(runnersHtml).toContain(">Running containers</span>");
+  expect(runnersHtml).toContain(">Runners now</span>");
   expect(runnersHtml).toContain(">0</span>");
   expect(runnersHtml).toContain(">0 h</span>");
   expect(runnersHtml).toContain('title="No new runners connected in this range."');
@@ -203,9 +203,9 @@ test("DrilldownKpis incomplete cost shows em dash with tooltip when unpriced and
   );
 
   expect(costHtml).not.toContain("Unknown");
-  expect(costHtml).toContain('title="Cost unavailable: missing usage measurements or a rate card."');
+  expect(costHtml).toContain('title="Cost isn&#x27;t available yet: missing usage measurements or Bunny prices."');
   expect(costHtml).toContain(">$1.50</span>");
-  expect(costHtml).toContain('<span class="badge attention" title="Partial cost: some usage is missing measurements or a rate card.">Partial</span>');
+  expect(costHtml).toContain('<span class="badge attention" title="Some usage in this period didn&#x27;t have a price set or measurements yet.">some usage not priced</span>');
 });
 
 test("DrilldownKpis populated state renders numeric stats, compact job breakdown, average duration, and trend deltas", () => {
@@ -254,7 +254,7 @@ test("DrilldownKpis populated state renders numeric stats, compact job breakdown
   expect(jobsHtml).toContain(">10</span>");
   expect(jobsHtml).toContain("9 passed · 1 failed");
   expect(jobsHtml).toContain(">90%</span>");
-  expect(jobsHtml).toContain(">12.4 s / 2m 15s</span>");
+  expect(jobsHtml).toContain(">12.4 s / 2 min 15 s</span>");
   expect(jobsHtml).toContain("Average 45 s");
   expect(jobsHtml).toContain(">2.5 s / 15 s</span>");
   expect(jobsHtml).toContain("vs prior");
@@ -329,7 +329,7 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(html).toContain("Runners");
   // Secondary line includes busy, idle, starting, and shutting down counts.
   expect(html).toContain("2 busy · 1 idle · 1 starting · 1 shutting down");
-  expect(html).toContain("Queue depth");
+  expect(html).toContain("Jobs waiting");
   expect(html).toContain(">2</span>");
   expect(html).toContain("Wait 3 s / 12 s");
   expect(html).toContain("Jobs");
@@ -338,7 +338,7 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(html).toContain(">$22.10</span>");
   expect(html).toContain("Today $2.40 · month to date");
 
-  // When fleet is absent, Queue depth renders em dash with tooltip (never puts p50/p95 wait as primary value).
+  // When fleet is absent, Jobs waiting renders em dash with tooltip (never puts typical/slowest wait as primary value).
   const noFleetHtml = renderToStaticMarkup(
     <OverviewStatusHeader
       summary={{ ...emptySummary, queueWaitP50Seconds: 3, queueWaitP95Seconds: 12 }}
@@ -352,7 +352,7 @@ test("OverviewStatusHeader renders 6 cards with starting/shutting-down runner br
   expect(noFleetHtml).not.toContain(">Cost</span>");
   expect(noFleetHtml).not.toContain("Unknown");
   expect(noFleetHtml).toContain('title="Waiting for live fleet status."');
-  expect(noFleetHtml).toContain('title="Live queue depth is unavailable until fleet status loads."');
+  expect(noFleetHtml).toContain('title="Live count of jobs waiting is unavailable until fleet status loads."');
   expect(noFleetHtml).toContain("Wait 3 s / 12 s");
   expect(noFleetHtml).not.toContain(">3 s / 12 s</span>");
 });
@@ -416,10 +416,10 @@ test("CommandStrip renders em dashes with tooltips instead of Unknown / Unknown 
   expect(html).toContain("Shutting down");
   expect(html).toContain("Pools needing attention");
   expect(html).toContain("1 pool");
-  expect(html).toContain('title="Runner activity is unavailable right now because Buildkite agent status could not be read."');
-  expect(html).toContain('title="Fleet CPU usage is unavailable right now."');
-  expect(html).toContain('title="Fleet RAM usage is unavailable right now."');
-  expect(html).toContain('title="Shutdown count is unavailable right now."');
+  expect(html).toContain('title="Buildkite status couldn&#x27;t be read."');
+  expect(html).toContain('title="CPU use isn&#x27;t available right now."');
+  expect(html).toContain('title="Memory use isn&#x27;t available right now."');
+  expect(html).toContain('title="Shutdown count isn&#x27;t available right now."');
 });
 
 test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {
@@ -430,7 +430,7 @@ test("empty ContainerTimes shows 0 runner hours instead of Unknown", () => {
     moreContainers: false,
   }} />);
   expect(html).not.toContain("Unknown");
-  expect(html).toContain(">Runner hours</span>");
+  expect(html).toContain(">Runner hours in this period</span>");
   expect(html).toContain(">0</span>");
 });
 
@@ -632,10 +632,10 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(sparkHtml).not.toContain("Reset");
 
   // Adaptive y-axis unit formatting.
-  expect(formatAdaptiveYAxisTick(0.5, "GiB", 0.75)).toBe("512 MiB");
-  expect(formatAdaptiveYAxisTick(2, "GiB", 4)).toBe("2 GiB");
+  expect(formatAdaptiveYAxisTick(0.5, "GB", 0.75)).toBe("500 MB");
+  expect(formatAdaptiveYAxisTick(2, "GB", 4)).toBe("2 GB");
   expect(formatAdaptiveYAxisTick(0.25, "GB", 0.5)).toBe("250 MB");
-  expect(formatAdaptiveYAxisTick(180, "s", 300)).toBe("3 m");
+  expect(formatAdaptiveYAxisTick(180, "s", 300)).toBe("3 min");
   expect(formatAdaptiveYAxisTick(7200, "s", 7200)).toBe("2 h");
   expect(formatAdaptiveYAxisTick(1.25, "USD", 5)).toBe("$1.25");
   expect(formatAdaptiveYAxisTick(95, "%", 100)).toBe("95%");

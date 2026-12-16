@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { UsageTotals } from "../../packages/control/budget/usage.ts";
+import { costsLabels, formatDisplaySizeLabel } from "./dashboard-labels.ts";
 import { dashboardHref, usageTabs, type UsageTab } from "./dashboard-navigation.ts";
 import { DialogHeading } from "./dialog-view.tsx";
 import { Badge } from "./fleet-view.tsx";
@@ -9,11 +10,12 @@ import { failure, send, type EditorSession } from "./settings.ts";
 import {
   activeRateCard, buildUsageCsv, buildUsageJson, bunnyDefaultRateCardFallback, computeBudgetRunway,
   coveragePercent, dailyBurnRate, describeBudgetStanding, describePricingSource, detectSpendAnomaly,
-  formatMicrodollars, parseDollars, recentMonths, regionalEgress, regionalEgressForCode,
-  type BudgetView, type DefaultRateCardView, type PoolJobInsightsView, type PricingSource,
+  formatMicrodollars, gbHourToRamBlock, parseDollars, ramBlockToGbHour, recentMonths, regionalEgress,
+  regionalEgressForCode, type BudgetView, type DefaultRateCardView, type PoolJobInsightsView, type PricingSource,
   type RateCardHistoryView, type SpendAnomaly,
 } from "./usage-model.ts";
 import { Button } from "./ui/button.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 import { TabBar } from "./ui/tabs.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
 import { CardTitle } from "./ui/card.tsx";
@@ -81,7 +83,7 @@ type Errors = Partial<Record<string, string>>;
 
 const dollars = (value: number | null) => value === null ? "" : String(value / 1_000_000);
 const field = (fields: FormData, name: string) => String(fields.get(name) ?? "");
-const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner-hour${minutes === 60 ? "" : "s"}`;
+const runnerHours = (minutes: number) => `${number.format(minutes / 60)} runner hour${minutes === 60 ? "" : "s"}`;
 const dollarHint = "Enter an amount in dollars, for example 250 or 0.05.";
 
 /** A modal editor kept inside the usage panel, so background refreshes see it as an edit in progress. */
@@ -136,12 +138,12 @@ function Prices({ card }: {
 }) {
   const regional = card.regionalEgress;
   const egressDisplay = regional
-    ? `Regional: EU/NA ${formatMicrodollars(regional["Europe and North America"])} · Asia/Oceania ${formatMicrodollars(regional["Asia and Oceania"])} · South America ${formatMicrodollars(regional["South America"])} · MEA & other ${formatMicrodollars(card.unknownRegionEgressGb ?? regional["Middle East and Africa"])}`
+    ? `By region: EU/NA ${formatMicrodollars(regional["Europe and North America"])} · Asia/Oceania ${formatMicrodollars(regional["Asia and Oceania"])} · South America ${formatMicrodollars(regional["South America"])} · MEA & other ${formatMicrodollars(card.unknownRegionEgressGb ?? regional["Middle East and Africa"])}`
     : formatMicrodollars(card.egressGb);
   return <dl className="price-list">
     <div><dt>CPU, per core-hour</dt><dd>{formatMicrodollars(card.cpuCoreHour)}</dd></div>
-    <div><dt>Memory, per 64 MB block-hour</dt><dd>{formatMicrodollars(card.ramBlockHour)}</dd></div>
-    <div><dt>Egress, per GB</dt><dd>{egressDisplay}</dd></div>
+    <div><dt>Memory, per GB-hour</dt><dd>{formatMicrodollars(ramBlockToGbHour(card.ramBlockHour))}</dd></div>
+    <div><dt>Data sent out, per GB <InfoTip text={costsLabels.dataSentOutTooltip} /></dt><dd>{egressDisplay}</dd></div>
   </dl>;
 }
 
@@ -166,12 +168,12 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
       if (input instanceof HTMLInputElement) input.value = value;
     };
     set("cpuCoreHour", dollars(defaultCard.cpuCoreHour));
-    set("ramBlockHour", dollars(defaultCard.ramBlockHour));
+    set("ramBlockHour", dollars(ramBlockToGbHour(defaultCard.ramBlockHour)));
     set("egressGb", dollars(defaultCard.egressGb));
     dirty?.();
     setErrors({});
     setStatus({
-      text: "Filled Bunny published USD defaults (EU/NA egress $0.01/GB — raise Egress if your fleet runs in higher-cost regions). Verify against Bunny’s pricing page before saving.",
+      text: "Filled in Bunny's standard USD prices (EU/NA data sent out $0.01/GB — raise this if your fleet runs in higher-cost regions). Check Bunny's pricing page before saving.",
       tone: "info",
     });
   }
@@ -179,9 +181,10 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    const parsedGbHour = parseDollars(field(fields, "ramBlockHour"));
     const values = {
       cpuCoreHour: parseDollars(field(fields, "cpuCoreHour")),
-      ramBlockHour: parseDollars(field(fields, "ramBlockHour")),
+      ramBlockHour: parsedGbHour === null ? null : gbHourToRamBlock(parsedGbHour),
       egressGb: parseDollars(field(fields, "egressGb")),
     };
     const invalid = Object.fromEntries(Object.entries(values).filter(([, value]) => value === null)
@@ -201,13 +204,13 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
     const saved = await send("/v1/rate-card", editor.session, "PUT", card).catch(() => null);
     if (!editor.active()) return;
     if (saved?.ok) {
-      return editor.reload(replacing ? "Custom rate card replaced." : "Custom rate card saved.", "rate-card");
+      return editor.reload(replacing ? "Custom Bunny prices updated." : "Custom Bunny prices saved.", "rate-card");
     }
     const conflictText = saved?.status === 409
-      ? "A custom rate card already starts at that time. Use Replace on that card or pick a different start time."
+      ? "Custom Bunny prices already start at that time. Change those prices or pick a different start time."
       : null;
     setStatus({
-      text: conflictText ?? (saved ? await failure(saved) : "The manager didn't answer."),
+      text: conflictText ?? (saved ? await failure(saved) : "MagicKites didn't respond."),
       tone: "error",
     });
   }
@@ -215,30 +218,30 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
   return <form ref={formRef} className="settings-form" noValidate onInput={dirty} onSubmit={(event) => void save(event)}>
     <p className="form-help">
       Check <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving.
-      {" "}Custom rate cards can be replaced or retired later; previous versions stay in history.{" "}
-      <Button type="button" onClick={prefillDefaults}>Prefill Bunny USD defaults</Button>
+      {" "}Custom prices can be changed or removed later; earlier prices stay in history.{" "}
+      <Button type="button" onClick={prefillDefaults}>{costsLabels.fillStandardPrices}</Button>
     </p>
     <div className="form-grid">
-      <MoneyField label="CPU, per core-hour" name="cpuCoreHour" placeholder="0.02"
+      <MoneyField label={costsLabels.cpuPerCoreHour} name="cpuCoreHour" placeholder="0.02"
         defaultValue={replacing ? dollars(replacing.cpuCoreHour) : undefined} error={errors.cpuCoreHour}
         hint="One CPU core in use for one hour." />
-      <MoneyField label="Memory, per 64 MB block-hour" name="ramBlockHour" placeholder="0.000313"
-        defaultValue={replacing ? dollars(replacing.ramBlockHour) : undefined} error={errors.ramBlockHour}
-        hint="Divide the GB-hour price by 16. At $0.005, round up to $0.000313 per block." />
-      <MoneyField label="Egress, per GB" name="egressGb" placeholder="0.01"
+      <MoneyField label={costsLabels.memoryPerGbHour} name="ramBlockHour" placeholder="0.005"
+        defaultValue={replacing ? dollars(ramBlockToGbHour(replacing.ramBlockHour)) : undefined} error={errors.ramBlockHour}
+        hint={costsLabels.memoryConversionHint} />
+      <MoneyField label={costsLabels.dataSentOutPerGb} name="egressGb" placeholder="0.01"
         defaultValue={replacing ? dollars(replacing.egressGb) : undefined} error={errors.egressGb}
-        hint="One custom rate applies to all regions (overrides Bunny default’s regional egress tiers). For a conservative budget, use the highest rate in your fleet." />
+        hint="One custom price applies to all regions (overrides Bunny's regional prices). For a conservative budget, use the highest regional price in your fleet." />
     </div>
     <fieldset className="choice">
       <legend>The prices apply from</legend>
       {replacing && <label><input type="radio" name="start" value="keep" defaultChecked />
-        <span>Keep existing start ({dateTime.format(replacing.effectiveFrom)}) <small>Replaces this custom rate card in place and archives the previous rates.</small></span></label>}
+        <span>Keep existing start ({dateTime.format(replacing.effectiveFrom)}) <small>Updates these custom prices in place and keeps the earlier ones in history.</small></span></label>}
       <label><input type="radio" name="start" value="month" defaultChecked={!replacing && !hasExistingCards} />
-        <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the month start until the next rate card.</small></span></label>
+        <span>The start of {monthName.format(periodStart)} (UTC) <small>Reprices usage from the start of the month until the next price change.</small></span></label>
       <label><input type="radio" name="start" value="hour" defaultChecked={!replacing && hasExistingCards} />
         <span>The current hour <small>Usage measured earlier keeps its price.</small></span></label>
     </fieldset>
-    <SaveFooter label={replacing ? "Replace custom rate card" : "Add custom rate card"} status={status.text} tone={status.tone} inDialog={inDialog} />
+    <SaveFooter label={replacing ? costsLabels.changePrices : costsLabels.addPrices} status={status.text} tone={status.tone} inDialog={inDialog} />
   </form>;
 }
 
@@ -270,10 +273,10 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
     if (sent?.ok) {
       setConfirmRetire(null);
       inlineClear?.();
-      return editor.reload("Custom rate card retired. Pricing reverted to the previous card or Bunny default.", "rate-card");
+      return editor.reload("Custom prices removed. Pricing reverted to earlier custom prices or Bunny's standard prices.", "rate-card");
     }
     setRetireStatus({
-      text: sent ? await failure(sent) : "The manager didn't answer.",
+      text: sent ? await failure(sent) : "MagicKites didn't respond.",
       tone: "error",
     });
   }
@@ -281,28 +284,28 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
   return <section className="panel-section" aria-labelledby={heading}>
     <div className="panel-section-heading">
       <div>
-        <h3 id={heading}>Rate cards</h3>
-        <p className="muted">Usage is priced immediately with the built-in Bunny default rates. Add a custom rate card only if you need to override them.</p>
+        <h3 id={heading}>{costsLabels.bunnyPrices} <InfoTip text={costsLabels.bunnyPricesTooltip} /></h3>
+        <p className="muted">Usage is priced automatically with Bunny&apos;s standard prices. Add custom prices only if you need to override them.</p>
       </div>
-      {canEdit && <Button onClick={add}>Add custom rate card</Button>}
+      {canEdit && <Button onClick={add}>{costsLabels.addPrices}</Button>}
     </div>
     {notice && <SavedNotice text={notice} tone="success" />}
     {retireStatus.text && <p className="notice" role="status" data-tone={retireStatus.tone}>{retireStatus.text}</p>}
     <div className="rate-card-list">
-      <article className="rate-card-item" aria-label="Bunny default rate card">
+      <article className="rate-card-item" aria-label="Bunny standard prices">
         <div className="rate-card-head">
           <div className="rate-card-title">
-            <h4>{defaultCard.name}</h4>
+            <h4>Bunny standard prices</h4>
             <Badge label={latest ? "Fallback" : "Active"} tone={latest ? "inactive" : "good"} />
           </div>
           <span className="muted">Verified {defaultCard.updatedAt}</span>
         </div>
         <p className="form-help">
-          Built-in published USD rates from{" "}
+          Built-in published USD prices from{" "}
           <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a>.{" "}
           {latest
-            ? "Used automatically for any period not covered by a custom rate card."
-            : "Active for all usage until you add a custom rate card."}
+            ? "Used automatically for any period without custom prices."
+            : "Active for all usage unless you add custom prices."}
         </p>
         <Prices card={defaultCard} />
       </article>
@@ -316,34 +319,34 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
             : { label: "Earlier", tone: "inactive" };
         const confirming = confirmRetire === card.effectiveFrom;
         const busy = retiring === card.effectiveFrom;
-        return <article key={card.effectiveFrom} className="rate-card-item" aria-label={`Custom rate card from ${dateTime.format(card.effectiveFrom)}`}>
+        return <article key={card.effectiveFrom} className="rate-card-item" aria-label={`Custom prices from ${dateTime.format(card.effectiveFrom)}`}>
           <div className="rate-card-head">
             <div className="rate-card-title">
-              <h4>{isFuture ? "Scheduled custom rate card" : "Custom rate card"}</h4>
+              <h4>{isFuture ? "Scheduled custom prices" : "Custom prices"}</h4>
               <Badge label={badge.label} tone={badge.tone} />
             </div>
             {canEdit && <div className="rate-card-actions">
-              <Button type="button" onClick={() => replace(card)} disabled={busy}>Replace</Button>
+              <Button type="button" onClick={() => replace(card)} disabled={busy}>Change</Button>
               {!confirming && <Button type="button" onClick={() => {
                 setConfirmRetire(card.effectiveFrom);
                 setRetireStatus({ text: "", tone: "info" });
                 inlineDirty?.();
-              }} disabled={busy}>Retire</Button>}
+              }} disabled={busy}>Remove</Button>}
             </div>}
           </div>
           <p className="form-help">
             {isFuture
               ? `Takes effect ${dateTime.format(card.effectiveFrom)}.`
               : isCurrent
-                ? `In effect since ${dateTime.format(card.effectiveFrom)}. Overrides Bunny default rates from then on.`
-                : `In effect from ${dateTime.format(card.effectiveFrom)} until the next custom rate card.`}
+                ? `In effect since ${dateTime.format(card.effectiveFrom)}. Overrides Bunny's standard prices from then on.`
+                : `In effect from ${dateTime.format(card.effectiveFrom)} until the next custom prices.`}
           </p>
           <Prices card={card} />
           {confirming && <div className="notice rate-card-confirm" data-tone="warning" role="status">
-            <span>Retire this custom rate card? Pricing for its span will revert to the earlier custom card or Bunny default, and this entry will stay in history.</span>
+            <span>Remove these custom prices? Pricing for this period will fall back to earlier custom prices or Bunny&apos;s standard prices, and this entry stays in history.</span>
             <div className="rate-card-actions">
               <Button type="button" variant="destructive" disabled={busy} onClick={() => void handleRetire(card.effectiveFrom)}>
-                {busy ? "Retiring…" : "Confirm retire"}
+                {busy ? "Removing…" : "Confirm remove"}
               </Button>
               <Button type="button" disabled={busy} onClick={() => { setConfirmRetire(null); inlineClear?.(); }}>Cancel</Button>
             </div>
@@ -351,18 +354,18 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
         </article>;
       })}
       {customCards.length === 0 && <p className="muted">
-        No custom rate cards configured.{canEdit ? " Use Add custom rate card if you have negotiated rates or want a different regional egress rate." : ""}
+        No custom prices saved.{canEdit ? " Use Add custom prices if you have negotiated prices or want a single data price for all regions." : ""}
       </p>}
     </div>
     {history.length > 0 && <details className="panel-section">
-      <summary>Custom rate card history ({history.length})</summary>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label="Custom rate card history">
+      <summary>Previous custom prices ({history.length})</summary>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Previous custom prices">
         <table className="data-table">
           <thead><tr>
             <th scope="col">Effective from</th>
             <th scope="col" className="numeric">CPU</th>
             <th scope="col" className="numeric">Memory</th>
-            <th scope="col" className="numeric">Egress</th>
+            <th scope="col" className="numeric">Data sent out</th>
             <th scope="col">Status</th>
             <th scope="col">Archived</th>
           </tr></thead>
@@ -370,9 +373,9 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
             {history.map((entry) => <tr key={entry.id}>
               <th scope="row">{dateTime.format(entry.effectiveFrom)}</th>
               <td className="numeric">{formatMicrodollars(entry.cpuCoreHour)}</td>
-              <td className="numeric">{formatMicrodollars(entry.ramBlockHour)}</td>
+              <td className="numeric">{formatMicrodollars(ramBlockToGbHour(entry.ramBlockHour))}</td>
               <td className="numeric">{formatMicrodollars(entry.egressGb)}</td>
-              <td><Badge label={entry.status === "replaced" ? "Replaced" : "Retired"} tone="inactive" /></td>
+              <td><Badge label={entry.status === "replaced" ? "Changed" : "Removed"} tone="inactive" /></td>
               <td>{dateTime.format(entry.retiredAt)}</td>
             </tr>)}
           </tbody>
@@ -387,19 +390,24 @@ function budgetName(budget: BudgetView) {
 }
 
 function budgetState(budget: BudgetView): { label: string; tone?: string } {
-  if (budget.hold) return { label: budget.hold.mode === "shutdown" ? "Shutdown hold" : "Hold", tone: "critical" };
-  if (budget.policy.limitMicrodollars === null) return { label: "No budget", tone: "inactive" };
-  if (budget.exhausted) return { label: "Exhausted", tone: "critical" };
-  if (budget.warning) return { label: "Past warning", tone: "attention" };
-  if (budget.usageStatus !== "fresh") {
-    return budget.policy.mode === "warn" ? { label: "Usage unknown", tone: "attention" } : { label: "New runners wait", tone: "attention" };
+  if (budget.hold) {
+    return {
+      label: budget.hold.mode === "shutdown" ? costsLabels.budgetStates.shutdownHold : costsLabels.budgetStates.blockHold,
+      tone: "critical",
+    };
   }
-  return { label: "Within budget", tone: "good" };
+  if (budget.policy.limitMicrodollars === null) return { label: costsLabels.budgetStates.noBudget, tone: "inactive" };
+  if (budget.exhausted) return { label: costsLabels.budgetStates.exhausted, tone: "critical" };
+  if (budget.warning) return { label: costsLabels.budgetStates.pastWarning, tone: "attention" };
+  if (budget.usageStatus !== "fresh") {
+    return budget.policy.mode === "warn"
+      ? { label: costsLabels.budgetStates.missingUsage, tone: "attention" }
+      : { label: costsLabels.budgetStates.waiting, tone: "attention" };
+  }
+  return { label: costsLabels.budgetStates.withinBudget, tone: "good" };
 }
 
-const modeLabels: Record<BudgetView["policy"]["mode"], string> = {
-  warn: "Warn only", block: "Block new runners", shutdown: "Drain and shut down",
-};
+const modeLabels: Record<BudgetView["policy"]["mode"], string> = costsLabels.budgetModes;
 
 function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
   budget: BudgetView; currentPeriodStart?: number; editor: Editor; dirty?: () => void; close: () => void;
@@ -416,7 +424,7 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
 
   async function releaseHold() {
     if (!confirmed) {
-      setHoldStatus("Tick the box to confirm you have checked the spend and the schedule.");
+      setHoldStatus("Tick the box to confirm you have checked the spending and the schedule.");
       return;
     }
     const sent = await send(`${path}/release-hold`, editor.session, "POST", {
@@ -424,15 +432,15 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
     }).catch(() => null);
     if (!editor.active()) return;
     const reasons: Record<string, string> = {
-      "still-exhausted": "Spend is still at the limit; raise the budget first.",
-      "usage-unavailable": "Usage isn't current yet; try again once it is measured.",
-      conflict: "The budget changed; it has been reloaded.",
+      "still-exhausted": "Spending is still at the limit; raise the budget first.",
+      "usage-unavailable": "Cost data isn't current yet; try again once it updates.",
+      conflict: "Someone else changed this budget; it has been reloaded.",
     };
-    if (sent?.ok) return editor.reload("Hold released. The next pass resumes the schedule.", "budgets");
+    if (sent?.ok) return editor.reload(costsLabels.stopLifted, "budgets");
     const error = sent ? (await sent.clone().json().catch(() => ({})) as { error?: string }).error : undefined;
     if (!editor.active()) return;
     if (error === "conflict") return editor.reload(reasons.conflict, "budgets", "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
-    setHoldStatus((error && reasons[error]) ?? (sent ? await failure(sent) : "The manager didn't answer."));
+    setHoldStatus((error && reasons[error]) ?? (sent ? await failure(sent) : "MagicKites didn't respond."));
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -458,22 +466,22 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
       revision: budget.policy.revision, mode: field(fields, "mode"), ...values,
     }).catch(() => null);
     if (!editor.active()) return;
-    if (saved?.ok) return editor.reload("Budget saved. The control loop evaluates it now.", "budgets");
+    if (saved?.ok) return editor.reload(costsLabels.budgetSaved, "budgets");
     if (saved?.status === 409) return editor.reload("Someone else changed this budget; it has been reloaded.", "budgets",
       "Someone else changed this budget. The page couldn't refresh to show it, so use Refresh before trying again.");
-    setStatus(saved ? await failure(saved) : "The manager didn't answer.");
+    setStatus(saved ? await failure(saved) : "MagicKites didn't respond.");
   }
 
   return <UsageDialog title={`Budget · ${budgetName(budget)}`} close={close}>
     <p className="form-help">{describeBudgetStanding(budget, currentPeriodStart)}</p>
     {budget.hold && capabilities.includes("release-hold") && <section className="dialog-section">
-      <h3>Release the hold</h3>
+      <h3>{costsLabels.liftStop}</h3>
       <label className="field-check">
         <input type="checkbox" checked={confirmed} onChange={(event) => { dirty?.(); setConfirmed(event.target.checked); }} />
-        I checked the spend and the runners that will start
+        I checked the spending and the runners that will start
       </label>
       <div className="form-footer">
-        <Button variant="default" onClick={() => void releaseHold()}>Release hold</Button>
+        <Button variant="default" onClick={() => void releaseHold()}>{costsLabels.liftStop}</Button>
         <p className="notice" role="status" data-tone="error">{holdStatus}</p>
       </div>
     </section>}
@@ -489,11 +497,11 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
           placeholder="No limit" hint="Leave blank for no limit." error={errors.limit} />
         <MoneyField label="Warn at (USD)" name="warning" defaultValue={dollars(budget.policy.warningMicrodollars)}
           placeholder="At the limit" hint="Leave blank to warn at the limit." error={errors.warning} />
-        <MoneyField label="Safety reserve (USD)" name="reserve" defaultValue={dollars(budget.policy.reserveMicrodollars)}
-          hint="Counted as spent, so the budget runs out this much early." error={errors.reserve} />
-        {fleet && <MoneyField label="Reserve per new runner (USD)" name="allowance"
+        <MoneyField label={costsLabels.safetyMargin} name="reserve" defaultValue={dollars(budget.policy.reserveMicrodollars)}
+          hint={costsLabels.safetyMarginTooltip} error={errors.reserve} />
+        {fleet && <MoneyField label={costsLabels.setAsidePerRunner} name="allowance"
           defaultValue={dollars(budget.policy.runnerAllowanceMicrodollars)}
-          hint="Held for each new runner until usage measures it." error={errors.allowance} />}
+          hint={costsLabels.setAsideTooltip} error={errors.allowance} />}
       </div>
       <SaveFooter label="Save budget" status={status} />
     </form>}
@@ -509,7 +517,7 @@ function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
   const canRelease = budget.hold !== null && capabilities.includes("release-hold");
   const { limitMicrodollars, warningMicrodollars, reserveMicrodollars, runnerAllowanceMicrodollars } = budget.policy;
   const state = budgetState(budget);
-  const action = canEdit ? "Edit" : "Release hold";
+  const action = canEdit ? "Edit" : costsLabels.liftStop;
   return <tr>
     <th scope="row">{budgetName(budget)}</th>
     <td>
@@ -540,13 +548,13 @@ function Budgets({ budgets, currentPeriodStart, pool, editor, dirty, notice }: {
   return <section className="panel-section" aria-labelledby={heading}>
     <div className="panel-section-heading">
       <h3 id={heading}>Budgets</h3>
-      <p className="muted">Monthly spend limits, judged on the priced estimate.</p>
+      <p className="muted">Monthly spending limits, based on estimated costs.</p>
     </div>
     {notice && <SavedNotice text={notice} />}
     {visible ? visible.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="Budgets">
       <table className="data-table">
         <thead><tr>
-          {["Scope", "Standing", "When it runs out", "Warn at", "Safety reserve", ""].map((label, index) =>
+          {["Scope", costsLabels.budgetStatusColumn, "When it runs out", "Warn at", "Safety margin", ""].map((label, index) =>
             <th key={index} scope="col" className={index === 3 || index === 4 ? "numeric" : undefined}>{label}</th>)}
         </tr></thead>
         <tbody>{visible.map((budget) => <BudgetRow key={key(budget)} budget={budget} currentPeriodStart={currentPeriodStart} editor={editor}
@@ -591,7 +599,7 @@ function UsageRow({ name, totals, priced, showJobs, subrow = false, expandable =
     <td className="numeric">{number.format(totals.egressGb)}</td>
     {priced && (totals.pricedMinutes.any
       ? (["cpu", "ram", "egress", "total"] as const).map((metric) => <td key={metric} className="numeric">{cost(metric)}</td>)
-      : <td colSpan={4} className="table-note">{totals.unpricedPodMinutes ? "Not priced" : "Not measured yet"}</td>)}
+      : <td colSpan={4} className="table-note">{totals.unpricedPodMinutes ? costsLabels.noPriceSet : "No data yet"}</td>)}
   </tr>;
 }
 
@@ -652,14 +660,14 @@ export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy 
     : buildSizeGroupsFromPools(estimate.pools);
   const hasSizes = sizeGroups.length > 0 || estimate.pools.some((entry) => (entry.sizes?.length ?? 0) > 0);
   const showJobs = totals.jobs !== undefined || estimate.pools.some((entry) => entry.jobs !== undefined);
-  const columns = [
-    groupBy === "size" ? "Size / Pool" : "Scope",
-    "Runner-hours",
-    ...(showJobs ? ["Jobs"] : []),
-    "Core-hours",
-    "Memory GB-hours",
-    "Egress GB",
-    ...priced ? ["CPU", "Memory", "Egress", "Total"] : [],
+  const columns: ReadonlyArray<{ label: string; tooltip?: string }> = [
+    { label: groupBy === "size" ? "Size / Pool" : "Scope" },
+    costsLabels.columns.runnerHours,
+    ...(showJobs ? [{ label: "Jobs" }] : []),
+    costsLabels.columns.cpuHours,
+    costsLabels.columns.memoryGbHours,
+    costsLabels.columns.dataSentOutGb,
+    ...priced ? [{ label: "CPU" }, { label: "Memory" }, { label: "Data sent out" }, { label: "Total" }] : [],
   ];
   const toggleGroup = (key: string) => {
     setCollapsed((prev) => {
@@ -674,17 +682,19 @@ export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy 
   return <>
     {hasSizes && <div className="usage-group-bar">
       <span className="muted">Group by:</span>
-      <div className="quick-filters" role="group" aria-label="Group usage by">
+      <div className="quick-filters" role="group" aria-label="Group costs by">
         <button type="button" className="filter-pill" aria-pressed={activeGroupBy === "pool"}
           onClick={() => setGroupBy("pool")}>Pool</button>
         <button type="button" className="filter-pill" aria-pressed={activeGroupBy === "size"}
           onClick={() => setGroupBy("size")}>Size</button>
       </div>
     </div>}
-    <div className="table-wrap" tabIndex={0} role="region" aria-label={activeGroupBy === "size" ? "Usage by size" : "Usage by pool"}>
+    <div className="table-wrap" tabIndex={0} role="region" aria-label={activeGroupBy === "size" ? "Costs by size" : "Costs by pool"}>
       <table className="data-table">
-        <thead><tr>{columns.map((label, index) =>
-          <th key={label} scope="col" className={index ? "numeric" : undefined}>{label}</th>)}</tr></thead>
+        <thead><tr>{columns.map(({ label, tooltip }, index) =>
+          <th key={label} scope="col" className={index ? "numeric" : undefined}>
+            {label}{tooltip && <>{" "}<InfoTip text={tooltip} /></>}
+          </th>)}</tr></thead>
         <tbody>
           {activeGroupBy === "pool"
             ? estimate.pools.flatMap((entry) => {
@@ -706,7 +716,7 @@ export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy 
                 ...(expanded ? subSizes.map((sub) => (
                   <UsageRow
                     key={`${key}:${sub.size}`}
-                    name={sub.size}
+                    name={formatDisplaySizeLabel(sub.size)}
                     totals={sub}
                     priced={priced}
                     showJobs={showJobs}
@@ -723,7 +733,7 @@ export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy 
               return [
                 <UsageRow
                   key={key}
-                  name={entry.size}
+                  name={formatDisplaySizeLabel(entry.size)}
                   totals={entry}
                   priced={priced}
                   showJobs={showJobs}
@@ -752,9 +762,9 @@ export function UsageTable({ estimate, hideUnpricedNote = false, initialGroupBy 
     {!priced
       ? (!totals.unpricedPodMinutes
         ? <p className="usage-footnote">Costs aren’t shown: these runners have no measurements to price yet.</p>
-        : !hideUnpricedNote && <p className="usage-footnote">Costs aren’t shown: no rate card covers this usage.</p>)
+        : !hideUnpricedNote && <p className="usage-footnote">Costs aren’t shown: no Bunny prices cover this usage.</p>)
       : totals.unpricedPodMinutes > 0 && <p className="usage-footnote">
-        {runnerHours(totals.unpricedPodMinutes)} had no rate card and {totals.unpricedPodMinutes === 60 ? "is" : "are"} not priced.</p>}
+        {runnerHours(totals.unpricedPodMinutes)} had no price set and {totals.unpricedPodMinutes === 60 ? "isn't" : "aren't"} priced.</p>}
   </>;
 }
 
@@ -764,7 +774,7 @@ function forecastTile(estimate: UsageResponse["estimate"]): [ReactNode, ReactNod
     return [formatMicrodollars(estimate.forecast.monthEndMicrodollars), `By month end, if the last ${days} complete day${days === 1 ? "" : "s"} continue`];
   }
   return ["No forecast", estimate.forecastUnavailable === "too-early" ? "Needs a full measured day this month"
-    : estimate.forecastUnavailable === "unpriced" ? "Some recent usage has no rate card" : "Recent days have too many measurement gaps"];
+    : estimate.forecastUnavailable === "unpriced" ? "Some recent usage has no price set" : "Recent days have too many measurement gaps"];
 }
 
 function UsageSummary({ data, hasRateCard }: { data: UsageResponse; hasRateCard: boolean }) {
@@ -775,13 +785,13 @@ function UsageSummary({ data, hasRateCard }: { data: UsageResponse; hasRateCard:
   if (coverage === null && provider.monthlyCost === null) {
     return <p className="muted">No runner measurements for this month.</p>;
   }
-  const tiles: Array<{ term: string; value: [ReactNode, ReactNode]; empty: boolean }> = [];
+  const tiles: Array<{ term: string; help?: string; value: [ReactNode, ReactNode]; empty: boolean }> = [];
   if (priced) {
     tiles.push({
       term: data.period.current ? "Estimated month to date" : "Estimated month total",
       empty: false,
       value: [formatMicrodollars(totals.cost.total), `${runnerHours(totals.pricedMinutes.any)} priced${totals.unpricedPodMinutes
-        ? ` · ${runnerHours(totals.unpricedPodMinutes)} not priced` : ""}`],
+        ? ` · ${runnerHours(totals.unpricedPodMinutes)} without prices` : ""}`],
     });
     if (data.period.current) {
       tiles.push({ term: "Forecast", value: forecastTile(estimate), empty: !estimate.forecast });
@@ -791,34 +801,35 @@ function UsageSummary({ data, hasRateCard }: { data: UsageResponse; hasRateCard:
     tiles.push({
       term: "Measured",
       empty: false,
-      value: [`${coverage}%`, `of runner minutes${estimate.complete ? "" : " · gaps are not priced"}`],
+      value: [`${coverage}%`, `of runner minutes${estimate.complete ? "" : " · gaps aren't priced"}`],
     });
     if (!priced) {
       tiles.push({
-        term: "Runner-hours",
+        term: costsLabels.columns.runnerHours.label,
         empty: false,
-        value: [number.format(totals.runnerHours), `${number.format(totals.coreHours)} core-h · ${number.format(totals.ramGbHours)} GB-h RAM`],
+        value: [number.format(totals.runnerHours), `${number.format(totals.coreHours)} core-h · ${number.format(totals.ramGbHours)} GB-h memory`],
       });
     }
   }
   if (provider.monthlyCost !== null) {
     tiles.push({
-      term: "Bunny monthly cost",
+      term: costsLabels.bunnyBillThisMonth,
+      help: costsLabels.bunnyBillTooltip,
       empty: false,
       value: [amount.format(provider.monthlyCost), `Bunny’s own figure, across ${provider.apps} app${provider.apps === 1 ? "" : "s"}`],
     });
   }
   return <>
-    <dl className="stat-tiles">{tiles.map(({ term, value: [value, detail], empty }) => <div key={term}>
-      <dt>{term}</dt>
+    <dl className="stat-tiles">{tiles.map(({ term, help, value: [value, detail], empty }) => <div key={term}>
+      <dt>{term}{help && <>{" "}<InfoTip text={help} /></>}</dt>
       <dd className={empty ? "stat-empty" : undefined}>{value}<small>{detail}</small></dd>
     </div>)}</dl>
     <p className="usage-footnote">
-      {estimate.measured ? `Usage through ${dateTime.format(estimate.through)}` : "Nothing measured yet"}
+      {estimate.measured ? `Usage through ${dateTime.format(estimate.through)}` : costsLabels.noDataYet}
       {" · "}{describePricingSource(estimate.pricingSource, hasRateCard)}
-      {" · "}{estimate.source === "validated-estimate" ? "Checked against Bunny's charges in the pilot" : "Not yet checked against Bunny's charges"}
+      {" · "}{estimate.source === "validated-estimate" ? costsLabels.matchesBillTesting : costsLabels.notCheckedAgainstBill}
       {!priced && hasRateCard && totals.unpricedPodMinutes > 0
-        ? ` · ${runnerHours(totals.unpricedPodMinutes)} measured before the active rate card` : ""}
+        ? ` · ${runnerHours(totals.unpricedPodMinutes)} measured before these prices took effect` : ""}
     </p>
   </>;
 }
@@ -872,15 +883,15 @@ export function BudgetRunwayStrip({
   });
 
   const daysLeftText = runway.status === "exceeded"
-    ? "Budget exceeded"
+    ? "Budget used up"
     : runway.daysUntilExhaustion === null
-      ? (limit === null ? "No limit set" : burn === 0 ? "No daily burn" : "Needs 1 complete day")
+      ? (limit === null ? "No limit set" : burn === 0 ? "No daily spending" : "Needs 1 complete day")
       : `${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}`;
 
   const runwayDetail = runway.status === "exceeded"
     ? `Over limit by ${formatMicrodollars(Math.max(0, data.estimate.totals.cost.total - (limit ?? 0)))}`
     : runway.status === "projected-overrun"
-      ? `Projected +${formatMicrodollars(runway.projectedOverrunMicrodollars)} overrun before month end`
+      ? `Projected +${formatMicrodollars(runway.projectedOverrunMicrodollars)} over limit before month end`
       : runway.status === "on-track"
         ? `On track · ${number.format(runway.daysRemainingInPeriod)} days left in UTC month`
         : `${number.format(runway.daysRemainingInPeriod)} days left in UTC month`;
@@ -891,26 +902,26 @@ export function BudgetRunwayStrip({
       : formatMicrodollars(runway.projectedMonthEndMicrodollars))
     : "—";
 
-  return <section className="panel-section" aria-label="Burn rate and budget runway">
+  return <section className="panel-section" aria-label={costsLabels.spendingPaceHeading}>
     <div className="panel-section-heading">
-      <h3>Burn rate &amp; budget runway</h3>
-      {runway.status === "projected-overrun" && <Badge label="Projected overrun" tone="attention" />}
-      {runway.status === "exceeded" && <Badge label="Exceeded" tone="critical" />}
+      <h3>{costsLabels.spendingPaceHeading}</h3>
+      {runway.status === "projected-overrun" && <Badge label="Over pace" tone="attention" />}
+      {runway.status === "exceeded" && <Badge label="Over budget" tone="critical" />}
       {runway.status === "on-track" && <Badge label="On track" tone="good" />}
     </div>
     {(runway.status === "projected-overrun" || runway.status === "exceeded") && (
       <div className="notice" data-tone={runway.status === "exceeded" ? "error" : "warning"} role="status">
         {runway.status === "exceeded"
-          ? `Month-to-date spend (${formatMicrodollars(data.estimate.totals.cost.total)}) has reached the ${formatMicrodollars(limit!)} monthly budget.`
-          : `${runway.dailyBurnRateMicrodollars !== null ? `At ${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day, spend` : "Spend"} is projected to reach ${formatMicrodollars(runway.projectedMonthEndMicrodollars!)} (+${formatMicrodollars(runway.projectedOverrunMicrodollars)} over the ${formatMicrodollars(limit!)} limit) by month end${runway.daysUntilExhaustion !== null ? `, exhausting the budget in ${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}` : ""}.`}
+          ? `Month-to-date spending (${formatMicrodollars(data.estimate.totals.cost.total)}) has reached the ${formatMicrodollars(limit!)} monthly budget.`
+          : `${runway.dailyBurnRateMicrodollars !== null ? `At ${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day, spending` : "Spending"} is projected to reach ${formatMicrodollars(runway.projectedMonthEndMicrodollars!)} (+${formatMicrodollars(runway.projectedOverrunMicrodollars)} over the ${formatMicrodollars(limit!)} limit) by month end${runway.daysUntilExhaustion !== null ? `, running out in ${number.format(runway.daysUntilExhaustion)} day${runway.daysUntilExhaustion === 1 ? "" : "s"}` : ""}.`}
       </div>
     )}
     <dl className="stat-tiles">
       <div>
-        <dt>Daily burn rate</dt>
+        <dt>{costsLabels.spentPerDay}</dt>
         <dd className={runway.dailyBurnRateMicrodollars === null ? "stat-empty" : undefined}>
-          {runway.dailyBurnRateMicrodollars === null ? "No burn rate yet" : `${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day`}
-          <small>{data.estimate.forecast ? `Last ${data.estimate.forecast.lookbackDays} complete UTC day${data.estimate.forecast.lookbackDays === 1 ? "" : "s"}` : "From trailing complete UTC days"}</small>
+          {runway.dailyBurnRateMicrodollars === null ? "No data yet" : `${formatMicrodollars(runway.dailyBurnRateMicrodollars)}/day`}
+          <small>{data.estimate.forecast ? `Last ${data.estimate.forecast.lookbackDays} complete UTC day${data.estimate.forecast.lookbackDays === 1 ? "" : "s"}` : "From recent complete UTC days"}</small>
         </dd>
       </div>
       <div>
@@ -921,7 +932,7 @@ export function BudgetRunwayStrip({
         </dd>
       </div>
       <div>
-        <dt>Budget runway</dt>
+        <dt>{costsLabels.daysUntilRunsOut}</dt>
         <dd className={runway.status === "insufficient-data" ? "stat-empty" : undefined}>
           {daysLeftText}
           <small>{runwayDetail}</small>
@@ -952,12 +963,12 @@ export function DailySpendChart({
   const lastLabel = utcDate(days[days.length - 1]!.dayStart).slice(5);
   return <section className="panel-section" aria-label="Daily spend trend">
     <div className="panel-section-heading">
-      <h3>Daily spend trend (UTC)</h3>
-      <p className="muted">Peak day {formatMicrodollars(maxCost)} · hover bars for CPU / Memory / Egress breakdown</p>
+      <h3>Daily spending (UTC)</h3>
+      <p className="muted">Highest day {formatMicrodollars(maxCost)} · hover bars for CPU / Memory / Data sent out</p>
     </div>
     <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-36 block" role="img"
-        aria-label={`Daily estimated spend across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}>
+        aria-label={`Daily estimated spending across ${days.length} UTC day${days.length === 1 ? "" : "s"}, peaking at ${formatMicrodollars(maxCost)}`}>
         <line x1={0} y1={padTop + plotHeight} x2={width} y2={padTop + plotHeight} stroke="var(--border)" strokeWidth={1} />
         {days.map((entry, index) => {
           const ratio = entry.cost.total / maxCost;
@@ -966,7 +977,7 @@ export function DailySpendChart({
           const y = padTop + plotHeight - barHeight;
           const isAnomaly = anomaly !== null && entry.dayStart === anomaly.dayStart;
           const date = utcDate(entry.dayStart);
-          const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Egress ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Anomaly (${anomaly.multiplier.toFixed(1)}x baseline)` : ""}`;
+          const tooltip = `${date} UTC · Total ${formatMicrodollars(entry.cost.total)} (CPU ${formatMicrodollars(entry.cost.cpu)}, Memory ${formatMicrodollars(entry.cost.ram)}, Data sent out ${formatMicrodollars(entry.cost.egress)})${isAnomaly ? ` · Spike (${anomaly.multiplier.toFixed(1)}× usual)` : ""}`;
           return <g key={entry.dayStart}>
             <rect
               x={x}
@@ -989,7 +1000,7 @@ export function DailySpendChart({
   </section>;
 }
 
-/** Regional cost and egress breakdown with Bunny published regional egress reference rates. */
+/** Regional cost and data sent out breakdown with Bunny published regional prices. */
 export function RegionalUsageTable({
   regions,
   priced,
@@ -999,10 +1010,13 @@ export function RegionalUsageTable({
 }) {
   if (!regions.length) return null;
   const sorted = [...regions].sort((a, b) => b.cost.total - a.cost.total || a.region.localeCompare(b.region));
-  return <section className="panel-section" aria-label="Usage by region">
+  return <section className="panel-section" aria-label="Costs by region">
     <div className="panel-section-heading">
-      <h3>Regional cost &amp; egress breakdown</h3>
-      <p className="muted">Active rates apply uniformly; <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
+      <h3>{costsLabels.regionalHeading}</h3>
+      <p className="muted">
+        {costsLabels.regionalSubtext}{" "}
+        <a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny&apos;s regional prices</a>
+      </p>
     </div>
     <div className="table-wrap" tabIndex={0} role="region" aria-label="Regional breakdown">
       <table className="data-table">
@@ -1010,9 +1024,9 @@ export function RegionalUsageTable({
           <th scope="col">Region</th>
           <th scope="col" className="numeric">CPU</th>
           <th scope="col" className="numeric">Memory</th>
-          <th scope="col" className="numeric">Egress GB</th>
+          <th scope="col" className="numeric">{costsLabels.columns.dataSentOutGb.label} <InfoTip text={costsLabels.columns.dataSentOutGb.tooltip} /></th>
           {priced && <th scope="col" className="numeric">Estimated cost</th>}
-          <th scope="col">Bunny regional egress rate</th>
+          <th scope="col">{costsLabels.bunnyPriceByRegion}</th>
         </tr></thead>
         <tbody>
           {sorted.map((entry) => {
@@ -1042,7 +1056,7 @@ export function UsageTabs({ activeTab, onSelectTab }: {
     onSelectTab={onSelectTab}
     hrefFor={(id) => dashboardHref({ section: "usage", tab: id })}
     idPrefix="usage"
-    ariaLabel="Usage sections"
+    ariaLabel="Costs sections"
     className="usage-tabs"
     tabClassName="usage-tab"
   />;
@@ -1104,10 +1118,10 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
     <div role="tabpanel" id="usage-panel-by-region" aria-labelledby="usage-tab-by-region" className="usage-tab-panel" hidden={tab !== "by-region"}>
       {regions.length > 0
         ? <RegionalUsageTable regions={regions} priced={priced} />
-        : <section className="panel-section" aria-label="Usage by region">
+        : <section className="panel-section" aria-label="Costs by region">
           <div className="panel-section-heading">
-            <h3>Regional cost &amp; egress breakdown</h3>
-            <p className="muted"><a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny regional egress rates</a> shown for comparison.</p>
+            <h3>{costsLabels.regionalHeading}</h3>
+            <p className="muted"><a href={regionalEgress.source} target="_blank" rel="noopener noreferrer">Bunny&apos;s regional prices</a> shown for comparison.</p>
           </div>
           <p className="muted">{pool ? `No regional usage recorded for pool ${pool} in this month.` : "No regional usage recorded for this month."}</p>
         </section>}
@@ -1132,7 +1146,7 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
       />
     </div>
     {rateDialog && <UsageDialog
-      title={rateDialog.mode === "replace" ? "Replace custom rate card" : "Add custom rate card"}
+      title={rateDialog.mode === "replace" ? costsLabels.changePrices : costsLabels.addPrices}
       close={() => {
         setRateDialog(null);
         editor.discard();
@@ -1226,7 +1240,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       : undefined;
     root.render(<>
       <div className="usage-header">
-        <CardTitle>Runner costs</CardTitle>
+        <CardTitle>{costsLabels.pageTitle}</CardTitle>
         <p className="muted usage-status" role="status">{status}</p>
       </div>
       <div className="usage-toolbar">
@@ -1308,7 +1322,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
         inlineDirty = false;
         dialogDirty = false;
       }
-      status = "Usage is unavailable right now.";
+      status = "Costs aren't available right now.";
       render();
     } finally {
       if (foreground === current) foreground = 0;

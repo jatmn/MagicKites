@@ -10,6 +10,7 @@ import { connect, disconnect, init, use, type ComposeOption, type EChartsType } 
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
 import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
+import { describeEventKind, describeOperationAction } from "./activity-model.ts";
 import { analyticsMetaLabels, displayUnit } from "./analytics-labels.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { analyticsDate, analyticsNumber, hasMeasurements } from "./analytics-model.ts";
@@ -187,12 +188,8 @@ export function formatAdaptiveYAxisTick(value: number, unit: string, maxValue: n
   if (shown === "%") return `${compactAxisNum.format(value)}%`;
   if (shown === "s") {
     if (maxValue >= 3600) return `${compactAxisNum.format(value / 3600)} h`;
-    if (maxValue >= 120) return `${compactAxisNum.format(value / 60)} m`;
+    if (maxValue >= 120) return `${compactAxisNum.format(value / 60)} min`;
     return `${compactAxisNum.format(value)} s`;
-  }
-  if (shown === "GiB") {
-    if (maxValue > 0 && maxValue < 1) return `${compactAxisNum.format(value * 1024)} MiB`;
-    return `${compactAxisNum.format(value)} GiB`;
   }
   if (shown === "GB") {
     if (maxValue > 0 && maxValue < 1) return `${compactAxisNum.format(value * 1000)} MB`;
@@ -209,7 +206,7 @@ function formatLocaleXAxisTick(value: number, spanMs: number): string {
 
 function yAxisEmbeddedUnit(unit: string): boolean {
   const shown = displayUnit(unit);
-  return shown === "USD" || shown === "%" || shown === "s" || shown === "GiB" || shown === "GB";
+  return shown === "USD" || shown === "%" || shown === "s" || shown === "GB";
 }
 
 export function buildAnalyticsChartOptions({
@@ -262,7 +259,7 @@ export function buildAnalyticsChartOptions({
   }
 
   const series: Options["series"] = hasData ? all.flatMap(({ from, lines, shift, prior }) => lines.map(({ id, label: seriesLabel, points }) => {
-    const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " · prior" : "");
+    const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " (previous period)" : "");
     const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
       const start = Math.max(at, from);
       return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
@@ -302,7 +299,7 @@ export function buildAnalyticsChartOptions({
       trigger: "item",
       formatter: (item) => {
         const { event } = item.data as unknown as { event: AnalyticsEvent };
-        return `${analyticsDate.format(event.at)} · ${event.kind}\n${event.action} · ${event.poolId}`.replace(/[{}]/g, "");
+        return `${analyticsDate.format(event.at)} · ${describeEventKind(event.kind)}\n${describeOperationAction(event.action)} · ${event.poolId}`.replace(/[{}]/g, "");
       },
     },
     data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
@@ -559,7 +556,7 @@ export function buildTransferDonutOptions({
       },
     },
     series: [{
-      name: "Outbound transfer",
+      name: "Data sent out",
       type: "pie",
       radius: ["58%", "86%"],
       center: ["50%", "50%"],
@@ -645,11 +642,11 @@ export function RegionalTransferDonut({
       className="transfer-donut-chart"
       ref={element}
       role="img"
-      aria-label={`Outbound transfer by pricing region: ${totalLabel} total. ${ariaSummary}`}
+      aria-label={`Data sent out by pricing region: ${totalLabel} total. ${ariaSummary}`}
     />
     <div className="transfer-donut-center" aria-hidden="true">
       <strong>{totalLabel}</strong>
-      <span>outbound</span>
+      <span>sent out</span>
     </div>
   </div>;
 }

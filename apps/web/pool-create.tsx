@@ -2,6 +2,7 @@ import {
   useEffect, useRef, useState,
   type ChangeEvent, type ComponentProps, type FocusEvent, type FormEvent, type KeyboardEvent,
 } from "react";
+import { poolSettingsLabels, resourceFieldLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog, type OpenDialogOptions } from "./dialog-view.tsx";
 import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
@@ -31,14 +32,14 @@ import {
 
 const heading = "pool-create-heading";
 const fieldLabels = {
-  id: "Pool ID", namePattern: "Runner name pattern", region: "Bunny region", adminCeiling: "Maximum runners",
-  clusterId: "Buildkite cluster UUID", queueId: "Buildkite queue UUID", queueKey: "Buildkite queue key", agentToken: "Queue-scoped agent token",
-  registryId: "Bunny registry", repository: "Image repository", namespace: "Image namespace", imageName: "Image name",
-  tag: "Image tag", digest: "Image digest", runnerSize: "Runner size",
-  poolLimitCpu: "Maximum CPU (cores)", poolLimitMemory: "Maximum memory (MiB)",
-  mode: "Scaling mode", fixedCount: "Runners (Fixed)",
-  idleMin: "Minimum running while idle", busyTarget: "Target while jobs are running",
-  poolIdleMinutes: "Scale down after the pool is idle (minutes)",
+  id: "Pool ID", namePattern: "Runner name template", region: "Region", adminCeiling: "Maximum runners",
+  clusterId: "Buildkite cluster", queueId: "Buildkite queue", queueKey: "Queue name", agentToken: "Buildkite agent token (one queue only)",
+  registryId: "Image registry", repository: "Image repository", namespace: "Image owner", imageName: "Image name",
+  tag: "Image version name (tag)", digest: "Exact image version (digest)", runnerSize: "Runner size",
+  poolLimitCpu: resourceFieldLabels.cpuLimitCores, poolLimitMemory: resourceFieldLabels.memoryLimitMb,
+  mode: "Scaling mode", fixedCount: poolSettingsLabels.numberOfRunners,
+  idleMin: poolSettingsLabels.keptReadyWhenIdle, busyTarget: poolSettingsLabels.runnersWhileBusy,
+  poolIdleMinutes: poolSettingsLabels.waitBeforeScalingDown,
 } as const;
 type FieldName = keyof typeof fieldLabels;
 type Choice = { value: string; label: string };
@@ -56,9 +57,12 @@ export interface SetupOptions {
 }
 
 const emptyQueue = { clusterId: "", queueId: "", queueKey: "" };
-const unconfirmedPolicy = "The manager did not confirm the scaling policy. Open the pool's Settings and save one; no runners start without it.";
-const scalingModes = [{ value: "fixed", label: "Fixed" }, { value: "activity", label: "Scale on job activity" },
-  { value: "queue", label: "Queue · scale to zero" }];
+const unconfirmedPolicy = "MagicKites didn't confirm the scaling settings. Open the pool's Settings and save them; no runners start without them.";
+const scalingModes = [
+  { value: "fixed", label: poolSettingsLabels.modeFixed },
+  { value: "activity", label: poolSettingsLabels.modeActivity },
+  { value: "queue", label: poolSettingsLabels.modeQueue },
+];
 
 async function setupRead<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await read(path, signal);
@@ -347,8 +351,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const flatRegions = regionGroups.flatMap((group) => group.options);
   const registries = [
     ...(choices?.registries?.map(({ id, name }) => ({ value: id, label: name })) ?? []),
-    { value: "github", label: "Public GitHub Container Registry" },
-    { value: "dockerhub", label: "Public Docker Hub" },
+    { value: "github", label: "GitHub Packages (GHCR)" },
+    { value: "dockerhub", label: "Docker Hub" },
   ];
   const configuredRegistry = choices?.releaseRegistryId;
   if (configuredRegistry && !registries.some(({ value }) => value === configuredRegistry)) {
@@ -587,7 +591,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     setRepositoryChoices([]);
     setTagChoices([]);
     setPin(undefined);
-    setFieldError("registryId", nextRegistry.trim() ? undefined : "Choose a Bunny registry.");
+    setFieldError("registryId", nextRegistry.trim() ? undefined : "Choose an image registry.");
   }
 
   function changeRepository(value: string) {
@@ -684,11 +688,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     }
     const mint = generateToken && !generationUnconfirmed;
     if (!mint && !agentToken.trim()) {
-      showFieldError("agentToken", "Enter a queue-scoped agent token.");
+      showFieldError("agentToken", "Enter a Buildkite agent token for this queue.");
       return;
     }
     if (!trimmedRegistry) {
-      showFieldError("registryId", "Choose a Bunny registry.");
+      showFieldError("registryId", "Choose an image registry.");
       return;
     }
     if (!imageRepository) {
@@ -696,14 +700,14 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       return;
     }
     if (!trimmedTag) {
-      showFieldError("tag", "Choose or enter an image tag.");
+      showFieldError("tag", "Choose or enter an image version name.");
       return;
     }
     if (!digestPattern.test(pinnedDigest)) {
       setAdvancedImageOpen(true);
       setStatus(digestLookup === "loading"
-        ? "Wait for the Linux AMD64 digest to finish resolving before creating the pool."
-        : "Resolve a Linux AMD64 digest or enter one under Manual registry & digest options before creating the pool.");
+        ? "Wait for the exact Linux AMD64 image version to finish looking up before creating the pool."
+        : "Look up the exact Linux AMD64 image version or enter one under Manual registry & image ID options before creating the pool.");
       return;
     }
     const regionError = validateField("region", trimmedRegion);
@@ -821,33 +825,33 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       }
       if (problem?.error === "agent-token-creation-refused" || problem?.error === "agent-token-generation-disabled") {
         setGenerateToken(false);
-        setStatus("Buildkite did not create the token. Check write_clusters and queue restrictions, or paste an existing token.");
+        setStatus("Buildkite couldn't create the token. Check that your Buildkite API token can manage clusters, or paste an existing token.");
         return;
       }
       if (problem?.error === "queue-key-mismatch" || problem?.error === "queue-verification-unavailable") {
-        setStatus("The manager could not confirm this cluster, queue and key together. Check the queue selection before saving.");
+        setStatus("MagicKites couldn't confirm this cluster and queue together. Check the queue selection before saving.");
         return;
       }
       const invalidField = problem?.field === "namespace" ? (manualImage ? "namespace" : "repository")
         : problem?.field === "name" ? (manualImage ? "imageName" : "repository") : problem?.field;
       if (problem?.error === "pool-creation-in-progress") {
-        setStatus("Another pool save still holds this ID or name pattern. Check Pools and, if the pool is absent, check the cluster's Agent Tokens before trying again.");
+        setStatus("Another pool save is still using this ID or name template. Check Pools and, if the pool is absent, check the cluster's Agent Tokens before trying again.");
       }
       else if (problem?.error === "pool-exists") showFieldError("id", "That pool ID is already in use.");
-      else if (problem?.error === "name-pattern-overlaps") showFieldError("namePattern", "Choose a pattern that does not overlap another pool.");
-      else if (problem?.error === "name-pattern-app-conflict") showFieldError("namePattern", "Choose a pattern that does not match an existing Bunny app.");
-      else if (problem?.error === "app-inventory-unavailable") setStatus("Bunny app names could not be checked. Try again.");
+      else if (problem?.error === "name-pattern-overlaps") showFieldError("namePattern", "Choose a name template that doesn't overlap another pool.");
+      else if (problem?.error === "name-pattern-app-conflict") showFieldError("namePattern", "Choose a name template that doesn't match an existing Bunny app.");
+      else if (problem?.error === "app-inventory-unavailable") setStatus("Couldn't check existing Bunny apps right now. Try again.");
       else if (response.status === 403) setStatus("An installation Admin is required to create a pool.");
       else if (invalidField?.startsWith("runnerResources.")) {
-        setStatus("Check the runner limits against Bunny's per-pod maximum CPU and maximum memory.");
+        setStatus("Check the runner limits against Bunny's maximum CPU and memory.");
       }
       else if (invalidField && Object.hasOwn(fieldLabels, invalidField)) {
         showFieldError(invalidField, `Enter a valid ${fieldLabels[invalidField as FieldName].toLowerCase()}.`);
       }
-      else setStatus("The pool could not be created.");
+      else setStatus("Couldn't create the pool.");
     } catch {
       if (active() && mint) showUnconfirmedGeneration();
-      else if (active()) setStatus("The manager did not answer. Refresh the fleet before trying again.");
+      else if (active()) setStatus("MagicKites didn't respond. Refresh the fleet before trying again.");
     } finally {
       dialog.removeEventListener("cancel", prevent);
       if (active()) dialog.removeAttribute("closedby");
@@ -859,7 +863,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   function showUnconfirmedGeneration() {
     setGenerateToken(false);
     setGenerationUnconfirmed(true);
-    setStatus("The manager could not confirm creation. Check Pools and the cluster's Agent Tokens for this pool before trying again.");
+    setStatus("MagicKites couldn't confirm creation. Check Pools and the cluster's Agent Tokens for this pool before trying again.");
   }
 
   const summary = summarizePoolCreate({
@@ -909,10 +913,10 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         ? "No tags returned. Switch to manual image entry below."
         : undefined;
 
-  const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: "Invalid limit" }
-    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: "Exceeds pod maximum" }
-    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: "Near pod maximum" }
-    : { tone: "good", label: "Right-sized" };
+  const sizingBadge = envelope.sizing === "invalid" ? { tone: "critical", label: resourceFieldLabels.invalidLimit }
+    : envelope.sizing === "above-ceiling" ? { tone: "critical", label: resourceFieldLabels.aboveMax }
+    : envelope.sizing === "near-ceiling" ? { tone: "attention", label: resourceFieldLabels.closeToMax }
+    : { tone: "good", label: resourceFieldLabels.goodSize };
 
   if (savedWarnings.length) return <>
     <DialogHeading id={heading} close={dismiss}>Pool created</DialogHeading>
@@ -990,11 +994,11 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               setManualQueue(event.target.checked);
               if (!event.target.checked) setQueue({ ...emptyQueue, clusterId: choices.clusters?.length === 1 ? choices.clusters[0]!.id : "" });
             }} /> Enter queue details manually
-          </label> : <p className="muted">{choices === undefined ? "Looking up Buildkite clusters…" : "Cluster discovery needs Buildkite read_clusters access."}</p>}
+          </label> : <p className="muted">{choices === undefined ? "Looking up Buildkite clusters…" : "Cluster discovery needs a Buildkite API token with cluster read access."}</p>}
           {choices?.canGenerateAgentToken && <label className="field-check">
             <input type="checkbox" checked={generateToken} disabled={generationUnconfirmed}
               onChange={(event) => { setDirty(true); setGenerateToken(event.target.checked); }} />
-            Generate a queue-scoped token automatically
+            Create a Buildkite agent token for this queue automatically
           </label>}
         </div>
         {!generateToken && field("agentToken", {
@@ -1084,18 +1088,18 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           role="status"
           data-tone={digestLookup === "error" || digestLookup === "too-long" ? "error" : digestLookup === "loading" ? "loading" : undefined}
         >
-          {digestLookup === "loading" && <p>Resolving Linux AMD64 digest for <code>{imageNamespace}/{imageName}:{tag}</code>…</p>}
+          {digestLookup === "loading" && <p>Looking up the exact Linux AMD64 image version for <code>{imageNamespace}/{imageName}:{tag}</code>…</p>}
           {digestLookup !== "loading" && digestPattern.test(pinnedDigest) && <>
-            <strong>{currentPin?.source === "manual" ? "Manual Linux AMD64 digest" : "Linux AMD64 digest verified"}</strong>
+            <strong>{currentPin?.source === "manual" ? "Manual exact image version (Linux AMD64)" : "Exact image version verified (Linux AMD64)"}</strong>
             <p><code>{pinnedDigest}</code></p>
           </>}
           {digestLookup === "too-long" && !digestPattern.test(pinnedDigest) && <p>
-            Bunny looks up tags up to {tagLookupLimit} characters. Enter the Linux AMD64 digest below.
+            Bunny looks up version names up to {tagLookupLimit} characters. Enter the exact Linux AMD64 image version below.
           </p>}
           {digestLookup === "error" && !digestPattern.test(pinnedDigest) && <p>
-            Could not resolve a Linux AMD64 digest automatically.{" "}
+            Couldn&apos;t look up the exact Linux AMD64 image version automatically.{" "}
             <button type="button" className="inline-link-button" onClick={() => setDigestRetry((n) => n + 1)}>Retry</button>{" "}
-            or enter a digest below.
+            or enter an image ID below.
           </p>}
         </div>}
 
@@ -1107,7 +1111,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         </div>
 
         <details className="advanced-settings" open={advancedImageOpen} onToggle={(event) => setAdvancedImageOpen(event.currentTarget.open)}>
-          <summary>Manual registry ID &amp; digest override</summary>
+          <summary>Manual registry ID &amp; image ID override</summary>
           <div className="advanced-stack">
             <label className="field-check">
               <input type="checkbox" checked={!discoverRegistry} onChange={(event) => {
@@ -1130,7 +1134,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 validateField("digest", next);
               },
               onBlur: (event) => validateField("digest", event.target.value),
-              hint: "Optional override. Enter a Linux AMD64 manifest digest (sha256:…) from your registry.",
+              hint: "Optional override. Enter a Linux AMD64 image ID (sha256:…) from your registry.",
             })}
           </div>
         </details>
@@ -1154,7 +1158,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 validateField("region", event.target.value);
               }}
             >
-              <option value="">Choose Bunny region</option>
+              <option value="">Choose a region</option>
               {regionGroups.map(({ group, options }) => <optgroup key={group} label={group}>
                 {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </optgroup>)}
@@ -1165,7 +1169,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
             value: region,
             onChange: (event) => { setDirty(true); setRegion(event.target.value); },
             onBlur: (event) => validateField("region", event.target.value),
-            hint: "Enter a Magic Containers region code (for example LA or DE).",
+            hint: "Enter a Bunny region code (for example LA or DE).",
           })}
 
           <div className="field">
@@ -1184,9 +1188,9 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               <option value="custom">Custom CPU and memory…</option>
             </select>
             <p className="muted field-hint" id="create-pool-runnerSize-hint">
-              Sets explicit maximum CPU and maximum memory for each runner.
+              Sets the CPU and memory limit for each runner.
               {unavailablePresets.length === presets.length
-                ? ` All standard presets exceed this account's pod maximum (${formatCores(podCeiling.cpuMillis / 1_000)} / ${formatMemoryMiB(Math.floor(podCeiling.memoryBytes / bytesPerMiB))}); using Custom.`
+                ? ` All standard sizes are above this account's Bunny maximum (${formatCores(podCeiling.cpuMillis / 1_000)} / ${formatMemoryMiB(Math.floor(podCeiling.memoryBytes / bytesPerMiB))}); using Custom.`
                 : unavailablePresets.length > 0
                   ? ` Unavailable: ${unavailablePresets.map((preset) => `${preset.name} (${preset.unavailableReason})`).join("; ")}.`
                   : ""}
@@ -1207,7 +1211,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 validateField("poolLimitCpu", event.target.value);
               },
               onBlur: (event) => validateField("poolLimitCpu", event.target.value),
-              hint: `Per-runner maximum CPU, up to ${podCeiling.cpuMillis / 1_000} cores.`,
+              hint: `Per-runner CPU limit, up to ${podCeiling.cpuMillis / 1_000} cores.`,
             })}
             {field("poolLimitMemory", {
               type: "number",
@@ -1216,8 +1220,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               step: 1,
               required: false,
               placeholder: customMemoryDefault
-                ? `${customMemoryDefault.memoryMiB} (4 GiB/vCPU default)`
-                : "4 GiB per vCPU default",
+                ? `${customMemoryDefault.memoryMiB} (4 GB/core default)`
+                : "4 GB per core default",
               value: customMemory,
               onChange: (event) => {
                 setDirty(true);
@@ -1227,9 +1231,9 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               onBlur: (event) => validateField("poolLimitMemory", event.target.value),
               hint: customMemoryDefault && !customMemory.trim()
                 ? customMemoryDefault.capped
-                  ? `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MiB, capped to pod maximum from 4 GiB per vCPU).`
-                  : `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MiB · 4 GiB per vCPU).`
-                : `Optional — leave blank to default to 4 GiB per vCPU, up to ${Math.floor(podCeiling.memoryBytes / bytesPerMiB)} MiB.`,
+                  ? `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MB, limited to Bunny's maximum from 4 GB per core).`
+                  : `Blank defaults to ${formatMemoryMiB(customMemoryDefault.memoryMiB)} (${customMemoryDefault.memoryMiB} MB · 4 GB per core).`
+                : `Optional — leave blank to default to 4 GB per core, up to ${Math.floor(podCeiling.memoryBytes / bytesPerMiB)} MB.`,
             })}
           </>}
 
@@ -1272,33 +1276,33 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           <div className="runner-size-summary-head">
             <span>
               {envelope.effectiveCpuCores !== null && envelope.effectiveMemoryMiB !== null
-                ? `${Math.round(envelope.effectiveCpuCores * 1_000) / 1_000} vCPU · ${formatMemoryMiB(envelope.effectiveMemoryMiB)} per runner`
+                ? `${formatCores(envelope.effectiveCpuCores)} · ${formatMemoryMiB(envelope.effectiveMemoryMiB)} per runner`
                 : "Enter valid custom CPU and memory"}
               {activePreset && ` · ${activePreset.githubLabel}`}
               {runnerSize === "custom" && envelope.memorySource === "cpu-default" &&
-                (envelope.memoryDefaultCapped ? " · 4 GiB/vCPU capped to pod maximum" : " · default 4 GiB/vCPU")}
-              {envelope.memoryBlocks64MiB !== null && ` (${envelope.memoryBlocks64MiB} × 64 MiB blocks)`}
+                (envelope.memoryDefaultCapped ? " · 4 GB/core limited to Bunny's maximum" : " · default 4 GB/core")}
+              {envelope.memoryBlocks64MiB !== null && ` (${envelope.memoryBlocks64MiB} × 64 MB blocks)`}
             </span>
             <span className={`badge ${sizingBadge.tone}`}>{sizingBadge.label}</span>
           </div>
           {envelope.poolMaxRunners !== null && envelope.poolMaxCpuCores !== null && envelope.poolMaxMemoryMiB !== null && (
             <p className="muted field-hint">
-              Pool maximum ({envelope.poolMaxRunners} {envelope.poolMaxRunners === 1 ? "runner" : "runners"}):{" "}
-              {envelope.poolMaxCpuCores} vCPU · {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
+              Pool total ({envelope.poolMaxRunners} {envelope.poolMaxRunners === 1 ? "runner" : "runners"}):{" "}
+              {formatCores(envelope.poolMaxCpuCores)} · {formatMemoryMiB(envelope.poolMaxMemoryMiB)}
               {envelope.cpuCeilingPercent !== null && envelope.memoryCeilingPercent !== null &&
-                ` · ${envelope.cpuCeilingPercent}% of pod maximum CPU, ${envelope.memoryCeilingPercent}% of pod maximum memory`}
+                ` · ${envelope.cpuCeilingPercent}% of Bunny's maximum CPU, ${envelope.memoryCeilingPercent}% of Bunny's maximum memory`}
             </p>
           )}
           <p className="muted field-hint">
-            Temporary runner disk: {ephemeralStorageLimitGiB} GiB per container (fixed, wiped on replacement; smaller than GitHub&apos;s 14 GB default).
+            Temporary runner disk: {ephemeralStorageLimitGiB} GB per runner (fixed, wiped when the runner stops; smaller than GitHub&apos;s 14 GB default).
           </p>
         </div>
 
         <details className="advanced-settings">
           <summary>
-            Multi-container sidecars &amp; persistent volumes (optional — {extraContainers.length === 0 && volumes.length === 0
-              ? "single container by default"
-              : `${extraContainers.length} extra ${extraContainers.length === 1 ? "container" : "containers"}, ${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`})
+            Extra services &amp; persistent volumes (optional — {extraContainers.length === 0 && volumes.length === 0
+              ? "runner only by default"
+              : `${extraContainers.length} extra ${extraContainers.length === 1 ? "service" : "services"}, ${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`})
           </summary>
           <div className="advanced-stack">
             <PoolLayoutFields
@@ -1337,17 +1341,17 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               validateField("namePattern", event.target.value);
             },
             onBlur: (event) => validateField("namePattern", event.target.value),
-            hint: "Auto-filled from the queue. Include a slot such as %02d.",
+            hint: "Auto-filled from the queue. Include a number placeholder such as %02d.",
           })}
         </div>
         <label className="field-check">
           <input type="checkbox" checked={initialPolicy} onChange={(event) => { setDirty(true); setInitialPolicy(event.target.checked); }} />
-          Save a scaling policy with the pool (recommended: Queue scale-to-zero)
+          Save scaling settings with the pool (recommended: follow waiting jobs, down to zero)
         </label>
         {initialPolicy ? <>
           <p className="muted">{scalingMode === "queue"
             ? queueScalingHint
-            : "Runner counts cannot exceed maximum runners. New pools start on; starting runners requires provider writes."}</p>
+            : "Runner counts can't be above maximum runners. New pools start on; starting runners needs changes to Bunny turned on."}</p>
           <div className="form-grid">
             {field("mode", { value: scalingMode, onChange: (event) => changeScalingMode(event.target.value), choices: scalingModes })}
             {scalingMode === "fixed"
@@ -1382,7 +1386,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
                 })}
               </>}
           </div>
-        </> : <p className="muted">No runners start until a scaling policy is saved in the pool’s settings.</p>}
+        </> : <p className="muted">No runners start until scaling settings are saved in the pool’s settings.</p>}
       </fieldset>
 
       <section className="pool-create-summary" aria-label="Pool summary">
@@ -1396,7 +1400,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           <div><dt>Pool</dt><dd>{summary.poolText}</dd></div>
           <div><dt>Queue</dt><dd>{summary.queueText}</dd></div>
           <div><dt>Image</dt><dd>{summary.imageText}</dd></div>
-          <div><dt>Digest</dt><dd>{summary.digestText}</dd></div>
+          <div><dt>Exact image version</dt><dd>{summary.digestText}</dd></div>
           <div><dt>Region</dt><dd>{summary.regionText}</dd></div>
           <div><dt>Runner size</dt><dd>{summary.sizeText}</dd></div>
           <div><dt>Maximum runners</dt><dd>{summary.capacityText}</dd></div>

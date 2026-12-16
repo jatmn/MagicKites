@@ -197,3 +197,22 @@ test("sendAlertMutation sends CSRF-protected POST requests for single and bulk a
   const denied = await sendAlertMutation("dismiss", viewer, ["heartbeat-late"]);
   expect(denied).toEqual({ ok: false, message: "Your role doesn't allow this change." });
 });
+
+test("AlertsPanel renders collapsed technical details disclosure when technicalDetail is provided", () => {
+  const html = renderToStaticMarkup(<AlertsPanel data={{
+    alerts: [{
+      key: "inventory-startup-failed",
+      kind: "inventory-startup-failed",
+      severity: "warning",
+      status: "open",
+      message: "MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps.",
+      technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
+      link: "#/settings",
+    }],
+    openCount: 1,
+    criticalOpenCount: 0,
+    counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
+  }} session={fleetAdmin} onUpdated={() => {}} />);
+  expect(html).toContain('<details class="technical-details"><summary>Technical details</summary>');
+  expect(html).toContain("forbidden · HTTP 403 · scopedApiKey.forbidden");
+});

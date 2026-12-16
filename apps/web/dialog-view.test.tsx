@@ -409,14 +409,14 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
     "The manager could not verify the agent token’s restrictions with Buildkite.",
     "Job dispatch is paused for the selected Buildkite queue.",
   ]} />);
-  expect(unverified).toContain("Unverified token");
+  expect(unverified).toContain("Token not checked");
   expect(unverified).toContain("Saved with 3 warnings");
-  expect(unverified).toContain("Token verification");
-  expect(unverified).toContain("Queue dispatch");
+  expect(unverified).toContain("Token check");
+  expect(unverified).toContain("Queue paused");
   expect(unverified).toContain("Agent token is unverified. The first runner registration is the real check.");
   expect(unverified).toContain("Job dispatch is paused for the selected Buildkite queue.");
-  expect(unverified.match(/Start one runner and confirm it connects in Fleet before scaling out\./g)).toHaveLength(1);
-  expect(unverified).toContain("Resume job dispatch for this queue in Buildkite when ready to run jobs.");
+  expect(unverified.match(/Start one runner and confirm it connects to Buildkite before scaling up\./g)).toHaveLength(1);
+  expect(unverified).toContain("Unpause this queue in Buildkite when you&#x27;re ready to run jobs.");
 
   const critical = renderToStaticMarkup(<PoolTokenWarnings warnings={[
     "The Buildkite agent token lacks the run_jobs permission.",
@@ -424,7 +424,7 @@ test("PoolTokenWarnings renders structured badges, preserves verbatim warnings, 
   ]} />);
   expect(critical).toContain("Action required");
   expect(critical).toContain("badge critical");
-  expect(critical).toContain("Token permission");
-  expect(critical).toContain("IP allow list");
-  expect(critical).toContain("Enable the Run jobs permission on this Buildkite agent token or rotate it.");
+  expect(critical).toContain("Token permissions");
+  expect(critical).toContain("Allowed IP addresses");
+  expect(critical).toContain("Turn on the Run jobs permission on this Buildkite agent token, or replace it.");
 });

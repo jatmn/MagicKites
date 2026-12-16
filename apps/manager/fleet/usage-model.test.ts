@@ -36,16 +36,16 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
     usageStatus: "fresh" as const,
   };
   expect(describeBudgetStanding(base)).toBe("Spent $0.60 of $1.00 · $0.40 left for new runners.");
-  expect(describeBudgetStanding({ ...base, usageStatus: "unverified" })).toContain("New runners wait: the estimate isn't verified");
+  expect(describeBudgetStanding({ ...base, usageStatus: "unverified" })).toContain("New runners wait: the estimate hasn't been checked against Bunny's bill yet");
   expect(describeBudgetStanding({ ...base, hold: { mode: "shutdown", latchedAtMs: Date.UTC(2027, 0, 2, 3, 4), reason: "exhausted", spendMicrodollars: 1 } }))
-    .toBe("Shutdown hold since 2027-01-02 03:04 UTC: draining runners to zero. Spent $0.60 of $1.00.");
+    .toBe("Spending stopped since 2027-01-02 03:04 UTC: runners shutting down. Spent $0.60 of $1.00.");
   expect(describeBudgetStanding({ ...base, policy: { ...base.policy, limitMicrodollars: null } })).toBe("No limit set.");
-  // A latched hold stays in force after its limit is removed.
+  // A spending stop stays in force after its limit is removed.
   expect(describeBudgetStanding({ ...base, policy: { ...base.policy, limitMicrodollars: null },
-    hold: { mode: "block", latchedAtMs: Date.UTC(2027, 0, 2, 3, 4), reason: "exhausted", spendMicrodollars: 1 } })).toContain("Hold since 2027-01-02 03:04 UTC");
-  expect(describeBudgetStanding({ ...base, effectiveAllowanceMicrodollars: 0 })).toContain("No per-runner reservation is set");
+    hold: { mode: "block", latchedAtMs: Date.UTC(2027, 0, 2, 3, 4), reason: "exhausted", spendMicrodollars: 1 } })).toContain("Spending stopped since 2027-01-02 03:04 UTC");
+  expect(describeBudgetStanding({ ...base, effectiveAllowanceMicrodollars: 0 })).toContain("Nothing is set aside per new runner");
 
-  // A hold latched in a previous UTC month explicitly tells the operator so it can be reviewed and released.
+  // A spending stop from a previous UTC month explicitly tells the operator so it can be reviewed and lifted.
   const priorMonthHold = {
     ...base,
     hold: {
@@ -58,13 +58,13 @@ test("describes a budget's standing, hold or why new runners wait", async () => 
   };
   const currentPeriodStart = Date.UTC(2027, 0, 1);
   expect(describeBudgetStanding(priorMonthHold, currentPeriodStart))
-    .toContain("Hold latched in a previous UTC month (2026-12, 2026-12-28 14:30 UTC)");
-  expect(describeBudgetStanding(priorMonthHold, currentPeriodStart)).toContain("reviewed and released");
-  // Same-month hold keeps the current-month phrasing.
+    .toContain("Spending stopped in a previous UTC month (2026-12, 2026-12-28 14:30 UTC)");
+  expect(describeBudgetStanding(priorMonthHold, currentPeriodStart)).toContain("reviewed and lifted");
+  // Same-month stop keeps the current-month phrasing.
   expect(describeBudgetStanding({
     ...priorMonthHold,
     hold: { ...priorMonthHold.hold, periodStartMs: currentPeriodStart },
-  }, currentPeriodStart)).toContain("Hold since 2026-12-28 14:30 UTC");
+  }, currentPeriodStart)).toContain("Spending stopped since 2026-12-28 14:30 UTC");
 });
 
 test("computes runway, detects anomalies, maps regional egress, and exports CSV/JSON", async () => {
@@ -112,7 +112,7 @@ test("computes runway, detects anomalies, maps regional egress, and exports CSV/
     },
   };
   const csv = buildUsageCsv(report);
-  expect(csv).toContain("section,scope,size,runner_hours,jobs,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
+  expect(csv).toContain("Section,Scope,Size,Runner hours,Jobs,CPU hours,Memory GB-hours,Data sent out (GB),CPU (USD),Memory (USD),Data sent out (USD),Total (USD)");
   expect(csv).toContain("pool,pool-a,,10.0000,0");
   expect(csv).toContain("region,DE,,10.0000,0");
   expect(csv).toContain("day,2026-11-08,,3.0000,0");

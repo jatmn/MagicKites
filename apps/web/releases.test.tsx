@@ -18,7 +18,7 @@ test("an Admin can pin an unpublished release by version and digest, and go back
   expect(admin).toContain("Go back to 0.1.0");
   expect(admin).toContain('name="version" value="0.1.0-pilot.1"');
   expect(admin).toContain(`pattern="sha256:[0-9a-f]{64}" name="digest" value="${digest("a")}"`);
-  expect(admin).toContain("Set release");
+  expect(admin).toContain("Set version");
 
   const manager = renderToStaticMarkup(<ReleaseDetails view={view} change={() => {}}
     capabilities={["view-policy", "edit-scaling-policy"]} />);
@@ -36,7 +36,7 @@ test("a reload keeps the typed release, and a pool without a pinned image gets n
   const unpinned = renderToStaticMarkup(<ReleaseDetails view={{ ...view, pools: [{ ...view.pools[0]!, digest: null, previous: null }] }}
     change={() => {}} capabilities={admin} />);
   expect(unpinned).not.toContain("<form");
-  expect(unpinned).toContain("Pool pool-a needs a pinned runner image before its release can be changed.");
+  expect(unpinned).toContain("Pool pool-a needs a chosen runner image before its version can be changed.");
 });
 
 test("renders fleet version drift summary, per-pool rollout progress, digest pills, and filters", () => {
@@ -66,20 +66,20 @@ test("renders fleet version drift summary, per-pool rollout progress, digest pil
   };
 
   const full = renderToStaticMarkup(<ReleaseDetails view={fleetView} change={() => {}} capabilities={["upgrade", "rollback"]} />);
-  expect(full).toContain("Fleet version drift");
-  expect(full).toContain("63% rollout complete");
+  expect(full).toContain("Runner versions");
+  expect(full).toContain("63% updated");
   expect(full).toContain("5 of 8 runners on latest");
-  expect(full).toContain("2 / 3 pools on latest · 1 outdated · 0 custom · 0 unpinned");
-  expect(full).toContain("Upgrading · 1 stale runner");
-  expect(full).toContain("75% on target (3 on target · 1 stale)");
+  expect(full).toContain("2 / 3 pools on latest · 1 outdated · 0 custom · 0 not set");
+  expect(full).toContain("Updating · 1 older runner");
+  expect(full).toContain("75% on chosen version (3 updated · 1 older)");
   expect(full).toContain(`title="${digest("f")}"`);
   expect(full).toContain("sha256:ffffffffffff");
-  expect(full).toContain("Matches latest");
-  expect(full).toContain("Rollback restores 0.2.0 (sha256:eeeeeeeeeeee)");
+  expect(full).toContain("Same as latest");
+  expect(full).toContain("Going back restores 0.2.0 (sha256:eeeeeeeeeeee)");
   expect(full).toContain("All (3)");
   expect(full).toContain("Outdated (1)");
   expect(full).toContain("Up to date (1)");
-  expect(full).toContain("Upgrading (1)");
+  expect(full).toContain("Updating (1)");
 
   const outdatedOnly = renderToStaticMarkup(<ReleaseDetails view={fleetView} change={() => {}} capabilities={[]} initialFilter="outdated" />);
   expect(outdatedOnly).toContain("Showing 1 of 3 pools");
@@ -117,19 +117,19 @@ test("labels custom/unpinned fleets as on pool target rather than rollout comple
   const html = renderToStaticMarkup(<ReleaseDetails view={customFleet} change={() => {}} capabilities={[]} />);
   expect(html).not.toContain("rollout complete");
   expect(html).toContain("badge active");
-  expect(html).toContain("100% on pool target · 0 / 2 pools on latest");
-  expect(html).toContain("<dt>On pool target</dt>");
-  expect(html).toContain("3 of 3 runners on pool target · 0 on latest");
-  expect(html).toContain("0 / 2 pools on latest · 0 outdated · 1 custom · 1 unpinned");
-  expect(html).toContain("0 on latest · 3 custom/unpinned · 0 outdated · 0 upgrading");
+  expect(html).toContain("100% on pool&#x27;s chosen version · 0 / 2 pools on latest");
+  expect(html).toContain("<dt>On the pool&#x27;s chosen version</dt>");
+  expect(html).toContain("3 of 3 runners on chosen version · 0 on latest");
+  expect(html).toContain("0 / 2 pools on latest · 0 outdated · 1 custom · 1 not set");
+  expect(html).toContain("0 on latest · 3 custom or not set · 0 outdated · 0 updating");
 });
 
-test("reports unknown latest release instead of custom drift when view.latest is null", () => {
+test("reports latest version unavailable instead of custom version when view.latest is null", () => {
   const html = renderToStaticMarkup(<ReleaseDetails view={view} change={() => {}} capabilities={[]} />);
-  expect(html).toContain("100% on pool target · latest release unknown");
-  expect(html).toContain("1 of 1 runners on pool target · latest release unknown");
-  expect(html).toContain("1 pinned · 0 unpinned · latest release unknown");
-  expect(html).toContain("1 on pool target · 0 upgrading · latest unknown");
-  expect(html).not.toContain("Custom pin");
+  expect(html).toContain("100% on pool&#x27;s chosen version · latest version unavailable");
+  expect(html).toContain("1 of 1 runners on chosen version · latest version unavailable");
+  expect(html).toContain("1 version set · 0 not set · latest version unavailable");
+  expect(html).toContain("1 on chosen version · 0 updating · latest version unavailable");
+  expect(html).not.toContain("Custom version");
   expect(html).not.toContain("0 / 1 pools on latest");
 });

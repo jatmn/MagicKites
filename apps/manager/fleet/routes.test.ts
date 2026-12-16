@@ -600,7 +600,7 @@ test("supports selectable job count periods (1h/24h/7d/30d), rejects invalid per
   expect(defData.pools[0].jobs).toEqual({
     period: "24h", jobsRun: 12, passed: 9, failed: 1, canceled: 2, runningNow: 1,
   });
-  expect(defData.pools[0].runners[0].sizeLabel).toBe("Standard · 2 vCPU / 8 GiB");
+  expect(defData.pools[0].runners[0].sizeLabel).toBe("Standard · 2 cores / 8 GB");
 
   // Explicit 7d period forwards to readJobCounts and updates totals & per-pool jobs.
   const weekRes = await route(new Request("https://ci.example.test/v1/fleet?period=7d"));

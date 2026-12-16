@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { runnerDetailLabels } from "./dashboard-labels.ts";
 import { Badge, formatUsage, JobLink, LifecycleBadge, LimitAttentionBadge, LocalTime, MetricTrack, runnerResourceReadings, Stat } from "./fleet-view.tsx";
 import {
   bytes, cores, count, displayAgent, downloadTextFile, formatDuration, resolveRowLifecycle,
@@ -7,12 +8,13 @@ import {
 import { fetchJson } from "./queries.ts";
 import type { RunningJobView } from "./jobs-model.ts";
 import { Button } from "./ui/button.tsx";
+import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
 const logWindows = [
-  { id: "15m", label: "Last 15m", ms: 15 * 60_000 },
-  { id: "1h", label: "Last 1h", ms: 60 * 60_000 },
-  { id: "6h", label: "Last 6h", ms: 6 * 60 * 60_000 },
-  { id: "24h", label: "Last 24h", ms: 24 * 60 * 60_000 },
+  { id: "15m", label: "Last 15 minutes", ms: 15 * 60_000 },
+  { id: "1h", label: "Last 1 hour", ms: 60 * 60_000 },
+  { id: "6h", label: "Last 6 hours", ms: 6 * 60 * 60_000 },
+  { id: "24h", label: "Last 24 hours", ms: 24 * 60 * 60_000 },
 ] as const;
 type LogWindowId = typeof logWindows[number]["id"];
 const logLimits = ["200", "500", "1000"] as const;
@@ -40,11 +42,29 @@ function formatLogLines(items: readonly LogItem[]): string {
   return items.map(({ timestamp, pod, container, message }) => `${timestamp} ${pod ?? ""} ${container ?? ""} ${message}`).join("\n");
 }
 
-function section(title: string, entries: Array<[string, ReactNode]>) {
+type SectionEntry = [string, ReactNode] | [string, ReactNode, string];
+
+function section(title: string, entries: SectionEntry[], extra?: ReactNode) {
   return <section key={title} className="dialog-section">
     <h3>{title}</h3>
-    <dl className="dialog-data">{entries.map(([label, value]) => <Stat key={label} label={label}>{value}</Stat>)}</dl>
+    <dl className="dialog-data">{entries.map(([label, value, help]) => <Stat key={label} label={label} help={help}>{value}</Stat>)}</dl>
+    {extra}
   </section>;
+}
+
+function formatManagerRunnerState(state: string): string {
+  switch (state) {
+    case "creating": return "Creating runner";
+    case "starting": return "Starting";
+    case "running":
+    case "active": return "Running";
+    case "draining":
+    case "retiring": return "Shutting down";
+    case "stopped":
+    case "retired": return "Stopped";
+    case "failed": return "Failed";
+    default: return state ? state.replace(/[-_]+/g, " ") : "—";
+  }
 }
 
 /** Logs are scoped to a runner's container, read on demand, and dropped on close. */
@@ -133,7 +153,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
           setMessage("No older log lines in this window.");
         }
       } else {
-        setMessage(mode === "tail" ? `Auto-tailing every 5s · updated ${new Date().toLocaleTimeString()}` : "");
+        setMessage(mode === "tail" ? `Live: refreshing every 5 seconds · updated ${new Date().toLocaleTimeString()}` : "");
         if (items.length) {
           setLogs(formatLogLines(items));
           hasLinesRef.current = true;
@@ -200,7 +220,7 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
           }
           setAutoTail(enabled);
         }} />
-        Auto-tail (5s)
+        {runnerDetailLabels.liveLogsLabel}
       </label>
       <div className="dashboard-page-actions log-actions">
         <Button type="submit" disabled={loading}>{logs === null ? "Show recent logs" : "Refresh logs"}</Button>
@@ -224,9 +244,9 @@ function RunnerLogs({ runnerId, pod, container }: { runnerId: string; pod: strin
 
 function formatLimitEnforcement(mode: "cgroup-v2" | "supervisor" | "none"): string {
   switch (mode) {
-    case "cgroup-v2": return "Enforced (cgroup v2)";
-    case "supervisor": return "Enforced (in-container supervisor)";
-    case "none": return "Not enforced (pod maximum applies)";
+    case "cgroup-v2": return "Enforced by Linux";
+    case "supervisor": return "Enforced by runner";
+    case "none": return "Not enforced (Bunny's maximum applies)";
   }
 }
 
@@ -254,80 +274,93 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
     </div> : <p className="muted runner-current-job-idle">Idle — waiting for the next Buildkite job.</p>}
   </section>;
 
+  const technicalDetails = <details className="technical-details">
+    <summary>{runnerDetailLabels.technicalDetails}</summary>
+    <dl className="dialog-data">
+      <Stat label="Runner ID">{runner.id}</Stat>
+      <Stat label="Pod ID">{pod.id || "Not assigned"}</Stat>
+      <Stat label="Container">{container.name}</Stat>
+      <Stat label="Container ID">{container.id || "Not assigned"}</Stat>
+    </dl>
+  </details>;
+
   const sections = [
-    section("Lifecycle & Buildkite agent", [
+    section("Status & Buildkite agent", [
       ["Status", <LifecycleBadge lifecycle={lifecycle} />],
-      ...(lifecycle.detail ? [["Status detail", lifecycle.detail] as [string, ReactNode]] : []),
+      ...(lifecycle.detail ? [["Status detail", lifecycle.detail] as SectionEntry] : []),
       ...(lifecycle.stale && lifecycle.lastSeenAt !== null
-        ? [["Last observed state", <LocalTime value={lifecycle.lastSeenAt} />] as [string, ReactNode]] : []),
-      ["Manager state", runner.state],
-      ["Activity", agent?.activity === "busy" ? "Running job" : agent?.activity === "idle" ? "Idle" : lifecycle.state === "Unknown" ? "Unknown" : "Not active"],
-      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "busy" ? "Job details unavailable" : lifecycle.state === "Unknown" ? "Unknown" : "Idle"],
+        ? [["Last checked", <LocalTime value={lifecycle.lastSeenAt} />] as SectionEntry] : []),
+      ["MagicKites status", formatManagerRunnerState(runner.state)],
+      ["Activity", agent?.activity === "busy" ? "Running job" : agent?.activity === "idle" ? "Idle" : lifecycle.state === "Status unavailable" ? <MissingDash reason="Status unavailable" /> : "Not active"],
+      ["Current job", currentJob ? <JobLink job={currentJob} /> : agent?.activity === "busy" ? "Job details unavailable" : lifecycle.state === "Status unavailable" ? <MissingDash reason="Status unavailable" /> : "Idle"],
       ["Job started", currentJob?.startedAt ? <><LocalTime value={currentJob.startedAt} /> ({formatDuration(Date.now() - currentJob.startedAt)})</> : <LocalTime value={null} />],
-      ["Paused", agent?.paused == null ? "Unknown" : agent.paused ? "Yes" : "No"],
-      ["Agent ID", agent?.id ?? "Not registered"],
+      ["Paused", agent?.paused == null ? <MissingDash reason="Buildkite didn't report this" /> : agent.paused ? "Yes" : "No"],
+      ["Agent ID", agent?.id ?? <MissingDash reason="Not connected to Buildkite" />],
     ]),
-    section("Pod resources", [
-      ["CPU used / Configured limit", cpu.limit !== null
+    section(runnerDetailLabels.resourcesHeading, [
+      [runnerDetailLabels.cpuUsedLimit, cpu.limit !== null
         ? <div className="runner-metric">
           <span className="runner-metric-value">
             {formatUsage(cpu.used, cpu.limit, cores)}
             <LimitAttentionBadge ratio={cpu.ratio} metric="cpu" />
           </span>
-          <MetricTrack metric="cpu" label="Runner CPU utilization against configured limit" value={cpu.used} limit={cpu.limit} format={cores} />
+          <MetricTrack metric="cpu" label="Runner CPU use compared to limit" value={cpu.used} limit={cpu.limit} format={cores} />
         </div>
         : <>{cpu.used === null ? "—" : cores(cpu.used)} <small className="muted">No limit set</small></>],
-      ["Configured CPU", cpu.limit !== null ? cpu.configured : "No limit set"],
-      ["Memory used / Configured limit", ram.limit !== null
+      [runnerDetailLabels.cpuLimit, cpu.limit !== null ? cpu.configured : "No limit set"],
+      [runnerDetailLabels.memoryUsedLimit, ram.limit !== null
         ? <div className="runner-metric">
           <span className="runner-metric-value">
             {formatUsage(ram.used, ram.limit, bytes)}
             <LimitAttentionBadge ratio={ram.ratio} metric="ram" />
           </span>
-          <MetricTrack metric="ram" label="Runner memory utilization against configured limit" value={ram.used} limit={ram.limit} format={bytes} />
+          <MetricTrack metric="ram" label="Runner memory use compared to limit" value={ram.used} limit={ram.limit} format={bytes} />
         </div>
         : <>{ram.used === null ? "—" : bytes(ram.used)} <small className="muted">No limit set</small></>],
-      ["Configured memory", ram.limit !== null ? ram.configured : "No limit set"],
+      [runnerDetailLabels.memoryLimit, ram.limit !== null ? ram.configured : "No limit set"],
       ...(enforcement
-        ? [["Limit enforcement", <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />] as [string, ReactNode]] : []),
-      ["Ephemeral storage used / limit", formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)],
-      ["Outbound rate", pod.egressBytesPerSecond === null ? "Unknown" : `${bytes(pod.egressBytesPerSecond)}/s`],
+        ? [["Limit enforcement", <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />] as SectionEntry] : []),
+      [runnerDetailLabels.tempDiskUsedLimit, formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes), runnerDetailLabels.tempDiskTooltip],
+      [runnerDetailLabels.dataSentOut, pod.egressBytesPerSecond === null ? <MissingDash reason="Not reported by Bunny" /> : `${bytes(pod.egressBytesPerSecond)}/s`, runnerDetailLabels.dataSentOutTooltip],
     ]),
-    section("Container", [
+    section(runnerDetailLabels.runnerHeading, [
       ["Pool", pool.name], ["Queue", pool.queue], ["Region", pod.region], ["Runner", runner.name],
-      ["Pod state", pod.status || "Not created yet"], ["Container status", container.status ?? (container.ready ? "Ready" : pod.id ? "Unready" : "Not created yet")],
-      ["Restarts", count(container.restarts)], ["Exit code", count(container.exitCode)],
-      ["First seen", <LocalTime value={pod.firstSeenAt} />], ["Pool last observed", <LocalTime value={pool.lastObservedAt} />],
-      ["Release", runner.release || "Unknown"], ["Image digest", runner.digest ?? "Unknown"],
-      ["Runner ID", runner.id], ["Pod ID", pod.id || "Not assigned"], ["Container", container.name], ["Container ID", container.id || "Not assigned"],
-    ]),
-    ...(pod.containers.length > 1 ? [section("Pod containers", pod.containers.map((entry) => [
+      [runnerDetailLabels.runnerState, pod.status || "Not created yet"],
+      [runnerDetailLabels.status, container.status ?? (container.ready ? "Ready" : pod.id ? "Not ready" : "Not created yet")],
+      ["Restarts", count(container.restarts)],
+      [runnerDetailLabels.lastExitCode, count(container.exitCode), runnerDetailLabels.lastExitCodeTooltip],
+      ["First seen", <LocalTime value={pod.firstSeenAt} />],
+      [runnerDetailLabels.poolLastChecked, <LocalTime value={pool.lastObservedAt} />],
+      [runnerDetailLabels.version, runner.release || <MissingDash reason="Buildkite didn't report a version" />],
+      [runnerDetailLabels.runnerImageId, runner.digest ?? <MissingDash reason="Not reported" />, runnerDetailLabels.runnerImageIdTooltip],
+    ], technicalDetails),
+    ...(pod.containers.length > 1 ? [section(runnerDetailLabels.servicesHeading, pod.containers.map((entry): SectionEntry => [
       entry.name,
       <>
-        <Badge label={entry.ready ? "Ready" : (entry.status ?? "Unready")} tone={entry.ready ? "good" : "critical"} />
+        <Badge label={entry.ready ? "Ready" : (entry.status ?? "Not ready")} tone={entry.ready ? "good" : "critical"} />
         {" "}· Restarts: {count(entry.restarts)}
         {entry.exitCode !== null ? ` · Exit ${entry.exitCode}` : ""}
       </>,
     ]))] : []),
     // The runner's own report: job code can change it, so it is labelled and nothing else uses it.
-    ...(pod.reported ? [section("Reported by the runner", [
+    ...(pod.reported ? [section(runnerDetailLabels.reportedHeading, [
       ["Reported", <LocalTime value={pod.reported.receivedAt} />],
       ...(pod.reported.limitEnforcement
-        ? [["Limit enforcement", formatLimitEnforcement(pod.reported.limitEnforcement)] as [string, ReactNode]] : []),
-      ["Current job peak RAM", pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
-      ["Current job CPU", pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
-      [pod.reported.limitEnforcement === "supervisor" ? "Supervised job memory" : "Container memory", pod.reported.memoryBytes === null ? "Unknown" : bytes(pod.reported.memoryBytes)],
-      ["Memory pressure", pod.reported.memoryPressure === null ? "Unknown" : `${pod.reported.memoryPressure}% (10 s)`],
-      ["OOM kills", count(pod.reported.oomKills)],
-      ["CPU throttled", pod.reported.throttledSeconds === null ? "Unknown" : `${pod.reported.throttledSeconds.toFixed(1)} s`],
-      ["Builds directory", pod.reported.buildsBytes === null ? "Unknown" : bytes(pod.reported.buildsBytes)],
+        ? [["Limit enforcement", formatLimitEnforcement(pod.reported.limitEnforcement)] as SectionEntry] : []),
+      [runnerDetailLabels.jobPeakMemory, pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
+      [runnerDetailLabels.jobCpuTime, pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
+      [pod.reported.limitEnforcement === "supervisor" ? runnerDetailLabels.jobMemoryInUse : runnerDetailLabels.runnerMemoryInUse, pod.reported.memoryBytes === null ? <MissingDash reason="Not reported by the runner" /> : bytes(pod.reported.memoryBytes)],
+      [runnerDetailLabels.memoryUse10s, pod.reported.memoryPressure === null ? <MissingDash reason="Not reported by the runner" /> : `${pod.reported.memoryPressure}%`],
+      [runnerDetailLabels.oomStops, count(pod.reported.oomKills), runnerDetailLabels.oomStopsTooltip],
+      [runnerDetailLabels.cpuSlowed, pod.reported.throttledSeconds === null ? <MissingDash reason="Not reported by the runner" /> : `${pod.reported.throttledSeconds.toFixed(1)} s`, runnerDetailLabels.cpuSlowedTooltip],
+      [runnerDetailLabels.buildFilesSize, pod.reported.buildsBytes === null ? <MissingDash reason="Not reported by the runner" /> : bytes(pod.reported.buildsBytes)],
       ...(pod.reported.cleanupOutcome
-        ? [["Post-job cleanup", pod.reported.cleanupOutcome === "ok" ? "Passed" : "Failed"] as [string, ReactNode]] : []),
+        ? [["Post-job cleanup", pod.reported.cleanupOutcome === "ok" ? "Passed" : "Failed"] as SectionEntry] : []),
       ...(pod.reported.postCleanupBytes !== undefined && pod.reported.postCleanupBytes !== null
-        ? [["Post-cleanup disk", bytes(pod.reported.postCleanupBytes)] as [string, ReactNode]] : []),
+        ? [["Post-cleanup disk", bytes(pod.reported.postCleanupBytes)] as SectionEntry] : []),
       ...(pod.reported.ephemeralUsedBytes !== undefined && pod.reported.ephemeralUsedBytes !== null
-        ? [["Ephemeral disk (runner)", bytes(pod.reported.ephemeralUsedBytes)] as [string, ReactNode]] : []),
-      ["Left running after jobs", pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
+        ? [["Temporary disk (runner)", bytes(pod.reported.ephemeralUsedBytes), runnerDetailLabels.tempDiskTooltip] as SectionEntry] : []),
+      [runnerDetailLabels.leftRunning, pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   ];
   return <>{currentJobBanner}{sections}{viewLogs && pod.id !== "" && <RunnerLogs runnerId={runner.id} pod={pod.id} container={container.name} />}</>;

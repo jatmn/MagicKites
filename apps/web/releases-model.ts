@@ -1,3 +1,5 @@
+import { humanizeCode } from "./dashboard-labels.ts";
+
 /** The Releases view as the manager sends it, and its wording. */
 
 export interface PoolReleaseView {
@@ -26,34 +28,36 @@ export interface ReleasesView {
   pools: PoolReleaseView[];
 }
 
-/** One line for a pool: its release and how far its runners have moved to it. */
+/** One line for a pool: its version and how far its runners have moved to it. */
 export function describePoolRelease(pool: PoolReleaseView): string {
   const runners = pool.runners === 1 ? "1 runner" : `${pool.runners} runners`;
-  const moving = pool.outdated === 0 ? "" : pool.outdated === pool.runners ? ", all on an older release" : `, ${pool.outdated} on an older release`;
+  const moving = pool.outdated === 0 ? "" : pool.outdated === pool.runners ? ", all on an older version" : `, ${pool.outdated} on an older version`;
   return `Pool ${pool.poolId} runs ${pool.version} (${runners}${moving}).`;
 }
 
-/** The manager's own update notice, or null when there is nothing to say. */
+/** MagicKites's own update notice, or null when there is nothing to say. */
 export function managerNotice(view: ReleasesView): string | null {
   if (!view.latest || !view.manager.updateAvailable) return null;
-  return `Release ${view.latest.version} is out; this manager runs ${view.manager.version}. Update the manager container's image to the release's digest.`;
+  return `Version ${view.latest.version} is out; MagicKites is running ${view.manager.version}. Update MagicKites to the new image ID.`;
 }
 
-/** Why no pool is offered the published release, when that's the operator's to set up. */
+/** Why no pool is offered the published version, when that's the admin's to set up. */
 export function registryNotice(view: ReleasesView): string | null {
   if (!view.latest || view.registryConfigured) return null;
-  return "Pools aren't offered published releases until BK_BUNNY_RELEASE_REGISTRY_ID names the Bunny registry that pulls the project's runner images.";
+  return "To offer published runner versions to pools, ask your admin to set the Bunny image registry in MagicKites's server settings.";
 }
 
-/** Why the last check failed, while a release found earlier may still be shown. */
+/** Why the last check failed, while a version found earlier may still be shown. */
 export function checkProblem(view: ReleasesView): string | null {
   if (!view.error) return null;
   const why: Record<string, string> = {
-    "unavailable": "GitHub couldn't be reached",
-    "invalid-response": "the release's details didn't check out",
+    unavailable: "GitHub couldn't be reached",
+    "invalid-response": "the release details didn't check out",
     "no-release": "no release has been published on this channel yet",
   };
-  return `The last update check failed: ${why[view.error] ?? view.error}.`;
+  if (why[view.error]) return `Couldn't check for new versions: ${why[view.error]}.`;
+  const detail = humanizeCode(view.error);
+  return detail ? `Couldn't check for new versions: ${detail}.` : "Couldn't check for new versions.";
 }
 
 export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned" | "unknown";
@@ -205,8 +209,8 @@ export function filterPoolReleases(
 
 /** Concise note explaining one-at-a-time replacement and rollback safety for a pool. */
 export function describeRolloutSafety(pool: PoolReleaseView): string {
-  const replacement = "Runners are replaced one at a time; running jobs finish before an older runner retires.";
+  const replacement = "Runners are replaced one at a time; running jobs finish before an older runner shuts down.";
   if (!pool.previous) return replacement;
   const prevDigest = shortDigest(pool.previous.digest);
-  return `${replacement} Rollback restores ${pool.previous.version}${prevDigest ? ` (${prevDigest})` : ""} the same way.`;
+  return `${replacement} Going back restores ${pool.previous.version}${prevDigest ? ` (${prevDigest})` : ""} the same way.`;
 }

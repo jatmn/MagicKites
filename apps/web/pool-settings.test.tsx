@@ -89,18 +89,18 @@ test("a refused scaling save names the field and limit next to Save policy", asy
   const refused = await pool.save("scaling-policy", { revision: settings.policyRevision, policy: fixedPolicy(3) });
   expect(refused.status).toBe(400);
   const feedback = await refusal(refused, "scaling-policy");
-  expect(feedback.text).toBe("Runners (Fixed): Enter a whole number between 1 and 2.");
+  expect(feedback.text).toBe("Number of runners: Enter a whole number between 1 and 2.");
 
   const target = { current: null };
   const status = (section: "scaling-policy" | "operating-limit") =>
     <SaveStatus feedback={feedback} section={section} pending={false} target={target} />;
   const scaling = renderToStaticMarkup(<Scaling current={settings} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={status("scaling-policy")} />);
-  expect(scaling).toContain("<dt>Effective limit</dt><dd>2</dd>");
+  expect(scaling).toContain("<dt>Runners allowed now</dt><dd>2</dd>");
   expect(scaling).toContain("<dt>Maximum runners right now</dt><dd>2</dd>");
   expect(scaling).toContain("<dt>Maximum runners</dt><dd>2</dd>");
   expect(scaling).not.toContain("under Capacity");
-  const footer = scaling.slice(scaling.indexOf("Save policy"));
+  const footer = scaling.slice(scaling.indexOf("Save scaling"));
   expect(footer).toContain(`data-tone="error">${feedback.text}</p>`);
   expect(renderToStaticMarkup(status("operating-limit"))).not.toContain(feedback.text);
 
@@ -108,18 +108,18 @@ test("a refused scaling save names the field and limit next to Save policy", asy
   expect((await refusal(limit, "operating-limit")).text).toBe("Maximum runners right now: Enter a whole number between 0 and 2.");
 });
 
-test("turning a pool on says whether its saved scaling policy will start runners", async () => {
+test("turning a pool on says whether its saved scaling settings will start runners", async () => {
   const pool = await poolRoutes(2);
-  expect(await powerChangeMessage(await pool.power(true), false)).toBe("Pool turned off. Follow its drain progress here.");
+  expect(await powerChangeMessage(await pool.power(true), false)).toBe("Pool turned off. Follow shutdown progress here.");
   expect(await powerChangeMessage(await pool.power(false), true))
-    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
+    .toBe("Pool turned on. No scaling settings are saved, so no runners will start.");
 
   expect((await pool.power(true)).status).toBe(202);
   const { policyRevision } = await pool.settings();
   expect((await pool.save("scaling-policy", { revision: policyRevision, policy: fixedPolicy(1) })).status).toBe(200);
   expect(await powerChangeMessage(await pool.power(false), true)).toBe("Pool turned on. Saved settings apply.");
   expect(await powerChangeMessage(new Response(null, { status: 409 }), true))
-    .toBe("The pool changed. Review its latest state before trying again.");
+    .toBe("This pool changed while you were editing it. Check its latest status before trying again.");
 });
 
 test("the pool card's scaling warnings open that pool's settings", async () => {
@@ -145,7 +145,7 @@ test("the pool card's scaling warnings open that pool's settings", async () => {
     .toMatch(/Automatic scaling is paused because no scaling policy is saved\.<\/p><button[^>]*>Open Settings</);
   expect(renderToStaticMarkup(panel(missing!))).not.toContain("Open Settings");
   expect(renderToStaticMarkup(panel(capped!, () => {})))
-    .toContain("Scaling asks for 3 runners, but the pool’s maximum runners right now is 2.");
+    .toContain("Scaling asks for 3 runners, but this pool&#x27;s maximum runners right now is 2.");
 
   for (const pool of [missing!, capped!]) {
     const open = mock((_pool: Pool) => {});
@@ -193,10 +193,10 @@ test("profile preview distinguishes the fixed draft from scheduled capacity and 
   };
   const form = renderToStaticMarkup(<Scaling current={current} draft={{ fixedCount: "2" }} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(form).toContain("Fixed draft without schedule · 2");
-  expect(form).toContain("During scheduled hours · 4");
-  expect(form).toMatch(/<button[^>]*disabled[^>]*>Balanced<\/button>/);
-  expect(form).not.toContain("Balanced · 10 min");
+  expect(form).toContain("Runners without schedule · 2");
+  expect(form).toContain("During working hours · 4");
+  expect(form).toMatch(/<button[^>]*disabled[^>]*>Scale to zero · tuned to your jobs<\/button>/);
+  expect(form).not.toContain("Scale to zero · tuned to your jobs · 10 min");
 });
 
 test("Queue settings save without a hidden warm minimum and round trip through the manager", async () => {
@@ -209,14 +209,14 @@ test("Queue settings save without a hidden warm minimum and round trip through t
   expect(current.scaling).toEqual({ mode: "queue", busyTarget: 3, poolIdleMinutes: 5, shutdownQuietMinutes: 0, runnerRefreshMinutes: null });
   const form = renderToStaticMarkup(<Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(form).toContain("advanced queue metrics");
+  expect(form).toContain("Needs a dedicated Buildkite queue");
   expect(form).not.toMatch(/name="(fixedCount|idleMin)"/);
 });
 
-test("renders 24h activity and burstiness card, gating savings extrapolation until >= 12h observed", async () => {
+test("renders Last 24 hours card, gating savings extrapolation until >= 12h recorded", async () => {
   const current = { ...await (await poolRoutes(4)).settings(), scaling: fixedPolicy(2) };
   const width = 300_000;
-  // 24 buckets (2h < 12h) with 4 bursts separated by 10m gaps -> unlocks Balanced, shows collecting baseline (no extrapolation).
+  // 24 buckets (2h < 12h) with 4 bursts separated by 10m gaps -> unlocks tuned preset, shows not enough history (no extrapolation).
   const values = [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const report: AnalyticsResponse = {
     from: 0, to: values.length * width, width,
@@ -225,15 +225,15 @@ test("renders 24h activity and burstiness card, gating savings extrapolation unt
   };
   const html = renderToStaticMarkup(<Scaling current={current} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} activityReport={report} />);
-  expect(html).toContain("24h activity &amp; burstiness");
-  expect(html).toContain("Collecting baseline (&lt;12h observed)");
-  expect(html).not.toContain("Strong scale-to-zero candidate");
-  expect(html).not.toContain("Extrapolated to 24h");
+  expect(html).toContain("Last 24 hours");
+  expect(html).toContain("Not enough history yet (needs 12 hours)");
+  expect(html).not.toContain("Good fit for scale to zero");
+  expect(html).not.toContain("Estimated for 24 hours");
   expect(html).toContain("17%");
-  expect(html).toContain("4 of 24 intervals busy");
-  expect(html).toContain("1h 10m");
-  expect(html).toContain("2h so far");
-  expect(html).toContain("Balanced · 15 min");
+  expect(html).toContain("4 of 24 periods busy");
+  expect(html).toContain("1 h 10 min");
+  expect(html).toContain("2 h so far");
+  expect(html).toContain("Scale to zero · tuned to your jobs · 15 min");
 
   // Even when an idle rate is entered, < 12h observed must never show a dollar extrapolation.
   const shortWithRate = renderToStaticMarkup(<PoolBurstinessCard
@@ -243,12 +243,12 @@ test("renders 24h activity and burstiness card, gating savings extrapolation unt
     }}
     idleRate="0.05"
   />);
-  expect(shortWithRate).toContain("Collecting baseline (&lt;12h observed)");
-  expect(shortWithRate).not.toContain("Strong scale-to-zero candidate");
+  expect(shortWithRate).toContain("Not enough history yet (needs 12 hours)");
+  expect(shortWithRate).not.toContain("Good fit for scale to zero");
   expect(shortWithRate).not.toContain("/day");
   expect(shortWithRate).not.toContain("/mo");
 
-  // >= 12h observed unlocks the full estimate, Strong badge, and dollar extrapolation.
+  // >= 12h observed unlocks the full estimate, Good fit badge, and dollar extrapolation.
   const withRate = renderToStaticMarkup(<PoolBurstinessCard
     summary={{
       measuredBuckets: 288, activeBuckets: 24, activePercent: 8, longestIdleGapMinutes: 600,
@@ -256,14 +256,14 @@ test("renders 24h activity and burstiness card, gating savings extrapolation unt
     }}
     idleRate="0.05"
   />);
-  expect(withRate).toContain("Strong scale-to-zero candidate");
-  expect(withRate).toContain("Queue/Economy vs Fixed (1 runner)");
-  expect(withRate).toContain("10h");
-  expect(withRate).toContain("22h");
+  expect(withRate).toContain("Good fit for scale to zero");
+  expect(withRate).toContain("Scale to zero vs always on (1 runner)");
+  expect(withRate).toContain("10 h");
+  expect(withRate).toContain("22 h");
   expect(withRate).toContain("$1.10/day");
 });
 
-test("places Mode, Runners, and inline limits before the collapsed presets and 24h activity section", async () => {
+test("places Mode, Runners, and inline limits before the collapsed presets and Last 24 hours section", async () => {
   const current = {
     ...await (await poolRoutes(5)).settings(),
     operatingMaximum: 4,
@@ -286,9 +286,9 @@ test("places Mode, Runners, and inline limits before the collapsed presets and 2
   const modeIdx = html.indexOf('name="mode"');
   const runnersIdx = html.indexOf('name="fixedCount"');
   const limitsIdx = html.indexOf('class="scaling-limits"');
-  const saveIdx = html.indexOf("Save policy");
+  const saveIdx = html.indexOf("Save scaling");
   const presetsIdx = html.indexOf('<details class="profile-preview"');
-  const burstinessIdx = html.indexOf("24h activity &amp; burstiness");
+  const burstinessIdx = html.indexOf("Last 24 hours");
 
   expect(modeIdx).toBeGreaterThan(-1);
   expect(runnersIdx).toBeGreaterThan(modeIdx);
@@ -296,10 +296,10 @@ test("places Mode, Runners, and inline limits before the collapsed presets and 2
   expect(saveIdx).toBeGreaterThan(limitsIdx);
   expect(presetsIdx).toBeGreaterThan(saveIdx);
   expect(burstinessIdx).toBeGreaterThan(presetsIdx);
-  // Presets & 24h activity starts collapsed so core controls stay visible without scrolling.
+  // Presets & Last 24 hours starts collapsed so core controls stay visible without scrolling.
   expect(html).not.toMatch(/<details class="profile-preview"[^>]*\bopen\b/);
   expect(html).toContain("Max 4");
-  expect(html).toContain("<dt>Effective limit</dt><dd>4</dd>");
+  expect(html).toContain("<dt>Runners allowed now</dt><dd>4</dd>");
   expect(html).toContain("<dt>Maximum runners right now</dt><dd>4</dd>");
   expect(html).toContain("<dt>Maximum runners</dt><dd>5</dd>");
   expect(html).toContain("Edit limits");
@@ -311,7 +311,7 @@ test("places Mode, Runners, and inline limits before the collapsed presets and 2
   expect(openCapacity).toHaveBeenCalledTimes(1);
 });
 
-test("unconfigured pool opens as No policy saved and requires an explicit mode choice to save", async () => {
+test("unconfigured pool opens as No settings saved and requires an explicit mode choice to save", async () => {
   const pool = await poolRoutes(3);
   const settings = await pool.settings();
   expect(settings.scaling).toBeNull();
@@ -320,21 +320,21 @@ test("unconfigured pool opens as No policy saved and requires an explicit mode c
   const message = mock(() => {});
   const unconfiguredHtml = renderToStaticMarkup(<Scaling current={settings} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={save} message={message} status={null} />);
-  expect(unconfiguredHtml).toContain('<option value="" selected="">No policy saved</option>');
+  expect(unconfiguredHtml).toContain('<option value="" selected="">No settings saved</option>');
   expect(unconfiguredHtml).not.toContain('name="fixedCount"');
-  expect(unconfiguredHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+  expect(unconfiguredHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
 
   // Even a direct form submit cannot silently create a policy without a chosen mode.
   submitScalingPolicy(scalingFields(settings.scaling), [], settings, true, save, message);
   expect(save).not.toHaveBeenCalled();
   expect(message).toHaveBeenCalledWith("Mode: Choose a scaling mode before saving.", "error", "mode");
 
-  // An invalid saved policy also opens as No policy saved with Save disabled until a mode is chosen.
+  // An invalid saved policy also opens as No settings saved with Save disabled until a mode is chosen.
   const invalidHtml = renderToStaticMarkup(<Scaling current={{ ...settings, scalingInvalid: true }} draft={{}} setDraft={() => {}}
     conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(invalidHtml).toContain('<option value="" selected="">No policy saved</option>');
-  expect(invalidHtml).toContain("Saved policy is invalid. Choose a mode to replace it.");
-  expect(invalidHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+  expect(invalidHtml).toContain('<option value="" selected="">No settings saved</option>');
+  expect(invalidHtml).toContain("Saved scaling settings aren&#x27;t valid. Choose a mode to replace them.");
+  expect(invalidHtml).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
 
   // Once the operator explicitly chooses a mode, Runners appears, Save enables, and submitting saves.
   let savedPromise: Promise<void> | null = null;
@@ -345,7 +345,7 @@ test("unconfigured pool opens as No policy saved and requires an explicit mode c
   const chosenHtml = renderToStaticMarkup(<Scaling current={settings} draft={{ mode: "fixed" }} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={chosenSave} message={() => {}} status={null} />);
   expect(chosenHtml).toContain('name="fixedCount"');
-  expect(chosenHtml).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save policy<\/button>/);
+  expect(chosenHtml).not.toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Save scaling<\/button>/);
 
   submitScalingPolicy({ ...scalingFields(settings.scaling), mode: "fixed" }, [], settings, true, (name, payload, revision) => {
     savedPromise = chosenSave(name, payload, revision);
@@ -356,31 +356,31 @@ test("unconfigured pool opens as No policy saved and requires an explicit mode c
   expect((await pool.settings()).scaling).toEqual(fixedPolicy(1));
 });
 
-test("clamped saved scaling values name the specific field, saved value, and binding limit", async () => {
+test("limited saved scaling values name the specific field, saved value, and binding limit", async () => {
   const pool = await poolRoutes(5);
   const initial = await pool.settings();
   expect((await pool.save("scaling-policy", { revision: initial.policyRevision, policy: fixedPolicy(5) })).status).toBe(200);
 
-  // Lowering operating maximum below saved fixedCount clamps by the operating maximum.
+  // Lowering operating maximum below saved fixedCount limits by the operating maximum.
   const afterPolicy = await pool.settings();
   expect((await pool.save("operating-limit", { revision: afterPolicy.policyRevision, operatingMaximum: 3 })).status).toBe(200);
   const clampedByOpMax = await pool.settings();
   const opMaxHtml = renderToStaticMarkup(<Scaling current={clampedByOpMax} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(opMaxHtml).toContain("Runners (Fixed) is saved as 5, clamped to 3 by Maximum runners right now.");
+  expect(opMaxHtml).toContain("Number of runners is saved as 5, limited to 3 by Maximum runners right now.");
   expect(opMaxHtml).not.toContain("Some saved values are above today's limits");
 
-  // Lowering admin ceiling also lowers the stored operating maximum, clamping by both limits.
+  // Lowering admin ceiling also lowers the stored operating maximum, limiting by both limits.
   expect((await pool.save("ceiling", { revision: clampedByOpMax.policyRevision, adminCeiling: 2 })).status).toBe(200);
   const clampedByCeiling = await pool.settings();
   const ceilingHtml = renderToStaticMarkup(<Scaling current={clampedByCeiling} draft={{}} setDraft={() => {}} conflicting={null}
     reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by both the pool Maximum runners cap and Maximum runners right now.");
+  expect(ceilingHtml).toContain("Number of runners is saved as 5, limited to 2 by both Maximum runners and Maximum runners right now.");
 
-  // When operatingMaximum is unset (null) and adminCeiling clamps, names the maximum runners limit specifically.
+  // When operatingMaximum is unset (null) and adminCeiling limits, names the maximum runners limit specifically.
   const ceilingOnlyHtml = renderToStaticMarkup(<Scaling current={{ ...clampedByCeiling, operatingMaximum: null }}
     draft={{}} setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
-  expect(ceilingOnlyHtml).toContain("Runners (Fixed) is saved as 5, clamped to 2 by the pool Maximum runners cap.");
+  expect(ceilingOnlyHtml).toContain("Number of runners is saved as 5, limited to 2 by Maximum runners.");
 });
 
 test("Pool settings header updates live from On to Draining to Off via PoolPowerBridge without reopening", async () => {
@@ -448,16 +448,16 @@ test("Pool settings header updates live from On to Draining to Off via PoolPower
   (onSwitch!.props.onClick as () => void)();
   expect(await lastToggle!).toBe(true);
 
-  // Without reopening or passing a static drainingCount, live snapshot now shows Draining 2 + writes-disabled warning.
+  // Without reopening or passing a static drainingCount, live snapshot now shows Shutting down 2 + writes-disabled warning.
   const turnedOff = await pool.settings();
   expect(turnedOff.powerOff).toBe(true);
   const drainingHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
     livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
-  expect(drainingHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Pool power \(Draining 2 managed runners\)"[^>]*data-state="draining"[^>]*>.*?>Draining<\/span><\/button>/);
-  expect(drainingHtml).toContain("The manager will drain runners when provider writes are enabled.");
-  expect(drainingHtml).toContain("Pool turned off. Follow its drain progress here.");
+  expect(drainingHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*aria-label="Pool Linux Pool power \(Shutting down 2 runners\)"[^>]*data-state="draining"[^>]*>.*?>Shutting down<\/span><\/button>/);
+  expect(drainingHtml).toContain("Runners will shut down once changes to Bunny are turned on.");
+  expect(drainingHtml).toContain("Pool turned off. Follow shutdown progress here.");
 
-  // Once writes are enabled and runners finish draining, live snapshot updates the open dialog to Off.
+  // Once writes are enabled and runners finish shutting down, live snapshot updates the open dialog to Off.
   liveGates = { writesEnabled: true, missingRetirementChecks: [] };
   livePower = { off: true, remaining: 0 };
   liveChange = undefined;
@@ -465,7 +465,7 @@ test("Pool settings header updates live from On to Draining to Off via PoolPower
   const drainedHtml = renderToStaticMarkup(<PoolSettingsHeader view={turnedOff} poolName={currentSnapshot.poolName}
     livePower={currentSnapshot.power} powerControls={controlsFor(currentSnapshot)} />);
   expect(drainedHtml).toMatch(/role="switch"[^>]*aria-checked="false"[^>]*data-state="off"[^>]*>.*?>Off<\/span><\/button>/);
-  expect(drainedHtml).not.toContain("The manager will drain runners when provider writes are enabled.");
+  expect(drainedHtml).not.toContain("Runners will shut down once changes to Bunny are turned on.");
   expect(drainedHtml).toContain("This pool is off. Saved settings apply when it is turned on.");
 
   // Toggle back on through the same switch.
@@ -478,7 +478,7 @@ test("Pool settings header updates live from On to Draining to Off via PoolPower
   expect((await pool.settings()).powerOff).toBe(false);
   expect(currentSnapshot.power).toEqual({ off: false, remaining: 0 });
   expect(currentSnapshot.change?.message)
-    .toBe("Pool turned on. No scaling policy is saved, so no runners will start.");
+    .toBe("Pool turned on. No scaling settings are saved, so no runners will start.");
 });
 
 test("createFleetCapacity clears stale fleetSnapshot when /v1/fleet fails or omits totals on reload", async () => {
@@ -547,15 +547,15 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   const warnMeter = renderToStaticMarkup(
     <FleetCeilingMeter snapshot={{ inFlightRunners: 17, observedRunners: 16 }} fleetCeiling={20} applicationQuota={18} />,
   );
-  expect(warnMeter).toContain("Near maximum (≥85%)");
+  expect(warnMeter).toContain("Close to the maximum (85% or more)");
   expect(warnMeter).toContain("17 / 20");
   expect(warnMeter).toContain("85%");
-  expect(warnMeter).toContain("3 runner slots remaining");
-  expect(warnMeter).toContain("exceeds the Bunny application quota (18)");
+  expect(warnMeter).toContain("3 more runners allowed");
+  expect(warnMeter).toContain("above the Bunny app limit (18)");
   expect(warnMeter).toContain('<section class="grid gap-2.5 mb-3"');
   expect(warnMeter).toContain("notice !mb-0");
 
-  // fleetCeiling === 0 must never render green "Headroom available".
+  // fleetCeiling === 0 must never render green "Room available".
   expect(fleetCeilingUtilization({ inFlightRunners: 0, observedRunners: 0 }, 0)).toMatchObject({
     fleetCeiling: 0, headroom: 0, nearCeiling: true, atCeiling: true,
   });
@@ -563,7 +563,7 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
     <FleetCeilingMeter snapshot={{ inFlightRunners: 0, observedRunners: 0 }} fleetCeiling={0} applicationQuota={10} />,
   );
   expect(zeroMeter).toContain("Maximum set to 0");
-  expect(zeroMeter).not.toContain("Headroom available");
+  expect(zeroMeter).not.toContain("Room available");
 
   const impactHtml = renderToStaticMarkup(
     <MaintenanceImpactPanel action="stop" impact={{
@@ -573,15 +573,15 @@ test("fleet ceiling utilization warns at >=85% and maintenance impact preview qu
   );
   expect(impactHtml).toContain("Pools affected");
   expect(impactHtml).toContain("2 with active runners");
-  expect(impactHtml).toContain("2 busy · 2 idle · 1 draining");
+  expect(impactHtml).toContain("2 busy · 2 idle · 1 shutting down");
   expect(impactHtml).toContain("Jobs allowed to finish");
-  expect(impactHtml).toContain("Estimated running jobs finish before drain retirement");
+  expect(impactHtml).toContain("Running jobs finish before runners shut down");
 
-  // Unobserved pools hide misleading zero runner/busy/idle counts.
+  // Unchecked pools hide misleading zero runner/busy/idle counts.
   const unobservedPool = { id: "p1", status: "unknown", runners: null } as unknown as Pool;
   const unobservedStrip = renderToStaticMarkup(<MaintenanceSummaryStrip pools={[unobservedPool]} rows={[]} />);
   expect(unobservedStrip).toContain("1 pool");
-  expect(unobservedStrip).toContain("Unobserved pools");
+  expect(unobservedStrip).toContain("Some pools couldn&#x27;t be checked");
   expect(unobservedStrip).not.toContain("0 runners");
   expect(unobservedStrip).not.toContain("0 busy");
   expect(unobservedStrip).not.toContain("0 idle");
@@ -612,7 +612,7 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
   expect(missingHtml).toContain("Metrics charts (Statistics)");
   expect(missingHtml).toContain("Cost summary (Statistics)");
   expect(missingHtml).toContain("Missing Statistics");
-  expect(missingHtml).toContain("CPU, RAM and cost readings are disabled until the key is rotated");
+  expect(missingHtml).toContain("CPU, memory, and cost readings are turned off until the key is replaced");
   expect(missingHtml).toContain("HTTP 403 · scopedApiKey.forbidden");
   expect(missingHtml).toContain(bunnyKeyRotationRunbookUrl);
   expect(missingHtml).toContain("Re-check permissions");
@@ -624,13 +624,13 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
     missingPermissions: [],
     checks: [
       { id: "listApps", label: "List apps", permission: "Read", status: "ok" },
-      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
-      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
-      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail: "No Magic Containers apps exist in the account yet to probe." },
+      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail: "No Bunny apps exist in the account yet to check." },
+      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail: "No Bunny apps exist in the account yet to check." },
+      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail: "No Bunny apps exist in the account yet to check." },
     ],
   };
   const zeroHtml = renderToStaticMarkup(<BunnyPermissionsHealth report={zeroApp} />);
-  expect(zeroHtml).toContain("Partially verified");
+  expect(zeroHtml).toContain("Some checks skipped");
   expect(zeroHtml).toContain("Skipped");
   expect(zeroHtml).not.toContain('role="alert"');
 

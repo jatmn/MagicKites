@@ -4,6 +4,7 @@ import {
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
+import { formatDisplaySizeLabel, humanizeCode } from "./dashboard-labels.ts";
 
 export { csvCell };
 export type { FleetResponse };
@@ -17,16 +18,16 @@ export type Job = NonNullable<Agent["job"]>;
 
 export type RunnerState =
   | "Queued"
-  | "Creating container"
+  | "Creating runner"
   | "Pulling image"
   | "Booting"
-  | "Registering with Buildkite"
+  | "Connecting to Buildkite"
   | "Idle"
   | "Running job"
-  | "Draining"
+  | "Shutting down"
   | "Stopped"
   | "Failed"
-  | "Unknown";
+  | "Status unavailable";
 
 export type LifecycleTone = "good" | "active" | "attention" | "inactive" | "critical" | "";
 
@@ -77,10 +78,10 @@ export function formatStaleLifecycleLabel(state: RunnerState, lastSeenAt: number
 function classifyFailureStatus(status: string | undefined): string | null {
   const raw = status?.trim();
   if (!raw) return null;
-  if (imagePullErrorPattern.test(raw)) return `Image pull failed (${raw})`;
-  if (crashLoopPattern.test(raw)) return raw;
-  if (oomPattern.test(raw)) return `Out of memory (${raw})`;
-  if (failureStatusPattern.test(raw)) return raw;
+  if (imagePullErrorPattern.test(raw)) return "Image pull failed";
+  if (crashLoopPattern.test(raw)) return "Restarting repeatedly";
+  if (oomPattern.test(raw)) return "Ran out of memory";
+  if (failureStatusPattern.test(raw)) return "Failed to start";
   return null;
 }
 
@@ -89,7 +90,7 @@ function describeFailure(
   pod: Pick<Pod, "status" | "containers">,
   container: Pick<Container, "id" | "name" | "status" | "ready" | "exitCode">,
 ): string | null {
-  if (runner.upgradeRegistrationTimedOut) return "Buildkite registration timed out";
+  if (runner.upgradeRegistrationTimedOut) return "Didn't connect to Buildkite in time";
   if (runner.state === "deleted" || runner.state === "stopped") return null;
   const containerFailure = classifyFailureStatus(container.status);
   if (containerFailure) return containerFailure;
@@ -97,15 +98,15 @@ function describeFailure(
   if (podFailure) return podFailure;
   if (!container.ready && container.exitCode !== null && container.exitCode !== 0) {
     return container.exitCode === 137
-      ? "Exited with code 137 (OOM killed)"
+      ? "Ran out of memory (exit code 137)"
       : `Exited with code ${container.exitCode}`;
   }
   for (const sibling of pod.containers) {
     if (sibling.id === container.id && sibling.name === container.name) continue;
     const siblingFailure = classifyFailureStatus(sibling.status);
-    if (siblingFailure) return `Container ${sibling.name}: ${siblingFailure}`;
+    if (siblingFailure) return `Service ${sibling.name}: ${siblingFailure}`;
     if (!sibling.ready && sibling.exitCode !== null && sibling.exitCode !== 0) {
-      return `Container ${sibling.name}: exited with code ${sibling.exitCode}`;
+      return `Service ${sibling.name}: exited with code ${sibling.exitCode}`;
     }
   }
   return null;
@@ -143,27 +144,27 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     tone = "critical";
     detail = failure;
   } else if (runner.state === "draining") {
-    state = "Draining";
+    state = "Shutting down";
     tone = "attention";
     if (effectiveAgent?.activity === "busy" || effectiveAgent?.job) detail = "Finishing current job";
-    else if (effectiveAgent?.paused) detail = "Agent paused";
-    else if (pod.agentAmbiguous) detail = "Multiple registrations claim this pod";
-    else if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Buildkite status unavailable";
-    else if (pod.agent === "unknown" && !effectiveAgent) detail = "Agent registration unknown";
+    else if (effectiveAgent?.paused) detail = "Runner paused";
+    else if (pod.agentAmbiguous) detail = "Two Buildkite agents are using this runner's name";
+    else if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Couldn't check Buildkite";
+    else if (pod.agent === "unknown" && !effectiveAgent) detail = "Buildkite connection not confirmed";
   } else if (effectiveAgent?.connection === "connected" && effectiveAgent.paused === true) {
-    state = "Draining";
+    state = "Shutting down";
     tone = "attention";
     detail = effectiveAgent.activity === "busy" || effectiveAgent.job
-      ? "Agent paused · finishing current job"
-      : "Agent paused";
+      ? "Runner paused · finishing current job"
+      : "Runner paused";
   } else if (runner.state === "deleted" || runner.state === "stopped" || runner.state === "orphaned") {
     state = "Stopped";
     tone = "inactive";
-    detail = runner.state === "orphaned" ? "Orphaned runner" : null;
+    detail = runner.state === "orphaned" ? "Removed runner" : null;
   } else if (runner.state === "deleting") {
     state = "Stopped";
     tone = "inactive";
-    detail = "Deleting container";
+    detail = "Removing runner";
   } else if (cleanStop) {
     state = "Stopped";
     tone = "inactive";
@@ -171,7 +172,7 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
   } else if (pool.power?.off === true && !pod.id && !effectiveAgent) {
     state = "Stopped";
     tone = "inactive";
-    detail = "Pool powered off";
+    detail = "Pool turned off";
   } else if (effectiveAgent?.connection === "connected") {
     const unreadySibling = pod.containers.find(
       (sibling) => (sibling.id !== container.id || sibling.name !== container.name) && !sibling.ready,
@@ -179,24 +180,24 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     if (runner.state === "ready" && unreadySibling) {
       state = "Failed";
       tone = "critical";
-      detail = `Container ${unreadySibling.name} is not ready${unreadySibling.status ? ` (${unreadySibling.status})` : ""}`;
+      detail = `Service ${unreadySibling.name} is not ready${unreadySibling.status ? ` (${unreadySibling.status})` : ""}`;
     } else if (effectiveAgent.activity === "busy" || effectiveAgent.job !== null) {
       state = "Running job";
       tone = "active";
-      if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Buildkite status unavailable";
+      if (pod.agentStatusUnavailable && !agentStaleAt) detail = "Couldn't check Buildkite";
     } else if (effectiveAgent.activity === "idle") {
       state = "Idle";
       tone = "good";
     } else {
       state = "Idle";
       tone = "attention";
-      detail = pod.agentStatusUnavailable ? "Buildkite status unavailable" : null;
+      detail = pod.agentStatusUnavailable ? "Couldn't check Buildkite" : null;
     }
   } else if (combinedStatus && pullingStatusPattern.test(combinedStatus)) {
     state = "Pulling image";
     tone = "active";
   } else if (combinedStatus && creatingStatusPattern.test(combinedStatus)) {
-    state = "Creating container";
+    state = "Creating runner";
     tone = "active";
   } else if (combinedStatus && bootingStatusPattern.test(combinedStatus)) {
     state = "Booting";
@@ -205,19 +206,19 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     if (runner.state === "creating") {
       state = "Queued";
       tone = "inactive";
-      detail = "Waiting for Bunny container";
+      detail = "Waiting for Bunny to start the runner";
     } else if (runner.state === "starting") {
-      state = "Creating container";
+      state = "Creating runner";
       tone = "active";
-      detail = "Waiting for Bunny pod";
+      detail = "Waiting for Bunny to start the runner";
     } else {
-      state = "Unknown";
+      state = "Status unavailable";
       tone = "";
-      detail = "Not yet observed by Bunny or Buildkite";
+      detail = "Not yet reported by Bunny or Buildkite";
     }
   } else if (!container.ready) {
     if (unknownStatusPattern.test(combinedStatus) && runner.state !== "creating" && runner.state !== "starting") {
-      state = "Unknown";
+      state = "Status unavailable";
       tone = "";
     } else {
       state = "Booting";
@@ -228,27 +229,27 @@ export function describeRunnerLifecycle(input: LifecycleInput, now = Date.now())
     }
   } else if (effectiveAgent?.connection === "offline") {
     if (runner.state === "starting" || runner.state === "creating") {
-      state = "Registering with Buildkite";
+      state = "Connecting to Buildkite";
       tone = "active";
-      detail = "Waiting for agent connection";
+      detail = "Waiting for Buildkite connection";
     } else {
       state = "Stopped";
       tone = "attention";
       detail = "Buildkite agent offline";
     }
   } else if (pod.agentAmbiguous) {
-    state = "Registering with Buildkite";
+    state = "Connecting to Buildkite";
     tone = "attention";
-    detail = "Multiple registrations claim this pod";
+    detail = "Two Buildkite agents are using this runner's name";
   } else if (pod.agent === "unknown" && pool.agentsReadable === false) {
-    state = "Registering with Buildkite";
+    state = "Connecting to Buildkite";
     tone = "attention";
-    detail = "Buildkite unreachable";
+    detail = "Couldn't reach Buildkite";
   } else {
-    state = "Registering with Buildkite";
+    state = "Connecting to Buildkite";
     const starting = runner.state === "starting" || runner.state === "creating";
     tone = starting ? "active" : "attention";
-    detail = starting ? null : "Waiting for Buildkite agent registration";
+    detail = starting ? null : "The runner is up but hasn't connected to Buildkite";
   }
 
   const staleAt = bunnyStaleAt !== null && agentStaleAt !== null
@@ -351,8 +352,18 @@ export function containerRows(pools: readonly Pool[], now = Date.now()): Contain
 }
 
 export function containerStatusLabel({ ready, status }: Container): string {
-  if (ready) return "Container ready";
-  return status === undefined ? "Container unready" : `Container ${status}`;
+  if (ready) return "Ready";
+  const raw = status?.trim();
+  if (!raw) return "Not ready";
+  if (crashLoopPattern.test(raw) || imagePullErrorPattern.test(raw) || oomPattern.test(raw) || failureStatusPattern.test(raw)) {
+    return "Not responding";
+  }
+  if (pullingStatusPattern.test(raw)) return "Downloading image";
+  if (/^(pending|waiting)$/i.test(raw)) return "Waiting to start";
+  if (creatingStatusPattern.test(raw) || bootingStatusPattern.test(raw) || /^starting$/i.test(raw)) return "Starting";
+  if (unknownStatusPattern.test(raw)) return "Status unavailable";
+  const humanized = humanizeCode(raw);
+  return humanized ? humanized[0]!.toUpperCase() + humanized.slice(1) : "Not ready";
 }
 
 function sumReadings(readings: readonly (number | null)[]): number | null {
@@ -366,7 +377,8 @@ function sumReadings(readings: readonly (number | null)[]): number | null {
 }
 
 export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">): string {
-  return row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits) ?? "No limit";
+  const raw = row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits);
+  return raw ? formatDisplaySizeLabel(raw) : "No limit";
 }
 
 export function runnerConfiguredLimits(row: Pick<ContainerRow, "runner" | "pool">): {
@@ -385,7 +397,7 @@ export function summarizeFleetSizes(pools: readonly Pool[]) {
   const labels: Array<string | null | undefined> = [];
   for (const pool of pools) {
     for (const runner of pool.runners ?? []) {
-      labels.push(runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits));
+      labels.push(formatDisplaySizeLabel(runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits)));
     }
   }
   return summarizeRunnerSizes(labels);
@@ -419,7 +431,10 @@ export function poolOverview(pool: Pool) {
   const ramRatio = ramBytes !== null && ramLimitBytes !== null && ramLimitBytes > 0 ? ramBytes / ramLimitBytes : null;
   const poolSize = deriveRunnerSize(pool.resourceLimits);
   const runnersBySize = summarizeRunnerSizes(
-    runners.map((runner) => runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits)),
+    runners.map((runner) => {
+      const raw = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits);
+      return raw ? formatDisplaySizeLabel(raw) : null;
+    }),
   );
   return {
     agentsWithoutContainer: pool.queueAgents?.filter((agent) => !represented.has(agent.id)) ?? [],
@@ -467,7 +482,7 @@ export interface HealthBadge {
 
 export interface LimitEnforcementSummary {
   readonly status: "enforced" | "not-enforced" | "unverified";
-  readonly label: "Enforced" | "Not enforced" | "Unverified";
+  readonly label: "Enforced" | "Not enforced" | "Not checked";
   readonly detail: string;
   readonly tone: "good" | "attention" | "inactive";
   readonly title: string;
@@ -486,31 +501,31 @@ export function runnerLimitEnforcement(row: Pick<ContainerRow, "runner" | "pod">
         label: "Enforced",
         detail: "Enforced (cgroup v2)",
         tone: "good",
-        title: "Enforced (cgroup v2) · Reported by runner",
+        title: "Enforced (cgroup v2) · Measured inside the runner",
       };
     case "supervisor":
       return {
         status: "enforced",
         label: "Enforced",
-        detail: "Enforced (in-container supervisor)",
+        detail: "Enforced (runner supervisor)",
         tone: "good",
-        title: "Enforced (in-container supervisor) · Reported by runner",
+        title: "Enforced (in-container supervisor) · Measured inside the runner",
       };
     case "none":
       return {
         status: "not-enforced",
         label: "Not enforced",
-        detail: "Not enforced (pod maximum applies)",
+        detail: "Not enforced (Bunny's maximum applies)",
         tone: "attention",
-        title: "Not enforced (pod maximum applies) · Reported by runner",
+        title: "Not enforced (Bunny's maximum applies) · Measured inside the runner",
       };
     default:
       return {
         status: "unverified",
-        label: "Unverified",
-        detail: "Unverified (no telemetry yet)",
+        label: "Not checked",
+        detail: "Not checked (waiting for runner report)",
         tone: "inactive",
-        title: "Runner has not reported limit enforcement yet",
+        title: "Runner hasn't reported limit enforcement yet",
       };
   }
 }
@@ -523,8 +538,8 @@ export function poolLimitEnforcement(pool: Pick<Pool, "resourceLimits" | "runner
   if (limitedRunners.length === 0) {
     return {
       status: "unverified",
-      label: "Unverified",
-      detail: "Unverified (no active runners)",
+      label: "Not checked",
+      detail: "Not checked (no active runners)",
       tone: "inactive",
       title: "No active runners have reported limit enforcement yet",
     };
@@ -550,29 +565,29 @@ export function poolLimitEnforcement(pool: Pick<Pool, "resourceLimits" | "runner
     return {
       status: "not-enforced",
       label: "Not enforced",
-      detail: "Not enforced (pod maximum applies)",
+      detail: "Not enforced (Bunny's maximum applies)",
       tone: "attention",
-      title: "Not enforced (pod maximum applies) on one or more runners · Reported by runner",
+      title: "Not enforced (Bunny's maximum applies) on one or more runners · Measured inside the runner",
     };
   }
   if (hasUnreported) {
     return {
       status: "unverified",
-      label: "Unverified",
-      detail: "Unverified (awaiting runner telemetry)",
+      label: "Not checked",
+      detail: "Not checked (waiting for runner report)",
       tone: "inactive",
-      title: "One or more runners have not reported limit enforcement yet",
+      title: "One or more runners haven't reported limit enforcement yet",
     };
   }
   const mechanism = hasCgroup && hasSupervisor
-    ? "cgroup v2 and in-container supervisor"
-    : hasCgroup ? "cgroup v2" : "in-container supervisor";
+    ? "cgroup v2 and runner supervisor"
+    : hasCgroup ? "cgroup v2" : "runner supervisor";
   return {
     status: "enforced",
     label: "Enforced",
     detail: `Enforced (${mechanism})`,
     tone: "good",
-    title: `Enforced (${mechanism}) · Reported by runner`,
+    title: `Enforced (${mechanism}) · Measured inside the runner`,
   };
 }
 
@@ -590,18 +605,18 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
   if (oomKills > 0) {
     badges.push({
       kind: "oom",
-      label: `OOM: ${oomKills}`,
+      label: `Out of memory ×${oomKills}`,
       tone: "critical",
-      title: "Reported by runner",
+      title: "Jobs were stopped because the runner ran out of memory (OOM). Measured inside the runner.",
     });
   }
   const memoryPressure = row.pod.reported?.memoryPressure ?? null;
   if (memoryPressure !== null && memoryPressure >= 50) {
     badges.push({
       kind: "mem-pressure",
-      label: "Mem Pressure",
+      label: "High memory use",
       tone: memoryPressure >= 80 ? "critical" : "attention",
-      title: `Memory pressure ${memoryPressure}% (10 s) · Reported by runner`,
+      title: `Memory pressure ${memoryPressure}% (last 10 s) · Measured inside the runner`,
     });
   }
   const { ephemeralBytes, ephemeralLimitBytes } = row.pod;
@@ -610,16 +625,16 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
     if (ratio >= 0.9) {
       badges.push({
         kind: "disk",
-        label: "Disk ≥90%",
+        label: "Disk almost full (90% or more)",
         tone: "critical",
-        title: `Ephemeral disk ${Math.round(ratio * 100)}% used`,
+        title: `Temporary disk ${Math.round(ratio * 100)}% used. Scratch space for checkouts, build files and caches; wiped when the runner stops.`,
       });
     } else if (ratio >= 0.8) {
       badges.push({
         kind: "disk",
-        label: "Disk ≥80%",
+        label: "Disk almost full (over 80%)",
         tone: "attention",
-        title: `Ephemeral disk ${Math.round(ratio * 100)}% used`,
+        title: `Temporary disk ${Math.round(ratio * 100)}% used. Scratch space for checkouts, build files and caches; wiped when the runner stops.`,
       });
     }
   }
@@ -631,7 +646,7 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
         kind: "cpu-limit",
         label: ratio > 1 ? "CPU >100%" : "CPU >90%",
         tone: ratio > 1 ? "critical" : "attention",
-        title: `CPU usage at ${Math.round(ratio * 100)}% of configured limit`,
+        title: `CPU use at ${Math.round(ratio * 100)}% of limit`,
       });
     }
   }
@@ -642,7 +657,7 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
         kind: "ram-limit",
         label: ratio > 1 ? "Memory >100%" : "Memory >90%",
         tone: ratio > 1 ? "critical" : "attention",
-        title: `Memory usage at ${Math.round(ratio * 100)}% of configured limit`,
+        title: `Memory use at ${Math.round(ratio * 100)}% of limit`,
       });
     }
   }
@@ -651,7 +666,7 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
       kind: "cleanup",
       label: "Cleanup failed",
       tone: "attention",
-      title: "Post-job disk cleanup failed · Reported by runner",
+      title: "Post-job disk cleanup failed · Measured inside the runner",
     });
   }
   return badges;
@@ -659,11 +674,11 @@ export function rowHealthBadges(row: ContainerRow): HealthBadge[] {
 
 export function rowNeedsAttention(row: ContainerRow): boolean {
   const lifecycle = resolveRowLifecycle(row);
-  return lifecycle.state === "Failed" || lifecycle.state === "Unknown" || lifecycle.stale ||
-    (lifecycle.state === "Registering with Buildkite" && row.runner.state !== "starting" && row.runner.state !== "creating") ||
+  return lifecycle.state === "Failed" || lifecycle.state === "Status unavailable" || lifecycle.stale ||
+    (lifecycle.state === "Connecting to Buildkite" && row.runner.state !== "starting" && row.runner.state !== "creating") ||
     (lifecycle.state === "Stopped" && lifecycle.tone === "attention") ||
     (row.pod.id !== "" && !row.container.ready &&
-      lifecycle.state !== "Stopped" && lifecycle.state !== "Creating container" &&
+      lifecycle.state !== "Stopped" && lifecycle.state !== "Creating runner" &&
       lifecycle.state !== "Pulling image" && lifecycle.state !== "Booting") ||
     Boolean(row.pod.agentStatusUnavailable || row.pod.agentAmbiguous) ||
     rowHealthBadges(row).length > 0;
@@ -673,7 +688,7 @@ export function matchesQuickStatus(row: ContainerRow, quickStatus: QuickStatusFi
   switch (quickStatus) {
     case "busy": return row.state === "Running job";
     case "idle": return row.state === "Idle";
-    case "draining": return row.state === "Draining";
+    case "draining": return row.state === "Shutting down";
     case "attention": return rowNeedsAttention(row);
     default: return true;
   }
@@ -748,18 +763,18 @@ export function selectRows(
 }
 
 export function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms <= 0) return "0s";
+  if (!Number.isFinite(ms) || ms <= 0) return "0 s";
   const totalSeconds = Math.floor(ms / 1_000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
+  if (totalSeconds < 60) return `${totalSeconds} s`;
   const totalMinutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
-  if (totalMinutes < 60) return seconds > 0 ? `${totalMinutes}m ${seconds}s` : `${totalMinutes}m`;
+  if (totalMinutes < 60) return seconds > 0 ? `${totalMinutes} min ${seconds} s` : `${totalMinutes} min`;
   const totalHours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
-  if (totalHours < 24) return minutes > 0 ? `${totalHours}h ${minutes}m` : `${totalHours}h`;
+  if (totalHours < 24) return minutes > 0 ? `${totalHours} h ${minutes} min` : `${totalHours} h`;
   const days = Math.floor(totalHours / 24);
   const hours = totalHours % 24;
-  return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  return hours > 0 ? `${days} d ${hours} h` : `${days} d`;
 }
 
 export function sameRunnerRow(a: ContainerRow, b: ContainerRow): boolean {
@@ -843,9 +858,9 @@ export function downloadTextFile(filename: string, content: string, mimeType: st
 
 export function runnersToCsv(rows: readonly ContainerRow[]): string {
   const header = [
-    "Worker", "Pool", "Pool ID", "Size", "Region", "State", "Job", "Job Started",
-    "Pod ID", "Runner ID", "Release", "CPU Cores", "CPU Limit", "RAM Bytes", "RAM Limit",
-    "Restarts", "OOM Kills", "Memory Pressure %", runnerCsvDiskLabels.tempDiskUsed, runnerCsvDiskLabels.tempDiskLimit,
+    "Runner", "Pool", "Pool ID", "Size", "Region", "Status", "Job", "Job Started",
+    "Bunny ID", "Runner ID", "Version", "CPU (cores)", "CPU Limit (cores)", "Memory Used (bytes)", "Memory Limit (bytes)",
+    "Restarts", "Out of Memory Stops", "Memory Pressure (%)", runnerCsvDiskLabels.tempDiskUsed, runnerCsvDiskLabels.tempDiskLimit,
   ];
   const lines = [header.join(",")];
   for (const row of rows) {
@@ -917,16 +932,16 @@ const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 export function count(value: number | null): string {
-  return value === null ? "Unknown" : integer.format(value);
+  return value === null ? "—" : integer.format(value);
 }
 
 export function cores(value: number | null): string {
-  return value === null ? "Unknown" : `${decimal.format(value)} ${value === 1 ? "core" : "cores"}`;
+  return value === null ? "—" : `${decimal.format(value)} ${value === 1 ? "core" : "cores"}`;
 }
 
 export function bytes(value: number | null): string {
-  if (value === null) return "Unknown";
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  if (value === null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
   let scaled = value;
   let unit = 0;
   while (scaled >= 1024 && unit < units.length - 1) {
@@ -966,31 +981,31 @@ export interface FleetNotice {
 export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
   if (info.kind === "parse" || info.kind === "render") {
     return {
-      message: "The dashboard could not read or display the manager’s response. Reload the page or click Refresh to try again.",
+      message: "The dashboard couldn't read MagicKites' response. Reload the page or click Refresh to try again.",
       tone: "error",
       retry: false,
     };
   }
   if (info.kind === "timeout") {
     if (info.target === "session") {
-      return { message: "Checking your session timed out. Retrying…", tone: "warning", retry: true };
+      return { message: "Checking your sign-in timed out. Retrying…", tone: "warning", retry: true };
     }
     return {
       message: info.hasExistingFleet
-        ? "Live refresh timed out — showing last known fleet state. Use Refresh to retry."
-        : "The manager did not answer in time. Retrying…",
+        ? "Live refresh timed out — showing last known runner status. Use Refresh to try again."
+        : "MagicKites didn't respond in time. Retrying…",
       tone: "warning",
       retry: true,
     };
   }
   if (info.kind === "network") {
     if (info.target === "session") {
-      return { message: "Could not reach the manager to verify your session. Retrying…", tone: "warning", retry: true };
+      return { message: "MagicKites didn't respond while checking your sign-in. Retrying…", tone: "warning", retry: true };
     }
     return {
       message: info.hasExistingFleet
-        ? "Could not reach the manager — showing last known fleet state. Use Refresh to retry."
-        : "Could not reach the manager. Retrying…",
+        ? "MagicKites didn't respond — showing last known runner status. Use Refresh to try again."
+        : "MagicKites didn't respond. Retrying…",
       tone: "warning",
       retry: true,
     };
@@ -1001,52 +1016,52 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
     case "store-timeout":
       return {
         message: info.hasExistingFleet
-          ? "Live refresh failed — the manager's database did not answer in time. Showing last known fleet state."
-          : "The manager's database did not answer in time. Retrying…",
+          ? "Live refresh failed — MagicKites' database didn't answer in time. Showing last known runner status."
+          : "MagicKites' database didn't answer in time. Retrying…",
         tone: "warning",
         retry: true,
       };
     case "store-unavailable":
       return {
         message: info.hasExistingFleet
-          ? "Live refresh failed — the manager's database is temporarily unavailable. Showing last known fleet state."
-          : "The manager's database is temporarily unavailable. Retrying…",
+          ? "Live refresh failed — MagicKites' database is temporarily unavailable. Showing last known runner status."
+          : "MagicKites' database is temporarily unavailable. Retrying…",
         tone: "warning",
         retry: true,
       };
     case "provider-auth":
       return {
-        message: "A provider API token was rejected. Check the manager's Bunny and Buildkite credentials.",
+        message: "A Bunny or Buildkite API token was rejected. Check MagicKites' configured credentials.",
         tone: "error",
         retry: true,
       };
     case "rate-limited":
       return {
         message: info.hasExistingFleet
-          ? "A provider API rate limit was reached — showing last known fleet state. Retrying shortly…"
-          : "A provider API rate limit was reached. Retrying shortly…",
+          ? "A Bunny or Buildkite API rate limit was reached — showing last known runner status. Retrying shortly…"
+          : "A Bunny or Buildkite API rate limit was reached. Retrying shortly…",
         tone: "warning",
         retry: true,
       };
     case "starting":
       return {
-        message: "The manager is starting up. Retrying…",
+        message: "MagicKites is starting up. Retrying…",
         tone: "loading",
         retry: true,
       };
     case "budget":
       return {
         message: info.hasExistingFleet
-          ? "Live refresh took too long — showing last known fleet state. Retrying…"
-          : "Fleet observations are still loading. Retrying…",
+          ? "Live refresh took too long — showing last known runner status. Retrying…"
+          : "Runner status is still loading. Retrying…",
         tone: "loading",
         retry: true,
       };
     case "internal":
       return {
         message: info.hasExistingFleet
-          ? "Live refresh failed because the manager hit an unexpected error. Showing last known fleet state."
-          : "Fleet could not load because the manager hit an unexpected error. Use Refresh to retry.",
+          ? "Live refresh failed because MagicKites hit an unexpected error. Showing last known runner status."
+          : "Runner status couldn't load because MagicKites hit an unexpected error. Use Refresh to try again.",
         tone: "error",
         retry: true,
       };
@@ -1056,29 +1071,27 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
 
   if (info.target === "session") {
     return {
-      message: "The session is temporarily unavailable. Use Refresh to retry.",
+      message: "Your sign-in couldn't be checked. Use Refresh to try again.",
       tone: "warning",
       retry: true,
     };
   }
   if (info.status === 503 && !info.hasExistingFleet) {
     return {
-      message: "Fleet observations are still loading. Retrying…",
+      message: "Runner status is still loading. Retrying…",
       tone: "loading",
       retry: true,
     };
   }
   if (info.hasExistingFleet) {
     return {
-      message: "Live refresh failed — showing last known fleet state. Use Refresh to retry.",
+      message: "Live refresh failed — showing last known runner status. Use Refresh to try again.",
       tone: "warning",
       retry: true,
     };
   }
   return {
-    message: info.status
-      ? `The manager returned an error (HTTP ${info.status}). Use Refresh to retry.`
-      : "Fleet observations are temporarily unavailable. Use Refresh to retry.",
+    message: "Runner status couldn't be loaded. Use Refresh to try again.",
     tone: "error",
     retry: true,
   };
@@ -1087,8 +1100,8 @@ export function describeFleetLoadError(info: FleetLoadErrorInfo): FleetNotice {
 export function describeProviderAuthIssue(issue: { provider: "bunny" | "buildkite"; status: 401 | 403 }): string {
   const provider = issue.provider === "bunny" ? "Bunny" : "Buildkite";
   return issue.status === 401
-    ? `${provider} API token rejected (HTTP 401)`
-    : `${provider} API permission denied (HTTP 403)`;
+    ? `${provider} API token rejected`
+    : `${provider} API permission denied`;
 }
 
 export function describeFleetAuthNotice(pools: readonly Pool[]): string | null {
@@ -1099,5 +1112,5 @@ export function describeFleetAuthNotice(pools: readonly Pool[]): string | null {
     }
   }
   if (labels.size === 0) return null;
-  return `${[...labels].join(" · ")}. Check the manager's configured credentials.`;
+  return `${[...labels].join(" · ")}. Check MagicKites' configured credentials.`;
 }

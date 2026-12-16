@@ -314,7 +314,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       view.setActive(activeSection() === "history");
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "history") {
-        renderNotice("Could not load History. Reload the page to retry.", "error");
+        renderNotice("Couldn't load Analytics. Reload the page to try again.", "error");
       }
     });
   }
@@ -328,7 +328,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       view.setActive(activeSection() === "usage");
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "usage") {
-        renderNotice("Could not load Usage. Reload the page to retry.", "error");
+        renderNotice("Couldn't load Costs. Reload the page to try again.", "error");
       }
     });
   }
@@ -340,7 +340,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (activeSection() === "releases") view.show(currentSession);
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "releases") {
-        renderNotice("Could not load Releases. Reload the page to retry.", "error");
+        renderNotice("Couldn't load Releases. Reload the page to try again.", "error");
       }
     });
   }
@@ -355,7 +355,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       view.setVisible(activeSection() === "jobs" && visible);
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "jobs") {
-        renderNotice("Could not load Jobs. Reload the page to retry.", "error");
+        renderNotice("Couldn't load Jobs. Reload the page to try again.", "error");
       }
     });
   }
@@ -422,7 +422,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (activeSection() === "settings") view.update(currentSession, fleetData.pools, ensureRows());
     }).catch(() => {
       if (generation === fleetAccessGeneration && activeSection() === "settings") {
-        renderNotice("Could not load Fleet maintenance. Reload the page to retry.", "error");
+        renderNotice("Couldn't load Fleet maintenance. Reload the page to try again.", "error");
       }
     });
   }
@@ -629,7 +629,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (detail.open) detail.close();
     detailKey = null;
     runnerDetailBundle?.actions.clear();
-    detailHeading.textContent = "Runner container";
+    detailHeading.textContent = "Runner details";
     if (detailMounted) {
       detailContent.render(null);
       detailMounted = false;
@@ -829,9 +829,9 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (res.status === 409) return "Pool settings changed while saving. Try again.";
       const problem = await res.json().catch(() => null) as { message?: string } | null;
       if (problem?.message) return problem.message;
-      return "Could not save scaling policy. Open Tune scaling policy to review.";
+      return "Couldn't save scaling settings. Open Adjust scaling to review.";
     } catch {
-      return "Could not reach the manager to save scaling policy.";
+      return "MagicKites didn't respond. Try saving again.";
     }
   }
 
@@ -926,7 +926,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     const canEditConfig = session ? (session.capabilities.pool.includes("set-runner-resources") || session.capabilities.pool.includes("set-runner-name-pattern")) : false;
     const powerControls = data ? poolPowerControls(session, data) : undefined;
     let lead: ReactNode = null;
-    if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to usage.</p>;
+    if ((section === "usage" || section === "savings") && !canSeeUsage) lead = <p>This account doesn’t have access to costs.</p>;
     else if (section === "savings" && data && session) {
       lead = <Suspense fallback={<p role="status">Loading savings…</p>}><Savings
         pools={data.pools}
@@ -1044,7 +1044,7 @@ export function startDashboard(options?: StartDashboardOptions) {
 
   async function changePower(pool: PoolPowerTarget, off: boolean, revision: number, session: Session): Promise<boolean> {
     if (!sameAccess(currentSession, session) || poolPowerChanges.get(pool.id)?.pending) return false;
-    if (!off && !window.confirm(`Turn pool ${pool.name} off? The manager will let running jobs finish, then remove the managed runners.`)) return false;
+    if (!off && !window.confirm(`Turn pool ${pool.name} off? MagicKites will let running jobs finish, then shut down the runners.`)) return false;
     const change = { pending: true, message: `Turning pool ${off ? "on" : "off"}…` };
     poolPowerChanges.set(pool.id, change);
     renderPage();
@@ -1054,7 +1054,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       shouldReload = response.ok || response.status === 409;
       change.message = await powerChangeMessage(response, off);
     } catch {
-      change.message = "The manager did not confirm the power change. Check the current pool state before trying again.";
+      change.message = "MagicKites didn't confirm the power change. Check the current pool status before trying again.";
     } finally {
       if (poolPowerChanges.get(pool.id) === change) {
         change.pending = false;
@@ -1085,7 +1085,7 @@ export function startDashboard(options?: StartDashboardOptions) {
         ? "The pool changed or still has work in progress. Review it before trying again."
         : "The pool could not be deleted.");
     } catch {
-      if (sameAccess(currentSession, session)) poolActionStatus.set(pool.id, "The manager did not answer. Refresh before trying again.");
+      if (sameAccess(currentSession, session)) poolActionStatus.set(pool.id, "MagicKites didn't respond. Refresh before trying again.");
     } finally {
       if (sameAccess(currentSession, session)) {
         deletingPools.delete(pool.id);
@@ -1173,7 +1173,7 @@ export function startDashboard(options?: StartDashboardOptions) {
           detailContent.render(null);
           detailMounted = false;
         }
-        detailHeading.textContent = "Runner container";
+        detailHeading.textContent = "Runner details";
       }
     }
   }
@@ -1252,9 +1252,9 @@ export function startDashboard(options?: StartDashboardOptions) {
         resetAccountViews();
         displayedAccess = null;
         clearFleet();
-        renderNotice("Loading fleet observations…", "loading");
+        renderNotice("Loading runners…", "loading");
       } else if (previous === null) {
-        renderNotice("Loading fleet observations…", "loading");
+        renderNotice("Loading runners…", "loading");
       }
       // Set after any reset, so the first render's pool cards offer Settings.
       currentSession = session;
@@ -1373,12 +1373,11 @@ export function startDashboard(options?: StartDashboardOptions) {
       if (authNotice) {
         renderNotice(authNotice, "error");
       } else if (data.pools.some((pool) => Boolean(pool.observationStale))) {
-        renderNotice("Showing last known observations while live updates refresh.", "warning");
+        renderNotice("Showing last known runner status while live updates refresh.", "warning");
       } else if (data.totals.observedPools < data.totals.totalPools) {
-        const missing = data.totals.totalPools - data.totals.observedPools;
         renderNotice(data.totals.observedPools === 0
-          ? "No pools are reporting right now."
-          : `${missing} ${missing === 1 ? "pool is" : "pools are"} not reporting. Fleet totals reflect reporting pools.`, "warning");
+          ? "No pools could be checked right now."
+          : "Some pools couldn't be checked, so totals may be incomplete.", "warning");
       } else renderNotice();
     } catch (error) {
       if (controller.signal.aborted) return;

@@ -59,8 +59,8 @@ export const DEFAULT_MEMORY_MIB_PER_VCPU = 4_096;
 export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
   {
     id: "single-runner",
-    name: "Single container (runner only)",
-    description: "Default single-container runner with 10 GiB fixed temporary disk.",
+    name: "Runner only (default)",
+    description: "Single runner with 10 GB fixed temporary disk.",
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     runnerEphemeralGiB: ephemeralStorageLimitGiB,
     extraContainers: [],
@@ -68,8 +68,8 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
   },
   {
     id: "runner-postgres",
-    name: "Runner + Postgres sidecar (localhost:5432)",
-    description: "Buildkite runner paired with a Postgres 16 container reachable on localhost:5432.",
+    name: "Runner + Postgres (localhost:5432)",
+    description: "Buildkite runner paired with a Postgres 16 sidecar service reachable on localhost:5432.",
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     runnerEphemeralGiB: ephemeralStorageLimitGiB,
     extraContainers: [
@@ -103,8 +103,8 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
   },
   {
     id: "runner-redis",
-    name: "Runner + Redis sidecar (localhost:6379)",
-    description: "Buildkite runner paired with a Redis 7 container reachable on localhost:6379.",
+    name: "Runner + Redis (localhost:6379)",
+    description: "Buildkite runner paired with a Redis 7 sidecar service reachable on localhost:6379.",
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     runnerEphemeralGiB: ephemeralStorageLimitGiB,
     extraContainers: [
@@ -181,17 +181,17 @@ export function runnerSizePresets(
   const maxCpuMillis = Math.max(0, ceiling.cpuMillis - reservedCpu);
   const maxMemoryMiB = Math.max(0, Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemory);
   const hasReserved = reservedCpu > 0 || reservedMemory > 0;
-  const scopeLabel = hasReserved ? "remaining pod maximum" : "pod maximum";
+  const scopeLabel = hasReserved ? "remaining Bunny maximum" : "Bunny's maximum";
   return RUNNER_SIZE_PRESETS.map((preset) => {
     const cpuExceeded = preset.cpuMillis > maxCpuMillis;
     const memoryExceeded = preset.memoryMiB > maxMemoryMiB;
     const available = !cpuExceeded && !memoryExceeded;
     const unavailableReason = cpuExceeded && memoryExceeded
-      ? `Exceeds ${scopeLabel} (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
+      ? `Above ${scopeLabel} (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
       : cpuExceeded
-        ? `Exceeds ${scopeLabel} CPU (${formatCores(maxCpuMillis / 1_000)})`
+        ? `Above ${scopeLabel} CPU (${formatCores(maxCpuMillis / 1_000)})`
         : memoryExceeded
-          ? `Exceeds ${scopeLabel} memory (${formatMemoryMiB(maxMemoryMiB)})`
+          ? `Above ${scopeLabel} memory (${formatMemoryMiB(maxMemoryMiB)})`
           : null;
     const specLabel = `${formatCores(preset.cpuMillis / 1_000)} / ${formatMemoryMiB(preset.memoryMiB)}`;
     const baseLabel = `${preset.name} · ${specLabel} (${preset.githubLabel})`;

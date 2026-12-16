@@ -55,19 +55,19 @@ test("describes specific clamped scaling fields and which limit enforces them", 
     scaling: { mode: "fixed", fixedCount: 5 },
     effectiveScaling: { mode: "fixed", fixedCount: 3 },
     operatingMaximum: 3, adminCeiling: 5, effectiveOperatingMaximum: 3,
-  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 3 by Maximum runners right now."]);
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, limited to 3 by Maximum runners right now."]);
   expect(describeScalingClamps({
     scaling: { mode: "fixed", fixedCount: 5 },
     effectiveScaling: { mode: "fixed", fixedCount: 2 },
     operatingMaximum: 4, adminCeiling: 2, effectiveOperatingMaximum: 2,
-  }, labels)).toEqual(["Runners (Fixed) is saved as 5, clamped to 2 by the pool Maximum runners cap."]);
+  }, labels)).toEqual(["Runners (Fixed) is saved as 5, limited to 2 by Maximum runners."]);
   expect(describeScalingClamps({
     scaling: { mode: "activity", idleMin: 3, busyTarget: 6 },
     effectiveScaling: { mode: "activity", idleMin: 2, busyTarget: 2 },
     operatingMaximum: 2, adminCeiling: 2, effectiveOperatingMaximum: 2,
   }, labels)).toEqual([
-    "Minimum running while idle is saved as 3, clamped to 2 by both the pool Maximum runners cap and Maximum runners right now.",
-    "Target while jobs are running is saved as 6, clamped to 2 by both the pool Maximum runners cap and Maximum runners right now.",
+    "Minimum running while idle is saved as 3, limited to 2 by both Maximum runners and Maximum runners right now.",
+    "Target while jobs are running is saved as 6, limited to 2 by both Maximum runners and Maximum runners right now.",
   ]);
 });
 
@@ -140,10 +140,10 @@ test("summarizes 24h job burstiness and gates daily savings extrapolation on >= 
 
   expect(summarizePoolBurstiness(makeReport([null, null]))).toBeNull();
   expect(summarizePoolBurstiness(makeReport([4 / 3, 0]))?.peakBusy).toBe(1.3);
-  expect(formatDurationMinutes(0)).toBe("0m");
-  expect(formatDurationMinutes(45)).toBe("45m");
-  expect(formatDurationMinutes(120)).toBe("2h");
-  expect(formatDurationMinutes(135)).toBe("2h 15m");
+  expect(formatDurationMinutes(0)).toBe("0 min");
+  expect(formatDurationMinutes(45)).toBe("45 min");
+  expect(formatDurationMinutes(120)).toBe("2 h");
+  expect(formatDurationMinutes(135)).toBe("2 h 15 min");
 });
 
 test("quantifies maintenance impact across pools, busy/idle runners, and deduplicated running jobs", () => {

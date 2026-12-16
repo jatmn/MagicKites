@@ -29,27 +29,27 @@ const sum = (first: UsageTotals, second: UsageTotals): UsageTotals => ({
 const estimate = (pools: Array<{ poolId: string } & UsageTotals>, totals: UsageTotals) =>
   ({ pools, totals } as Parameters<typeof UsageTable>[0]["estimate"]);
 
-test("usage without a rate card says so once instead of filling cost cells with dashes", () => {
+test("usage without prices says so once instead of filling cost cells with dashes", () => {
   const html = renderToStaticMarkup(<UsageTable estimate={estimate([{ poolId: "pool-a", ...unpriced }], unpriced)} />);
   expect(html).not.toContain(">Total</th>");
   expect(html).not.toContain("—");
-  expect(html.match(/no rate card covers this usage/g)).toHaveLength(1);
+  expect(html.match(/no Bunny prices cover this usage/g)).toHaveLength(1);
 });
 
 test("an unpriced pool beside a priced one gets one note in its row", () => {
   const html = renderToStaticMarkup(<UsageTable estimate={estimate(
     [{ poolId: "pool-a", ...priced }, { poolId: "pool-b", ...unpriced }], sum(priced, unpriced))} />);
   expect(html).toContain(">Total</th>");
-  expect(html).toContain('<td colSpan="4" class="table-note">Not priced</td>');
+  expect(html).toContain('<td colSpan="4" class="table-note">No price set</td>');
   expect(html).not.toContain("—");
-  expect(html).toContain("2 runner-hours had no rate card and are not priced.");
+  expect(html).toContain("2 runner hours had no price set and aren&#x27;t priced.");
 });
 
-test("runners without measurements aren't reported as missing a rate card", () => {
+test("runners without measurements aren't reported as missing prices", () => {
   const unmeasured = { ...unpriced, completePodMinutes: 0, unpricedPodMinutes: 0 };
   const html = renderToStaticMarkup(<UsageTable estimate={estimate([{ poolId: "pool-a", ...unmeasured }], unmeasured)} />);
   expect(html).toContain("these runners have no measurements to price yet");
-  expect(html).not.toContain("no rate card");
+  expect(html).not.toContain("no Bunny prices");
 });
 
 test("renders spend anomaly banner, budget runway overrun warning, daily spend bars, and regional breakdown", () => {
@@ -111,9 +111,9 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
 
   const runwayHtml = renderToStaticMarkup(<BudgetRunwayStrip data={usageData} budget={fleetBudget} />);
   expect(runwayHtml).toContain("$5.00/day");
-  expect(runwayHtml).toContain("Projected overrun");
+  expect(runwayHtml).toContain("Over pace");
   expect(runwayHtml).toContain("$150.00 / $100.00");
-  expect(runwayHtml).toContain("projected to reach $150.00 (+$50.00 over the $100.00 limit) by month end, exhausting the budget in 10 days.");
+  expect(runwayHtml).toContain("projected to reach $150.00 (+$50.00 over the $100.00 limit) by month end, running out in 10 days.");
 
   // When burn rate is 0 but month-end projection exceeds limit, daysUntilExhaustion is null and must not format as 0 days.
   const zeroBurnOverrun: UsageResponse = {
@@ -125,19 +125,19 @@ test("renders spend anomaly banner, budget runway overrun warning, daily spend b
   };
   const nullDaysHtml = renderToStaticMarkup(<BudgetRunwayStrip data={zeroBurnOverrun} budget={fleetBudget} />);
   expect(nullDaysHtml).toContain("projected to reach $150.00 (+$50.00 over the $100.00 limit) by month end.");
-  expect(nullDaysHtml).not.toContain("exhausting the budget");
+  expect(nullDaysHtml).not.toContain("running out");
   expect(nullDaysHtml).not.toContain("0 days");
 
   const chartHtml = renderToStaticMarkup(<DailySpendChart days={usageData.estimate.days!} anomaly={{
     dayStart: start + day, spendMicrodollars: 2_400_000, baselineAverageMicrodollars: 1_000_000,
     baselineDays: 1, deltaMicrodollars: 1_400_000, multiplier: 2.4,
   }} />);
-  expect(chartHtml).toContain("Daily spend trend (UTC)");
+  expect(chartHtml).toContain("Daily spending (UTC)");
   expect(chartHtml).toContain('data-anomaly="true"');
   expect(chartHtml).toContain("2026-11-02 UTC");
 
   const regionsHtml = renderToStaticMarkup(<RegionalUsageTable regions={usageData.estimate.regions!} priced />);
-  expect(regionsHtml).toContain("Regional cost &amp; egress breakdown");
+  expect(regionsHtml).toContain("Cost and data sent out by region");
   expect(regionsHtml).toContain("Europe and North America");
   expect(regionsHtml).toContain("Asia and Oceania");
   expect(regionsHtml).toContain("$0.03/GB");
@@ -269,28 +269,28 @@ test("UsageDetails splits sections into five tabs, prices immediately with Bunny
   expect(overviewDefaultPanel).toContain("$50.00");
   expect(overviewDefaultPanel).toContain("Forecast");
   expect(overviewDefaultPanel).toContain("$120.00");
-  expect(overviewDefaultPanel).toContain("Priced with Bunny default rates");
-  expect(overviewDefaultPanel).toContain("Burn rate &amp; budget runway");
-  expect(overviewDefaultPanel).toContain("Daily spend trend (UTC)");
+  expect(overviewDefaultPanel).toContain("Priced with Bunny standard prices");
+  expect(overviewDefaultPanel).toContain("Spending pace and budget");
+  expect(overviewDefaultPanel).toContain("Daily spending (UTC)");
 
-  // Fresh install Rates tab: shows built-in Bunny default card as Active with source link, updated date, and optional Add custom rate card button (no mandatory inline setup form).
+  // Fresh install Prices tab: shows built-in Bunny standard prices as Active with source link, updated date, and optional Add custom prices button.
   const ratesDefault = renderToStaticMarkup(
     <UsageDetails data={defaultPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
   expectOnlyVisible(ratesDefault, "rates");
   const ratesDefaultPanel = panelHtml(ratesDefault, "rates");
-  expect(ratesDefaultPanel).toContain("Bunny default");
+  expect(ratesDefaultPanel).toContain("Bunny standard prices");
   expect(ratesDefaultPanel).toContain("Active");
   expect(ratesDefaultPanel).toContain("Verified 2026-12-14");
   expect(ratesDefaultPanel).toContain("https://bunny.net/docs/magic-containers/pricing");
   expect(ratesDefaultPanel).toContain("$0.02");
-  expect(ratesDefaultPanel).toContain("$0.000313");
-  expect(ratesDefaultPanel).toContain("Regional: EU/NA $0.01 · Asia/Oceania $0.03 · South America $0.045 · MEA &amp; other $0.06");
-  expect(ratesDefaultPanel).toContain("Add custom rate card");
+  expect(ratesDefaultPanel).toContain("$0.005");
+  expect(ratesDefaultPanel).toContain("By region: EU/NA $0.01 · Asia/Oceania $0.03 · South America $0.045 · MEA &amp; other $0.06");
+  expect(ratesDefaultPanel).toContain("Add custom prices");
   expect(ratesDefaultPanel).not.toContain("Saved cards cannot be edited");
 
-  // Active custom rate card + mixed period + history: Bunny default becomes Fallback, custom card shows Replace & Retire for Admins, and history disclosure renders.
+  // Active custom prices + mixed period + history: Bunny standard becomes Fallback, custom prices show Change & Remove for Admins, and history disclosure renders.
   const customPricedData: UsageResponse = {
     ...defaultPricedData,
     estimate: { ...defaultPricedData.estimate, pricingSource: "mixed" },
@@ -305,39 +305,39 @@ test("UsageDetails splits sections into five tabs, prices immediately with Bunny
     <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="overview"
       onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={null} />,
   );
-  expect(panelHtml(overviewMixed, "overview")).toContain("Priced with Bunny default &amp; custom rate card");
+  expect(panelHtml(overviewMixed, "overview")).toContain("Priced with Bunny standard &amp; custom prices");
 
   const ratesCustomAdmin = renderToStaticMarkup(
     <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
-      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={{ section: "rate-card", text: "Custom rate card saved." }} />,
+      onSelectTab={() => {}} editor={adminEditor} dirty={() => {}} notice={{ section: "rate-card", text: "Custom Bunny prices saved." }} />,
   );
   const ratesCustomPanel = panelHtml(ratesCustomAdmin, "rates");
   expect(ratesCustomPanel).toContain("Fallback");
-  expect(ratesCustomPanel).toContain("Custom rate card");
+  expect(ratesCustomPanel).toContain("Custom prices");
   expect(ratesCustomPanel).toContain("$0.025");
-  expect(ratesCustomPanel).toContain("Replace");
-  expect(ratesCustomPanel).toContain("Retire");
-  expect(ratesCustomPanel).toContain("Custom rate card history (1)");
-  expect(ratesCustomPanel).toContain("Replaced");
+  expect(ratesCustomPanel).toContain("Change");
+  expect(ratesCustomPanel).toContain("Remove");
+  expect(ratesCustomPanel).toContain("Previous custom prices (1)");
+  expect(ratesCustomPanel).toContain("Changed");
   expect(ratesCustomPanel).toContain('data-tone="success"');
-  expect(ratesCustomPanel).toContain("Custom rate card saved.");
+  expect(ratesCustomPanel).toContain("Custom Bunny prices saved.");
 
-  // Read-only viewers see the cards and history without Add / Replace / Retire controls.
+  // Read-only viewers see the cards and history without Add / Change / Remove controls.
   const ratesCustomViewer = renderToStaticMarkup(
     <UsageDetails data={customPricedData} budgets={budgets} currentPeriodStart={start} pool="" tab="rates"
       onSelectTab={() => {}} editor={viewerEditor} dirty={() => {}} notice={null} />,
   );
   const viewerRatesPanel = panelHtml(ratesCustomViewer, "rates");
-  expect(viewerRatesPanel).toContain("Custom rate card");
-  expect(viewerRatesPanel).not.toContain("Add custom rate card");
-  expect(viewerRatesPanel).not.toContain(">Replace<");
-  expect(viewerRatesPanel).not.toContain(">Retire<");
+  expect(viewerRatesPanel).toContain("Custom prices");
+  expect(viewerRatesPanel).not.toContain(">Add custom prices<");
+  expect(viewerRatesPanel).not.toContain(">Change<");
+  expect(viewerRatesPanel).not.toContain(">Remove<");
 
-  // RateCardForm uses non-error info tone by default (never hardcoded data-tone="error"), omits "Saved cards cannot be edited", and prefills values when replacing.
+  // RateCardForm uses non-error info tone by default (never hardcoded data-tone="error"), omits "Saved cards cannot be edited", and prefills values when changing (converting memory to GB-hour).
   const addFormHtml = renderToStaticMarkup(
     <RateCardForm periodStart={start} hasExistingCards={false} defaultCard={bunnyDefaultRateCardFallback} editor={adminEditor} />,
   );
-  expect(addFormHtml).toContain("Prefill Bunny USD defaults");
+  expect(addFormHtml).toContain("Fill in Bunny&#x27;s standard prices");
   expect(addFormHtml).toContain('role="status" data-tone="info"');
   expect(addFormHtml).not.toContain('data-tone="error"');
   expect(addFormHtml).not.toContain("Saved cards cannot be edited");
@@ -346,10 +346,10 @@ test("UsageDetails splits sections into five tabs, prices immediately with Bunny
     <RateCardForm periodStart={start} hasExistingCards defaultCard={bunnyDefaultRateCardFallback}
       replacing={customPricedData.rateCards[0]} editor={adminEditor} />,
   );
-  expect(replaceFormHtml).toContain("Replace custom rate card");
+  expect(replaceFormHtml).toContain("Change custom prices");
   expect(replaceFormHtml).toContain("Keep existing start");
   expect(replaceFormHtml).toContain('value="0.025"');
-  expect(replaceFormHtml).toContain('value="0.0004"');
+  expect(replaceFormHtml).toContain('value="0.0064"');
   expect(replaceFormHtml).toContain('value="0.015"');
 });
 
@@ -483,24 +483,24 @@ test("UsageTable supports Group by Pool/Size drill-down and CSV/JSON exports inc
   expect(byPoolHtml).toContain("Group by:");
   expect(byPoolHtml).toContain("Jobs");
   expect(byPoolHtml).toContain("pool-a");
-  expect(byPoolHtml).toContain("Slim · 1 vCPU / 5 GiB");
-  expect(byPoolHtml).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(byPoolHtml).toContain("Slim · 1 core / 5 GB");
+  expect(byPoolHtml).toContain("Standard · 2 cores / 8 GB");
   expect(byPoolHtml).toContain("$0.019");
   expect(byPoolHtml).toContain("$0.037");
   expect(byPoolHtml).toContain("$0.056");
 
   const bySizeHtml = renderToStaticMarkup(<UsageTable estimate={est} initialGroupBy="size" />);
   expect(bySizeHtml).toContain("Size / Pool");
-  expect(bySizeHtml).toContain('aria-label="Usage by size"');
-  expect(bySizeHtml).toContain("Slim · 1 vCPU / 5 GiB");
-  expect(bySizeHtml).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(bySizeHtml).toContain('aria-label="Costs by size"');
+  expect(bySizeHtml).toContain("Slim · 1 core / 5 GB");
+  expect(bySizeHtml).toContain("Standard · 2 cores / 8 GB");
   expect(bySizeHtml).toContain("pool-a");
 
   const report = { period: { start: Date.UTC(2026, 10, 1), end: Date.UTC(2026, 11, 1), current: true }, estimate: est };
   const csv = buildUsageCsv(report);
-  expect(csv).toContain("section,scope,size,runner_hours,jobs,core_hours,ram_gb_hours,egress_gb,cpu_usd,memory_usd,egress_usd,total_usd");
-  expect(csv).toContain("pool-size,pool-a,Slim · 1 vCPU / 5 GiB,1.0000,4");
-  expect(csv).toContain("size,Standard · 2 vCPU / 8 GiB,Standard · 2 vCPU / 8 GiB,1.0000,6");
+  expect(csv).toContain("Section,Scope,Size,Runner hours,Jobs,CPU hours,Memory GB-hours,Data sent out (GB),CPU (USD),Memory (USD),Data sent out (USD),Total (USD)");
+  expect(csv).toContain("pool-size,pool-a,Slim · 1 core / 5 GB,1.0000,4");
+  expect(csv).toContain("size,Standard · 2 cores / 8 GB,Standard · 2 cores / 8 GB,1.0000,6");
 
   const json = JSON.parse(buildUsageJson(report)) as {
     pools: Array<{ poolId: string; sizes: Array<{ size: string; jobs: number }> }>;

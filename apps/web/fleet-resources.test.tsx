@@ -39,24 +39,24 @@ test("renders observed usage against configured runner limits without leaking Bu
   expect(table).toContain('href="#/pools/pool"');
   expect(table).not.toContain("All pools");
   expect(table).toContain("Size");
-  expect(table).toContain("Custom · 1.25 vCPU / 512 MiB");
+  expect(table).toContain("Custom · 1.25 cores / 512 MB");
   expect(table).toContain("0.5 cores / 1.25 cores (40%)");
-  expect(table).toContain("Configured limit 1.25 cores");
-  expect(table).toContain("256 MiB / 512 MiB (50%)");
-  expect(table).toContain("Configured limit 512 MiB");
+  expect(table).toContain("Limit 1.25 cores");
+  expect(table).toContain("256 MB / 512 MB (50%)");
+  expect(table).toContain("Limit 512 MB");
   expect(table).not.toContain("Bunny per pod");
 
   const pool = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status="" period="24h" onPeriodChange={() => {}}
     actions={{ deleting: new Set(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } }} />);
   expect(pool).toContain('id="pools-heading">Pool overview</h2>');
   expect(pool).toContain('<a href="#/pools">← All pools</a>');
-  expect(pool).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(pool).toContain("Standard · 2 cores / 8 GB");
   expect(pool).toContain("1 × Custom");
   expect(pool).toContain("Per-runner limit 2 cores");
-  expect(pool).toContain("Per-runner limit 8 GiB");
-  expect(pool).toContain("Pool total 6 cores (3 desired · max 6 runners)");
-  expect(pool).toContain("Pool total 24 GiB (3 desired · max 6 runners)");
-  expect(pool).toContain("Jobs run (24h)");
+  expect(pool).toContain("Per-runner limit 8 GB");
+  expect(pool).toContain("Pool total 6 cores (3 target · max 6 runners)");
+  expect(pool).toContain("Pool total 24 GB (3 target · max 6 runners)");
+  expect(pool).toContain("Jobs run (24 h)");
   expect(pool).toContain("12 passed, 2 failed");
   expect(pool).not.toContain("Bunny per pod");
 });
@@ -104,8 +104,8 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
     <RunnerTable rows={rows} pools={fleet.pools} completeCoverage open={() => {}} state={initialRunnerTableState} onChange={() => {}} />,
   );
 
-  expect(html).toContain("Standard · 2 vCPU / 8 GiB");
-  expect(html).toContain("Slim · 1 vCPU / 5 GiB");
+  expect(html).toContain("Standard · 2 cores / 8 GB");
+  expect(html).toContain("Slim · 1 core / 5 GB");
   expect(html).toContain("1.9 cores / 2 cores (95%)");
   expect(html).toContain("Near limit");
   expect(html).toContain("CPU &gt;90%");
@@ -113,11 +113,11 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
   expect(html).toContain("Over limit");
   expect(html).toContain("CPU &gt;100%");
   // Meter bar is visually capped at max=1 (100%) for over-limit runner.
-  expect(html).toContain('value="1" aria-label="Runner CPU utilization against configured limit" aria-valuetext="1.2 cores of 1 core"');
+  expect(html).toContain('value="1" aria-label="Runner CPU use compared to limit" aria-valuetext="1.2 cores of 1 core"');
   expect(html).toContain(">All sizes</option>");
 
   // Size filter narrows rows to the chosen size.
-  const onlySlim = selectRows(rows, { ...initialRunnerTableState.filter, size: "Slim · 1 vCPU / 5 GiB" }, "worker", "ascending");
+  const onlySlim = selectRows(rows, { ...initialRunnerTableState.filter, size: "Slim · 1 core / 5 GB" }, "worker", "ascending");
   expect(onlySlim.map((r) => r.runner.id)).toEqual(["r-over"]);
 
   // Pool card shows runner count by size.
@@ -144,7 +144,7 @@ test("FleetTotals displays partial-fleet counts with unreportingPools badge, em-
     }}
   />);
   expect(partialHtml).toContain("1 pool not reporting");
-  expect(partialHtml).toContain("Jobs run (7d)");
+  expect(partialHtml).toContain("Jobs run (7 d)");
   expect(partialHtml).toContain(">42<");
   expect(partialHtml).toContain("Jobs running now");
   expect(partialHtml).toContain("1.5 cores / 4 cores (37.5%)");
@@ -166,7 +166,7 @@ test("FleetTotals displays partial-fleet counts with unreportingPools badge, em-
     }}
   />);
   expect(zeroHtml).toContain("2 pools not reporting");
-  expect(zeroHtml).toContain('title="No pools are reporting right now."');
+  expect(zeroHtml).toContain('title="No pools could be checked right now."');
 
   // Period query parameter round-trips cleanly through dashboard navigation helpers.
   expect(dashboardHref({ section: "fleet", period: "24h" })).toBe("#/fleet");
@@ -188,12 +188,12 @@ test("the resource editor accepts fractional cores and whole MiB within the ceil
   expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("increments");
   fields.set("limitCpu", "8");
   fields.set("limitMemory", "32769");
-  expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("whole MiB");
+  expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("whole MB");
   fields.set("limitMemory", "1.5");
-  expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("whole MiB");
+  expect(() => readResourceLimits(fields, "limit", defaultPodResourceCeiling)).toThrow("whole MB");
 });
 
-test("closed grandfather gap: over-limit saved limits are rejected on save and input max stays capped at active pod maximum", () => {
+test("closed grandfather gap: over-limit saved limits are rejected on save and input max stays capped at active runner maximum", () => {
   const saved = { cpuMillis: 2_000, memoryMiB: 8_192 };
   const fields = new FormData();
   fields.set("limitCpu", "2");
@@ -201,8 +201,8 @@ test("closed grandfather gap: over-limit saved limits are rejected on save and i
   const editor = renderToStaticMarkup(<ResourceLimitFields ceiling={minimumPodResourceCeiling} limits={saved} prefix="limit" />);
   expect(editor).toContain('max="1"');
   expect(editor).toContain('max="4096"');
-  expect(editor).toContain("Exceeds pod maximum");
-  expect(editor).toContain("10 GiB per container");
+  expect(editor).toContain("Above Bunny&#x27;s maximum");
+  expect(editor).toContain("10 GB per runner");
   expect(() => readResourceLimits(fields, "limit", minimumPodResourceCeiling, saved)).toThrow("increments");
   fields.set("limitCpu", "1");
   fields.set("limitMemory", "4096");
@@ -237,7 +237,7 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
 
   const trialPresets = runnerSizePresets(minimumPodResourceCeiling);
   expect(trialPresets.every((p) => !p.available && p.unavailableReason !== null)).toBe(true);
-  expect(trialPresets.find((p) => p.id === "slim")?.unavailableReason).toBe("Exceeds pod maximum memory (4 GiB)");
+  expect(trialPresets.find((p) => p.id === "slim")?.unavailableReason).toBe("Above Bunny's maximum memory (4 GB)");
 
   // 700 MiB -> Math.ceil(700 / 64) = 11 Bunny 64 MiB blocks.
   const rightSized = computeResourceEnvelope({ cpuText: "2", memoryText: "700" }, defaultPodResourceCeiling, 4);
@@ -273,30 +273,30 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 2_000, memoryMiB: 8_192 }}
       prefix="poolLimit" maxRunners={3} />,
   );
-  expect(html).toContain("Provisioned envelope");
-  expect(html).toContain("Right-sized");
-  expect(html).toContain("Slim · 1 vCPU / 5 GiB");
+  expect(html).toContain("Resulting runner size");
+  expect(html).toContain("Good size");
+  expect(html).toContain("Slim · 1 core / 5 GB");
   expect(html).toContain("(like ubuntu-slim)");
-  expect(html).toContain("Standard · 2 vCPU / 8 GiB");
+  expect(html).toContain("Standard · 2 cores / 8 GB");
   expect(html).toContain("(like ubuntu-latest (private))");
-  expect(html).toContain("Large · 4 vCPU / 16 GiB");
+  expect(html).toContain("Large · 4 cores / 16 GB");
   expect(html).toContain("(like ubuntu-latest (public) / 4-core)");
-  expect(html).toContain("XL · 8 vCPU / 32 GiB");
+  expect(html).toContain("XL · 8 cores / 32 GB");
   expect(html).toContain("(like 8-core larger)");
-  expect(html).toContain("10 GiB per container");
-  expect(html).toContain("128 × 64 MiB blocks");
-  expect(html).toContain("25% of pod maximum CPU");
-  expect(html).toContain("25% of pod maximum memory");
-  expect(html).toContain("Pool max envelope (3 runners)");
-  expect(html).toContain("6 cores · 24 GiB");
+  expect(html).toContain("10 GB per runner");
+  expect(html).toContain("128 × 64 MB blocks");
+  expect(html).toContain("25% of Bunny&#x27;s maximum CPU");
+  expect(html).toContain("25% of Bunny&#x27;s maximum memory");
+  expect(html).toContain("Pool total (3 runners)");
+  expect(html).toContain("6 cores · 24 GB");
   expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
-  // On a 4 vCPU / 32 GiB account, XL is disabled with an exact reason.
+  // On a 4 core / 32 GB account, XL is disabled with an exact reason.
   const fourCoreHtml = renderToStaticMarkup(
     <ResourceLimitFields ceiling={{ cpuMillis: 4_000, memoryBytes: 32 * 2 ** 30 }} prefix="poolLimit" />,
   );
-  expect(fourCoreHtml).toMatch(/<button[^>]*disabled=""[^>]*aria-label="XL · 8 vCPU \/ 32 GiB \(like 8-core larger\) — Exceeds pod maximum CPU \(4 vCPU\)"/);
+  expect(fourCoreHtml).toMatch(/<button[^>]*disabled=""[^>]*aria-label="XL · 8 cores \/ 32 GB \(like 8-core larger\) — Above Bunny&#x27;s maximum CPU \(4 cores\)"/);
 });
 
 test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while overrides still inherit pool memory", () => {
@@ -330,13 +330,13 @@ test("custom CPU-only entry defaults memory to 4 GiB per vCPU for pools while ov
     cpuMillis: 3_000,
   });
 
-  // Untouched legacy CPU-only saved pool limit displays pod maximum memory (matching what runs and saves unchanged).
+  // Untouched legacy CPU-only saved pool limit displays Bunny's maximum memory (matching what runs and saves unchanged).
   const legacyCpuOnlyHtml = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 4_000 }} prefix="poolLimit" />,
   );
-  expect(legacyCpuOnlyHtml).toContain("32768 MiB (pod maximum)");
-  expect(legacyCpuOnlyHtml).toContain('placeholder="Pod maximum (unset)"');
-  expect(legacyCpuOnlyHtml).not.toContain("default 4 GiB/vCPU");
+  expect(legacyCpuOnlyHtml).toContain("32 GB (Bunny&#x27;s maximum)");
+  expect(legacyCpuOnlyHtml).toContain('placeholder="Bunny&#x27;s maximum (not set)"');
+  expect(legacyCpuOnlyHtml).not.toContain("default 4 GB/core");
 
   // New/edited CPU-only pool envelope previews the 4 GiB/vCPU default.
   expect(computeResourceEnvelope({ cpuText: "4", memoryText: "" }, defaultPodResourceCeiling)).toMatchObject({
@@ -377,22 +377,22 @@ test("invalid resource limits show invalid sizing and overrides inherit pool lim
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 3_000 }} prefix="override0"
       isOverride inheritedLimits={{ cpuMillis: 2_000, memoryMiB: 2_048 }} />,
   );
-  expect(overridePartial).not.toContain("Use pod maximum");
-  expect(overridePartial).toContain("2048 MiB (inherited from pool)");
-  expect(overridePartial).toContain("Right-sized");
+  expect(overridePartial).not.toContain("Use Bunny&#x27;s maximum");
+  expect(overridePartial).toContain("2 GB (from pool)");
+  expect(overridePartial).toContain("Good size");
 
   const overrideBlank = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} prefix="override1" isOverride inheritedLimits={{}} />,
   );
-  expect(overrideBlank).not.toContain("Use pod maximum");
+  expect(overrideBlank).not.toContain("Use Bunny&#x27;s maximum");
   expect(overrideBlank).toContain("Set at least one limit");
-  expect(overrideBlank).not.toContain("Near pod maximum");
+  expect(overrideBlank).not.toContain("Close to Bunny&#x27;s maximum");
 
   const invalidRender = renderToStaticMarkup(
     <ResourceLimitFields ceiling={defaultPodResourceCeiling} limits={{ cpuMillis: 0, memoryMiB: 512 }} prefix="poolLimit" />,
   );
   expect(invalidRender).toContain("Invalid limit");
-  expect(invalidRender).not.toContain("Right-sized");
+  expect(invalidRender).not.toContain("Good size");
 });
 
 test("renders real runner lifecycle states, job links, failure reasons, and stale last-known age consistently in RunnerTable and RunnerDetail", async () => {
@@ -479,22 +479,22 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
   expect(tableHtml).toContain(`href="${jobUrl}"`);
   expect(tableHtml).toContain("Build &amp; test");
   expect(tableHtml).toContain("Failed");
-  expect(tableHtml).toContain("CrashLoopBackOff");
-  expect(tableHtml).toMatch(/Idle, last seen 4\ds ago/);
+  expect(tableHtml).toContain("Restarting repeatedly");
+  expect(tableHtml).toMatch(/Idle, last seen 4\d s ago/);
   expect(tableHtml).toContain("badge attention stale");
   expect(tableHtml).toContain("Buildkite temporarily unreachable");
 
   const staleRow = rows.find((row) => row.runner.id === "r-stale")!;
   const staleDetailHtml = renderToStaticMarkup(<RunnerDetail row={staleRow} viewLogs={false} />);
-  expect(staleDetailHtml).toMatch(/Idle, last seen 4\ds ago/);
+  expect(staleDetailHtml).toMatch(/Idle, last seen 4\d s ago/);
   expect(staleDetailHtml).toContain("badge attention stale");
   expect(staleDetailHtml).toContain("Buildkite temporarily unreachable");
-  expect(staleDetailHtml).toContain("Last observed state");
+  expect(staleDetailHtml).toContain("Last checked");
 
   const failedRow = rows.find((row) => row.runner.id === "r-failed")!;
   const failedDetailHtml = renderToStaticMarkup(<RunnerDetail row={failedRow} viewLogs={false} />);
   expect(failedDetailHtml).toContain("Failed");
-  expect(failedDetailHtml).toContain("CrashLoopBackOff");
+  expect(failedDetailHtml).toContain("Restarting repeatedly");
 
   const queuedRow = rows.find((row) => row.runner.id === "r-queued")!;
   const queuedDetailHtml = renderToStaticMarkup(<RunnerDetail row={queuedRow} viewLogs={true} />);
@@ -590,22 +590,22 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   // 1. All active runners reporting cgroup-v2 or supervisor -> Enforced.
   const enforcedPool = pools.find((p) => p.id === "pool-enforced")!;
   const enforcedPanel = renderToStaticMarkup(<PoolsPanel pool={enforcedPool} status="" actions={actions} />);
-  expect(enforcedPanel).toContain("<dt>Limit enforcement</dt>");
-  expect(enforcedPanel).toContain('<span class="badge good" title="Enforced (cgroup v2 and in-container supervisor) · Reported by runner">Enforced</span>');
+  expect(enforcedPanel).toContain("<dt>Limit enforcement");
+  expect(enforcedPanel).toContain('title="Enforced (cgroup v2 and runner supervisor) · Measured inside the runner">Enforced</span>');
   expect(enforcedPanel).not.toContain("Not enforced");
 
   // 2. Any runner reporting none -> Not enforced (never looks active/enforced).
   const unenforcedPool = pools.find((p) => p.id === "pool-unenforced")!;
   const unenforcedPanel = renderToStaticMarkup(<PoolsPanel pool={unenforcedPool} status="" actions={actions} />);
-  expect(unenforcedPanel).toContain("<dt>Limit enforcement</dt>");
-  expect(unenforcedPanel).toContain('<span class="badge attention" title="Not enforced (pod maximum applies) on one or more runners · Reported by runner">Not enforced</span>');
+  expect(unenforcedPanel).toContain("<dt>Limit enforcement");
+  expect(unenforcedPanel).toContain('title="Not enforced (Bunny&#x27;s maximum applies) on one or more runners · Measured inside the runner">Not enforced</span>');
   expect(unenforcedPanel).not.toContain(">Enforced<");
 
-  // 3. Any runner missing telemetry -> Unverified (never Enforced).
+  // 3. Any runner missing telemetry -> Not checked (never Enforced).
   const unreportedPool = pools.find((p) => p.id === "pool-unreported")!;
   const unreportedPanel = renderToStaticMarkup(<PoolsPanel pool={unreportedPool} status="" actions={actions} />);
-  expect(unreportedPanel).toContain("<dt>Limit enforcement</dt>");
-  expect(unreportedPanel).toContain('<span class="badge inactive" title="One or more runners have not reported limit enforcement yet">Unverified</span>');
+  expect(unreportedPanel).toContain("<dt>Limit enforcement");
+  expect(unreportedPanel).toContain('title="One or more runners haven&#x27;t reported limit enforcement yet">Not checked</span>');
   expect(unreportedPanel).not.toContain(">Enforced<");
 
   // 4. Pool with no configured limits -> no enforcement row.
@@ -619,7 +619,7 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   );
   expect(directory).toContain(">Enforced<");
   expect(directory).toContain(">Not enforced<");
-  expect(directory).toContain(">Unverified<");
+  expect(directory).toContain(">Not checked<");
   expect(directory.toLowerCase()).not.toContain("ceiling");
 
   // 6. Fleet RunnerTable renders per-runner badges and sameRunnerRow reacts to enforcement changes.
@@ -627,10 +627,10 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   const table = renderToStaticMarkup(
     <RunnerTable rows={rows} pools={pools} completeCoverage open={() => {}} state={initialRunnerTableState} onChange={() => {}} />,
   );
-  expect(table).toContain('title="Enforced (cgroup v2) · Reported by runner">Enforced</span>');
-  expect(table).toContain('title="Enforced (in-container supervisor) · Reported by runner">Enforced</span>');
-  expect(table).toContain('title="Not enforced (pod maximum applies) · Reported by runner">Not enforced</span>');
-  expect(table).toContain('title="Runner has not reported limit enforcement yet">Unverified</span>');
+  expect(table).toContain('title="Enforced (cgroup v2) · Measured inside the runner">Enforced</span>');
+  expect(table).toContain('title="Enforced (in-container supervisor) · Measured inside the runner">Enforced</span>');
+  expect(table).toContain('title="Not enforced (Bunny&#x27;s maximum applies) · Measured inside the runner">Not enforced</span>');
+  expect(table).toContain('title="Runner hasn&#x27;t reported limit enforcement yet">Not checked</span>');
   expect(table.toLowerCase()).not.toContain("ceiling");
 
   const missingRow = rows.find((r) => r.runner.id === "r-p2")!;
@@ -704,7 +704,7 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
 
   // Fleet surfaces an immediate visible alert banner + Pool Settings link BEFORE any scale-up is attempted.
   const attentionHtml = renderToStaticMarkup(<FleetAttention data={fleetData} canCreate={false} />);
-  expect(attentionHtml).toContain("exceeds the active per-app resource maximum");
+  expect(attentionHtml).toContain("Pool Over-limit pool is above Bunny&#x27;s maximum.");
   expect(attentionHtml).toContain("Open Over-limit pool settings");
   expect(attentionHtml).toContain("#/pools/pool-over");
   expect(summarizeFleetHealth(fleetData, undefined)).toMatchObject({ label: "Critical", tone: "critical" });
@@ -716,9 +716,9 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
 
   const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
   const panelHtml = renderToStaticMarkup(<PoolsPanel pool={pools[0]!} status="" actions={actions} />);
-  expect(panelHtml).toContain("Limits exceed pod maximum");
-  expect(panelHtml).toContain("Saved limits exceed the active per-pod maximum.");
-  expect(panelHtml).toContain("Pod containers");
+  expect(panelHtml).toContain("Limits above Bunny&#x27;s maximum");
+  expect(panelHtml).toContain("Saved limits are above Bunny&#x27;s maximum.");
+  expect(panelHtml).toContain("Services per runner");
   expect(panelHtml).toContain("runner, postgres");
   expect(panelHtml).toContain("$2.00/mo per runner");
   expect(panelHtml).toContain("10 MB/s");
@@ -728,15 +728,15 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
   const rows = containerRows(pools, now);
   const runnerRow = rows.find((row) => row.container.name === "runner")!;
   expect(runnerRow.state).toBe("Failed");
-  expect(runnerRow.lifecycle?.detail).toContain("Container postgres: CrashLoopBackOff");
+  expect(runnerRow.lifecycle?.detail).toContain("Service postgres: Restarting repeatedly");
 
   const detailHtml = renderToStaticMarkup(<RunnerDetail row={runnerRow} viewLogs={false} />);
-  expect(detailHtml).toContain("Pod containers");
+  expect(detailHtml).toContain("<h3>Services</h3>");
   expect(detailHtml).toContain("postgres");
   expect(detailHtml).toContain("CrashLoopBackOff");
   expect(detailHtml).toContain("Restarts: 2");
 
-  // PoolLayoutFields shows live headroom, fixed 10 GiB disk, 10 MB/s, $0.10/GB-month, and exact over-limit errors.
+  // PoolLayoutFields shows live spare capacity, fixed 10 GB disk, 10 MB/s, $0.10/GB-month, and exact over-limit errors.
   const layoutHtml = renderToStaticMarkup(
     <PoolLayoutFields
       ceiling={defaultPodResourceCeiling}
@@ -754,16 +754,16 @@ test("flags grandfathered over-limit pools in Fleet, marks runners unhealthy whe
       onVolumesChange={() => {}}
     />,
   );
-  expect(layoutHtml).toContain("Exceeds pod maximum");
-  expect(layoutHtml).toContain("10 GiB per container");
-  expect(layoutHtml).toContain("10 GiB (fixed per container)");
-  expect(layoutHtml).toContain("Look up digest");
+  expect(layoutHtml).toContain("Above Bunny&#x27;s maximum");
+  expect(layoutHtml).toContain("10 GB per service");
+  expect(layoutHtml).toContain("10 GB (fixed per service)");
+  expect(layoutHtml).toContain("Look up exact version");
   expect(layoutHtml).toContain("Saved variables (values hidden");
   expect(layoutHtml).toContain("POSTGRES_PASSWORD");
   expect(layoutHtml).toContain("10 MB/s read/write");
   expect(layoutHtml).toContain("$0.10/GB-month");
   expect(layoutHtml).toContain("$2.50/mo per runner");
-  expect(layoutHtml).toContain("Total pod CPU (9 cores across runner + extra containers) exceeds the per-pod maximum (8 cores).");
+  expect(layoutHtml).toContain("Total CPU (9 cores across runner and extra services) is above Bunny&#x27;s maximum (8 cores).");
   expect(layoutHtml.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 });
 
@@ -811,7 +811,7 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   const fleet = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
   const totalsHtml = renderToStaticMarkup(<FleetTotals values={fleet.totals} period="24h" onPeriodChange={() => {}} />);
   expect(totalsHtml).toContain("1.5 cores / 2 cores (75%)");
-  expect(totalsHtml).toContain("4 GiB / 8 GiB (50%)");
+  expect(totalsHtml).toContain("4 GB / 8 GB (50%)");
   expect(totalsHtml).toContain("over 1 of 2 runners (1 without limit)");
   expect(totalsHtml).toContain("Canceled");
   expect(totalsHtml).not.toContain('data-metric="jobs"');
@@ -828,15 +828,15 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   // RunnerDetail matches Fleet/Pool configured-limit rules for both configured and unconfigured pools.
   const rows = containerRows(fleet.pools);
   const configuredDetail = renderToStaticMarkup(<RunnerDetail row={rows[0]!} viewLogs={false} />);
-  expect(configuredDetail).toContain("CPU used / Configured limit");
-  expect(configuredDetail).toContain("Memory used / Configured limit");
+  expect(configuredDetail).toContain("CPU used / limit");
+  expect(configuredDetail).toContain("Memory used / limit");
   expect(configuredDetail).toContain("1.5 cores / 2 cores (75%)");
-  expect(configuredDetail).toContain("4 GiB / 8 GiB (50%)");
+  expect(configuredDetail).toContain("4 GB / 8 GB (50%)");
   expect(configuredDetail).not.toContain("Bunny pod maximum");
 
   const unconfiguredDetail = renderToStaticMarkup(<RunnerDetail row={rows[1]!} viewLogs={false} />);
-  expect(unconfiguredDetail).toContain("CPU used / Configured limit");
-  expect(unconfiguredDetail).toContain("Memory used / Configured limit");
+  expect(unconfiguredDetail).toContain("CPU used / limit");
+  expect(unconfiguredDetail).toContain("Memory used / limit");
   expect(unconfiguredDetail).toContain("No limit set");
   expect(unconfiguredDetail).not.toContain("Bunny pod maximum");
   expect(unconfiguredDetail).not.toContain("<meter");

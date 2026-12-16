@@ -84,7 +84,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
           </div>
         </div>
         <div id="command-strip" hidden />
-        <p id="notice" className="notice" data-tone="loading" role="status">Checking your session…</p>
+        <p id="notice" className="notice" data-tone="loading" role="status">Checking your sign-in…</p>
         <section id="sign-in" className="sign-in panel" aria-labelledby="sign-in-heading" hidden>
           <h2 id="sign-in-heading">Sign in to view your fleet</h2>
           <p>Use a GitHub account with access to this installation.</p>
@@ -101,7 +101,7 @@ function DashboardShell({ theme }: { theme: Theme }) {
 
       <dialog id="details" aria-labelledby="detail-heading">
         <div className="dialog-head">
-          <h2 id="detail-heading">Runner container</h2>
+          <h2 id="detail-heading">Runner details</h2>
           <form method="dialog">
             <Button type="submit" autoFocus>Close</Button>
           </form>

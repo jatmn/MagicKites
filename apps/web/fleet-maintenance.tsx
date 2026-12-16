@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { runnerSetDigest, summarizeMaintenanceImpact, type MaintenanceImpactSummary } from "../manager/fleet/maintenance-preview.ts";
+import { maintenanceLabels, shellLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import type { FleetResponse, ContainerRow } from "./fleet-model.ts";
 import { send, type EditorSession } from "./settings.ts";
@@ -8,10 +9,10 @@ import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
 
 const actions = {
-  pause: { capability: "pause-fleet", label: "Pause all agents", variant: "default",
-    explanation: "Queue a one-hour pause for each managed agent. Running jobs can finish." },
-  stop: { capability: "stop-fleet", label: "Drain and stop fleet", variant: "destructive",
-    explanation: "Keep all pools stopped until their overrides are cleared. The manager retires runners as they become idle." },
+  pause: { capability: "pause-fleet", label: maintenanceLabels.pauseAll, variant: "default",
+    explanation: maintenanceLabels.pauseAllExplanation },
+  stop: { capability: "stop-fleet", label: maintenanceLabels.stopAll, variant: "destructive",
+    explanation: maintenanceLabels.stopAllExplanation },
 } as const;
 type Action = keyof typeof actions;
 const actionNames: Action[] = ["pause", "stop"];
@@ -25,9 +26,9 @@ interface Snapshot {
 
 export function MaintenanceImpactPanel({ impact, action }: { impact: MaintenanceImpactSummary; action: Action }) {
   const extraParts = [
-    impact.drainingRunners > 0 ? `${impact.drainingRunners} draining` : null,
+    impact.drainingRunners > 0 ? `${impact.drainingRunners} shutting down` : null,
     impact.pausedRunners > 0 ? `${impact.pausedRunners} paused` : null,
-    impact.otherRunners > 0 ? `${impact.otherRunners} starting/other` : null,
+    impact.otherRunners > 0 ? `${impact.otherRunners} starting or other` : null,
   ].filter(Boolean);
 
   return <section className="dialog-section" aria-label="Maintenance impact preview">
@@ -58,8 +59,8 @@ export function MaintenanceImpactPanel({ impact, action }: { impact: Maintenance
         <dd>
           {impact.runningJobs}
           <small>{impact.runningJobs === 0
-            ? action === "stop" ? "No running jobs; idle runners retire immediately" : "No running jobs; agents pause right away"
-            : action === "stop" ? "Estimated running jobs finish before drain retirement" : "Estimated running jobs finish before pause"}</small>
+            ? action === "stop" ? maintenanceLabels.noJobsStopNow : maintenanceLabels.noJobsPauseNow
+            : action === "stop" ? maintenanceLabels.jobsFinishBeforeStop : maintenanceLabels.jobsFinishBeforePause}</small>
         </dd>
       </div>
     </dl>
@@ -85,7 +86,7 @@ export function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
     if (sent.current) return;
     sent.current = true;
     setPending(true);
-    setStatus("Submitting fleet operation…");
+    setStatus(maintenanceLabels.sending);
     try {
       const pools = await Promise.all(snapshot.pools.map(async ({ id, revision, runners }) => ({
         id, revision, runnerDigest: await runnerSetDigest((runners ?? []).map(({ id: runnerId }) => runnerId)),
@@ -94,17 +95,17 @@ export function FleetPreview({ snapshot, action, dialog, onChanged, active }: {
       const response = await send("/v1/fleet/operations", snapshot.session, "POST", { action, pools });
       if (!active()) return;
       if (response.status === 202) {
-        setStatus(action === "pause" ? "Fleet pauses were queued." : "Fleet stop was saved.");
+        setStatus(action === "pause" ? "Runners are being paused." : "All pools are stopping.");
         onChanged();
         return;
       }
       const data = await response.json().catch(() => null) as { error?: string } | null;
-      if (active()) setStatus(data?.error === "writes-disabled" ? "Provider writes are disabled."
-        : data?.error === "retirement-not-verified" ? "Retirement checks are still pending."
-        : response.status === 409 ? "The fleet changed or an operation is active. Refresh and review the fleet again."
-        : "The fleet operation could not be saved.");
+      if (active()) setStatus(data?.error === "writes-disabled" ? `${shellLabels.writesOff}.`
+        : data?.error === "retirement-not-verified" ? maintenanceLabels.safetyChecksPending
+        : response.status === 409 ? "The fleet changed or another action is running. Refresh and review the fleet again."
+        : "Couldn't save that action.");
     } catch {
-      if (active()) setStatus("The manager did not answer. Refresh and check Activity.");
+      if (active()) setStatus("MagicKites didn't respond. Refresh and check Activity.");
     }
   }
 
@@ -144,7 +145,7 @@ export function MaintenanceSummaryStrip({ pools, rows }: {
       <span className={`badge ${impact.busyRunners > 0 ? "active" : "inactive"}`}>{impact.busyRunners} busy</span>
       <span className="badge good">{impact.idleRunners} idle</span>
       {impact.runningJobs > 0 && <span className="badge attention">{impact.runningJobs} {impact.runningJobs === 1 ? "job" : "jobs"} running</span>}
-    </> : <span className="badge attention">Unobserved pools</span>}
+    </> : <span className="badge attention">{maintenanceLabels.somePoolsCantCheck}</span>}
   </div>;
 }
 

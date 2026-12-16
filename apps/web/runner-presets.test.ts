@@ -76,43 +76,43 @@ test("CI guard: every built-in runner-size preset and layout template fits withi
   }
 });
 
-test("evaluates preset availability and operator-facing reasons against the active Bunny pod maximum and sidecar headroom", () => {
-  // Default Bunny pod maximum (8 vCPU / 32 GiB): all 4 presets available.
+test("evaluates preset availability and operator-facing reasons against the active Bunny maximum and sidecar reservation", () => {
+  // Default Bunny maximum (8 cores / 32 GB): all 4 presets available.
   const standardAccount = runnerSizePresets(defaultPodResourceCeiling);
   expect(standardAccount.map((p) => [p.id, p.specLabel, p.available, p.unavailableReason])).toEqual([
-    ["slim", "1 vCPU / 5 GiB", true, null],
-    ["standard", "2 vCPU / 8 GiB", true, null],
-    ["large", "4 vCPU / 16 GiB", true, null],
-    ["xl", "8 vCPU / 32 GiB", true, null],
+    ["slim", "1 core / 5 GB", true, null],
+    ["standard", "2 cores / 8 GB", true, null],
+    ["large", "4 cores / 16 GB", true, null],
+    ["xl", "8 cores / 32 GB", true, null],
   ]);
   expect(firstAvailablePreset(defaultPodResourceCeiling)?.id).toBe("slim");
 
-  // Trial account (1 vCPU / 4 GiB): Slim exceeds memory only; Standard..XL exceed both CPU and memory.
+  // Trial account (1 core / 4 GB): Slim exceeds memory only; Standard..XL exceed both CPU and memory.
   const trialAccount = runnerSizePresets(minimumPodResourceCeiling);
   expect(trialAccount.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
-    ["slim", false, "Exceeds pod maximum memory (4 GiB)"],
-    ["standard", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
-    ["large", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
-    ["xl", false, "Exceeds pod maximum (1 vCPU / 4 GiB)"],
+    ["slim", false, "Above Bunny's maximum memory (4 GB)"],
+    ["standard", false, "Above Bunny's maximum (1 core / 4 GB)"],
+    ["large", false, "Above Bunny's maximum (1 core / 4 GB)"],
+    ["xl", false, "Above Bunny's maximum (1 core / 4 GB)"],
   ]);
   expect(firstAvailablePreset(minimumPodResourceCeiling)).toBeNull();
 
-  // CPU-only limit exceeded (4 vCPU / 32 GiB): XL exceeds CPU only.
+  // CPU-only limit exceeded (4 cores / 32 GB): XL exceeds CPU only.
   const cpuConstrained = runnerSizePresets(fourCore32GiBCeiling);
   expect(cpuConstrained.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
     ["slim", true, null],
     ["standard", true, null],
     ["large", true, null],
-    ["xl", false, "Exceeds pod maximum CPU (4 vCPU)"],
+    ["xl", false, "Above Bunny's maximum CPU (4 cores)"],
   ]);
 
-  // Multi-container sidecar reservation (e.g. 2 vCPU / 4 GiB): XL exceeds remaining pod maximum (6 vCPU / 28 GiB).
+  // Multi-container sidecar reservation (e.g. 2 cores / 4 GB): XL exceeds remaining Bunny maximum (6 cores / 28 GB).
   const withSidecar = runnerSizePresets(defaultPodResourceCeiling, { cpuMillis: 2_000, memoryMiB: 4_096 });
   expect(withSidecar.map((p) => [p.id, p.available, p.unavailableReason])).toEqual([
     ["slim", true, null],
     ["standard", true, null],
     ["large", true, null],
-    ["xl", false, "Exceeds remaining pod maximum (6 vCPU / 28 GiB)"],
+    ["xl", false, "Above remaining Bunny maximum (6 cores / 28 GB)"],
   ]);
 
   // Operator-facing labels and reasons never use "ceiling" wording.
@@ -161,30 +161,30 @@ test("runner-presets.ts stays pure with no React imports", () => {
 });
 
 test("derives canonical size labels for presets, custom shapes, partial limits, and runner size summaries", () => {
-  expect(deriveSizeLabel({ cpuMillis: 1_000, memoryMiB: 5_120 })).toBe("Slim · 1 vCPU / 5 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 2_000, memoryMiB: 8_192 })).toBe("Standard · 2 vCPU / 8 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 4_000, memoryMiB: 16_384 })).toBe("Large · 4 vCPU / 16 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 8_000, memoryMiB: 32_768 })).toBe("XL · 8 vCPU / 32 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 16_000, memoryMiB: 65_536 })).toBe("Custom · 16 vCPU / 64 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 })).toBe("Custom · 3 vCPU / 6 GiB");
-  expect(deriveSizeLabel({ cpuMillis: 1_500 })).toBe("Custom · 1.5 vCPU");
-  expect(deriveSizeLabel({ memoryMiB: 512 })).toBe("Custom · 512 MiB");
+  expect(deriveSizeLabel({ cpuMillis: 1_000, memoryMiB: 5_120 })).toBe("Slim · 1 core / 5 GB");
+  expect(deriveSizeLabel({ cpuMillis: 2_000, memoryMiB: 8_192 })).toBe("Standard · 2 cores / 8 GB");
+  expect(deriveSizeLabel({ cpuMillis: 4_000, memoryMiB: 16_384 })).toBe("Large · 4 cores / 16 GB");
+  expect(deriveSizeLabel({ cpuMillis: 8_000, memoryMiB: 32_768 })).toBe("XL · 8 cores / 32 GB");
+  expect(deriveSizeLabel({ cpuMillis: 16_000, memoryMiB: 65_536 })).toBe("Custom · 16 cores / 64 GB");
+  expect(deriveSizeLabel({ cpuMillis: 3_000, memoryMiB: 6_144 })).toBe("Custom · 3 cores / 6 GB");
+  expect(deriveSizeLabel({ cpuMillis: 1_500 })).toBe("Custom · 1.5 cores");
+  expect(deriveSizeLabel({ memoryMiB: 512 })).toBe("Custom · 512 MB");
   expect(deriveSizeLabel({})).toBeNull();
   expect(deriveSizeLabel(undefined)).toBeNull();
   expect(deriveRunnerSize({ cpuMillis: 2_000, memoryMiB: 8_192 })).toEqual({
-    presetId: "standard", name: "Standard", specLabel: "2 vCPU / 8 GiB", label: "Standard · 2 vCPU / 8 GiB",
+    presetId: "standard", name: "Standard", specLabel: "2 cores / 8 GB", label: "Standard · 2 cores / 8 GB",
   });
-  expect(shortSizeName("Standard · 2 vCPU / 8 GiB")).toBe("Standard");
+  expect(shortSizeName("Standard · 2 cores / 8 GB")).toBe("Standard");
   expect(shortSizeName(null)).toBe("No limit");
   expect(summarizeRunnerSizes([
-    "Standard · 2 vCPU / 8 GiB",
-    "Slim · 1 vCPU / 5 GiB",
-    "Slim · 1 vCPU / 5 GiB",
-    "Slim · 1 vCPU / 5 GiB",
+    "Standard · 2 cores / 8 GB",
+    "Slim · 1 core / 5 GB",
+    "Slim · 1 core / 5 GB",
+    "Slim · 1 core / 5 GB",
   ])).toEqual({
     counts: [
-      { label: "Slim · 1 vCPU / 5 GiB", shortName: "Slim", count: 3 },
-      { label: "Standard · 2 vCPU / 8 GiB", shortName: "Standard", count: 1 },
+      { label: "Slim · 1 core / 5 GB", shortName: "Slim", count: 3 },
+      { label: "Standard · 2 cores / 8 GB", shortName: "Standard", count: 1 },
     ],
     summary: "3 × Slim, 1 × Standard",
   });

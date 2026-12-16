@@ -49,8 +49,8 @@ test("operator-facing UI components and messages use maximum wording instead of 
   }
   expect(meterStates[0]).toContain("Maximum not set");
   expect(meterStates[1]).toContain("Maximum set to 0");
-  expect(meterStates[2]).toContain("At fleet maximum");
-  expect(meterStates[3]).toContain("Near maximum (≥85%)");
+  expect(meterStates[2]).toContain("At the maximum");
+  expect(meterStates[3]).toContain("Close to the maximum (85% or more)");
 
   const pool: Pool = {
     id: "pool-a", revision: 2, name: "Pool A", queue: "ci-linux", region: "DE", status: "observed",
@@ -84,15 +84,15 @@ test("operator-facing UI components and messages use maximum wording instead of 
   };
   const detailHtml = renderToStaticMarkup(<RunnerDetail row={row} viewLogs={false} />);
   expect(visibleText(detailHtml).toLowerCase()).not.toContain("ceiling");
-  expect(detailHtml).toContain("CPU used / Configured limit");
-  expect(detailHtml).toContain("Memory used / Configured limit");
+  expect(detailHtml).toContain("CPU used / limit");
+  expect(detailHtml).toContain("Memory used / limit");
   expect(detailHtml).not.toContain("CPU used / Bunny pod maximum");
   expect(detailHtml).not.toContain("RAM used / Bunny pod maximum");
 
   for (const [mode, expectedLabel] of [
-    ["supervisor", "Enforced (in-container supervisor)"],
-    ["cgroup-v2", "Enforced (cgroup v2)"],
-    ["none", "Not enforced (pod maximum applies)"],
+    ["supervisor", "Enforced by runner"],
+    ["cgroup-v2", "Enforced by Linux"],
+    ["none", "Not enforced (Bunny&#x27;s maximum applies)"],
   ] as const) {
     const reportedRow: ContainerRow = {
       ...row,
@@ -124,8 +124,8 @@ test("operator-facing UI components and messages use maximum wording instead of 
   for (const html of limitStates) {
     expect(visibleText(html).toLowerCase()).not.toContain("ceiling");
   }
-  expect(limitStates[1]).toContain("Near pod maximum");
-  expect(limitStates[2]).toContain("Exceeds pod maximum");
+  expect(limitStates[1]).toContain("Close to Bunny&#x27;s maximum");
+  expect(limitStates[2]).toContain("Above Bunny&#x27;s maximum");
 
   const sizingKey = ["savings", "/v1/analytics?range=7d&group=runner&metrics=cpuPeak,ramPeak&pool=pool-term"];
   queries.setQueryData(sizingKey, { reports: {}, seriesLimited: [], events: [], moreEvents: false });
@@ -139,8 +139,8 @@ test("operator-facing UI components and messages use maximum wording instead of 
     <RunnerSizing poolId="pool-term" runners={[]} podCeiling={{ cpuMillis: 4_000, memoryBytes: 8 * 1024 ** 3 }} jobInsights={insights} />,
   );
   expect(visibleText(sizingHtml).toLowerCase()).not.toContain("ceiling");
-  expect(sizingHtml).toContain("Bunny pod maximum CPU");
-  expect(sizingHtml).toContain("Bunny pod maximum memory");
+  expect(sizingHtml).toContain("Bunny&#x27;s maximum CPU");
+  expect(sizingHtml).toContain("Bunny&#x27;s maximum memory");
 
   expect(describePolicyIssues(["missing-pool-ceiling", "missing-fleet-ceiling"], "pool-a").toLowerCase()).not.toContain("ceiling");
   const deferredPool = describeActivity({
@@ -160,9 +160,9 @@ test("operator-facing UI components and messages use maximum wording instead of 
     scaling: { mode: "fixed", fixedCount: 5 },
     effectiveScaling: { mode: "fixed", fixedCount: 2 },
     operatingMaximum: 2, adminCeiling: 2, effectiveOperatingMaximum: 2,
-  }, { fixedCount: "Runners (Fixed)" });
+  }, { fixedCount: "Number of runners" });
   expect(clamps).toEqual([
-    "Runners (Fixed) is saved as 5, clamped to 2 by both the pool Maximum runners cap and Maximum runners right now.",
+    "Number of runners is saved as 5, limited to 2 by both Maximum runners and Maximum runners right now.",
   ]);
 });
 
