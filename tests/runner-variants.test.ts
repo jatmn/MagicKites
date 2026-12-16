@@ -82,6 +82,14 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
     "GO_VERSION",
     "GO_SHA256",
     "CONAN_VERSION",
+    "BUILDKIT_VERSION",
+    "BUILDKIT_SHA256",
+    "ROOTLESSKIT_VERSION",
+    "ROOTLESSKIT_SHA256",
+    "DOCKER_CLI_VERSION",
+    "DOCKER_CLI_SHA256",
+    "DOCKER_BUILDX_VERSION",
+    "DOCKER_BUILDX_SHA256",
   ];
 
   for (const key of requiredKeys) {
@@ -195,6 +203,10 @@ test("docs/runner-variants.md reflects every pinned version from runner/versions
     versions.RUFF_VERSION!,
     versions.GO_VERSION!,
     versions.CONAN_VERSION!,
+    versions.BUILDKIT_VERSION!,
+    versions.ROOTLESSKIT_VERSION!,
+    versions.DOCKER_CLI_VERSION!,
+    versions.DOCKER_BUILDX_VERSION!,
   ];
 
   for (const ver of documentedVersions) {

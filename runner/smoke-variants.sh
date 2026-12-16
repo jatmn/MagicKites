@@ -26,10 +26,10 @@ fi
 
 for variant in "${variants[@]}"; do
     case "$variant" in
-        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner) ;;
+        runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner) ;;
         *)
             printf 'Unknown runner variant: %s\n' "$variant" >&2
-            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner]...\n' "$0" >&2
+            printf 'Usage: %s [runner|bun-runner|rust-runner|node-runner|lua-runner|cpp-runner|cpp-openwrt-runner|builder-runner]...\n' "$0" >&2
             exit 2
             ;;
     esac
@@ -83,6 +83,10 @@ if [[ -n "${VERIFY_BUILDX_CACHE_DIR:-}" ]] && docker buildx inspect default > /d
 fi
 
 for variant in "${variants[@]}"; do
+    if [[ "$variant" == builder-runner ]]; then
+        bash runner/smoke-builder.sh
+        continue
+    fi
     image="bk-bunny-${variant}:smoke-${run_id}"
     if docker image inspect "$image" > /dev/null 2>&1; then
         printf 'Smoke image tag already exists (%s).\n' "$image" >&2

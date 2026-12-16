@@ -52,6 +52,7 @@ Building without `--target` produces the lean `runner` stage directly from
 | `lua-runner` | Lua 5.2 and repository lint jobs | `lua5.2`, `lua-check` (`luacheck`), `StyLua` `2.5.2`, `actionlint` `1.7.12`, `ruff` `0.17.3` |
 | `cpp-runner` | Native C/C++ and Go builds | `build-essential`, `cmake`, `ninja-build`, `gcc`, `clang`, `file`, `binutils`, `libssl-dev`, `libzmq3-dev`, `conan` `2.35.0`, Go `1.25.14`, `shellcheck`, `pipx` |
 | `cpp-openwrt-runner` | Optional OpenWrt build add-on over `cpp-runner` | All `cpp-runner` tools plus `gawk`, `gettext`, `libncurses-dev`, `python3-setuptools`, `wget`, `zlib1g-dev` |
+| `builder-runner` | In-pod Docker image builds via rootless BuildKit | BuildKit `0.35.2` (`buildkitd`, `buildctl`, `buildkit-runc`), `rootlesskit` `3.4.0`, Docker CLI `29.10.2`, `docker-buildx` `0.39.1`, `uidmap`, `fuse-overlayfs` |
 
 ### `bun-runner`
 
@@ -105,6 +106,63 @@ Installs `build-essential`, `cmake`, `ninja-build`, `gcc`, `clang`, `file`,
 (installed into `/opt/pipx` with `/usr/local/bin/conan`), and Go `1.25.14`
 under `/usr/local/go/bin`.
 
+### `builder-runner`
+
+Builds on `base` to provide in-pod Docker image builds using rootless BuildKit
+and the Docker Buildx `remote` driver without running a privileged Docker
+daemon (`dockerd`). Every tool is pinned and SHA256-verified in
+[`runner/versions.env`](../runner/versions.env):
+
+- **BuildKit:** `0.35.2` (`buildkitd`, `buildctl`, `buildkit-runc`)
+- **RootlessKit:** `3.4.0` (`rootlesskit`)
+- **Docker CLI:** `29.10.2` (static `docker` client only; no `dockerd`)
+- **Docker Buildx plugin:** `0.39.1` (`/usr/local/lib/docker/cli-plugins/docker-buildx`)
+- **Ubuntu 24.04 packages:** `uidmap` (`newuidmap`, `newgidmap`) and `fuse-overlayfs`
+
+#### Root-to-non-root entrypoint and subordinate ID pre-flight check
+
+Unlike the other variants (which start directly as `USER buildkite-agent`),
+`builder-runner` uses [`runner/builder-entrypoint.sh`](../runner/builder-entrypoint.sh)
+(`/usr/local/bin/bunny-builder-entrypoint`) as `USER root` **solely** to perform
+bootstrap setup before dropping privileges to `buildkite-agent` (`uid 10001`):
+
+1. **Subordinate ID setup:** Idempotently configures `/etc/subuid` and
+   `/etc/subgid` with a full 65,536-ID subordinate range
+   (`buildkite-agent:100000:65536`) and creates `0700` `buildkite-agent`-owned
+   directories for the BuildKit socket (`/run/buildkit`), state
+   (`/home/buildkite-agent/.local/share/buildkit`), and `DOCKER_CONFIG`
+   (`/home/buildkite-agent/.docker`).
+2. **Pre-flight subordinate ID verification:** Before starting `buildkitd`,
+   probes `rootlesskit --subid-source=static` as `buildkite-agent` to verify
+   that `/proc/self/uid_map` and `/proc/self/gid_map` map at least 65,536 IDs.
+   On runtimes that only allow a single-ID user namespace (where `chown` to
+   non-root IDs returns `EINVAL`) or block `newuidmap`, the entrypoint exits
+   non-zero **without starting `buildkitd`** and prints an actionable error
+   pointing to the remote BuildKit builder fallback (`docs/remote-builder.md`,
+   [Issue #199](https://github.com/jatmn/MagicKites/issues/199)).
+3. **Rootless `buildkitd` + `docker buildx` wiring:** Starts rootless
+   `buildkitd` as `buildkite-agent` via `rootlesskit --subid-source=static` on
+   `unix:///run/buildkit/buildkitd.sock`, waits until `buildctl debug workers`
+   succeeds, exports `BUILDKIT_HOST`, `DOCKER_CONFIG`, and `BUILDX_BUILDER`,
+   and registers a default `magickites-local` Buildx builder using
+   `--driver remote` pointed at the local Unix socket so `docker buildx build`,
+   registry/local cache flags (`--cache-from`/`--cache-to`), `--mount=type=secret`,
+   and `--mount=type=cache` work out of the box.
+4. **Privilege drop for all job steps:** Drops privileges via
+   `setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs` before
+   running `/usr/local/bin/bunny-buildkite-entrypoint` so every Buildkite job
+   step executes as non-root `buildkite-agent`, while forwarding `SIGTERM` and
+   `SIGINT` and tearing down `buildkitd` cleanly on exit.
+
+#### Pool CPU and memory limits on `buildkitd`
+
+When `BK_BUNNY_JOB_CPU_MILLIS` (or `BK_BUNNY_JOB_CPU_CORES`) or
+`BK_BUNNY_JOB_MEMORY_MIB` is configured, `bunny-builder-entrypoint` applies the
+same limit envelope from [`runner/limit-job.py`](../runner/limit-job.py) to
+`buildkitd` and its child processes, sets `--oci-max-parallelism` to match the
+configured CPU cores, sets `GOMEMLIMIT` to 90% of `BK_BUNNY_JOB_MEMORY_MIB`,
+and forwards `BK_BUNNY_JOB_CPU_MILLIS` to `bunny-buildkite-entrypoint`.
+
 ### Optional OpenWrt add-on layer
 
 For OpenWrt SDK or firmware builds, either build the included
@@ -153,13 +211,23 @@ The legacy context form (`--build-context project=. ./runner`) also continues
 to work for every target.
 
 Run the local smoke check across all five toolchain variants (`bun-runner`,
-`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`) or pass specific
-targets:
+`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`), pass specific
+targets, or run the dedicated `builder-runner` verification script (which
+builds `builder-runner` and verifies building the vendored fixtures under
+`tests/fixtures/builder/`, `apps/manager/Dockerfile`, and `runner/Dockerfile`
+through `docker buildx` with no push):
 
 ```sh
 bash scripts/verify.sh runner-variants
 bash runner/smoke-variants.sh rust-runner node-runner
+bash scripts/verify.sh builder
 ```
+
+On a standard Linux CI host with Docker, running nested `rootlesskit` inside
+`builder-runner` requires `--security-opt seccomp=unconfined`,
+`--security-opt apparmor=unconfined`, and `--cap-add=SYS_ADMIN` (without
+`--privileged`), which [`runner/smoke-builder.sh`](../runner/smoke-builder.sh)
+sets automatically.
 
 The smoke script verifies `runner/Dockerfile` digests against
 `runner/versions.env`, builds each Linux AMD64 target, verifies the Buildkite
