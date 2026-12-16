@@ -206,6 +206,8 @@ export const resourceFieldLabels = {
   runnerNumber: "Runner number",
   runnerNumberHint: "Applies to the runner with this number in its name.",
   leaveBlankMaxHint: "Leave blank to use Bunny's maximum for that resource.",
+  runnerLimitsNote: "Sizes set each runner's CPU and memory limits; temporary disk is 10 GB per runner.",
+  runnerLimitsGuideLink: "Runner limits guide",
 } as const;
 
 export const activityLabels = {

@@ -508,7 +508,9 @@ resuming sign-in. Keep the restriction in place if the check failed.
 
 Set optional CPU and memory limits when creating a pool. CPU uses cores in
 increments of 0.001 and memory uses whole MiB. Both must be positive when set.
-The manager applies these limits only when it creates a runner.
+The manager applies these limits only when it creates a runner. See the
+[Bunny runner limits guide](runner-limits.md) for measured memory, ephemeral
+disk, `/tmp` tmpfs, gVisor, and lane-sizing guidance when choosing a pool size.
 
 Before changing the limits on a populated pool, make sure provider writes are
 enabled (`BK_BUNNY_WRITES=on`) and the

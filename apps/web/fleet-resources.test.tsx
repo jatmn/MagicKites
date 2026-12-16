@@ -8,7 +8,7 @@ import { FleetTotals, initialRunnerTableState, PoolsPanel, RunnerTable } from ".
 import { RunnerDetail } from "./runner-detail.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
-  computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerSizePresets,
+  computeResourceEnvelope, readResourceLimits, ResourceLimitFields, runnerLimitsGuideUrl, runnerSizePresets,
 } from "./runner-resource-fields.tsx";
 import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 
@@ -290,6 +290,9 @@ test("presets match GitHub runner shapes, disable sizes above pod maximum with r
   expect(html).toContain("Pool total (3 runners)");
   expect(html).toContain("6 cores · 24 GB");
   expect(html).toContain("!min-h-7 !px-2.5 !py-1 !text-xs");
+  expect(runnerLimitsGuideUrl).toBe("https://github.com/jatmn/MagicKites/blob/main/docs/runner-limits.md");
+  expect(html).toContain("Sizes set each runner&#x27;s CPU and memory limits; temporary disk is 10 GB per runner.");
+  expect(html).toContain(`<a href="${runnerLimitsGuideUrl}" target="_blank" rel="noopener noreferrer">Runner limits guide</a>`);
   expect(html.replace(/<[^>]+>/g, " ").toLowerCase()).not.toContain("ceiling");
 
   // On a 4 core / 32 GB account, XL is disabled with an exact reason.

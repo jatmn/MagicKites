@@ -1,0 +1,128 @@
+# Bunny runner limits and how to work within them
+
+Bunny Magic Containers runs Buildkite agents inside gVisor-sandboxed containers with fixed per-container ephemeral disk and no local Docker daemon. This guide documents the hard limits measured in CI probe runs on December 15, 2026 (against a large Rust workspace and a full OpenWrt firmware build), practical patterns for staying within them, and expected build speeds compared with GitHub-hosted runners.
+
+## Hard limits
+
+### Ephemeral disk (10 GiB per container)
+
+Each container on Bunny Magic Containers gets a fixed **10 GiB** ephemeral writable filesystem (smaller than GitHub-hosted runners' 14 GiB default). Exceeding 10 GiB causes Bunny to evict the pod and fail the running job.
+
+- **Pre-job overhead:** Fixed runner checkout and toolchain setup consumed roughly **2.1–2.4 GiB** on disk before the job's build step started, leaving about **7.6–7.9 GiB** of writable disk for build output and caches.
+- **Automatic cleanup and disk guard:** MagicKites' runner image runs `runner/cleanup-job.sh` (`/usr/local/bin/bunny-cleanup-job`) via the built-in `pre-exit` hook after every job (pass, fail, or cancel) to remove build checkouts, job temp files, runner-owned `/tmp` files, and common `$HOME` package caches without touching preinstalled image layers. Before starting a new job, the `environment` hook checks writable disk usage, warns at **80%**, and refuses new jobs at or above **90%** of the 10 GiB limit to prevent eviction. In managed mode, Fleet and Alerts surface 80% / 90% warnings, the control loop pauses or replaces runners at ≥90%, and pod evictions are recorded as `pod-evicted`. See [temporary disk, automatic cleanup, and persistent volumes](quickstart.md#temporary-disk-10-gb-cap-automatic-cleanup-and-persistent-volumes).
+
+### CPU and memory
+
+Bunny Magic Containers provides up to **8 vCPU and 32 GiB of RAM per pod** on standard accounts (**1 vCPU and 4 GiB** on trial accounts).
+
+- **Measured CPU:** AMD Zen 3 class, roughly **3.65 GHz**, one thread per core.
+- **Pool sizing presets:** MagicKites exposes four presets matching common GitHub-hosted runner shapes—**Slim** (1 core / 5 GB), **Standard** (2 cores / 8 GB), **Large** (4 cores / 16 GB), and **XL** (8 cores / 32 GB)—plus custom limits up to your account's per-pod maximum. When a pool includes extra sidecar containers, all containers in the pod share that per-pod CPU and memory maximum.
+
+### `/tmp` (64 GiB tmpfs in RAM)
+
+`/tmp` is mounted as a **64 GiB `tmpfs`** backed by pod RAM:
+
+- Writes to `/tmp` do **not** count toward Bunny's 10 GiB ephemeral disk cap.
+- Writes to `/tmp` **do** count against the pod's memory allocation.
+- In December 15, 2026 probe runs, writing **12–14 GiB** to `/tmp` did **not** evict the pod, and the memory was released roughly **1 minute** after deleting the files.
+
+Two implementation details in the MagicKites runner image matter when using `/tmp`:
+
+1. **`TMPDIR` defaults to disk, not `/tmp`:** `runner/Dockerfile` sets `TMPDIR=/var/lib/buildkite-agent/tmp`, which lives on the 10 GiB container disk. Point build directories or caches (such as `CARGO_TARGET_DIR`) to `/tmp/...` explicitly if you want them on `tmpfs`.
+2. **How `runner/cleanup-job.sh` currently handles `/tmp`:** After every job (`--post-job`), `cleanup-job.sh` deletes entries in `/tmp` owned by `buildkite-agent`. In addition, `measure_ephemeral_bytes` currently includes `$BK_BUNNY_SYSTEM_TMP_DIR` (`/tmp` by default) when computing the pre-job and post-job disk guard totals. While a job is running, files in `/tmp` use pod RAM rather than Bunny's 10 GiB disk; between jobs, automatic `pre-exit` cleanup clears runner-owned `/tmp` files before the next job's pre-job guard runs. Do not rely on leaving large files in `/tmp` across jobs, because they will either be cleaned up or count toward the pre-job 90% guard.
+
+### No Docker
+
+Bunny Magic Containers does not provide a local Docker daemon:
+
+- No `docker build`
+- No container image pushes from inside a runner job
+- No job-started service containers (Docker-in-Docker, Docker Compose, or Testcontainers) — tracked in [Issue #164](https://github.com/jatmn/MagicKites/issues/164)
+
+If jobs need a database or cache service such as Postgres or Redis, configure a static sidecar container on the pool using MagicKites multi-container pools ([Issue #166](https://github.com/jatmn/MagicKites/issues/166); see the [Postgres sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) or start the service binary directly inside the job. Route Docker image builds, pushes, and Testcontainers jobs to a non-Bunny queue.
+
+### gVisor sandbox differences
+
+Bunny Magic Containers executes containers inside **gVisor** rather than on a standard Linux host kernel:
+
+- **Networking and syscalls:** Non-ephemeral port behavior, `pidfd` syscalls, and some TCP reset behaviors differ from a normal Linux host.
+- **Single-UID user namespace (`chown` / `fakeroot`):** Because the container runs in a single-UID user namespace, `chown` to another UID returns `EINVAL`, whereas `fakeroot` only ignores `EPERM`. This breaks tools that rely on `fakeroot` to assemble root filesystems (observed during OpenWrt `apk` rootfs assembly).
+- **Resource isolation:** Writable cgroup v2 controllers are unavailable under gVisor, so MagicKites enforces configured CPU and memory limits via its userspace job supervisor (`bunny-limit-job`), while `/proc/meminfo` still reports Bunny's pod maximum. See [container runtime and job limit enforcement](provider-capabilities.md#container-runtime-and-job-limit-enforcement).
+
+### Minimal image contents
+
+Nothing is preinstalled in a runner container beyond what is baked into the runner image itself. The base MagicKites image includes the Buildkite agent, Git, Bash, Python 3, and basic utilities—it does **not** include language toolchains, build dependencies, or browsers for browser tests unless you bake them into a derived image.
+
+## How to work within the limits
+
+### 1. Split CI into lanes
+
+Run one job per crate, package, or test group instead of compiling and testing a whole monorepo inside one container.
+
+- In probe runs on a large Rust workspace, building the whole workspace in a single job exceeded **9.5 GiB** on disk (right against Bunny's 10 GiB eviction threshold), while splitting into per-crate or per-group lanes kept each lane at **≤7.2 GiB**.
+
+### 2. Bake toolchains and static inputs into the runner image
+
+Build a derived runner image that preinstalls the toolchains and static assets your jobs always need—for example Rust, nightly lint toolchains, Node, browsers, prebuilt host tools, or toolchain archives and source downloads. (See the `bun-runner` stage in [`runner/Dockerfile`](../runner/Dockerfile) and the [custom image build walkthrough](quickstart.md#bun-image-and-cache-example).)
+
+- **Measured impact:** Preinstalling toolchains and archives saved **2–4.7 GiB** of writable disk per job and cut a cold OpenWrt build from **~27 min to ~14 min**.
+- **Open check:** Whether read-only image layers count toward Bunny's 10 GiB ephemeral disk cap still needs confirmation. When adding multi-gigabyte layers to a custom runner image, verify real disk headroom with a representative job on a live Bunny pod.
+
+### 3. Put build output or caches in `/tmp` on larger pools
+
+On pools with enough RAM (such as **Large** at 16 GB or **XL** at 32 GB), redirect heavy build output or caches onto `/tmp` so they consume RAM instead of the 10 GiB disk:
+
+```sh
+export CARGO_TARGET_DIR="/tmp/cargo-target"
+```
+
+- Writing `CARGO_TARGET_DIR` to `/tmp` adds **nothing** to Bunny's 10 GiB ephemeral disk cap.
+- Size pool memory to cover **both** peak compiler/test RSS and peak `/tmp` contents at the same time.
+- Delete large `/tmp` directories as soon as a step no longer needs them, and remember that reclaimed memory takes roughly **1 minute** to drop after deletion.
+
+### 4. Pick pool size from peak memory
+
+Size pools according to peak memory usage rather than CPU count alone:
+
+- In probe runs, Rust test lanes running 8 parallel compiles peaked near **9.8 GiB** of memory.
+- Workloads with that memory profile need at least the **Large** (`4 cores / 16 GB`) preset or larger, **or** you must cap compiler concurrency on smaller presets (for example lowering `CARGO_BUILD_JOBS` on **Standard** `2 cores / 8 GB`).
+- MagicKites exports a default `CARGO_BUILD_JOBS` (along with `MAKEFLAGS`, `CMAKE_BUILD_PARALLEL_LEVEL`, `NODE_OPTIONS`, and `GOMEMLIMIT`) sized to the runner's configured limits when unset; explicit pipeline environment variables always take precedence.
+
+### 5. Keep large caches on `/tmp` or external storage, not on disk alongside the build
+
+Do not unpack multi-gigabyte caches onto the 10 GiB container disk next to a large build.
+
+- **Measured failure mode:** A **3.3 GB archive + 6 GiB build** exceeds the 10 GiB disk cap once baseline checkout and toolchain files (~2.1–2.4 GiB) are present, triggering pod eviction.
+- Keep large caches on `/tmp` (on a pool sized with enough RAM), in external object storage (such as [Buildkite Cache](quickstart.md#bun-image-and-cache-example)), or on an optional Bunny persistent volume (up to 2 volumes per app, 1–100 GB each, **$0.10/GB-month**, **10 MB/s** read/write throughput—suitable for large archives or datasets rather than IOPS-heavy scratch builds).
+
+### 6. Clean up after every job
+
+MagicKites enforces post-job cleanup after every job (pass, fail, or cancel) via `runner/cleanup-job.sh` ([Issue #166](https://github.com/jatmn/MagicKites/issues/166)), clearing `/var/lib/buildkite-agent/builds`, `/var/lib/buildkite-agent/tmp/job`, runner-owned entries in `/tmp`, and standard `$HOME` tool caches. If your pipeline writes large files to custom directories outside those paths, remove them in a `pre-exit` or step-level trap so reused pods stay well below the 80% warning and 90% pre-job rejection thresholds.
+
+### 7. Handle gVisor sandbox differences
+
+- **Host-networking and `pidfd` tests:** Skip or quarantine tests that rely on non-ephemeral port behavior, raw TCP reset semantics, or `pidfd` syscalls, or route that specific test lane to a VM-based queue.
+- **Timing-sensitive tests:** Add targeted retries (for example `cargo nextest run --retries 2`) for tests that are sensitive to gVisor scheduling or syscall latency.
+- **`fakeroot` + `chown` (`EINVAL` vs `EPERM`):** For builds that run `fakeroot` (such as OpenWrt `apk` rootfs assembly), compile and load a small `LD_PRELOAD` shim that intercepts `chown`, `fchown`, `lchown`, and `fchownat` and translates `EINVAL` to `EPERM` so `fakeroot` treats the single-UID user-namespace error the same way it treats `EPERM` on a standard Linux host.
+
+### 8. Run Docker-dependent steps elsewhere
+
+- Send `docker build`, image push, Docker Compose, and Testcontainers steps to a non-Bunny Buildkite queue (for example a VM runner or hosted queue).
+- For integration tests that only need a known service such as Postgres or Redis, either add a static sidecar container to the pool in MagicKites (**Create pool** or **Runner setup**) or launch the service binary directly inside the job step.
+
+## Expected speed vs GitHub-hosted runners
+
+Measurements from December 15, 2026 compare a **cold Bunny runner (no cache)** against GitHub-hosted runners:
+
+| Workload | Cold Bunny runner (no cache) vs GitHub-hosted | Notes |
+| --- | --- | --- |
+| Rust CI lanes | Slightly slower than a warm GitHub cache; about the same after a dependency bump | When dependencies change and both environments rebuild cold, wall-clock times converge. |
+| Cold OpenWrt toolchain build | **~1.6–1.8× faster** | Benefits from AMD Zen 3 class ~3.65 GHz cores and up to 8 vCPU per pod. |
+| Staged OpenWrt build | **About the same time** | Pre-baking host tools/archives narrows cold-start overhead further (~27 min → ~14 min). |
+| Small incremental OpenWrt rebuilds | **~2× slower** | Feeds, source downloads, and notice generation dominate wall-clock time on a cold runner. |
+
+## Related guides
+
+- [Deploy a manual runner, custom runner images, sidecars, and storage guidance](quickstart.md)
+- [Deploy the manager and configure pool CPU and memory limits](managed-deployment.md#runner-cpu-and-memory-limits)
+- [Provider capability record and gVisor job limit enforcement](provider-capabilities.md#container-runtime-and-job-limit-enforcement)

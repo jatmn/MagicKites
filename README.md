@@ -20,7 +20,9 @@ resources before enabling writes on your installation.
 
 Use the runner for trusted shell workloads. Jobs share the agent's container
 and writable directories. Builds that require a local Docker daemon, Compose,
-or Testcontainers need a different queue or a remote service.
+or Testcontainers need a different queue or a remote service. See the
+[Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
+memory, gVisor, and sizing guidance.
 
 ## Implemented on `main`
 
@@ -61,7 +63,7 @@ bash scripts/verify.sh runner
 bash scripts/verify.sh manager
 ```
 
-- [Runner source](runner/) and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
+- [Runner source](runner/), [Bunny runner limits](docs/runner-limits.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
 - [Manager configuration and API](apps/manager/server/README.md), [Bunny scoped API key permissions and rotation](docs/managed-deployment.md#rotating-a-bunny-scoped-api-key), and [dashboard](apps/web/README.md)
 - [Release asset tooling](tools/README.md) and [deployment templates](templates/)
 
