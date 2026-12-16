@@ -1550,7 +1550,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
 
-      if (path === "/v1/jobs" || path === "/v1/jobs/history") {
+      const buildDetail = path === "/v1/jobs/build";
+      if (path === "/v1/jobs" || path === "/v1/jobs/history" || buildDetail) {
         if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
         const requestedPool = url.searchParams.get("pool");
         if (requestedPool !== null && requestedPool !== "") {
@@ -1561,10 +1562,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
             return reply({ error: "not-found" }, 404);
           }
         }
-        if (path === "/v1/jobs/history") {
+        if (path === "/v1/jobs/history" || buildDetail) {
           const filters = parseHistoryFilters(url.searchParams);
+          if (buildDetail) {
+            if (!filters.source || !filters.build) throw new RequestError(400, "invalid-field", !filters.source ? "source" : "build");
+            for (const field of url.searchParams.keys()) {
+              if (!["source", "build", "before"].includes(field)) throw new RequestError(400, "invalid-field", field);
+            }
+          }
           const pools = requestedPool ? [requestedPool] : grant.pools;
-          const page = await readJobHistory(options.store, pools, filters);
+          const page = await readJobHistory(options.store, pools, filters, buildDetail);
           return reply({ ...page, access: { githubUserId: user.githubUserId, pools: grant.pools } });
         }
         const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];

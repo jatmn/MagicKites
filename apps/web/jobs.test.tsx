@@ -11,7 +11,7 @@ import { queries } from "./queries.ts";
 import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
 import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
-import { JobsPanel, readReorderResponse } from "./jobs.tsx";
+import { createJobs, JobsPanel, readReorderResponse } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
 
@@ -172,6 +172,7 @@ const sampleJobsResponse: JobsResponse = {
 
 test("JobsPanel renders running jobs, waiting queue, recent failed retries, and ensures every icon button has aria-label and title", () => {
   const html = renderToStaticMarkup(<JobsPanel data={sampleJobsResponse} session={managerSession} />);
+  expect(html).toContain('href="#/jobs/build?source=buildkite&amp;build=' + sampleRunning.buildId + '"');
 
   // Running job content
   expect(html).toContain("Running jobs");
@@ -316,6 +317,37 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
   const idleDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(idlePool)} viewLogs={false} />);
   expect(idleDetailHtml).toContain("No current job");
   expect(idleDetailHtml.match(/>Idle</g)).toHaveLength(1);
+});
+
+test("jobs redraw only when the parsed build source or ID changes", () => {
+  const queryKey = ["manager-panel", "/v1/jobs"];
+  queries.setQueryData(queryKey, sampleJobsResponse);
+  let draws = 0;
+  const jobs = createJobs({ hidden: true } as HTMLElement, {
+    createContainerRoot: () => ({ render() { draws++; } }),
+  });
+  function navigate(hash: string) {
+    const route = parseDashboardRoute(hash);
+    if (route.section !== "jobs") throw new Error("Expected Jobs route");
+    jobs.setRoute(route);
+  }
+  try {
+    jobs.setSession({ ...managerSession, ...sampleJobsResponse.access });
+    jobs.setVisible(true);
+    navigate("#/jobs/build?source=buildkite&build=42");
+    const initial = draws;
+    navigate("#/jobs/build?build=42&source=buildkite");
+    expect(draws).toBe(initial);
+    navigate("#/jobs/build?source=github&build=42");
+    expect(draws).toBe(initial + 1);
+    navigate("#/jobs/build?source=github&build=43");
+    expect(draws).toBe(initial + 2);
+    navigate("#/jobs");
+    expect(draws).toBe(initial + 3);
+  } finally {
+    jobs.hide();
+    queries.removeQueries({ queryKey });
+  }
 });
 
 test("navigation routes and activity formatting support #/jobs, pool query params, shortcuts, and job audit entries", () => {

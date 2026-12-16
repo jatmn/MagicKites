@@ -3,7 +3,8 @@ import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { shellLabels } from "./dashboard-labels.ts";
 import { JobHistory, jobHistoryHref } from "./job-history.tsx";
-import { dashboardHref, type DashboardRoute } from "./dashboard-navigation.ts";
+import { BuildView, type RunnerLookup } from "./build-view.tsx";
+import { buildHref, dashboardHref, type BuildRef, type DashboardRoute } from "./dashboard-navigation.ts";
 import { bytes, count, formatDuration } from "./fleet-model.ts";
 import { Badge, formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
@@ -240,6 +241,12 @@ function PoolQueueCard({
       </select>
     </label>
   </article>;
+}
+
+function BuildLink({ job }: { job: { buildId: string; buildNumber: number; poolId: string | null } }) {
+  if (!job.buildId) return null;
+  const label = `Build #${job.buildNumber}`;
+  return job.poolId ? <a href={buildHref("buildkite", job.buildId)}>{label}</a> : label;
 }
 
 export function JobsPanel({
@@ -586,7 +593,7 @@ export function JobsPanel({
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
-                    <small className="muted">Build #{job.buildNumber}</small>
+                    <small className="muted"><BuildLink job={job} /></small>
                   </div>
                 </td>
                 <td>
@@ -686,7 +693,7 @@ export function JobsPanel({
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
-                    <small className="muted">Build #{job.buildNumber}{job.priority !== 0 ? ` · Priority ${job.priority}` : ""}</small>
+                    <small className="muted"><BuildLink job={job} />{job.priority !== 0 ? ` · Priority ${job.priority}` : ""}</small>
                   </div>
                 </td>
                 <td>
@@ -826,6 +833,7 @@ export function JobsPanel({
                       <td>
                         <div className="job-title-cell">
                           <strong>{job.label}</strong>
+                          <small><BuildLink job={job} /></small>
                           {retriedUrl && <small><a href={retriedUrl} target="_blank" rel="noopener noreferrer">View retried job →</a></small>}
                         </div>
                       </td>
@@ -890,6 +898,7 @@ export function createJobs(
     createContainerRoot?: (container: HTMLElement) => PanelRoot;
     onMutated?: () => void;
     onSelectPool?: (poolId: string) => void;
+    runners?: RunnerLookup;
     onData?: (data: JobsResponse | undefined, unavailable?: boolean) => void;
   },
 ) {
@@ -898,6 +907,7 @@ export function createJobs(
   let active = false;
   let currentSession: (JobsSession & JobsResponse["access"]) | null = null;
   let historyQuery: string | undefined;
+  let build: BuildRef | undefined;
   let selectedPoolId = "";
   let lastData: JobsResponse | undefined;
   let lastStatus = "";
@@ -915,6 +925,12 @@ export function createJobs(
 
   function draw() {
     if (!visible) return;
+    if (build && currentSession) {
+      const key = JSON.stringify([currentSession.githubUserId, currentSession.pools, build]);
+      root.render(<BuildView key={key} build={build} access={currentSession} runners={options?.runners}
+        snapshot={lastStatus ? undefined : lastData} />);
+      return;
+    }
     if (historyQuery !== undefined && currentSession) {
       const key = JSON.stringify([currentSession.githubUserId, currentSession.pools, historyQuery]);
       root.render(<JobHistory key={key} query={historyQuery} access={currentSession} pools={lastData?.pools ?? []} />);
@@ -972,7 +988,9 @@ export function createJobs(
     },
     setRoute(route: Extract<DashboardRoute, { section: "jobs" }>) {
       const poolId = route.poolId ?? "";
-      if (selectedPoolId === poolId && historyQuery === route.historyQuery) return;
+      if (selectedPoolId === poolId && historyQuery === route.historyQuery &&
+          build?.source === route.build?.source && build?.id === route.build?.id) return;
+      build = route.build;
       historyQuery = route.historyQuery;
       selectedPoolId = poolId;
       if (visible) draw();

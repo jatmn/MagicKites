@@ -1907,6 +1907,27 @@ a.meta-pill:hover { text-decoration: underline; color: var(--accent); }
   gap: .3rem;
 }
 
+/* Build details */
+.build-switch { display: inline-flex; gap: .3rem; }
+.build-switch [aria-pressed="true"] { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.build-table { font-variant-numeric: tabular-nums; }
+.build-heading, .build-table td { overflow-wrap: anywhere; }
+.build-table td:first-child, .build-table td:nth-child(2) { max-width: 13rem; min-width: 8rem; }
+.build-table summary { color: var(--accent); cursor: pointer; }
+.build-axis { display: flex; justify-content: space-between; gap: .5rem; min-width: 26rem; }
+.build-track { display: block; border-radius: .25rem; background: var(--surface); }
+.build-legend, td .build-phases { display: flex; flex-wrap: wrap; gap: .25rem .9rem; }
+.build-legend { font-size: .8rem; }
+.build-legend span { display: inline-flex; align-items: center; gap: .35rem; }
+.build-legend span::before { content: ""; width: .7rem; height: .7rem; border-radius: .15rem; background: var(--phase); }
+.build-track rect { fill: var(--phase); }
+.phase-wait { --phase: var(--warn-border); }
+.phase-startup { --phase: light-dark(#9347ae, #e1a6f4); }
+.phase-checkout { --phase: var(--info); }
+.phase-run { --phase: var(--accent-border); }
+.phase-transfer { --phase: light-dark(#ad426b, #f39cbf); }
+.phase-unknown { --phase: var(--quiet-border); }
+
 /* Live Jobs & Queue */
 .jobs-page { display: grid; gap: 1rem; margin-top: .75rem; }
 .jobs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
