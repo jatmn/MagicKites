@@ -2,6 +2,8 @@ import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
 export const routeDirectory: BatchStatement = {
   sql: `SELECT p.pool_id AS poolId, p.revision AS poolRevision, p.strict_fifo AS strictFifo, p.fork_policy AS forkPolicy, l.position,
+          p.priority_enabled AS priorityEnabled, p.honor_buildkite_priority AS honorBuildkitePriority,
+          p.priority_aging_minutes AS priorityAgingMinutes,
           (SELECT json_group_array(json(labels_json)) FROM
             (SELECT labels_json FROM pool_label_routes WHERE pool_id = p.pool_id ORDER BY ordinal)) AS sets,
           (SELECT json_group_array(repository_id) FROM pool_repositories WHERE pool_id = p.pool_id) AS repos
@@ -14,8 +16,8 @@ export function labelKeys(labels: string[]) {
   return labels.some(label => /[^\x00-\x7f]/.test(label)) ? labels.map(label => label.toLowerCase()) : null;
 }
 
-// magickites-job-* belongs to strict FIFO. It cannot make a pool more specific.
-const reserved = /^(?:ubuntu|windows|macos|xcode|magickites-job)-/i;
+// Per-job labels cannot make a pool more specific.
+const reserved = /^(?:(?:ubuntu|windows|macos|xcode|magickites-job)-|magickites-priority-(?:high|low)$)/i;
 
 export function validForkPolicy(value: unknown): value is string | null {
   return value === null || (typeof value === "string"
@@ -25,7 +27,10 @@ export function validForkPolicy(value: unknown): value is string | null {
 export function routeChanges(body: Record<string, unknown>): BatchStatement[] | null {
   const { poolId, poolRevision, position, labelSets, repositories } = body;
   if (body.forkPolicy !== undefined && !validForkPolicy(body.forkPolicy)) return null;
-  if (body.strictFifo !== undefined && typeof body.strictFifo !== "boolean") return null;
+  const { strictFifo, priorityEnabled, honorBuildkitePriority, priorityAgingMinutes } = body;
+  if ([strictFifo, priorityEnabled, honorBuildkitePriority].some(value => value !== undefined && typeof value !== "boolean")) return null;
+  if (priorityAgingMinutes != null && (typeof priorityAgingMinutes !== "number"
+      || !Number.isSafeInteger(priorityAgingMinutes) || priorityAgingMinutes <= 0)) return null;
   if (typeof poolId !== "string" || !poolId || !Number.isSafeInteger(poolRevision)
       || typeof position !== "number" || !Number.isSafeInteger(position) || position < 0
       || !Array.isArray(repositories) || !repositories.every(id => Number.isSafeInteger(id) && id > 0)
@@ -48,9 +53,15 @@ export function routeChanges(body: Record<string, unknown>): BatchStatement[] | 
     ...(body.forkPolicy === undefined ? [] : [{
       sql: "UPDATE pools SET fork_policy = $policy WHERE pool_id = $pool", args: { ...args, $policy: body.forkPolicy },
     }]),
-    ...(body.strictFifo === undefined ? [] : [{
-      sql: "UPDATE pools SET strict_fifo = $strict WHERE pool_id = $pool", args: { ...args, $strict: Number(body.strictFifo) },
-    }]),
+    { sql: `UPDATE pools SET strict_fifo = coalesce($strict, strict_fifo),
+              priority_enabled = coalesce($enabled, priority_enabled),
+              honor_buildkite_priority = coalesce($honor, honor_buildkite_priority),
+              priority_aging_minutes = CASE WHEN $setAge THEN $age ELSE priority_aging_minutes END
+            WHERE pool_id = $pool`,
+      args: { ...args, $strict: strictFifo === undefined ? null : Number(strictFifo),
+        $enabled: priorityEnabled === undefined ? null : Number(priorityEnabled),
+        $honor: honorBuildkitePriority === undefined ? null : Number(honorBuildkitePriority),
+        $setAge: Number(priorityAgingMinutes !== undefined), $age: priorityAgingMinutes ?? null } },
     { sql: "DELETE FROM pool_label_route_settings WHERE pool_id = $pool", args },
     { sql: `INSERT INTO pool_label_route_settings (pool_id, position, ordinal, labels_json, label_keys)
             SELECT $pool, $position, key, value -> '$.labels', value ->> '$.keys' FROM json_each($sets)`,

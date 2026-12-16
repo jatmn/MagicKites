@@ -745,6 +745,9 @@ export function createManager(parts: ManagerParts) {
     grants: config.grants,
     store: parts.store,
     readPools,
+    async refreshSharedJobs(live) {
+      if (lease.lease) await workOrders.refresh(lease.lease, live);
+    },
     reported: (podId) => telemetry.latest(podId),
     buildkite: parts.buildkite,
     buildkiteWrite: parts.buildkiteWrite,

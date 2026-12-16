@@ -45,9 +45,10 @@ token needs `read_builds` and `write_clusters` to read jobs and create
 [queue-restricted tokens](https://buildkite.com/docs/apis/rest-api/clusters/agent-tokens).
 The manager gives each order its own token expiring in five minutes.
 
-The manager chooses the oldest eligible job by GitHub creation time or
-Buildkite runnable time (creation time if absent), then first receipt, source
-and job ID. The receipt survives retries. Only the lease holder can assign
+By default the manager chooses the oldest eligible job by GitHub creation time
+or Buildkite runnable time (creation time if absent), then first receipt.
+[Optional queue priority](../apps/web/README.md#queue-priority) applies before
+these tie breakers. The receipt survives retries. Only the lease holder can assign
 work with writes enabled. It checks the runner and job again after contacting
 the provider. If token creation or JIT registration fails, the manager skips
 that receipt for 30 seconds. Other eligible jobs can proceed. The failed

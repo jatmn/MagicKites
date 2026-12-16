@@ -63,6 +63,9 @@ interface Route {
   poolRevision: number;
   strictFifo?: boolean;
   forkPolicy?: string | null;
+  priorityEnabled?: boolean;
+  honorBuildkitePriority?: boolean;
+  priorityAgingMinutes?: number | null;
   position: number;
   labelSets: string[][];
   repositories: number[];
@@ -82,11 +85,14 @@ export function RouteEditor({ route, repositories, busy, save }: {
     const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
       .map(line => line.split(",").map(label => label.trim()));
     save({ ...route, forkPolicy: String(values.get("forkPolicy")) || null,
-      strictFifo: values.has("strictFifo"), position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
+      strictFifo: values.has("strictFifo"), priorityEnabled: values.has("priorityEnabled"),
+      honorBuildkitePriority: values.has("honorBuildkitePriority"),
+      priorityAgingMinutes: values.get("age") ? Number(values.get("age")) : null,
+      position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
   }}>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
-      <span>One set per line, with commas between labels. Match the workflow’s labels exactly, ignoring case, order and per-job FIFO labels.</span>
+      <span>One set per line, with commas between labels. Match the workflow’s labels exactly, ignoring case, order, priority and per-job FIFO labels.</span>
     </label>
     <label className="field">Fork policy
       <select name="forkPolicy" defaultValue={route.forkPolicy ?? ""}>
@@ -102,6 +108,16 @@ export function RouteEditor({ route, repositories, busy, save }: {
       <input name="strictFifo" type="checkbox" defaultChecked={route.strictFifo} /> Strict FIFO
       <small>Strict mode requires a unique magickites-job-* label on every job. Best-effort pools hold jobs with that label.</small>
     </label>
+    <fieldset className="choice">
+      <legend>Queue priority</legend>
+      <label><input name="priorityEnabled" type="checkbox" defaultChecked={route.priorityEnabled} /> Enable priority</label>
+      <small>Use magickites-priority-high or magickites-priority-low in workflows, or move jobs on the Jobs page.
+        Leave off for first in, first out.</small>
+      <label><input name="honorBuildkitePriority" type="checkbox" defaultChecked={route.honorBuildkitePriority} /> Honor Buildkite job priority</label>
+      <label className="field">Raise priority one level after (minutes)
+        <input name="age" type="number" min="1" step="1" defaultValue={route.priorityAgingMinutes ?? ""} placeholder="Off" />
+      </label>
+    </fieldset>
     <p className="muted">A queued pull_request job can block matching runners in the same repository until it leaves
       the GitHub queue. Use separate labels for pull requests or cancel the held pull request workflow in GitHub.</p>
     <fieldset className="choice">
@@ -232,7 +248,7 @@ export default function GitHubApp({ session }: { session: EditorSession & { gith
     </details>}
     {data?.configured && <Repositories data={data} busy={busy}
       toggle={(id, enabled, forkPolicyOverride) => void update({ action: "repository", id, enabled, forkPolicyOverride })} />}
-    {data?.configured && <>
+    {data && (data.configured || route) && <>
       <details>
         <summary>Pool routing</summary>
         {route ? <>

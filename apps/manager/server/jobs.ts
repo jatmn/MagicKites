@@ -4,6 +4,7 @@ import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
 import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 import { decideJob, heldJobs } from "../../../packages/control/store/github-approvals.ts";
 import { GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
+import { moveWaitingOrder, waitingOrders } from "../../../packages/control/store/work-orders.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
 import { readJobHistory, type JobHistoryFilters } from "../../../packages/control/store/job-history.ts";
@@ -73,6 +74,10 @@ export interface WaitingJobItem {
   poolName: string | null;
   queue: string | null;
   agentQueryRules: readonly string[];
+  source?: "buildkite" | "github";
+  receiptId?: number;
+  priorityEnabled?: boolean;
+  prioritySource?: string;
   priority: number;
   position: number;
   queuedAt: number | null;
@@ -158,6 +163,7 @@ export interface JobsRoutesOptions {
     submitOperation(command: OperationSubmission): OperationSubmissionResult | Promise<OperationSubmissionResult>;
   };
   readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
+  refreshSharedJobs?(live: BuildkiteLiveJobsSnapshot): Promise<void>;
   reported?(podId: string): ReportedSnapshot | null;
   buildkite: Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
   buildkiteWrite: Partial<Pick<
@@ -810,9 +816,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }
     }
 
-    const waitingByBucket = new Map<string, BuildkiteLiveJob[]>();
+    type Waiting = Omit<WaitingJobItem, "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds">;
+    const waitingByBucket = new Map<string, Waiting[]>();
     for (const job of live?.waiting ?? []) {
       const pool = matchPoolForJob(job, pools);
+      if (pool?.routingBackend === "shared") continue; // Use the same receipts as supervisor claims.
       const poolId = pool?.id ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
       if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
@@ -822,10 +830,36 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       waitingByBucket.set(bucket, list);
     }
 
+    const supervised = pools.filter(pool => pool.routingBackend === "shared" || pool.routingBackend === "github");
+    if (supervised.length) {
+      if (live && supervised.some(pool => pool.routingBackend === "shared")) await options.refreshSharedJobs?.(live);
+      const orders = await waitingOrders(options.store, supervised.map(pool => pool.id));
+      const provider = new Map(live?.waiting.map(job => [job.id, job]));
+      for (const row of orders) {
+        const poolId = String(row.pool_id);
+        const id = String(row.external_id);
+        const github = row.source === "github";
+        const job = github ? null : provider.get(id);
+        if (!github && !job) continue;
+        const list = waitingByBucket.get(poolId) ?? [];
+        list.push({
+          ...(job ?? {
+            id, graphqlId: null, buildId: String(row.run_id), buildNumber: Number(row.run_id), pipelineSlug: "",
+            pipelineName: String(row.workflow ?? "GitHub Actions"), repository: String(row.full_name),
+            label: String(row.label ?? `GitHub job #${id}`), queue: null, agentQueryRules: [],
+            webUrl: `https://github.com/${row.full_name}/actions/runs/${row.run_id}/job/${id}`,
+          }),
+          receiptId: Number(row.id), source: github ? "github" : "buildkite", queuedAt: Number(row.arrived_at),
+          priority: Number(row.priority), priorityEnabled: !!row.priority_enabled, prioritySource: String(row.priority_source),
+        });
+        waitingByBucket.set(poolId, list);
+      }
+    }
+
     const poolById = new Map(pools.map((pool) => [pool.id, pool]));
     const waiting: WaitingJobItem[] = [];
     for (const [bucket, jobs] of waitingByBucket) {
-      jobs.sort((a, b) =>
+      if (!jobs[0]?.receiptId) jobs.sort((a, b) =>
         b.priority - a.priority ||
         (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
         a.id.localeCompare(b.id),
@@ -860,6 +894,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           queue: job.queue ?? pool?.queue ?? null,
           agentQueryRules: job.agentQueryRules,
           priority: job.priority,
+          source: job.source, receiptId: job.receiptId, priorityEnabled: job.priorityEnabled, prioritySource: job.prioritySource,
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
@@ -1312,13 +1347,26 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
   async function handleReorder(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
     const body = await readJson(request);
-    const jobId = textField(body, "jobId", uuidPattern);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
-    const buildNumber = positiveInt(body, "buildNumber");
     const direction = body.direction;
     if (direction !== "up" && direction !== "down" && direction !== "top") {
       throw new RequestError(400, "invalid-field", "direction");
     }
+    if (body.receiptId !== undefined) {
+      const receiptId = positiveInt(body, "receiptId");
+      if (grant.role === "read-only") throw new RequestError(403, "forbidden");
+      const poolId = authorizePoolAction(user, grant, optionalPoolId(body), "pause-agent");
+      if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+      const move = await moveWaitingOrder(options.store, poolId, receiptId, direction, user.githubUserId);
+      if (!move) throw new RequestError(409, "queue-changed", undefined, "Check that priority is enabled and refresh the queue.");
+      if (move.moved) {
+        await recordAudit(user, poolId, "reorder-job", { receiptId, direction, ...move });
+        options.onChanged?.();
+      }
+      return reply({ ...move, fallbackUsed: false });
+    }
+    const jobId = textField(body, "jobId", uuidPattern);
+    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const buildNumber = positiveInt(body, "buildNumber");
     const allowFallback = body.allowFallback === true;
     const explicitPoolId = optionalPoolId(body);
     const resolved = await resolveAuthoritativeJob({
@@ -1326,6 +1374,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
     const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
+    if (resolved.allPools.some(pool => pool.id === poolId && pool.routingBackend === "shared")) {
+      throw new RequestError(409, "queue-changed", undefined, "Refresh Jobs to reorder the shared pool queue.");
+    }
     if (!options.buildkiteWrite.reprioritizeJob) throw new RequestError(503, "jobs-write-unavailable");
 
     const sameQueueJobs = resolved.live.waiting.filter((item) => {

@@ -567,3 +567,19 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     queries.removeQueries({ queryKey: key });
   }
 });
+
+test("Jobs shows GitHub priority, provider links and pool-specific reorder availability", () => {
+  const panel = (priorityEnabled: boolean) => renderToStaticMarkup(<JobsPanel session={managerSession} data={{
+    ...sampleJobsResponse, waiting: [sampleJobsResponse.waiting[0]!, {
+      ...sampleJobsResponse.waiting[1]!, source: "github", receiptId: 12, priorityEnabled, prioritySource: "manual",
+      webUrl: "https://github.com/acme/app/actions/runs/45/job/5", buildId: "45", priority: 2,
+    }],
+  }} />);
+  const html = panel(true);
+  expect(html).toContain("GitHub run #45 · Priority 2 (manual)");
+  expect(html).toContain("Open Package in GitHub");
+  expect(html).not.toContain("Cancel waiting job Package");
+  const top = /<button[^>]*aria-label="Move Package to top of queue"[^>]*>/;
+  expect(html.match(top)?.[0]).not.toContain("disabled");
+  expect(panel(false).match(top)?.[0]).toContain("disabled");
+});

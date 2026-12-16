@@ -396,7 +396,9 @@ export function JobsPanel({
   async function executeReorder(job: WaitingJobView, direction: "up" | "down" | "top", allowFallback = false) {
     if (!session) return;
     await runAction(`reorder:${job.id}`, async () => {
-      const res = await send("/v1/jobs/reorder", sessionForSend(session), "POST", {
+      const res = await send("/v1/jobs/reorder", sessionForSend(session), "POST", job.receiptId ? {
+        receiptId: job.receiptId, poolId: job.poolId, direction,
+      } : {
         jobId: job.id,
         pipelineSlug: job.pipelineSlug,
         buildNumber: job.buildNumber,
@@ -684,9 +686,12 @@ export function JobsPanel({
           </thead>
           <tbody>
             {scoped.waiting.map((job) => {
-              const extUrl = safeExternalJobUrl(job.webUrl);
+              const github = job.source === "github";
+              const provider = github ? "GitHub" : "Buildkite";
+              const extUrl = safeExternalJobUrl(job.webUrl, job.source);
               const bucketSize = waitingCountByPool.get(job.poolId ?? "__unmatched__") ?? 1;
               const canManage = data.writesEnabled && job.poolId !== null && canManagePoolJobs(session, job.poolId, "pause-agent");
+              const canReorder = canManage && (!job.receiptId || (job.priorityEnabled && session?.role !== "read-only"));
               const atTop = job.position <= 1;
               const atBottom = job.position >= bucketSize;
               return <tr key={job.id}>
@@ -694,7 +699,11 @@ export function JobsPanel({
                 <td>
                   <div className="job-title-cell">
                     <strong>{job.label}</strong>
-                    <small className="muted"><BuildLink job={job} />{job.priority !== 0 ? ` · Priority ${job.priority}` : ""}</small>
+                    <small className="muted">
+                      {github ? `GitHub run #${job.buildId}` : <>{job.receiptId && "Buildkite · "}<BuildLink job={job} /></>}
+                      {job.priorityEnabled === false ? " · FIFO" : job.prioritySource
+                        ? ` · Priority ${job.priority} (${job.prioritySource})` : job.priority !== 0 ? ` · Priority ${job.priority}` : ""}
+                    </small>
                   </div>
                 </td>
                 <td>
@@ -722,20 +731,20 @@ export function JobsPanel({
                     {extUrl && <IconButton
                       icon="external"
                       size="row"
-                      label={`Open ${job.label} in Buildkite`}
-                      tooltip="Open in Buildkite"
+                      label={`Open ${job.label} in ${provider}`}
+                      tooltip={`Open in ${provider}`}
                       href={extUrl}
                     />}
                     <IconButton
                       icon="move-top"
                       size="row"
                       label={`Move ${job.label} to top of queue`}
-                      tooltip={atTop ? "Already at top of queue" : "Move to top"}
-                      disabled={!canManage || atTop || busyKey !== null}
+                      tooltip={job.priorityEnabled === false ? "Priority is off for this pool" : atTop ? "Already at top of queue" : "Move to top"}
+                      disabled={!canReorder || atTop || busyKey !== null}
                       busy={busyKey === `reorder:${job.id}`}
                       onClick={() => void executeReorder(job, "top")}
                     />
-                    <IconButton
+                    {!github && <IconButton
                       icon="cancel"
                       size="row"
                       label={`Cancel waiting job ${job.label}`}
@@ -744,7 +753,7 @@ export function JobsPanel({
                       disabled={!canManage || busyKey !== null}
                       busy={busyKey === `cancel:${job.id}`}
                       onClick={() => requestCancelWaiting(job)}
-                    />
+                    />}
                     <OverflowMenu
                       size="row"
                       label={`More queue actions for ${job.label}`}
@@ -756,7 +765,7 @@ export function JobsPanel({
                           icon: "move-up",
                           label: "Move up in queue",
                           tooltip: atTop ? "Already at top of queue" : `Move ${job.label} up in queue`,
-                          disabled: !canManage || atTop || busyKey !== null,
+                          disabled: !canReorder || atTop || busyKey !== null,
                           onSelect: () => { void executeReorder(job, "up"); },
                         },
                         {
@@ -764,7 +773,7 @@ export function JobsPanel({
                           icon: "move-down",
                           label: "Move down in queue",
                           tooltip: atBottom ? "Already at bottom of queue" : `Move ${job.label} down in queue`,
-                          disabled: !canManage || atBottom || busyKey !== null,
+                          disabled: !canReorder || atBottom || busyKey !== null,
                           onSelect: () => { void executeReorder(job, "down"); },
                         },
                       ]}

@@ -1074,3 +1074,24 @@ test("build detail joins only the same job, runner and pool and scopes every att
   }
   expect(await (await get(path + "&before=12000:retry", 100)).json()).toMatchObject({ jobs: [first] });
 });
+
+test("only pool managers can move waiting receipts, including one place within a FIFO tie", async () => {
+  const h = await createTestHarness();
+  await h.store.runBatch([
+    { sql: "UPDATE pools SET routing_backend = 'shared', priority_enabled = 1 WHERE pool_id = 'pool-a'" },
+    { sql: `INSERT INTO queue_receipts (buildkite_id, pool_id, queue_key, state, arrived_at)
+      SELECT value, 'pool-a', 'ci-linux', 'waiting', 100 FROM json_each('["one","two","three","four"]')` },
+  ]);
+  const move = { receiptId: 3, poolId: "pool-a", direction: "up" };
+  const path = "/v1/jobs/reorder";
+  expect((await h.post(path, move, 300)).status).toBe(403);
+  expect((await h.post(path, { ...move, poolId: "pool-b" }, 200)).status).toBe(404);
+  expect((await h.post(path, move, 200)).status).toBe(200);
+  const ordered = async () => (await h.store.runBatch([{
+    sql: "SELECT id FROM routed_jobs ORDER BY priority DESC, arrived_at, received_seq",
+  }]))[0]!.map(row => row.id);
+  expect(await ordered()).toEqual([1, 3, 2, 4]);
+  expect((await h.post(path, { ...move, direction: "down" }, 200)).status).toBe(200);
+  expect(await ordered()).toEqual([1, 2, 3, 4]);
+  expect(h.calls.reprioritized).toHaveLength(0);
+});

@@ -55,6 +55,10 @@ export interface WaitingJobView {
   poolName: string | null;
   queue: string | null;
   agentQueryRules: readonly string[];
+  source?: "buildkite" | "github";
+  receiptId?: number;
+  priorityEnabled?: boolean;
+  prioritySource?: string;
   priority: number;
   position: number;
   queuedAt: number | null;

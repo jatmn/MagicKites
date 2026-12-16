@@ -38,7 +38,8 @@ export async function appDirectory(store: BatchRunner, admin: BatchStatement) {
     routeDirectory,
   ]);
   const routes = pools!.map(({ sets, repos, ...pool }) => ({
-    ...pool, strictFifo: !!pool.strictFifo, labelSets: JSON.parse(String(sets)), repositories: JSON.parse(String(repos)),
+    ...pool, strictFifo: !!pool.strictFifo, priorityEnabled: !!pool.priorityEnabled,
+    honorBuildkitePriority: !!pool.honorBuildkitePriority, labelSets: JSON.parse(String(sets)), repositories: JSON.parse(String(repos)),
   }));
   return { routes, revision: Number(config![0]!.revision), configured: !!config![0]!.configured, installations, repositories };
 }
