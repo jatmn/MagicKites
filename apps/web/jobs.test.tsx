@@ -8,8 +8,9 @@ import type { ContainerRow, Pool } from "./fleet-model.ts";
 import { PoolsPanel } from "./fleet-view.tsx";
 import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
-import { IconButton, JobsPanel, readReorderResponse } from "./jobs.tsx";
+import { JobsPanel, readReorderResponse } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 const managerSession: JobsSession = {
   role: "manager",

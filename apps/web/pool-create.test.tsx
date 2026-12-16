@@ -142,7 +142,7 @@ test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-m
 
   // Pre-create summary card appears before the submit footer.
   const summaryIdx = html.indexOf("Summary before create");
-  const submitIdx = html.indexOf('>Create pool</button>');
+  const submitIdx = html.indexOf("<span>Create pool</span></button>");
   expect(summaryIdx).toBeGreaterThan(-1);
   expect(submitIdx).toBeGreaterThan(summaryIdx);
   expect(html).toContain('aria-label="Pool summary"');

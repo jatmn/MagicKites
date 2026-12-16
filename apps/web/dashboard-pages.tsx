@@ -12,24 +12,12 @@ import {
   Badge, FleetPeriodPicker, LimitAttentionBadge, MetricTrack, PoolObservation, PoolPowerFeedback,
   PoolPowerSwitch, useSecondClock, type PowerControls,
 } from "./fleet-view.tsx";
+import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
 import { queries } from "./queries.ts";
-import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
-
-const navIcons = {
-  fleet: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
-  jobs: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
-  pools: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
-  setup: "M12 5v14M5 12h14M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0",
-  activity: "M2 12h5l3-9 4 18 3-9h5",
-  history: "M3 3v18h18M8 16v-5m5 5V5m5 11V8",
-  usage: "M3 6h17v14H3zM3 6l13-4v4m5 5h-6v4h6z",
-  savings: "M3 5l7 7 4-4 7 9m-6 0h6v-6M3 21h18",
-  releases: "M3 3h10l9 9-10 10-9-9zM8 8h.1",
-  settings: "M3 7h4m4 0h10M3 17h10m4 0h4M7 5h4v4H7zM13 15h4v4h-4z",
-};
 
 const alertsKey = ["manager-panel", "/v1/alerts"] as const;
 const subscribeToAlerts = (changed: () => void) => queries.getQueryCache().subscribe((event) => {
@@ -55,8 +43,7 @@ export function DashboardNav({ route, canCreate, canSeeUsage }: {
     {dashboardSections.filter(({ id }) => (id !== "setup" || canCreate) && ((id !== "usage" && id !== "savings") || canSeeUsage)).map(({ id, label }) =>
       <a key={id} href={dashboardHref({ section: id })} data-section={id}
         aria-current={route.section === id ? (route.section === "pools" && route.poolId ? "location" : "page") : undefined}>
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
-          strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={navIcons[id]} /></svg>
+        <Icon name={id} size={18} strokeWidth={1.8} />
         <span className="nav-label">{label}</span>
         {id === "activity" && <NavAlertsBadge />}
       </a>)}
@@ -405,16 +392,16 @@ export function FleetAttention({ data, canCreate, canSeeUsage = false }: { data:
         </p>
         <div className="flex flex-wrap gap-2">
           {overLimitPools.map((pool) => (
-            <Button key={pool.id} variant="outline" asChild>
-              <a href={dashboardHref({ section: "pools", poolId: pool.id })}>Open {pool.name} settings →</a>
-            </Button>
+            <ActionButton key={pool.id} icon="settings" variant="outline" href={dashboardHref({ section: "pools", poolId: pool.id })}>
+              Open {pool.name} settings
+            </ActionButton>
           ))}
         </div>
       </div>}
       {!data.pools.length && <div className="first-pool">
         <CardTitle>{canCreate ? "Create your first pool" : "No pools available"}</CardTitle>
         {canCreate ? <><p>Connect a Buildkite queue to your Bunny runner image.</p>
-          <Button variant="default" asChild><a href="#/setup">New pool</a></Button></>
+          <ActionButton icon="plus" variant="default" href="#/setup">New pool</ActionButton></>
           : <p>Ask an installation admin for pool access.</p>}
       </div>}
     </div>
@@ -515,7 +502,7 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
       </div>
       <div className="table-heading-actions">
         {onPeriodChange && <FleetPeriodPicker period={period} onChange={onPeriodChange} />}
-        {canCreate && <Button variant="default" asChild><a href="#/setup">New pool</a></Button>}
+        {canCreate && <ActionButton icon="plus" variant="default" href="#/setup">New pool</ActionButton>}
       </div>
     </div>
     {pools.length > 0 && <div className="pool-directory-controls">
@@ -607,8 +594,8 @@ export function PoolDirectory({ pools, settings, power, canCreate = false, title
             {pool.capped && <Badge tone="attention" label={`Limited to ${count(pool.capped.maximum)} of ${count(pool.capped.requested)} runners`}
               title={`Scaling asked for ${pool.capped.requested} runners but the pool's maximum is ${pool.capped.maximum}.`} />}
             <PoolPowerSwitch pool={pool} controls={power} />
-            {settings && <Button aria-haspopup="dialog" aria-label={`Settings for ${pool.name}`}
-              onClick={() => settings(pool)}>Settings</Button>}
+            {settings && <IconButton icon="settings" size="row" hasPopup="dialog" label={`Settings for ${pool.name}`}
+              tooltip="Pool settings" onClick={() => settings(pool)} />}
           </div>
           <PoolPowerFeedback pool={pool} controls={power} />
         </li>;
@@ -634,7 +621,7 @@ export function SetupPage({ create }: { create?: () => void }) {
       <p className="muted">Connect a Buildkite queue to a Linux AMD64 image in your Bunny registry.
         Runners start only after you save a scaling policy.</p>
       <div className="dashboard-page-actions">
-        <Button variant="default" onClick={create}>Create pool</Button>
+        <ActionButton icon="plus" variant="default" onClick={create}>Create pool</ActionButton>
         <a href={dashboardHref({ section: "pools" })}>View pools</a>
       </div>
     </> : <p>Only an installation admin can create pools.</p>}

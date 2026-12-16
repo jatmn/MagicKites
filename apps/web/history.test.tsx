@@ -612,11 +612,13 @@ test("chart options auto-fit with 5% leading pad, honor Full range, place legend
   expect(svg).toContain("Visible fleet");
   expect(svg).toContain("cores");
 
-  // Populated full chart renders compact Brush/Reset toolbar.
+  // Populated full chart renders compact Brush/Reset icon toolbar.
   const populatedHtml = renderToStaticMarkup(<AnalyticsChart data={threePointReport} label="CPU" unit="cores" stacked={false} />);
-  expect(populatedHtml).toContain('class="analytics-chart-toolbar"');
-  expect(populatedHtml).toContain(">Brush</button>");
-  expect(populatedHtml).toContain(">Reset</button>");
+  expect(populatedHtml).toContain("analytics-chart-toolbar");
+  expect(populatedHtml).toContain('aria-label="Brush zoom"');
+  expect(populatedHtml).toContain('title="Brush to zoom"');
+  expect(populatedHtml).toContain('aria-label="Reset chart zoom"');
+  expect(populatedHtml).toContain('title="Reset zoom"');
 
   // Sparkline variant hides axes, legend, dataZoom, and toolbar.
   const sparkOpts = buildAnalyticsChartOptions({

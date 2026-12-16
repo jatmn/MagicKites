@@ -7,7 +7,7 @@ import { send, type EditorSession } from "./settings.ts";
 import {
   agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   maxRunnerSlot, validatePoolResources,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume,
@@ -265,27 +265,33 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           onVolumesChange={(next) => { markFormDirty(); setVolumes(next); }}
         />
         <p className="muted">{resourceFieldLabels.runnerNumberHint} Leave a field blank to use the pool limit.</p>
-        {overrideRows.map(({ key, initial }) => <fieldset className="form-group" key={key}>
-          <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
-          <div className="form-grid">
-            <label className="field">{resourceFieldLabels.runnerNumber}
-              <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
-                defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
-                aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
-              {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
-            </label>
-            <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
-              isOverride inheritedLimits={poolLimits} />
-          </div>
-          <Button variant="destructive" onClick={() => {
-            markFormDirty();
-            setOverrideRows((rows) => rows.filter((row) => row.key !== key));
-          }}>Remove</Button>
-        </fieldset>)}
-        <Button disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
+        {overrideRows.map(({ key, initial }, index) => {
+          const overrideLabel = initial?.slot ? `runner ${initial.slot}` : `row ${index + 1}`;
+          return <fieldset className="form-group" key={key}>
+            <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
+            <div className="form-grid">
+              <label className="field">{resourceFieldLabels.runnerNumber}
+                <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
+                  defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
+                  aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
+                {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
+              </label>
+              <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
+                isOverride inheritedLimits={poolLimits} />
+            </div>
+            <IconButton icon="delete" size="row" tone="danger"
+              label={`Remove runner override for ${overrideLabel}`}
+              tooltip={`Remove override for ${overrideLabel}`}
+              onClick={() => {
+                markFormDirty();
+                setOverrideRows((rows) => rows.filter((row) => row.key !== key));
+              }} />
+          </fieldset>;
+        })}
+        <ActionButton icon="plus" variant="outline" disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
           markFormDirty();
           setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);
-        }}>Add limits for one runner</Button>
+        }}>Add limits for one runner</ActionButton>
       </fieldset>}
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>
@@ -310,7 +316,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         </label>}
       </fieldset>
       <div className="form-footer dialog-footer">
-        <Button type="submit" variant="default" disabled={pending}>Save runner setup</Button>
+        <ActionButton icon="save" type="submit" variant="default" disabled={pending}>Save runner setup</ActionButton>
         <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
       </div>
     </form>}

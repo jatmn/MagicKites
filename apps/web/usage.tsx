@@ -5,6 +5,7 @@ import { costsLabels, formatDisplaySizeLabel } from "./dashboard-labels.ts";
 import { dashboardHref, usageTabs, type UsageTab } from "./dashboard-navigation.ts";
 import { DialogHeading } from "./dialog-view.tsx";
 import { Badge } from "./fleet-view.tsx";
+import { Icon } from "./icons.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
 import {
@@ -14,7 +15,7 @@ import {
   regionalEgressForCode, type BudgetView, type DefaultRateCardView, type PoolJobInsightsView, type PricingSource,
   type RateCardHistoryView, type SpendAnomaly,
 } from "./usage-model.ts";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 import { TabBar } from "./ui/tabs.tsx";
 import { AnalyticsDashboard } from "./history.tsx";
@@ -118,7 +119,7 @@ function SaveFooter({ label, status, tone = "error", inDialog = true }: {
   label: string; status: string; tone?: NoticeTone; inDialog?: boolean;
 }) {
   return <div className={inDialog ? "form-footer dialog-footer" : "form-footer"}>
-    <Button type="submit" variant="default">{label}</Button>
+    <ActionButton icon="save" type="submit" variant="default">{label}</ActionButton>
     <p className="notice" role="status" data-tone={tone}>{status}</p>
   </div>;
 }
@@ -219,7 +220,7 @@ export function RateCardForm({ periodStart, hasExistingCards, defaultCard, repla
     <p className="form-help">
       Check <a href={defaultCard.source} target="_blank" rel="noopener noreferrer">Bunny’s USD prices</a> before saving.
       {" "}Custom prices can be changed or removed later; earlier prices stay in history.{" "}
-      <Button type="button" onClick={prefillDefaults}>{costsLabels.fillStandardPrices}</Button>
+      <ActionButton icon="copy" type="button" variant="outline" onClick={prefillDefaults}>{costsLabels.fillStandardPrices}</ActionButton>
     </p>
     <div className="form-grid">
       <MoneyField label={costsLabels.cpuPerCoreHour} name="cpuCoreHour" placeholder="0.02"
@@ -287,7 +288,7 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
         <h3 id={heading}>{costsLabels.bunnyPrices} <InfoTip text={costsLabels.bunnyPricesTooltip} /></h3>
         <p className="muted">Usage is priced automatically with Bunny&apos;s standard prices. Add custom prices only if you need to override them.</p>
       </div>
-      {canEdit && <Button onClick={add}>{costsLabels.addPrices}</Button>}
+      {canEdit && <ActionButton icon="plus" variant="default" onClick={add}>{costsLabels.addPrices}</ActionButton>}
     </div>
     {notice && <SavedNotice text={notice} tone="success" />}
     {retireStatus.text && <p className="notice" role="status" data-tone={retireStatus.tone}>{retireStatus.text}</p>}
@@ -325,13 +326,13 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
               <h4>{isFuture ? "Scheduled custom prices" : "Custom prices"}</h4>
               <Badge label={badge.label} tone={badge.tone} />
             </div>
-            {canEdit && <div className="rate-card-actions">
-              <Button type="button" onClick={() => replace(card)} disabled={busy}>Change</Button>
-              {!confirming && <Button type="button" onClick={() => {
+            {canEdit && <div className="rate-card-actions icon-group icon-group-row">
+              <IconButton icon="edit" size="row" label="Change custom prices" tooltip="Change" onClick={() => replace(card)} disabled={busy} />
+              {!confirming && <IconButton icon="delete" size="row" tone="danger" label="Remove custom prices" tooltip="Remove" onClick={() => {
                 setConfirmRetire(card.effectiveFrom);
                 setRetireStatus({ text: "", tone: "info" });
                 inlineDirty?.();
-              }} disabled={busy}>Remove</Button>}
+              }} disabled={busy} />}
             </div>}
           </div>
           <p className="form-help">
@@ -345,10 +346,10 @@ function RateCardSection({ defaultCard, customCards, history, latest, canEdit, a
           {confirming && <div className="notice rate-card-confirm" data-tone="warning" role="status">
             <span>Remove these custom prices? Pricing for this period will fall back to earlier custom prices or Bunny&apos;s standard prices, and this entry stays in history.</span>
             <div className="rate-card-actions">
-              <Button type="button" variant="destructive" disabled={busy} onClick={() => void handleRetire(card.effectiveFrom)}>
+              <ActionButton icon="delete" type="button" variant="destructive" disabled={busy} onClick={() => void handleRetire(card.effectiveFrom)}>
                 {busy ? "Removing…" : "Confirm remove"}
-              </Button>
-              <Button type="button" disabled={busy} onClick={() => { setConfirmRetire(null); inlineClear?.(); }}>Cancel</Button>
+              </ActionButton>
+              <ActionButton icon="close" type="button" variant="outline" disabled={busy} onClick={() => { setConfirmRetire(null); inlineClear?.(); }}>Cancel</ActionButton>
             </div>
           </div>}
         </article>;
@@ -481,7 +482,7 @@ function BudgetDialog({ budget, currentPeriodStart, editor, dirty, close }: {
         I checked the spending and the runners that will start
       </label>
       <div className="form-footer">
-        <Button variant="default" onClick={() => void releaseHold()}>{costsLabels.liftStop}</Button>
+        <ActionButton icon="shield-check" variant="default" onClick={() => void releaseHold()}>{costsLabels.liftStop}</ActionButton>
         <p className="notice" role="status" data-tone="error">{holdStatus}</p>
       </div>
     </section>}
@@ -531,8 +532,9 @@ function BudgetRow({ budget, currentPeriodStart, editor, edit }: {
     <td className="numeric">{limitMicrodollars === null ? "—" : warningMicrodollars === null ? "At the limit" : formatMicrodollars(warningMicrodollars)}</td>
     <td className="numeric">{formatMicrodollars(reserveMicrodollars)}
       {fleet && runnerAllowanceMicrodollars > 0 && <small>+ {formatMicrodollars(runnerAllowanceMicrodollars)} per new runner</small>}</td>
-    <td>{(canEdit || canRelease) && <div className="row-actions">
-      <Button aria-label={`${action} budget for ${budgetName(budget)}`} onClick={edit}>{action}</Button>
+    <td>{(canEdit || canRelease) && <div className="row-actions icon-group icon-group-row">
+      <IconButton icon={canEdit ? "edit" : "shield-check"} size="row"
+        label={`${action} budget for ${budgetName(budget)}`} tooltip={action} onClick={edit} />
     </div>}</td>
   </tr>;
 }
@@ -587,8 +589,9 @@ function UsageRow({ name, totals, priced, showJobs, subrow = false, expandable =
   return <tr className={subrow ? "usage-subrow" : undefined}>
     <th scope="row" className={subrow ? "usage-subrow-label" : undefined}>
       {expandable && onToggle
-        ? <button type="button" className="usage-expand-toggle" aria-expanded={expanded} onClick={onToggle}>
-          <span aria-hidden="true">{expanded ? "▾" : "▸"}</span> {name}
+        ? <button type="button" className="usage-expand-toggle" aria-expanded={expanded}
+          title={expanded ? `Collapse ${name}` : `Expand ${name}`} onClick={onToggle}>
+          <Icon name={expanded ? "chevron-down" : "chevron-right"} size={14} /> {name}
         </button>
         : name}
     </th>
@@ -1253,9 +1256,9 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
             {pools.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select></label>
         </div>
-        <div className="export-actions">
-          <Button type="button" disabled={!report} onClick={() => exportReport("csv")}>Export CSV</Button>
-          <Button type="button" disabled={!report} onClick={() => exportReport("json")}>Export JSON</Button>
+        <div className="export-actions icon-group icon-group-toolbar">
+          <IconButton icon="export-csv" size="toolbar" label="Export costs as CSV" tooltip="Export CSV" disabled={!report} onClick={() => exportReport("csv")} />
+          <IconButton icon="export-json" size="toolbar" label="Export costs as JSON" tooltip="Export JSON" disabled={!report} onClick={() => exportReport("json")} />
         </div>
       </div>
       <UsageTabs activeTab={tab} onSelectTab={selectTab} />

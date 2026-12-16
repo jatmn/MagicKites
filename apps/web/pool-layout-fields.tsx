@@ -16,7 +16,7 @@ import {
 import { imageDigestPath, digestPattern } from "./pool-create-model.ts";
 import { read } from "./queries.ts";
 import { formatCores, formatMemoryMiB, RUNNER_LAYOUT_TEMPLATES } from "./runner-presets.ts";
-import { Button } from "./ui/button.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 
 function parseEnvLines(text: string): Record<string, string> | undefined {
   const entries: Record<string, string> = {};
@@ -190,24 +190,27 @@ export function PoolLayoutFields({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>Optional extra services (sidecars)</strong>
         <div className="flex flex-wrap gap-1.5">
-          {postgresTemplate && !extraContainers.some((entry) => entry.name === "postgres") && <Button
+          {postgresTemplate && !extraContainers.some((entry) => entry.name === "postgres") && <ActionButton
+            icon="plus"
             variant="outline"
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
             onClick={() => addTemplate(postgresTemplate)}
-          >+ Postgres (localhost:5432)</Button>}
-          {redisTemplate && !extraContainers.some((entry) => entry.name === "redis") && <Button
+          >Postgres (localhost:5432)</ActionButton>}
+          {redisTemplate && !extraContainers.some((entry) => entry.name === "redis") && <ActionButton
+            icon="plus"
             variant="outline"
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
             onClick={() => addTemplate(redisTemplate)}
-          >+ Redis (localhost:6379)</Button>}
-          <Button
+          >Redis (localhost:6379)</ActionButton>}
+          <ActionButton
+            icon="plus"
             variant="outline"
             disabled={disabled || extraContainers.length >= maxExtraContainersPerApp}
             className="!min-h-7 !px-2.5 !py-1 !text-xs"
             onClick={() => onExtraContainersChange([...extraContainers, defaultExtraContainer(extraContainers.length)])}
-          >Add service</Button>
+          >Add service</ActionButton>
         </div>
       </div>
       <p className="muted field-hint">
@@ -243,11 +246,11 @@ export function PoolLayoutFields({
               <div className="flex flex-wrap gap-1.5">
                 <input name={`extraDigest${index}`} value={container.image.digest} placeholder="sha256:..." required
                   onChange={(event) => updateContainer(index, { image: { ...container.image, digest: event.target.value } })} />
-                <Button variant="outline" className="!min-h-7 !px-2.5 !py-1 !text-xs"
+                <ActionButton icon="search" variant="outline" className="!min-h-7 !px-2.5 !py-1 !text-xs"
                   disabled={disabled || lookup?.state === "loading"}
                   onClick={() => void resolveDigestFor(index)}>
                   {lookup?.state === "loading" ? "Looking up…" : "Look up exact version"}
-                </Button>
+                </ActionButton>
               </div>
               {lookup?.message && <span className={lookup.state === "error" ? "field-error" : "muted field-hint"}>{lookup.message}</span>}
             </label>
@@ -298,10 +301,11 @@ export function PoolLayoutFields({
                 <div className="flex flex-wrap gap-1">
                   {keptKeys.map((key) => <span key={key} className="badge">
                     <code>{key}</code>{" "}
-                    <button type="button" className="inline-link-button" aria-label={`Remove ${key}`}
+                    <IconButton icon="close" size="row" tone="ghost" className="!w-5 !h-5"
+                      label={`Remove ${key}`} tooltip={`Remove ${key}`}
                       onClick={() => updateContainer(index, {
                         keepEnvironmentKeys: keptKeys.filter((entry) => entry !== key),
-                      })}>×</button>
+                      })} />
                   </span>)}
                 </div>
               </div>}
@@ -311,9 +315,9 @@ export function PoolLayoutFields({
                 onChange={(event) => updateContainer(index, { environment: parseEnvLines(event.target.value) })} />
             </div>
           </div>
-          <Button variant="destructive" onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))}>
-            Remove service
-          </Button>
+          <IconButton icon="delete" size="card" tone="danger"
+            label={`Remove service ${container.name || index + 1}`} tooltip="Remove service"
+            onClick={() => onExtraContainersChange(extraContainers.filter((_, idx) => idx !== index))} />
         </fieldset>;
       })}
     </div>
@@ -321,12 +325,13 @@ export function PoolLayoutFields({
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <strong>Optional persistent volumes</strong>
-        <Button
+        <ActionButton
+          icon="plus"
           variant="outline"
           disabled={disabled || volumes.length >= maxPersistentVolumesPerApp}
           className="!min-h-7 !px-2.5 !py-1 !text-xs"
           onClick={() => onVolumesChange([...volumes, defaultVolume(volumes.length)])}
-        >Add persistent volume</Button>
+        >Add persistent volume</ActionButton>
       </div>
       <p className="muted field-hint">
         Up to {maxPersistentVolumesPerApp} persistent volumes per app, {minPersistentVolumeSizeGb}–{maxPersistentVolumeSizeGb} GB each.
@@ -349,9 +354,9 @@ export function PoolLayoutFields({
               onChange={(event) => updateVolume(index, { runnerMountPath: event.target.value || undefined })} />
           </label>
         </div>
-        <Button variant="destructive" onClick={() => onVolumesChange(volumes.filter((_, idx) => idx !== index))}>
-          Remove volume
-        </Button>
+        <IconButton icon="delete" size="card" tone="danger"
+          label={`Remove volume ${volume.name || index + 1}`} tooltip="Remove volume"
+          onClick={() => onVolumesChange(volumes.filter((_, idx) => idx !== index))} />
       </fieldset>)}
     </div>
   </div>;

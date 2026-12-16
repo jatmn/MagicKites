@@ -5,8 +5,8 @@ import type { FleetResponse } from "./fleet-model.ts";
 import { NumberField, wholeNumber } from "./pool-settings.tsx";
 import { fetchJson, queries } from "./queries.ts";
 import { failure, send, type EditorSession } from "./settings.ts";
-import { Button } from "./ui/button.tsx";
 import { CardTitle } from "./ui/card.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import { InfoTip } from "./ui/info-tip.tsx";
 
 export type BunnyPermissionName = "Read" | "Statistics";
@@ -198,9 +198,8 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
       <h3>Bunny API key permissions</h3>
       <div className="flex flex-wrap items-center gap-2">
         <span className={`badge ${overall.tone}`}>{overall.label}</span>
-        {onRecheck && <Button type="button" variant="outline" disabled={checking} onClick={onRecheck}>
-          {checking ? "Checking…" : "Re-check permissions"}
-        </Button>}
+        {onRecheck && <IconButton icon="refresh" size="card" label="Re-check Bunny permissions"
+          tooltip={checking ? "Checking permissions…" : "Re-check permissions"} disabled={checking} busy={checking} onClick={onRecheck} />}
       </div>
     </div>
     {missing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
@@ -288,12 +287,12 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
           <NumberField label={capacityLabels.maxAllPools} name="ceiling" defaultValue={current.fleetCeiling ?? ""}
             hint="The most runners all pools together can run." />
         </div>
-        <Button type="submit" variant="default">Save fleet capacity</Button>
+        <ActionButton icon="save" type="submit" variant="default">Save fleet capacity</ActionButton>
       </form>}
       {/* Outside the form, which is inert while saving, so the result stays announced. */}
       <p className="notice fleet-capacity-status" role="status"
         data-tone={saving ? "loading" : status === "Saved." ? undefined : "error"}>{status}</p>
-      {retry && <Button disabled={reloading} onClick={() => void retryLoad()}>Retry</Button>}
+      {retry && <IconButton icon="retry" size="card" label="Retry loading fleet capacity" tooltip="Retry" disabled={reloading} onClick={() => void retryLoad()} />}
       {permissions && <BunnyPermissionsHealth report={permissions} checking={recheckingPermissions}
         error={permissionsError} onRecheck={() => void recheckPermissions()} />}
     </>);

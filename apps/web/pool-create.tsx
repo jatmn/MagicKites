@@ -11,7 +11,8 @@ import { send, type EditorSession } from "./settings.ts";
 import {
   agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
-import { Button } from "./ui/button.tsx";
+import { Icon } from "./icons.tsx";
+import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   bytesPerMiB, defaultPodResourceCeiling, ephemeralStorageLimitGiB, minimumPodResourceCeiling, validatePodLayout,
   type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
@@ -213,13 +214,14 @@ export function SearchablePicker({
         tabIndex={-1}
         disabled={disabled}
         aria-label={`Show ${label.toLowerCase()} options`}
+        title={`Show ${label.toLowerCase()} options`}
         aria-expanded={open}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
           if (open) closeMenu();
           else openMenu();
         }}
-      >▾</button>
+      ><Icon name={open ? "chevron-up" : "chevron-down"} size={14} /></button>
       {open && !disabled && <ul className="combobox-list" id={listboxId} role="listbox" aria-label={label}>
         {loading && <li className="combobox-status" role="presentation">{loadingPlaceholder}</li>}
         {!loading && filtered.length === 0 && <li className="combobox-status" role="presentation">{emptyMessage}</li>}
@@ -238,7 +240,7 @@ export function SearchablePicker({
     {(hint || onRetry) && <p className="muted field-hint" id={hint ? `${id}-hint` : undefined}>
       {hint}
       {hint && onRetry ? " " : ""}
-      {onRetry && <button type="button" className="inline-link-button" onClick={onRetry}>Retry</button>}
+      {onRetry && <IconButton icon="retry" size="row" tone="ghost" label={`Retry loading ${label.toLowerCase()}`} tooltip="Retry" onClick={onRetry} />}
     </p>}
     {error && <p className="field-error" id={`${id}-error`}>{error}</p>}
   </div>;
@@ -1098,7 +1100,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
           </p>}
           {digestLookup === "error" && !digestPattern.test(pinnedDigest) && <p>
             Couldn&apos;t look up the exact Linux AMD64 image version automatically.{" "}
-            <button type="button" className="inline-link-button" onClick={() => setDigestRetry((n) => n + 1)}>Retry</button>{" "}
+            <IconButton icon="retry" size="row" tone="ghost" label="Retry exact image lookup" tooltip="Retry" onClick={() => setDigestRetry((n) => n + 1)} />{" "}
             or enter an image ID below.
           </p>}
         </div>}
@@ -1410,7 +1412,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       </section>
 
       <div className="form-footer dialog-footer">
-        <Button type="submit" variant="default" disabled={pending}>Create pool</Button>
+        <ActionButton icon="plus" type="submit" variant="default" disabled={pending}>Create pool</ActionButton>
         <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
       </div>
     </form>

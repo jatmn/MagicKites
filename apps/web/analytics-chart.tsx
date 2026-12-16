@@ -14,7 +14,7 @@ import { describeEventKind, describeOperationAction } from "./activity-model.ts"
 import { analyticsMetaLabels, displayUnit } from "./analytics-labels.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
 import { analyticsDate, analyticsNumber, hasMeasurements } from "./analytics-model.ts";
-import { Button } from "./ui/button.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 
 export { analyticsDate, analyticsNumber };
 
@@ -505,14 +505,18 @@ export function AnalyticsChart({ data, label, unit, stacked, link, fullRange = f
   };
 
   return <div className="analytics-chart-wrap">
-    {interactive && <div className="analytics-chart-toolbar">
+    {interactive && <div className="analytics-chart-toolbar icon-group icon-group-row">
       {brush && <span className="muted analytics-brush-hint">Drag across the chart to zoom</span>}
-      <Button type="button" className="analytics-tool-button" aria-pressed={brush} onClick={() => applyBrush(!brush)}>Brush</Button>
-      <Button type="button" className="analytics-tool-button" onClick={() => {
-        applyBrush(false);
-        chart.current?.dispatchAction({ type: "hideTip" });
-        chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-inside", start: 0, end: 100 });
-      }}>Reset</Button>
+      <IconButton icon="zoom" size="row" className="analytics-tool-button" pressed={brush}
+        label="Brush zoom" tooltip="Brush to zoom"
+        onClick={() => applyBrush(!brush)} />
+      <IconButton icon="reset" size="row" className="analytics-tool-button"
+        label="Reset chart zoom" tooltip="Reset zoom"
+        onClick={() => {
+          applyBrush(false);
+          chart.current?.dispatchAction({ type: "hideTip" });
+          chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-inside", start: 0, end: 100 });
+        }} />
     </div>}
     <div className="analytics-chart-frame">
       <div className="history-chart analytics-chart" ref={element} role="img"

@@ -15,9 +15,10 @@ import {
   type QuickStatusFilter, type RunnerLifecycle, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navigation.ts";
+import { Icon } from "./icons.tsx";
 import { formatWaitSeconds, type PoolQueueSummaryView } from "./jobs-model.ts";
-import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
+import { IconButton } from "./ui/icon-button.tsx";
 import { InfoTip, MissingDash } from "./ui/info-tip.tsx";
 
 const clockListeners = new Set<() => void>();
@@ -253,7 +254,10 @@ function LiveElapsed({ since, prefix }: { since: number; prefix?: string }) {
 export function JobLink({ job }: { job: Job }) {
   const href = safeJobUrl(job.webUrl);
   return href
-    ? <a className="job-link" href={href} target="_blank" rel="noopener noreferrer">{job.label || "Open job in Buildkite"}</a>
+    ? <a className="job-link" href={href} target="_blank" rel="noopener noreferrer">
+      <span>{job.label || "Open job in Buildkite"}</span>
+      <Icon name="external" size={13} />
+    </a>
     : job.label || "Job label unavailable";
 }
 
@@ -279,7 +283,7 @@ function JobContent({ agent, lifecycle }: {
 }) {
   if (agent?.job) {
     return <span className="job-cell">
-      <JobLink job={agent.job} />
+      <span>{agent.job.label || "Job label unavailable"}</span>
       {agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
     </span>;
   }
@@ -478,10 +482,10 @@ function RunnerResourceReading({ reading, metric, enforcement }: {
   </div>;
 }
 
-function SettingsNotice({ open, children }: { open?: () => void; children: ReactNode }) {
+function SettingsNotice({ open, poolName, children }: { open?: () => void; poolName: string; children: ReactNode }) {
   return <div className="notice policy-notice" data-tone="warning">
     <p>{children}</p>
-    {open && <Button onClick={open}>Open Settings</Button>}
+    {open && <IconButton icon="settings" size="card" label={`Open pool settings for ${poolName}`} tooltip={`Open settings for ${poolName}`} onClick={open} />}
   </div>;
 }
 
@@ -633,27 +637,36 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
         <strong>Saved limits are above Bunny's maximum.</strong> New runners won't start until Runner setup is updated:{" "}
         {pool.podLimitsExceeded[0]}
       </p>
-      {actions.configure && <Button onClick={() => actions.configure?.(pool)}>{fleetLabels.runnerSetup}</Button>}
+      {actions.configure && <IconButton icon="wrench" size="card" label={`${fleetLabels.runnerSetup} for ${pool.name}`}
+        tooltip={`${fleetLabels.runnerSetup} — ${fleetLabels.runnerSetupTooltip}`}
+        onClick={() => actions.configure?.(pool)} />}
     </div> : null}
     {pool.desired !== null && pool.inFlight !== pool.desired && <p className="notice">{pool.inFlight < pool.desired
       ? fleetLabels.belowTarget
       : fleetLabels.aboveTarget}</p>}
     {pool.queueAgents === null && <p className="notice" data-tone="warning">{fleetLabels.buildkiteQueueUnavailable}</p>}
     {pool.control?.policyNotice && <SettingsNotice
+      poolName={pool.name}
       // Only the fleet maximum is set outside the pool's settings.
       open={pool.control.policyNotice.issues.some((issue) => issue !== "missing-fleet-ceiling") ? openSettings : undefined}>
       {describePolicyIssues(pool.control.policyNotice.issues)}
     </SettingsNotice>}
-    {pool.capped && <SettingsNotice open={openSettings}>
+    {pool.capped && <SettingsNotice poolName={pool.name} open={openSettings}>
       Scaling asks for {count(pool.capped.requested)} runners, but this pool's maximum runners right now is {count(pool.capped.maximum)}.
     </SettingsNotice>}
     {pool.control?.inventoryFailure && <p className="notice" data-tone="error">{describeInventoryFailure(pool.control.inventoryFailure)}</p>}
     <PoolPower pool={pool} controls={actions.power} />
-    <div className="pool-actions">
-      {actions.settings && <Button onClick={() => actions.settings?.(pool)}>Settings</Button>}
-      {actions.configure && <Button title={fleetLabels.runnerSetupTooltip} onClick={() => actions.configure?.(pool)}>{fleetLabels.runnerSetup}</Button>}
+    <div className="pool-actions icon-group icon-group-card">
+      {actions.settings && <IconButton icon="settings" size="card" hasPopup="dialog"
+        label={`Settings for ${pool.name}`} tooltip="Pool settings" onClick={() => actions.settings?.(pool)} />}
+      {actions.configure && <IconButton icon="wrench" size="card" hasPopup="dialog"
+        label={`${fleetLabels.runnerSetup} for ${pool.name}`}
+        tooltip={`${fleetLabels.runnerSetup} — ${fleetLabels.runnerSetupTooltip}`}
+        onClick={() => actions.configure?.(pool)} />}
       {actions.remove && pool.observed === 0 && pool.revision !== null &&
-        <Button variant="destructive" disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)}>Delete empty pool</Button>}
+        <IconButton icon="delete" size="card" tone="danger"
+          label={`Delete empty pool ${pool.name}`} tooltip="Delete empty pool"
+          disabled={actions.deleting.has(pool.id)} onClick={() => actions.remove?.(pool)} />}
     </div>
     {overview.agentsWithoutContainer.length > 0 && <QueueAgents agents={overview.agentsWithoutContainer} />}
   </li>;
@@ -718,9 +731,10 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
   const lifecycle = resolveRowLifecycle(row);
   const shownAgent = displayAgent(row);
   const size = runnerSizeLabel(row);
+  const jobHref = shownAgent?.job ? safeJobUrl(shownAgent.job.webUrl) : null;
   return <tr data-row-key={row.key}>
     <td>
-      <Button className="worker-button" variant="ghost" aria-haspopup="dialog" onClick={() => open(row)}>{row.worker}</Button>
+      <strong className="worker-name">{row.worker}</strong>
       <small>
         <a href={dashboardHref({ section: "pools", poolId: row.pool.id })}>{row.pool.name}</a> · {row.pod.region}
         {row.pod.containers.length > 1 && ` · ${row.container.name}`}
@@ -733,6 +747,15 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
     <td><RunnerResourceReading reading={resources.cpu} metric="cpu" enforcement={enforcement} /></td>
     <td><RunnerResourceReading reading={resources.ram} metric="ram" enforcement={enforcement} /></td>
     <td>{row.runner.release || <MissingDash reason="Buildkite didn't report a version for this runner" />}</td>
+    <td>
+      <div className="icon-group icon-group-row">
+        <IconButton className="worker-button" icon="info" size="row" hasPopup="dialog" label={`Inspect runner ${row.worker}`}
+          tooltip="Runner details" onClick={() => open(row)} />
+        {jobHref && <IconButton icon="external" size="row"
+          label={`Open job ${shownAgent?.job?.label || row.worker} in Buildkite`}
+          tooltip="Open job in Buildkite" href={jobHref} />}
+      </div>
+    </td>
   </tr>;
 }, (prev, next) => prev.open === next.open && sameRunnerRow(prev.row, next.row));
 
@@ -769,7 +792,7 @@ class RunnerRows extends Component<RunnerRowsProps> {
   }
 }
 
-const runnerColumns: ReadonlyArray<{ id: SortField | "job"; header: string; tooltip: string; sortable: boolean }> = [
+const runnerColumns: ReadonlyArray<{ id: SortField | "job" | "actions"; header: string; tooltip?: string; sortable: boolean }> = [
   { id: "worker", header: fleetLabels.columns.runner.label, tooltip: fleetLabels.columns.runner.tooltip, sortable: true },
   { id: "size", header: fleetLabels.columns.size.label, tooltip: fleetLabels.columns.size.tooltip, sortable: true },
   { id: "state", header: fleetLabels.columns.status.label, tooltip: fleetLabels.columns.status.tooltip, sortable: true },
@@ -777,6 +800,7 @@ const runnerColumns: ReadonlyArray<{ id: SortField | "job"; header: string; tool
   { id: "cpu", header: fleetLabels.columns.cpu.label, tooltip: fleetLabels.columns.cpu.tooltip, sortable: true },
   { id: "ram", header: fleetLabels.columns.memory.label, tooltip: fleetLabels.columns.memory.tooltip, sortable: true },
   { id: "release", header: fleetLabels.columns.version.label, tooltip: fleetLabels.columns.version.tooltip, sortable: true },
+  { id: "actions", header: "Actions", sortable: false },
 ];
 
 export type RunnerTableState = { filter: Filters; sort: { id: SortField; desc: boolean } };
@@ -840,9 +864,11 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
       <div className="table-heading-actions">
         <p className="muted" role="status">{rows.length > 0 || completeCoverage
           ? `${count(visible.length)} of ${count(rows.length)} runners` : fleetLabels.statusUnavailable}</p>
-        {visible.length > 0 && <div className="export-actions">
-          <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-runners.csv", runnersToCsv(visible), "text/csv;charset=utf-8")}>Export CSV</Button>
-          <Button type="button" variant="outline" onClick={() => downloadTextFile("magickites-runners.json", runnersToJson(visible), "application/json;charset=utf-8")}>Export JSON</Button>
+        {visible.length > 0 && <div className="export-actions icon-group icon-group-toolbar">
+          <IconButton icon="export-csv" size="toolbar" label="Export runners as CSV" tooltip="Export CSV"
+            onClick={() => downloadTextFile("magickites-runners.csv", runnersToCsv(visible), "text/csv;charset=utf-8")} />
+          <IconButton icon="export-json" size="toolbar" label="Export runners as JSON" tooltip="Export JSON"
+            onClick={() => downloadTextFile("magickites-runners.json", runnersToJson(visible), "application/json;charset=utf-8")} />
         </div>}
       </div>
     </div>
@@ -881,7 +907,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
                 {column.header}
               </button>
               : column.header}
-            {" "}<InfoTip text={column.tooltip} />
+            {column.tooltip && <>{" "}<InfoTip text={column.tooltip} /></>}
           </th>)}</tr></thead>
         <RunnerRows rows={visible} open={open} search={search} />
       </table>
@@ -890,10 +916,10 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
       <strong>{rows.length ? fleetLabels.noRunnersMatch
         : completeCoverage ? fleetLabels.noRunnersRunning
         : fleetLabels.somePoolsCantCheck}</strong>
-      {rows.length > 0 ? <Button onClick={() => {
+      {rows.length > 0 ? <IconButton icon="filter-clear" size="card" label="Clear filters" tooltip="Clear filters" onClick={() => {
         search.current?.focus();
         setFilter(emptyFilters);
-      }}>Clear filters</Button>
+      }} />
         : <p>{completeCoverage ? <a href="#/pools">Check pool status and scaling</a> : fleetLabels.useRefreshAgain}</p>}
     </div>}
   </Card>;
