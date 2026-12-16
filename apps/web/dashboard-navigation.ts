@@ -47,7 +47,7 @@ export type DashboardSection = typeof dashboardSections[number]["id"];
 export type DashboardRoute =
   | { section: Exclude<DashboardSection, "fleet" | "pools" | "activity" | "usage" | "history" | "jobs"> }
   | { section: "fleet"; period?: FleetPeriod }
-  | { section: "jobs"; poolId?: string }
+  | { section: "jobs"; poolId?: string; historyQuery?: string }
   | { section: "activity"; event?: ActivityLink }
   | { section: "pools"; poolId?: string; period?: FleetPeriod }
   | { section: "usage"; tab?: UsageTab }
@@ -60,6 +60,10 @@ export function analyticsEventHref(event: ActivityLink): string {
 }
 
 export function parseDashboardRoute(fragment: string): DashboardRoute {
+  if (fragment === "#/jobs/history" || fragment.startsWith("#/jobs/history?")) {
+    const params = new URLSearchParams(fragment.slice("#/jobs/history".length));
+    return { section: "jobs", historyQuery: params.toString() };
+  }
   if (fragment.startsWith("#/jobs?")) {
     const params = new URLSearchParams(fragment.slice("#/jobs?".length));
     const poolId = params.get("pool");
@@ -125,6 +129,9 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 }
 
 export function dashboardHref(route: DashboardRoute): string {
+  if (route.section === "jobs" && route.historyQuery !== undefined) {
+    return "#/jobs/history" + (route.historyQuery ? "?" + route.historyQuery : "");
+  }
   if (route.section === "jobs" && route.poolId) return `#/jobs?${new URLSearchParams({ pool: route.poolId })}`;
   if (route.section === "activity" && route.event) return analyticsEventHref(route.event);
   if (route.section === "usage" && route.tab !== undefined) return `#/usage/${route.tab}`;

@@ -368,7 +368,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     void loadJobs().then((view) => {
       if (!view || generation !== fleetAccessGeneration || !currentSession) return;
       view.setSession(currentSession);
-      view.setPoolFilter(route.section === "jobs" ? (route.poolId ?? "") : "");
+      view.setRoute(route.section === "jobs" ? route : { section: "jobs" });
       view.activate();
       view.setVisible(activeSection() === "jobs" && visible);
     }).catch(() => {
@@ -924,7 +924,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (section && session && (section === "jobs" || section === "pools" || section === "fleet" || section === "history") && document.getElementById("jobs")) {
       if (jobsView) {
         jobsView.setSession(session);
-        if (section === "jobs") jobsView.setPoolFilter(route.section === "jobs" ? (route.poolId ?? "") : "");
+        if (section === "jobs") jobsView.setRoute(route.section === "jobs" ? route : { section: "jobs" });
         jobsView.activate();
         jobsView.setVisible(section === "jobs");
       } else {

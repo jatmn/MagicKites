@@ -2,6 +2,10 @@
 
 The dashboard opens on **Fleet**, which summarizes running resources and open alerts. Use the section links for **Pools**, **Jobs**, **New pool**, **Activity**, **Analytics**, **Costs**, **Savings**, **Releases**, and **Settings**. Each section can be bookmarked, and each pool has a detail link in **Pools**.
 
+Open **Jobs → Job history** for finished jobs recorded over the last 400 days. Search matches part of a job label or branch. Other text filters match exactly, including the pipeline name or slug. Finish dates include both selected UTC days. Choose **Apply filters** to bookmark the results. Select a job to open it at its provider, or a build to see its recorded jobs across the pools you can view. **Older jobs** advances through results. **Export CSV** starts at the newest match and includes all matching pages up to 5,000 jobs or about eight million characters. Narrow the filters if the export exceeds either limit.
+
+The collector samples recently verified agents, so some jobs may be missing. Older records show **Not recorded** for unavailable fields. GitHub history requires a workflow job collector.
+
 On a pool detail page, choose a runner state to filter the runner table or a job count to open that pool in **Jobs**. Starting jobs are part of the waiting count. The oldest wait is live. Median and 95th percentile waits cover completed jobs for the selected hour, day, week or 30 days. Follow either wait to open **Analytics** with the same pool and period.
 
 The activity bars average complete runner observations. A runner shutting down while finishing a job counts once in the shutdown segment. The line reconstructs the highest number of jobs waiting at once in each interval from recorded queue and start times. It excludes unfinished jobs and can understate earlier peaks while work is in progress. Gaps indicate missing evidence. Scaling markers link to **Activity**.

@@ -2,7 +2,8 @@ import { QueryObserver } from "@tanstack/react-query";
 import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { shellLabels } from "./dashboard-labels.ts";
-import { dashboardHref } from "./dashboard-navigation.ts";
+import { JobHistory, jobHistoryHref } from "./job-history.tsx";
+import { dashboardHref, type DashboardRoute } from "./dashboard-navigation.ts";
 import { bytes, count, formatDuration } from "./fleet-model.ts";
 import { Badge, formatUsage, LocalTime, useSecondClock } from "./fleet-view.tsx";
 import {
@@ -895,7 +896,8 @@ export function createJobs(
   const root = (options?.createContainerRoot ?? createRoot)(container);
   let visible = false;
   let active = false;
-  let currentSession: JobsSession | null = null;
+  let currentSession: (JobsSession & JobsResponse["access"]) | null = null;
+  let historyQuery: string | undefined;
   let selectedPoolId = "";
   let lastData: JobsResponse | undefined;
   let lastStatus = "";
@@ -913,8 +915,16 @@ export function createJobs(
 
   function draw() {
     if (!visible) return;
+    if (historyQuery !== undefined && currentSession) {
+      const key = JSON.stringify([currentSession.githubUserId, currentSession.pools, historyQuery]);
+      root.render(<JobHistory key={key} query={historyQuery} access={currentSession} pools={lastData?.pools ?? []} />);
+      return;
+    }
     root.render(<>
-      <CardTitle>Running jobs &amp; waiting queue</CardTitle>
+      <div className="jobs-toolbar">
+        <CardTitle>Running jobs &amp; waiting queue</CardTitle>
+        <a href={jobHistoryHref(new URLSearchParams(selectedPoolId ? { pool: selectedPoolId } : {}))}>Job history →</a>
+      </div>
       {lastStatus && <p className="muted" role="status">{lastStatus}</p>}
       {lastData ? <JobsPanel
         data={lastData}
@@ -956,12 +966,14 @@ export function createJobs(
 
   return {
     activate,
-    setSession(session: JobsSession | null) {
+    setSession(session: (JobsSession & JobsResponse["access"]) | null) {
       currentSession = session;
       if (visible) draw();
     },
-    setPoolFilter(poolId: string) {
-      if (selectedPoolId === poolId) return;
+    setRoute(route: Extract<DashboardRoute, { section: "jobs" }>) {
+      const poolId = route.poolId ?? "";
+      if (selectedPoolId === poolId && historyQuery === route.historyQuery) return;
+      historyQuery = route.historyQuery;
       selectedPoolId = poolId;
       if (visible) draw();
     },

@@ -5,6 +5,7 @@ import { missingPilotGates, type PilotGate } from "../../../packages/control/eng
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
 import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
+import { readJobHistory, type JobHistoryFilters } from "../../../packages/control/store/job-history.ts";
 import { readPoolCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolPolicy } from "../../../packages/control/store/policy.ts";
 import { bytesPerMiB } from "../../../packages/control/store/runner-resources.ts";
@@ -189,6 +190,45 @@ class RequestError extends Error {
 
 function reply(data: unknown, status = 200): Response {
   return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+function parseHistoryFilters(params: URLSearchParams): JobHistoryFilters {
+  const filters: JobHistoryFilters = {};
+  const invalid = (field: string) => new RequestError(400, "invalid-field", field);
+  for (const [key, value] of params) {
+    if (params.getAll(key).length > 1 || value.length > 1024 || value.includes("\0")) throw invalid(key);
+    if (!value || key === "pool") continue;
+    switch (key) {
+      case "pipeline": case "repository": case "branch": case "runner": case "size": case "q": case "build":
+        filters[key] = value;
+        break;
+      case "source":
+        if (value !== "buildkite" && value !== "github") throw invalid(key);
+        filters.source = value;
+        break;
+      case "state":
+        if (!["passed", "failed", "soft-failed", "timed-out", "canceled"].includes(value)) throw invalid(key);
+        filters.state = value;
+        break;
+      case "from": case "to": {
+        const day = Date.parse(value);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(day) ||
+          new Date(day).toISOString().slice(0, 10) !== value) throw invalid(key);
+        if (key === "from") filters.from = day;
+        else filters.until = day + 86_400_000;
+        break;
+      }
+      case "before": {
+        const match = /^(\d+):(.+)$/.exec(value);
+        if (!match || !Number.isSafeInteger(Number(match[1]))) throw invalid(key);
+        filters.before = { finishedAt: Number(match[1]), id: match[2]! };
+        break;
+      }
+      default: throw invalid(key);
+    }
+  }
+  if (filters.from !== undefined && filters.until !== undefined && filters.from >= filters.until) throw invalid("to");
+  return filters;
 }
 
 function sha256(value: string): string {
@@ -1510,7 +1550,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const grant = options.grants.summarize(user);
       if (!grant) return reply({ error: "authentication-required" }, 401);
 
-      if (path === "/v1/jobs") {
+      if (path === "/v1/jobs" || path === "/v1/jobs/history") {
         if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
         const requestedPool = url.searchParams.get("pool");
         if (requestedPool !== null && requestedPool !== "") {
@@ -1520,6 +1560,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: requestedPool })) {
             return reply({ error: "not-found" }, 404);
           }
+        }
+        if (path === "/v1/jobs/history") {
+          const filters = parseHistoryFilters(url.searchParams);
+          const pools = requestedPool ? [requestedPool] : grant.pools;
+          const page = await readJobHistory(options.store, pools, filters);
+          return reply({ ...page, access: { githubUserId: user.githubUserId, pools: grant.pools } });
         }
         const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
         const scope = requestedPool
