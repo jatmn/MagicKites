@@ -96,6 +96,7 @@ async function run(orders: object[], options: Options = {}) {
     '[[ -z ${GITHUB_ACTIONS_JIT_CONFIG-} ]]', 'echo buildkite >> "$TEST/trace"', ...wait,
     'touch "$BK_BUNNY_BUILDS_DIR/checkout"', '"$TEST/pre-exit"', "exit 7",
   ].join("\n"));
+  executable("actions/bin/Runner.Listener", "#!/bin/sh\nexit 0\n");
   executable("actions/run-helper.sh.template", "#!/bin/sh\nexit 0\n");
   executable("actions/run.sh", [
     ...start, '[[ "$*" == "--jitconfig encodedJIT==" && $GITHUB_ACTIONS_RUNNER_NAME == jit-name ]]',
@@ -196,6 +197,11 @@ async function run(orders: object[], options: Options = {}) {
     await server.stop(true);
   }
 }
+
+test("supervised startup refuses an image without the Actions listener before check-in", async () => {
+  const result = await run([github], { env: { GITHUB_ACTIONS_RUNNER_DIR: join(root, "missing") } });
+  expect(result).toMatchObject({ code: 64, renewAttempts: 0, claims: 0, timeline: [] });
+});
 
 test("one provider at a time, exact acquisition and single JIT launch, cleanup before reuse and idempotent finish retries", async () => {
   const result = await run([new Response(null, { status: 503 }), buildkite, github], { rejectFinish: true, wakeReporter: true });

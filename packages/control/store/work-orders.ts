@@ -1,5 +1,5 @@
 import type { BuildkiteLiveJobsSnapshot } from "../../providers/buildkite.ts";
-import { leaseGuard, type BatchRunner } from "./batch.ts";
+import { GuardFailedError, leaseGuard, type BatchRunner } from "./batch.ts";
 import type { LeaseIdentity } from "./contracts.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
 
@@ -42,7 +42,13 @@ export async function syncBuildkiteJobs(store: BatchRunner, lease: LeaseIdentity
   ]);
 }
 
-const accepting = `r.state IN ('starting','ready') AND p.power_off = 0
+export const expireOrders = {
+  sql: `UPDATE runner_claims SET finished_at = coalesce(finished_at, {{now}}), released = 1
+        WHERE released = 0 AND expires_at <= {{now}}`,
+};
+
+const accepting = `coalesce(r.supervisor_paused_at + r.supervisor_pause_minutes * 60000, 0) <= {{now}}
+  AND r.state IN ('starting','ready') AND (r.supervised = 0 OR r.state = 'ready') AND p.power_off = 0
   AND (p.override_kind IS NOT 'stop' OR p.override_until <= {{now}})
   AND (SELECT kind FROM operations WHERE pool_id = p.pool_id AND kind IN ('pause-intake', 'resume-intake')
        ORDER BY coalesce(activity_at, finished_at, next_at) DESC, rowid DESC LIMIT 1) IS NOT 'pause-intake'`;
@@ -51,8 +57,7 @@ export async function reserveOrder(store: BatchRunner, lease: LeaseIdentity, pro
   const claim = crypto.randomUUID();
   const [, , , , rows] = await store.runBatch([
     leaseGuard(lease), runnerGuard(proof, "work-order:claim"),
-    { sql: `UPDATE runner_claims SET finished_at = coalesce(finished_at, {{now}}), released = 1
-            WHERE released = 0 AND expires_at <= {{now}}` },
+    expireOrders,
     { sql: `INSERT INTO runner_claims (claim_id, runner_id, pool_id, job_id, repository_id, claimed_at, expires_at, jit_runner_name)
             SELECT $claim, r.runner_id, r.pool_id, j.id, j.repository_id, {{now}}, {{now}} + ${startWindow},
               CASE WHEN j.source = 'github' THEN 'mk-' || $claim END
@@ -113,7 +118,21 @@ export async function releaseOrder(store: BatchRunner, lease: LeaseIdentity, cla
   } : {
     sql: `UPDATE runner_claims SET released = 1, finished_at = {{now}}, jit_runner_id = $jit
           WHERE claim_id = $claim AND dispatched_at IS NULL`, args: { $claim: claim, $jit: jitId },
-  }]);
+  }]).catch(async error => {
+    if (jitId !== null && error instanceof GuardFailedError && error.guard === "lease") {
+      // The old holder is no longer allowed to release or dispatch anything.
+      // Preserve only the immutable provider receipt against the exact intent.
+      // A cleanup timestamp survives deletion, so replay cannot restore the ID.
+      // The next holder expires the reservation and owns provider cleanup.
+      await store.runBatch([{
+        sql: `UPDATE runner_claims SET jit_runner_id = $jit WHERE claim_id = $claim
+                AND jit_runner_name = 'mk-' || $claim AND jit_runner_id IS NULL
+                AND jit_cleanup_after IS NULL AND dispatched_at IS NULL`,
+        args: { $claim: claim, $jit: jitId },
+      }]);
+    }
+    throw error;
+  });
 }
 
 export async function reportOrder(store: BatchRunner, lease: LeaseIdentity, proof: RunnerProof, claim: string,

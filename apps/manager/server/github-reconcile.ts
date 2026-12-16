@@ -72,6 +72,7 @@ function pacedFetch(fetch: ProviderFetch, installation: number, batch: (statemen
 export function createGitHubReconciler(options: {
   store: BatchRunner; fetch: ProviderFetch; now: () => number;
   token: (repository: number, fetch: ProviderFetch) => Promise<string>;
+  wake?: () => void;
   log?: (event: string) => void;
 }) {
   async function scan(row: BatchRow, lease: LeaseIdentity) {
@@ -98,7 +99,7 @@ export function createGitHubReconciler(options: {
         if (runs.has(key)) continue;
         runs.add(key);
         for await (const jobs of reader.jobs(run)) {
-          if (jobs.length) await batch(jobs.map(save));
+          if (jobs.length && (await batch(jobs.map(save))).some(rows => rows.length)) options.wake?.();
           for (const job of jobs) seen.add(job.id);
         }
       }
@@ -122,8 +123,9 @@ export function createGitHubReconciler(options: {
       });
       try {
         const current = await reader.job(id);
-        await batch(current.status === "waiting" && job.status === "waiting"
+        const [changes] = await batch(current.status === "waiting" && job.status === "waiting"
           ? [save(current), defer(5 * minute)] : [save(current)]);
+        if (changes!.length) options.wake?.();
       } catch (error) {
         if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
         // Both run lists succeeded. A deleted job should not fail the entire repository.

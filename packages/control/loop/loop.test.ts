@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { issueRunnerCredential, mintRunnerToken } from "../store/runner-credentials.ts";
 import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
@@ -1919,8 +1920,71 @@ test("a shared pool scales by supervisor instead of rounding one queued job to a
     JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
   ]);
   f.deps.podPackingLimits = podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
-  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 1, at: f.now });
+  f.deps.refreshSharedJobs = async () => {
+    f.observe.run(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
+      VALUES ('bk-job','ci-linux','pool-a','waiting')`);
+  };
   const [up] = await runPass(f.deps);
   expect(up).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 1 });
   expect(up?.podScaling).toBeUndefined();
+});
+
+test.each(["shared", "github"])("%s ledger wakes from zero and waits for both queue and supervisor idle", async backend => {
+  const f = await fixture(queuePolicy, { ceiling: 2 });
+  const shared = backend === "shared";
+  f.observe.run(shared ? "UPDATE pools SET routing_backend = 'shared'" :
+    `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+      queue_key = NULL, encrypted_agent_token = NULL`);
+  f.observe.run("INSERT INTO github_installations(installation_id, account_login, account_type) VALUES (1, 'team', 'Organization')");
+  f.observe.run("INSERT INTO github_repositories(repository_id, installation_id, full_name, private, enabled) VALUES (1, 1, 'team/repo', 1, 1)");
+  const job = (id: number, event: string) => f.observe.run(`INSERT INTO github_jobs
+    (job_id, repository_id, installation_id, run_id, event, labels, created_at, status, received_at)
+    VALUES (?, 1, 1, ?, ?, '["self-hosted","linux","x64","magickites"]', 1, 'queued', 2)`, [id, id, event]);
+  let providerReads = 0;
+  f.deps.buildkite.listAgents = f.deps.buildkite.getQueueDemand = async () => {
+    providerReads++;
+    throw new Error("unexpected provider read");
+  };
+  let refreshes = 0;
+  f.deps.refreshSharedJobs = async () => { refreshes++; };
+  const pass = async () => (await runPass(f.deps))[0]!;
+  job(1, "pull_request");
+  expect((await pass()).target).toBe(0);
+  f.observe.run("UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled'");
+  job(2, "push");
+  expect(await pass()).toMatchObject({ outcome: "submitted", target: 1 });
+  f.finishAll();
+  const { runnerId } = f.addRunner();
+  f.observe.run("UPDATE runners SET supervised = 1, release_version = '0.2.0'");
+  await f.store.runBatch([issueRunnerCredential(runnerId, mintRunnerToken().hash)]);
+  f.observe.run("UPDATE runner_credentials SET token_hash = randomblob(32)");
+  if (shared) {
+    f.observe.run(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
+      VALUES ('bk-job', 'ci-linux', 'pool-a', 'running')`);
+    job(3, "schedule");
+    expect(await pass()).toMatchObject({ outcome: "submitted", target: 2, demand: { count: 3 } });
+    f.finishAll();
+    f.observe.run("UPDATE queue_receipts SET state = 'completed' WHERE buildkite_id IS NOT NULL");
+  }
+  f.observe.run("UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled' WHERE status = 'queued'");
+  expect((await pass()).target).toBe(1);
+  f.advance(minute);
+  job(4, "push");
+  expect((await pass()).target).toBe(1);
+  f.observe.run(`INSERT INTO runner_claims (claim_id, runner_id, pool_id, job_id, claimed_at, expires_at, dispatched_at,
+    actual_github_id) SELECT 'live', 'runner-1', 'pool-a', id, 1, ?, 2, 4 FROM queue_receipts WHERE github_id = 4`, [f.now + 2 * minute]);
+  f.observe.run("UPDATE github_jobs SET status = 'in_progress' WHERE job_id = 4");
+  f.advance(minute);
+  expect((await pass()).demand?.reason).toBe("busy");
+  f.observe.run("UPDATE github_jobs SET status = 'completed', conclusion = 'cancelled' WHERE job_id = 4");
+  expect((await pass()).target).toBe(1);
+  f.advance(minute);
+  expect((await pass()).target).toBe(1);
+  expect(f.observe.query("SELECT released FROM runner_claims").get()).toEqual({ released: 1 });
+  f.advance(minute);
+  expect((await pass()).target).toBe(1);
+  f.advance(minute);
+  expect(await pass()).toMatchObject({ target: 0, outcome: "submitted" });
+  expect(providerReads).toBe(0);
+  expect(refreshes > 0).toBe(shared);
 });

@@ -12,12 +12,9 @@ export function PoolRouting({ value, onChange, disabled }: {
       <option value="github">GitHub Actions</option>
       <option value="shared">Shared (Buildkite and GitHub Actions)</option>
     </select>
-    {value === "github" && <span className="muted field-hint">
-      GitHub Actions dispatch is unavailable in this version. Choose Fixed or Activity scaling.
-      Upgrade all standby and rollback managers to a version supporting GitHub-only pools before saving.
-    </span>}
-    {value === "shared" && <span className="muted field-hint">
-      Shared pools currently run Buildkite jobs only.
+    {value !== "buildkite" && <span className="muted field-hint">
+      Pin an image built with the github-actions-runner target and configure the HTTPS manager URL.
+      Queue scaling counts eligible jobs and running work.
     </span>}
   </label>;
 }

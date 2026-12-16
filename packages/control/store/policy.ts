@@ -12,16 +12,6 @@ const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) 
 const proposedMode = (scalingJson?: string) => scalingJson === undefined
   ? currentMode("$poolId") : "json_extract($scaling, '$.mode')";
 
-/** Check the other half of a route/policy pair inside the same write transaction. */
-export function queueRoutingGuard(poolId: string, change: { routingBackend?: RoutingBackendId; scalingJson?: string }) {
-  const mode = proposedMode(change.scalingJson);
-  return guard("queue-routing-required", `coalesce($route,
-    (SELECT routing_backend FROM pools WHERE pool_id = $poolId)) IS NOT 'github' OR ${mode} IS NOT 'queue'`, {
-    $poolId: poolId, $route: change.routingBackend ?? null,
-    ...(change.scalingJson === undefined ? {} : { $scaling: change.scalingJson }),
-  });
-}
-
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
 export function queueAssignmentGuard(poolId: string, change: { clusterId?: string | null; queueId?: string | null; scalingJson?: string }) {
   // A policy-only edit must always be able to leave Queue mode on an already shared queue.
@@ -311,7 +301,7 @@ export async function setPoolCapacity(
       guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
         AND coalesce((SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId), 0) = $expected`,
         { $poolId: change.poolId, $expected: change.expectedRevision }),
-      ...(change.scalingJson !== undefined ? [queueRoutingGuard(change.poolId, change), queueAssignmentGuard(change.poolId, change)] : []),
+      ...(change.scalingJson !== undefined ? [queueAssignmentGuard(change.poolId, change)] : []),
       {
         sql: `WITH latest AS (
             SELECT admin_ceiling, operating_maximum, scaling_json

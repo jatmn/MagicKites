@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ObservationStaleInfo, PoolSnapshot, ProviderAuthIssue, QueueAgentSnapshot } from "../fleet/routes.ts";
+import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
 import { deriveSizeLabel, isImageDigestPin } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import {
-  routingBackendFor, type Registration, type RegistrationListOptions,
+  routingBackendFor, supervisorId, type Registration, type RegistrationListOptions,
   type RegistrationStatus, type RoutingLookup, type RoutingReads,
 } from "../../../packages/control/routing/backend.ts";
 
@@ -74,7 +75,7 @@ type StartDirect = (pod: string, id: string) =>
   ((registration: Registration | null | undefined) => boolean) | undefined;
 
 export interface FleetSources {
-  store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
+  store: BatchRunner & { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
   buildkite: RoutingReads & RoutingLookup;
   now?: () => number;
@@ -230,7 +231,10 @@ export function createFleetReader(sources: FleetSources) {
   const queueReads = new Map<string, QueueRead>();
   const lastGoodQueues = new Map<string, LastGoodQueue>();
   const limitOverview = createLimiter(overviewConcurrency);
-  const queueIdentity = (pool: PoolRecord) => JSON.stringify([pool.queueId, pool.queueKey]);
+  const routingFor = (pool: PoolRecord) => routingBackendFor(pool, { store: sources.store, fleet: true });
+  // Buildkite-only pools can share a queue read. Supervisor snapshots belong to one pool.
+  const queueIdentity = (pool: PoolRecord) => JSON.stringify(pool.routingBackend === "github" || pool.routingBackend === "shared"
+    ? [pool.routingBackend, pool.poolId, pool.queueId, pool.queueKey] : [pool.queueId, pool.queueKey]);
   const pendingStoreReads = new Set<number>();
   const scopedAbsences = new Map<string, number>();
   let nextStoreRead = 0;
@@ -245,19 +249,19 @@ export function createFleetReader(sources: FleetSources) {
     pool: PoolRecord,
     onBackgroundComplete: (registrations: Registration[]) => void,
   ): Promise<{ registrations: Registration[] | null; authError: ProviderAuthIssue | null }> {
-    if (pool.queueId === null) return { registrations: [], authError: null };
+    const queueKey = pool.queueKey ?? pool.poolId;
     try {
       const listOptions: RegistrationListOptions = {
         firstPageTimeoutMs: 2_000,
         totalBudgetMs: 4_000,
         maxPages: 5,
         onBackgroundComplete: (all) => {
-          onBackgroundComplete(all.filter((registration) => registration.queue === pool.queueKey));
+          onBackgroundComplete(all.filter((registration) => registration.queue === queueKey));
         },
       };
-      const registrations = await routingBackendFor(pool).listRegistrations(sources, pool.queueId, listOptions);
+      const registrations = await routingFor(pool).listRegistrations(sources, pool.queueId ?? pool.poolId, listOptions);
       return {
-        registrations: registrations.filter((registration) => registration.queue === pool.queueKey),
+        registrations: registrations.filter((registration) => registration.queue === queueKey),
         authError: null,
       };
     } catch (error) {
@@ -277,10 +281,10 @@ export function createFleetReader(sources: FleetSources) {
     startDirect: StartDirect,
     waitForStatus = true,
   ): Promise<void> {
-    if (appId === null || pool.queueId === null) return;
+    if (appId === null) return;
     const key = podKey(appId, podId);
     const knownId = known.get(key);
-    const routing = routingBackendFor(pool);
+    const routing = routingFor(pool);
     const matches = registrations?.filter((registration) => routing.matchesPod(registration, appId, podId));
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
@@ -306,7 +310,7 @@ export function createFleetReader(sources: FleetSources) {
     remember(key, knownId);
     try {
       const registration = await routing.readRegistration(sources, knownId);
-      if (!routing.matchesPod(registration, appId, podId) || registration.queue !== pool.queueKey) {
+      if (!routing.matchesPod(registration, appId, podId) || registration.queue !== (pool.queueKey ?? pool.poolId)) {
         if (finish(null)) remember(key);
         return;
       }
@@ -392,7 +396,7 @@ export function createFleetReader(sources: FleetSources) {
     const cached = queueReads.get(key);
     if (cached) return cached;
 
-    const routing = routingBackendFor(pool);
+    const routing = routingFor(pool);
     const statuses = new Map<string, Promise<RegistrationStatus | null>>();
     function readStatus(registration: Registration) {
       let status = statuses.get(registration.id);
@@ -554,7 +558,7 @@ export function createFleetReader(sources: FleetSources) {
     // A later read may have updated this pool or removed it in a full listing.
     if (storeRead < latestFullRead || (observation && observation.storeRead > storeRead)) return observation;
     scopedAbsences.delete(pool.poolId);
-    const sameQueue = observation?.pool.queueId === pool.queueId && observation.pool.queueKey === pool.queueKey;
+    const sameQueue = observation && queueIdentity(observation.pool) === queueIdentity(pool);
     if (!observation || !sameQueue || !sameRunnerInputs(observation.pool.runners, pool.runners)) {
       const registrations = new Map<string, string>();
       const lastKnownAgents = new Map<string, LastKnownAgent>();
@@ -661,15 +665,31 @@ export function createFleetReader(sources: FleetSources) {
     return pending;
   }
 
+  // Supervisors identify their app at check-in. Bind that registration only
+  // when Bunny reports exactly one pod, without mutating shared queue evidence.
+  function bindSupervisors(pool: PoolRecord, current: PoolSnapshot["current"], agents: Map<string, ObservedAgent> | null) {
+    if (!agents || !current || (pool.routingBackend !== "github" && pool.routingBackend !== "shared")) return agents;
+    const pods = new Map(current.runners.map(r => [r.id, r.pods]));
+    const bound = new Map(agents);
+    for (const runner of pool.runners) {
+      const id = supervisorId(runner.runnerId);
+      const entry = agents.get(id);
+      const appPods = pods.get(runner.runnerId);
+      if (entry && runner.appId && entry.registration.bunnyAppId === runner.appId && appPods?.length === 1) {
+        bound.set(id, { ...entry, registration: { ...entry.registration, bunnyPodId: appPods[0]!.id } });
+      }
+    }
+    return bound;
+  }
+
   function projectContainers(
     pool: PoolRecord,
     observed: PoolSnapshot["current"],
     queue: QueueRead,
     observation: PoolObservation,
     isLiveCurrent: boolean,
-    fallbackAgents: Map<string, ObservedAgent> | null = null,
+    agents: Map<string, ObservedAgent> | null,
   ): PoolSnapshot["current"] {
-    const agents = queue.agents ?? fallbackAgents;
     const { directReads } = queue;
     if (!observed) return null;
     const observedAt = queue.completedAt ?? now();
@@ -829,7 +849,8 @@ export function createFleetReader(sources: FleetSources) {
       // When a live Buildkite queue read is still in flight (late) and a last-good snapshot exists,
       // serve the last-good queue snapshot marked stale instead of returning null.
       const usingStaleQueue = queue.agents === null && !queue.failed && queue.completedAt === null && lastGoodQueue !== null;
-      const effectiveAgents = queue.agents ?? (usingStaleQueue ? lastGoodQueue.agents : null);
+      const effectiveAgents = bindSupervisors(pool, observed ?? observation.lastKnownCurrent,
+        queue.agents ?? (usingStaleQueue ? lastGoodQueue.agents : null));
       const appIds = new Set(pool.runners.map(({ appId }) => appId));
       const queueAgents: QueueAgentSnapshot[] | null = effectiveAgents ? [...effectiveAgents.values()]
         .filter(({ snapshot }) => snapshot.connection === "connected")
@@ -838,10 +859,10 @@ export function createFleetReader(sources: FleetSources) {
           managed: registration.bunnyAppId !== null && appIds.has(registration.bunnyAppId),
         })) : null;
       const projectedCurrent = projectContainers(
-        pool, observed, queue, observation, !poolStale, usingStaleQueue ? lastGoodQueue.agents : null,
+        pool, observed, queue, observation, !poolStale, effectiveAgents,
       );
       const lastKnown = projectedCurrent === null && observation.lastKnownCurrent !== null && lastObservedAt !== null
-        ? projectContainers(pool, observation.lastKnownCurrent, queue, observation, false, usingStaleQueue ? lastGoodQueue.agents : null)
+        ? projectContainers(pool, observation.lastKnownCurrent, queue, observation, false, effectiveAgents)
         : null;
 
       let observationStale: ObservationStaleInfo | undefined;

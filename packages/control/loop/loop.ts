@@ -7,7 +7,8 @@ import {
 } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
-import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
+import { expireOrders } from "../store/work-orders.ts";
+import { GuardFailedError, leaseGuard, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
 import {
@@ -69,6 +70,7 @@ export interface LoopDependencies {
   readPodPackingLimits?: () => Promise<PodPackingLimits>;
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
+  refreshSharedJobs?(lease: LeaseIdentity): Promise<void>;
   buildkite: RoutingReads & RoutingDemand;
   /** Optional Bunny read client used to record pod evictions, check sidecar health/digests, and replace failing runners. */
   bunny?: Pick<BunnyClient, "getOverview"> & Partial<Pick<BunnyClient, "getApp">>;
@@ -141,7 +143,7 @@ interface Observed {
   /** First-seen timestamps of currently unready extra containers (for grace-window tracking). */
   unhealthyContainers: Record<string, number>;
   /** Ready runners needing a release, telemetry URL or supervisor credential replacement. */
-  driftedRunners: Map<string, "release" | "telemetry" | "credential">;
+  driftedRunners: Map<string, "release" | "telemetry" | "credential" | "supervision">;
 }
 
 const evictedStatusPattern = /evict/i;
@@ -169,14 +171,15 @@ async function observe(
   queueAgentsCache?: Map<string, Promise<Registration[]>>,
   bunnyCache?: BunnyPassCache,
 ): Promise<Observed> {
-  const routing = routingBackendFor(pool);
+  const routing = routingBackendFor(pool, { store: deps.store });
+  const cacheKey = pool.routingBackend === "buildkite" ? pool.queueId : "supervisor:" + pool.poolId;
   let registrations: Registration[] | null = null;
   let readFailure: Observed["readFailure"];
   try {
-    let pending = queueAgentsCache?.get(pool.queueId);
+    let pending = queueAgentsCache?.get(cacheKey);
     if (!pending) {
       pending = routing.listRegistrations(deps, pool.queueId);
-      queueAgentsCache?.set(pool.queueId, pending);
+      queueAgentsCache?.set(cacheKey, pending);
     }
     registrations = (await pending).filter(({ queue }) => queue === pool.queueKey);
   } catch (error) {
@@ -379,7 +382,7 @@ async function observe(
     if (finishedAt !== null) {
       latestFinish = Math.max(latestFinish ?? 0, finishedAt);
     }
-    if (!status.paused) workingRunners.add(runner.runnerId);
+    if (!status.paused && (!runner.supervised || sample.agent)) workingRunners.add(runner.runnerId);
     if (registration.bunnyPodId) runnerPodIds.set(runner.runnerId, registration.bunnyPodId);
     const busyJob = status.activity.kind === "busy" ? status.activity.jobId : null;
     if (status.activity.kind === "busy") {
@@ -426,7 +429,8 @@ async function observe(
       const stale = runner.telemetryUrl ? runner.telemetryUrl !== deps.telemetryUrl
         : runner.legacyTelemetry && deps.refreshLegacyTelemetry;
       if (stale) driftedRunners.set(runner.runnerId, "telemetry");
-      else if (pool.routingBackend === "shared" && runner.supervisorExpired) driftedRunners.set(runner.runnerId, "credential");
+      else if (pool.routingBackend !== "buildkite" && !runner.supervised) driftedRunners.set(runner.runnerId, "supervision");
+      else if (pool.routingBackend !== "buildkite" && runner.supervisorExpired) driftedRunners.set(runner.runnerId, "credential");
     }
   }
   const previousUnhealthy = previous?.unhealthyContainers ?? {};
@@ -759,6 +763,29 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
   if (!lease) return [];
   const now = deps.now();
   const state = await loadLoopState(deps.store);
+  const demand = new Map<string, { at: number; jobs: number }>();
+  if (state.pools.some(pool => pool.routingBackend !== "buildkite")) {
+    // No runner has to poll for the first job. A failed provider read must
+    // never turn a shared queue into an authoritative idle observation.
+    const shared = state.pools.some(pool => pool.routingBackend === "shared");
+    const fresh = !shared || !deps.refreshSharedJobs || await deps.refreshSharedJobs(lease)
+      .then(() => true, () => false);
+    const at = deps.now();
+    const [, , rows] = await deps.store.runBatch([leaseGuard(lease), expireOrders, {
+      sql: `SELECT pool_id, count(*) AS jobs FROM (
+              SELECT pool_id FROM dispatch_queue WHERE state IN ('waiting','claimed','running')
+              UNION ALL
+              SELECT c.pool_id FROM github_jobs j JOIN runner_claims c ON c.actual_github_id = j.job_id
+                WHERE j.status = 'in_progress'
+            ) GROUP BY pool_id`,
+    }]);
+    const counts = new Map(rows!.map(r => [String(r.pool_id), Number(r.jobs)]));
+    for (const pool of state.pools) {
+      if (pool.routingBackend === "github" || (pool.routingBackend === "shared" && fresh)) {
+        demand.set(pool.poolId, { at, jobs: counts.get(pool.poolId) ?? 0 });
+      }
+    }
+  }
   // Budgets first: a hold or missing usage under an enforcing budget applies to this pass's targets.
   const budgets = await evaluateBudgets(deps, lease).catch((error: unknown) => {
     deps.log?.("loop-budget-read-error", { error: providerErrorKind(error) });
@@ -787,7 +814,7 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
         // A pool's explicit Off hold can drain it even when budget evaluation fails.
         const limits = pool.powerOff ? { ...budget, mayGrow: false, shutdown: true, unavailable: false } : budget;
         if (read.status === "rejected") throw read.reason;
-        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value.previous, read.value.observed, podPackingLimits));
+        results.push(await passPool(deps, lease, state.fleetCeiling, state.fleetOccupied, pool, limits, read.value.previous, read.value.observed, podPackingLimits, demand.get(pool.poolId)));
       } catch (error) {
         if (error instanceof GuardFailedError) return results;
         results.push({ poolId: pool.poolId, outcome: `error-${error instanceof Error ? error.name : "unknown"}` });
@@ -810,6 +837,7 @@ async function passPool(
   previous: StoredPoolActivity | null,
   observation: Observed,
   podPackingLimits?: PodPackingLimits,
+  ledgerDemand?: { at: number; jobs: number },
 ): Promise<PoolPassResult> {
 
   let policy: ScalingPolicy | null = null;
@@ -878,10 +906,12 @@ async function passPool(
     if (policy.mode === "queue" && availability.open && !budget.shutdown && !pool.fleetStop &&
         !(availability.source === "override" && availability.target !== null)) {
       try {
-        const sample = pool.sharedQueue ? undefined : await routingBackendFor(pool).demand(deps, pool, 4_000);
+        const sample = pool.routingBackend !== "buildkite" ? ledgerDemand
+          : pool.sharedQueue ? undefined : await routingBackendFor(pool).demand(deps, pool, 4_000);
         const checkedAt = deps.now();
         if (sample && sample.at <= checkedAt && checkedAt - sample.at <= poolObservationFreshnessMs) {
           const continuous = previous?.queueIdleSince !== undefined &&
+            (pool.routingBackend === "buildkite" || (observed.activity.latestFinish ?? 0) <= previous.observedAt) &&
             now - previous.observedAt <= poolObservationFreshnessMs;
           const idleAnchor = !continuous && sample.jobs === 0 &&
             previous !== null && previous.observedAt <= now && now - previous.observedAt <= poolObservationFreshnessMs &&
@@ -1186,7 +1216,8 @@ async function passPool(
       capacityTarget,
       spares: spares.length ? spares : undefined,
       unhealthyContainers: Object.keys(observed.unhealthyContainers).length ? observed.unhealthyContainers : undefined,
-      queueIdleSince: queue?.jobs === 0 ? queue.idleSince : undefined,
+      queueIdleSince: queue?.jobs === 0 && (pool.routingBackend === "buildkite" ||
+        (observed.activity.complete && observed.activity.state === "idle")) ? queue.idleSince : undefined,
       observationFailure: observed.readFailure,
       budgetFailure: budget.unavailable || budget.reason === "budget-unavailable" ? "budget-unavailable"
         : budget.usageCheckFailed ? "budget-usage-unavailable" : undefined,
@@ -1411,11 +1442,11 @@ async function upgrade(
     fleetOccupied + candidateCapacity <= fleetCeiling;
   // Keep the image pin and register the successor before retiring a reporting runner.
   const drift = observed.driftedRunners.get(candidate.runnerId);
-  if (drift === "telemetry" || drift === "credential") {
+  if (drift === "telemetry" || drift === "credential" || drift === "supervision") {
     if (!room) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
     return submit(deps, lease, pool, `${drift}:${candidate.runnerId}`, "replace-runner",
       { runnerId: candidate.runnerId, steady }, candidate.runnerId, now,
-      drift === "credential" ? "supervisor-credential-expired" : "telemetry-migration");
+      drift === "credential" ? "supervisor-credential-expired" : drift === "supervision" ? "supervisor-migration" : "telemetry-migration");
   }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
   // successor that never registers can't leave the pool with none. The approval goes to the engine even with

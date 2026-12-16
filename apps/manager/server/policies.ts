@@ -256,9 +256,6 @@ export function createPolicyRoutes(options: PolicyRoutesOptions) {
           });
           return finish(saved, poolId);
         } catch (error) {
-          if (error instanceof GuardFailedError && error.guard === "queue-routing-required") {
-            throw new RequestError(422, error.guard, "mode", "Choose Fixed or Activity scaling for a GitHub-only pool.");
-          }
           if (error instanceof GuardFailedError && error.guard === "queue-in-use") {
             throw new RequestError(422, error.guard, "mode", "Queue scaling requires a dedicated queue. Another pool uses this queue.");
           }

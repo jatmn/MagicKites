@@ -20,7 +20,7 @@ import {
   type OperationStep,
 } from "../store/operations.ts";
 import {
-  routingBackendFor, type Registration, type RegistrationStatus, type RoutingBackend,
+  isSupervisor, routingBackendFor, type Registration, type RegistrationStatus, type RoutingBackend,
   type RoutingLookup, type RoutingReads, type RoutingWrites,
 } from "../routing/backend.ts";
 import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient, type BunnyWriteClient } from "../../providers/bunny.ts";
@@ -288,7 +288,7 @@ class Stepper {
     readonly state: EngineState,
     readonly now: number,
   ) {
-    this.routing = routingBackendFor(state.pool);
+    this.routing = routingBackendFor(state.pool, { store: deps.store, lease });
     this.generation = state.operation.generation;
     this.phase = state.operation.phase;
   }
@@ -760,7 +760,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
           return step.finish("needs_attention", "container-digest-mismatch");
         }
       }
-      if (isReleaseUpgrade(state.operation)) {
+      // Buildkite smoke targets a long-lived agent. A supervised successor
+      // proves its identity through renewal and never exposes a Buildkite ID.
+      if (isReleaseUpgrade(state.operation) && !isSupervisor(registered.id)) {
         if (matches.length !== expectedAgents || !registered.bunnyPodId) return retry("upgrade-smoke-pod-unknown");
         const target = {
           requestId: state.operation.id, appId: runner.appId, podId: registered.bunnyPodId,
@@ -916,7 +918,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // configuration problem, not an uncertain create.
   let agentToken: string;
   try {
-    agentToken = await deps.openAgentToken(pool.poolId, pool.encryptedAgentToken);
+    agentToken = pool.routingBackend === "buildkite" ? await deps.openAgentToken(pool.poolId, pool.encryptedAgentToken) : "";
   } catch {
     return step.finish("needs_attention", "agent-token-unreadable");
   }
@@ -1523,7 +1525,7 @@ function holdsEffect(retirement: RetirementState): boolean {
  * Buildkite's for the registration, counts as absence.
  */
 async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
-  const routing = routingBackendFor(state.pool);
+  const routing = routingBackendFor(state.pool, { store: deps.store });
   const { plan } = retirement;
   const spare = (state.operation.target as { spare?: Spare }).spare;
   const observedAt = deps.now();
@@ -1617,7 +1619,19 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
     return { agent, membership, interveningFinish };
   };
 
-  const [app, { agent, membership, interveningFinish }] = await Promise.all([readApp(), readAgent()]);
+  const [app, read] = await Promise.all([readApp(), readAgent()]);
+  let { agent, membership } = read;
+  const { interveningFinish } = read;
+  if (isSupervisor(plan.agentId)) {
+    // The supervisor is bound to one app and one pod. Verify the original
+    // pod against Bunny each time, including after a delete response is lost.
+    if (app.state === "absent") {
+      membership = { complete: true, matchingAgentIds: [] };
+      agent = { state: "stopped", agentId: plan.agentId };
+    } else if (agent.state === "connected" && app.state === "present" && app.podIds.length === 1) {
+      agent.podTag = app.podIds[0]!;
+    }
+  }
 
   const activityState = interveningFinish ? "active" : agent.state === "connected"
     ? agent.activity === "idle" ? "idle" : agent.activity === "unknown" ? "unknown" : "active"
@@ -1993,7 +2007,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
   if (!step.deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!await step.deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   const target = state.operation.target as { shutdown?: boolean; fleetStop?: boolean; recoveryLane?: string };
-  if (isReleaseUpgrade(state.operation)) {
+  if (isReleaseUpgrade(state.operation) && state.pool.routingBackend === "buildkite") {
     if (!step.deps.upgradeSmoke) return step.finish("deferred", "upgrade-smoke-not-configured");
     const compatible = await step.deps.upgradeSmoke.matchesCluster(state.pool.clusterId).catch(() => null);
     if (compatible === null) return step.later(now + pollMs, "upgrade-smoke-pipeline-unavailable");
@@ -2252,7 +2266,7 @@ type RunnerHealth = "working" | "not-working" | { error: string };
 async function readRunnerHealth(
   deps: EngineDependencies, state: EngineState, apps: ReadonlySet<string>, firstMatchOnly: boolean,
 ): Promise<RunnerHealth> {
-  const routing = routingBackendFor(state.pool);
+  const routing = routingBackendFor(state.pool, { store: deps.store });
   if (!apps.size) return "not-working";
   try {
     const registrations = await routing.listRegistrations(deps, state.pool.queueId);
@@ -2260,6 +2274,8 @@ async function readRunnerHealth(
     for (const registration of registrations) {
       if (!registration.bunnyAppId || !apps.has(registration.bunnyAppId) || registration.queue !== state.pool.queueKey ||
           registration.connectionState !== "connected") continue;
+      if (isSupervisor(registration.id) && !routing.isReady(registration, registration.bunnyAppId,
+          state.pool.queueKey, registration.runnerRelease ?? "")) continue;
       try {
         const status = await routing.status(deps, registration);
         if (status.connectionState === "connected" && !status.paused) return "working";

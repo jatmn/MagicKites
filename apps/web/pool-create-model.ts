@@ -11,11 +11,6 @@ import {
 } from "./runner-presets.ts";
 
 export type RunnerSizeChoice = RunnerPresetId | "custom";
-/** Keep an explicit Fixed or Activity selection when the route changes. */
-export function createScalingMode(route: RoutingBackendId, preferred = "queue") {
-  return route === "github" && preferred === "queue" ? "fixed" : preferred;
-}
-
 export const defaultRunnerSize: RunnerPresetId = "slim";
 
 export const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;

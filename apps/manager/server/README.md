@@ -118,20 +118,15 @@ Browser writes need the session's `X-CSRF-Token` and the exact `Origin`, as for 
 Use **Job routing** in **Create pool** or **Runner setup**. The API accepts
 `routingBackend` on `POST /v1/pools` and on configuration `PUT`. New pools
 default to `buildkite`. Both `buildkite` and `shared` use the configured
-Buildkite organization and require a queue and a token. Shared pools
-currently run Buildkite jobs only.
+Buildkite organization and require a queue and a token. The shared pool
+stores its configuration token for compatibility and uses short-lived,
+per-order tokens on new runners.
 
 For `github`, omit `clusterId`, `queueId`, `queueKey`, `agentToken` and
-`generateAgentToken` on creation. GitHub-only pools are saved for setup.
-Until supervised launches are enabled they stay out of reconciliation, and
-new runner operations return `409 conflict-routing_unavailable`. The
-manager still uses its existing installation environment.
-
-GitHub-only pools support Fixed and Activity scaling. Create pool defaults
-to Fixed with one runner for that route. If a pool uses Queue scaling,
-save Fixed or Activity before switching it to GitHub. The manager rejects
-incompatible creates, route changes and scaling updates with
-`422 queue-routing-required`.
+`generateAgentToken` on creation. All routes offer Queue, Fixed and Activity
+scaling. For GitHub and shared pools, configure the [supervised runner
+image and HTTPS endpoint](../../../docs/supervised-runner.md#managed-pools)
+before turning on writes.
 
 Upgrade every manager eligible for takeover or rollback before saving
 GitHub-only pools. Earlier versions expect a queue and agent token on
@@ -317,7 +312,7 @@ The route caches live Bunny pod lookups per app for 60 seconds and verified
 `(app, pod)` pairs for 10 minutes so periodic reports avoid unnecessary database
 and provider reads.
 
-New shared runners receive `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID`
+New GitHub and shared runners receive `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID`
 and a 15-minute `MAGICKITES_RUNNER_TOKEN`. One container runs per app because
 replicas would share the same rotating secret. In standalone mode the
 reporter owns this credential. In [supervised mode](../../../docs/supervised-runner.md)
@@ -344,7 +339,7 @@ release their slots. Established runners behind that proxy can still renew.
 The manager rechecks their current scopes, expiry and revocation every time.
 For an HTTP origin behind the CDN, configure
 [`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
-before using shared runners. GitHub-only pools remain inactive until supervised launches are enabled.
+before using GitHub or shared runners.
 
 `POST /v1/runner/claim` and `POST /v1/runner/report` use the same transport
 and bearer headers with separate work-order scopes and a combined limit

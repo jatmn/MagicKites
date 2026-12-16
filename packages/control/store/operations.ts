@@ -6,7 +6,7 @@ import {
   type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits, type StoredRunnerLimits,
   type VariantPinOverrides,
 } from "./runner-resources.ts";
-import { fleetStopPredicate, queueAssignmentGuard, queueRoutingGuard } from "./policy.ts";
+import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
 
@@ -271,7 +271,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
           remote_builder_json AS remoteBuilderJson
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id
-        WHERE operations.id = $id AND pools.routing_backend <> 'github'`,
+        WHERE operations.id = $id`,
       args,
     },
     {
@@ -311,13 +311,13 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       poolId: text(pool.poolId),
       routingBackend: pool.routingBackend as RoutingBackendId,
       revision: integer(pool.revision),
-      clusterId: text(pool.clusterId),
-      queueId: text(pool.queueId),
-      queueKey: text(pool.queueKey),
+      clusterId: optionalText(pool.clusterId) ?? "",
+      queueId: optionalText(pool.queueId) ?? text(pool.poolId),
+      queueKey: optionalText(pool.queueKey) ?? text(pool.poolId),
       region: text(pool.region),
       registryId: text(pool.registryId),
       namePattern: text(pool.namePattern),
-      encryptedAgentToken: bytes(pool.token),
+      encryptedAgentToken: pool.token === null ? new Uint8Array() : bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
       ...(isRunnerImageVariant(pool.imageVariant) ? { imageVariant: pool.imageVariant } : {}),
       powerOff: pool.powerOff === 1,
@@ -548,13 +548,13 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     `, { $poolId: runner.poolId, $target: runner.target, $adding: adding, $accountApps: runner.accountApps,
       $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
       sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
-          create_request_key, created_at, telemetry_token_hash, telemetry_url, resource_limits_json, size_label)
-        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel)`,
+          create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label)
+        VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel)`,
       args: {
         $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
         $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
         $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
-        $telemetryUrl: runner.telemetryUrl ?? null,
+        $supervised: Number(Boolean(runner.credentialHash)), $telemetryUrl: runner.telemetryUrl ?? null,
         $resourceLimits: runner.resourceLimits ? JSON.stringify(runner.resourceLimits) : null,
         $sizeLabel: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
       },
@@ -823,13 +823,13 @@ export async function createPool(
     encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
   },
   verifyName?: () => Promise<void>,
-): Promise<"created" | "exists" | "prefix-overlap" | "queue-in-use" | "queue-routing-required" | "pool-creation-in-progress"> {
+): Promise<"created" | "exists" | "prefix-overlap" | "queue-in-use" | "pool-creation-in-progress"> {
   const args = { $poolId: pool.poolId };
   const prefix = { $prefix: pool.namePrefix };
   const poolAvailable = [
     guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
     guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
-    ...(pool.routingBackend === "github" ? [queueRoutingGuard(pool.poolId, pool)] : [queueAssignmentGuard(pool.poolId, pool)]),
+    ...(pool.routingBackend === "github" ? [] : [queueAssignmentGuard(pool.poolId, pool)]),
   ];
   const noClaim = guard("pool-creation-in-progress", `NOT ${claimsPrefix} AND NOT EXISTS (
     SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`, { ...args, ...prefix });
@@ -895,7 +895,7 @@ export async function createPool(
     if (error instanceof GuardFailedError) {
       if (error.guard === "pool-absent") return "exists";
       if (error.guard === "prefix-free") return "prefix-overlap";
-      if (error.guard === "pool-creation-in-progress" || error.guard === "queue-in-use" || error.guard === "queue-routing-required") return error.guard;
+      if (error.guard === "pool-creation-in-progress" || error.guard === "queue-in-use") return error.guard;
     }
     throw error;
   }
@@ -963,7 +963,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
   remoteBuilder?: PoolRemoteBuilder | null;
-}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use" | "queue-routing-required"> {
+}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use"> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
   const eligible = [
@@ -976,7 +976,6 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
     guard("prefix-overlap", `$prefix IS NULL OR (NOT ${claimsPrefix} AND NOT EXISTS (
       SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)}))`,
       { ...args, $prefix: change.name?.prefix ?? null }),
-    ...(change.routingBackend === "github" ? [queueRoutingGuard(change.poolId, change)] : []),
     ...(change.queue ? [queueAssignmentGuard(change.poolId, change.queue)] : []),
   ];
   try {
@@ -1037,7 +1036,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   } catch (error) {
     if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
         error.guard === "pool-not-empty" || error.guard === "operation-active" || error.guard === "prefix-overlap" ||
-        error.guard === "queue-in-use" || error.guard === "queue-routing-required")) return error.guard;
+        error.guard === "queue-in-use")) return error.guard;
     throw error;
   }
 }
