@@ -319,6 +319,10 @@ export function buildAnalyticsChartOptions({
     data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
   });
 
+  // ECharts merges yAxis options on reused instances, so clearing `min: 0` requires
+  // an explicit `min: undefined` own-property rather than omitting `min`.
+  const autoAxisMin = undefined as unknown as number;
+
   if (isSpark) {
     return {
       animation: false,
@@ -326,7 +330,11 @@ export function buildAnalyticsChartOptions({
       legend: { show: false },
       tooltip: { show: false },
       xAxis: { type: "time", min: xRange.min, max: xRange.max, show: false },
-      yAxis: { type: "value", ...(hasNegative ? {} : { min: 0 }), show: false },
+      yAxis: {
+        type: "value",
+        min: hasNegative ? autoAxisMin : 0,
+        show: false,
+      },
       dataZoom: [],
       toolbox: { show: false },
       series,
@@ -386,7 +394,7 @@ export function buildAnalyticsChartOptions({
       name: yAxisName,
       nameGap: 10,
       splitNumber: 4,
-      ...(hasNegative ? {} : { min: 0 }),
+      min: hasNegative ? autoAxisMin : 0,
       ...(hasData ? {} : { max: 1, interval: 1 }),
       nameTextStyle: { color: textColor, align: "left" },
       axisLabel: {

@@ -60,7 +60,7 @@ function runGit(cwd: string, args: string[]): void {
 test("check-styles catches duplicate blocks, duplicate selectors, unallowlisted page prefixes, and CSS line budget overflows", () => {
   const root = makeTempDir("magickites-styles-");
   const baseline: StylesBaseline = {
-    cssMaxLines: 12,
+    cssMaxLines: 7,
     duplicateDeclarationBlocks: {},
     duplicateSelectors: {},
     allowedPagePrefixedSelectors: [".fleet-legacy"],
@@ -89,6 +89,26 @@ test("check-styles catches duplicate blocks, duplicate selectors, unallowlisted 
   });
   expect(clean.errors).toEqual([]);
   expect(clean.snapshot.totalCssLines).toBe(7);
+
+  // Ratchet: when CSS shrinks or an allowlisted selector is removed, require --update-baseline.
+  const canShrink = checkStylesAndDirectives({
+    repoRoot: root,
+    cssFiles: ["apps/web/styles.css"],
+    sourceFiles: [],
+    baseline: {
+      ...baseline,
+      cssMaxLines: 12,
+      allowedPagePrefixedSelectors: [".fleet-legacy", ".fleet-removed"],
+    },
+  });
+  expect(
+    canShrink.errors.some((err) => err.includes("CSS line budget can shrink")),
+  ).toBe(true);
+  expect(
+    canShrink.errors.some((err) =>
+      err.includes("Page-prefixed CSS allowlist can shrink"),
+    ),
+  ).toBe(true);
 
   // Add a duplicate declaration block, duplicate selector, unallowlisted page prefix, and exceed line budget.
   writeRel(
@@ -364,12 +384,24 @@ test("check-format enforces bun fmt only on changed lines in PR 1 mode and whole
   expect(renamedClean.failures).toEqual([]);
 });
 
-test("oxlint baseline comparison rejects regressions and permits shrinking counts", () => {
+test("oxlint baseline comparison rejects regressions and ratchets down when counts shrink", () => {
   const baseline = {
     "apps/web/view.tsx": {
       "typescript(no-non-null-assertion)": 2,
     },
   };
+
+  const exact = aggregateOxlintCounts("/repo", [
+    {
+      filename: "/repo/apps/web/view.tsx",
+      code: "typescript(no-non-null-assertion)",
+    },
+    {
+      filename: "/repo/apps/web/view.tsx",
+      code: "typescript(no-non-null-assertion)",
+    },
+  ]);
+  expect(compareOxlintAgainstBaseline(exact, baseline)).toEqual([]);
 
   const shrunk = aggregateOxlintCounts("/repo", [
     {
@@ -377,7 +409,10 @@ test("oxlint baseline comparison rejects regressions and permits shrinking count
       code: "typescript(no-non-null-assertion)",
     },
   ]);
-  expect(compareOxlintAgainstBaseline(shrunk, baseline)).toEqual([]);
+  const shrinkErrors = compareOxlintAgainstBaseline(shrunk, baseline);
+  expect(shrinkErrors).toHaveLength(1);
+  expect(shrinkErrors[0]).toContain("oxlint baseline can shrink");
+  expect(shrinkErrors[0]).toContain("--update-baseline");
 
   const regressed = aggregateOxlintCounts("/repo", [
     {

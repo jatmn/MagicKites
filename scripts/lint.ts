@@ -86,6 +86,8 @@ export function compareOxlintAgainstBaseline(
   baseline: Readonly<Record<string, Readonly<Record<string, number>>>>,
 ): string[] {
   const errors: string[] = [];
+  const stale: string[] = [];
+
   for (const [file, rules] of Object.entries(actual)) {
     const allowedRules = baseline[file] ?? {};
     for (const [rule, count] of Object.entries(rules)) {
@@ -96,6 +98,22 @@ export function compareOxlintAgainstBaseline(
         );
       }
     }
+  }
+
+  for (const [file, allowedRules] of Object.entries(baseline)) {
+    const actualRules = actual[file] ?? {};
+    for (const [rule, allowed] of Object.entries(allowedRules)) {
+      const count = actualRules[rule] ?? 0;
+      if (count < allowed) {
+        stale.push(`${file}: ${rule} improved (${allowed} -> ${count})`);
+      }
+    }
+  }
+
+  if (stale.length > 0) {
+    errors.push(
+      `oxlint baseline can shrink (${stale.length} entries improved, e.g. ${stale.slice(0, 5).join("; ")}). Run \`bun scripts/lint.ts --update-baseline\` to lock in the lower counts.`,
+    );
   }
   return errors;
 }
@@ -315,7 +333,7 @@ async function runNativeLinters(
   if (workflowFiles.length > 0) {
     const res = runCommandChecked(
       "actionlint",
-      [actionlintBin, ...workflowFiles],
+      [actionlintBin, "-shellcheck", shellcheckBin, ...workflowFiles],
       repoRoot,
     );
     if (!res.ok) errors.push(res.output);

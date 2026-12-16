@@ -343,8 +343,9 @@ export function createFleetCapacity(container: HTMLElement, options?: FleetCapac
         return;
       }
       if (policy && !obsolete && editing()) {
+        const { domains: _previousDomains, ...rest } = policy;
         policy = {
-          ...policy,
+          ...rest,
           bunnyPermissions: next.bunnyPermissions,
           ...(next.domains !== undefined ? { domains: next.domains } : {}),
         };

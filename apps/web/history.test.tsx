@@ -673,3 +673,69 @@ test("pool activity stacks runners, preserves gaps in the waiting line and draws
     }
   }
 });
+
+test("reused analytics chart clears yAxis min when data transitions from non-negative to negative", () => {
+  const { from, width } = emptyReport;
+  const nonNegative = {
+    ...emptyReport,
+    to: from + 2 * width,
+    current: [
+      {
+        id: "a",
+        label: "Series A",
+        points: [
+          { at: from, value: 4, samples: 1 },
+          { at: from + width, value: 8, samples: 1 },
+        ],
+      },
+    ],
+  };
+  const withNegative = {
+    ...nonNegative,
+    current: [
+      {
+        id: "a",
+        label: "Series A",
+        points: [
+          { at: from, value: -10, samples: 1 },
+          { at: from + width, value: 5, samples: 1 },
+        ],
+      },
+    ],
+  };
+
+  const positiveOptions = buildAnalyticsChartOptions({
+    data: nonNegative,
+    unit: "count",
+    stacked: false,
+    palette: samplePalette,
+    isNarrow: false,
+    fullRange: true,
+  });
+  const negativeOptions = buildAnalyticsChartOptions({
+    data: withNegative,
+    unit: "count",
+    stacked: false,
+    palette: samplePalette,
+    isNarrow: false,
+    fullRange: true,
+  });
+
+  const negativeYAxis = negativeOptions.yAxis as Record<string, unknown>;
+  expect(Object.hasOwn(negativeYAxis, "min")).toBe(true);
+  expect(negativeYAxis.min).toBeUndefined();
+
+  const chart = init(null, null, {
+    renderer: "svg",
+    ssr: true,
+    width: 600,
+    height: 300,
+  });
+  try {
+    chart.setOption(positiveOptions, { replaceMerge: ["series", "dataZoom"] });
+    chart.setOption(negativeOptions, { replaceMerge: ["series", "dataZoom"] });
+    expect(chart.renderToSVGString()).toMatch(/>-\d+<\/text>/);
+  } finally {
+    chart.dispose();
+  }
+});

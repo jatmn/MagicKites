@@ -742,6 +742,10 @@ export function checkStylesAndDirectives(options: {
     errors.push(
       `CSS line budget exceeded: apps/web/**/*.css has ${snapshot.totalCssLines} lines (max ${options.baseline.cssMaxLines}). Reduce CSS rather than raising the budget.`,
     );
+  } else if (snapshot.totalCssLines < options.baseline.cssMaxLines) {
+    errors.push(
+      `CSS line budget can shrink (${options.baseline.cssMaxLines} -> ${snapshot.totalCssLines}). Run \`bun scripts/lint.ts --update-baseline\` to lock in the lower budget.`,
+    );
   }
 
   for (const [signature, count] of Object.entries(
@@ -751,6 +755,16 @@ export function checkStylesAndDirectives(options: {
     if (count > allowed) {
       errors.push(
         `Duplicate CSS declaration block (${count} occurrences, baseline allows ${allowed}): { ${signature} }`,
+      );
+    }
+  }
+  for (const [signature, allowed] of Object.entries(
+    options.baseline.duplicateDeclarationBlocks,
+  )) {
+    const actual = snapshot.duplicateDeclarationBlocks[signature] ?? 0;
+    if (actual < allowed) {
+      errors.push(
+        `Duplicate CSS declaration block baseline can shrink (${allowed} -> ${actual}) for { ${signature} }. Run \`bun scripts/lint.ts --update-baseline\`.`,
       );
     }
   }
@@ -765,14 +779,33 @@ export function checkStylesAndDirectives(options: {
       );
     }
   }
+  for (const [selectorKey, allowed] of Object.entries(
+    options.baseline.duplicateSelectors,
+  )) {
+    const actual = snapshot.duplicateSelectors[selectorKey] ?? 0;
+    if (actual < allowed) {
+      errors.push(
+        `Duplicate CSS selector baseline can shrink (${allowed} -> ${actual}) for ${selectorKey}. Run \`bun scripts/lint.ts --update-baseline\`.`,
+      );
+    }
+  }
 
   const allowedPageSet = new Set(options.baseline.allowedPagePrefixedSelectors);
+  const actualPageSet = new Set(snapshot.pagePrefixedSelectors);
   for (const selector of snapshot.pagePrefixedSelectors) {
     if (!allowedPageSet.has(selector)) {
       errors.push(
         `Page-prefixed CSS selector "${selector}" is not in the shrinking allowlist; use shared primitives or utility classes instead.`,
       );
     }
+  }
+  const unusedAllowlist = options.baseline.allowedPagePrefixedSelectors.filter(
+    (selector) => !actualPageSet.has(selector),
+  );
+  if (unusedAllowlist.length > 0) {
+    errors.push(
+      `Page-prefixed CSS allowlist can shrink (${unusedAllowlist.length} removed, e.g. ${unusedAllowlist.slice(0, 5).join(", ")}). Run \`bun scripts/lint.ts --update-baseline\`.`,
+    );
   }
 
   for (const relPath of options.sourceFiles) {
