@@ -472,6 +472,25 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
       expect(containerRows([pool]).filter(row => matchesQuickStatus(row, `pool-${state}`))).toHaveLength(counts[state]);
     }
     const unavailable = { ...pool, runners: null, lastKnownRunners: pool.runners ?? [], lastObservedAt: Date.now() };
+    // Queue registrations can outlive the latest managed-runner snapshot.
+    const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
+    const queueOnly = { ...unavailable, counts: null, queueAgents: [
+      ...pool.queueAgents!, { ...pool.queueAgents![1]!, id: "external", managed: false },
+    ] };
+    const queueHtml = renderToStaticMarkup(<PoolsPanel pool={queueOnly} status="" actions={actions} />);
+    expect(queueHtml).toContain("1 / 4");
+    expect(queueHtml).toContain("Connected</span><strong>4");
+    expect(queueHtml).toContain("Busy</span><strong>1");
+    expect(queueHtml).toContain("Paused</span><strong>2");
+    expect(queueHtml).toContain("Idle</span><strong>2");
+    expect(queueHtml).toContain("Starting</span><small>Pool not reporting");
+    expect(queueHtml).toContain("including unmanaged agents");
+    const partial = { ...queueOnly, queueAgents: queueOnly.queueAgents.map(agent =>
+      agent.id === "external" ? { ...agent, activity: "unknown" as const } : agent) };
+    const partialHtml = renderToStaticMarkup(<PoolsPanel pool={partial} status="" actions={actions} />);
+    expect(partialHtml).toContain("Busy</span><small>Agent status unavailable");
+    expect(partialHtml).not.toContain("1 / 4");
+    expect(partialHtml).toContain("Paused</span><strong>2");
     const staleRows = containerRows([unavailable]);
     expect(staleRows).toHaveLength(5);
     expect(staleRows.some(row => matchesQuickStatus(row, "pool-busy"))).toBe(false);

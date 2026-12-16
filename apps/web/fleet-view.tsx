@@ -9,7 +9,7 @@ import { commandStripLabels, fleetSummaryLabels } from "./analytics-labels.ts";
 import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
   bytes, containerStatusLabel, cores, count, describeProviderAuthIssue, displayAgent, downloadTextFile, formatDuration,
-  formatStaleLifecycleLabel, matchesPoolAgent, metricFraction, poolLimitEnforcement, poolOverview, poolStateLabels, type PoolState, resolveRowLifecycle,
+  formatStaleLifecycleLabel, matchesPoolAgent, metricFraction, poolDetailCounts, poolLimitEnforcement, poolOverview, poolStateLabels, type PoolState, resolveRowLifecycle,
   rowHealthBadges, rowNeedsAttention, runnerConfiguredLimits, runnerLimitEnforcement, runnerSizeLabel, runnerVersion,
   runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows, type ContainerRow, type Filters,
   type FleetResponse, type Job, type LifecycleTone, type Pool,
@@ -539,8 +539,7 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
   const enforcement = poolLimitEnforcement(pool);
   const { settings } = actions;
   const openSettings = settings && (() => settings(pool));
-  const connected = pool.queueAgents?.filter(agent => agent.connection === "connected").length ?? null;
-  const busy = pool.counts?.busy ?? null;
+  const { connected, busy } = poolDetailCounts(pool);
   const activeJobs = queueSummary ? queueSummary.currentJobs : poolRunningJobsFromFleet(pool);
   const leadJob = activeJobs[0] ?? null;
   const jobsPeriod = pool.jobs?.period ?? period;

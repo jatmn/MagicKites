@@ -3,7 +3,7 @@ import { lazy, memo, Suspense } from "react";
 import type { PoolAnalyticsOverview } from "../../packages/metrics/analytics.ts";
 import { formatDurationSeconds } from "./analytics-model.ts";
 import { dashboardHref, type FleetPeriod } from "./dashboard-navigation.ts";
-import { count, poolStateLabels, type Pool, type PoolState } from "./fleet-model.ts";
+import { count, poolDetailCounts, poolStateLabels, type Pool, type PoolState } from "./fleet-model.ts";
 import { formatWaitSeconds, type JobsResponse } from "./jobs-model.ts";
 import { fetchJson, queries } from "./queries.ts";
 
@@ -79,20 +79,23 @@ export const PoolOverview = memo(function PoolOverview({ pool, jobs, period, onR
   const jobsHref = dashboardHref({ section: "jobs", poolId: pool.id });
   const waitsHref = dashboardHref({ section: "history", tab: "jobs", poolId: pool.id, period });
   const missingWait = data ? "No recorded waits" : status;
-  const connected = pool.queueAgents?.filter(agent => agent.connection === "connected").length;
+  const counts = poolDetailCounts(pool);
   const segments = runnerSegments(pool);
   const segmentLabels = { ...poolStateLabels, unknown: "Status unavailable" };
   return <div className="pool-overview">
     <section>
-      <h3>Runners by state</h3>
+      <h3>{pool.queueAgents ? "Queue registrations and managed runners" : "Managed runners by state"}</h3>
+      {pool.queueAgents && <p>Connected, busy, idle and paused count queue registrations, including unmanaged agents.
+        A busy agent can also be paused. Starting and shutting down count managed runners.</p>}
       <div className="pool-tiles">
         {(Object.keys(poolStateLabels) as PoolState[]).map(state => {
-          const value = state === "connected" ? connected : pool.counts?.[state];
+          const value = counts[state];
+          const lifecycle = state === "starting" || state === "draining";
           return <button type="button" key={state} className="pool-tile" data-state={state}
             onClick={() => onRunnerFilter?.(state)} aria-controls="containers">
             <span>{poolStateLabels[state]}</span>
             {value != null ? <strong>{count(value)}</strong>
-              : <small>{pool.runners === null ? "Pool not reporting" : "Agent status unavailable"}</small>}
+              : <small>{pool.runners === null && (lifecycle || !pool.queueAgents) ? "Pool not reporting" : "Agent status unavailable"}</small>}
           </button>;
         })}
       </div>
@@ -101,8 +104,8 @@ export const PoolOverview = memo(function PoolOverview({ pool, jobs, period, onR
         {Object.entries(segments).map(([key, total]) => total > 0 && <span key={key} data-state={key}
           title={`${segmentLabels[key as keyof typeof segments]} · ${total}`} style={{ flexGrow: total }} />)}
       </div>}
-      <p>Connected agents can be busy and paused together. The bar counts each managed runner once.
-        {segments.unknown > 0 && ` Status unavailable for ${count(segments.unknown)}.`}</p>
+      {!!pool.runners?.length && <p>The bar counts each managed runner once.
+        {segments.unknown > 0 && ` Status unavailable for ${count(segments.unknown)}.`}</p>}
     </section>
     <div className="pool-live">
       <section>

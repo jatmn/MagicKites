@@ -473,6 +473,26 @@ export const poolStateLabels = {
 export type PoolState = keyof typeof poolStateLabels;
 export type QuickStatusFilter = "" | "busy" | "idle" | "draining" | "attention" | `pool-${PoolState}`;
 
+/** Queue registrations can still be live when the managed runner snapshot is missing. */
+export function poolDetailCounts(pool: Pool) {
+  const agents = pool.queueAgents?.filter(agent => agent.connection === "connected");
+  const counts = {
+    connected: agents?.length ?? null,
+    busy: pool.counts?.busy ?? null,
+    idle: pool.counts?.idle ?? null,
+    paused: pool.counts?.paused ?? null,
+    starting: pool.counts?.starting ?? null,
+    draining: pool.counts?.draining ?? null,
+  };
+  if (pool.counts || !agents) return counts;
+  const activityKnown = agents.every(agent => agent.activity !== "unknown");
+  const pauseKnown = agents.every(agent => agent.paused !== null);
+  if (activityKnown) counts.busy = agents.filter(agent => matchesPoolAgent(agent, "pool-busy")).length;
+  if (pauseKnown) counts.paused = agents.filter(agent => matchesPoolAgent(agent, "pool-paused")).length;
+  if (activityKnown && pauseKnown) counts.idle = agents.filter(agent => matchesPoolAgent(agent, "pool-idle")).length;
+  return counts;
+}
+
 export interface Filters {
   worker: string;
   pool: string;
