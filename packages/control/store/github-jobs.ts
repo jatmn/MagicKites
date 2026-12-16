@@ -1,3 +1,4 @@
+import { labelKeys } from "./github-routes.ts";
 import { guard, type BatchStatement } from "./batch.ts";
 
 const day = 86_400_000;
@@ -29,10 +30,11 @@ export interface WorkflowJob {
 
 /** Both sources use the same attempt, timestamp and lifecycle guards. Ignore unchanged poll snapshots. */
 export function recordJob(job: WorkflowJob): BatchStatement {
+  const keys = labelKeys(job.labels);
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             labels, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
-          SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created, $labels, $status, $conclusion, $runner,
+             labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
+          SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created, $labels, $keys, $status, $conclusion, $runner,
                  $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
                  {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
@@ -47,7 +49,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
             triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
             lookup_at = CASE WHEN excluded.lookup_at IS NULL THEN NULL ELSE lookup_at END,
-            runner_name = coalesce(excluded.runner_name, runner_name), labels = excluded.labels,
+            runner_name = coalesce(excluded.runner_name, runner_name), labels = excluded.labels, label_keys = excluded.label_keys,
             run_attempt = coalesce(run_attempt, excluded.run_attempt), created_at = coalesce(created_at, excluded.created_at)
           WHERE repository_id = excluded.repository_id AND installation_id = excluded.installation_id
             AND run_id = excluded.run_id AND (run_attempt IS NULL OR excluded.run_attempt IS NULL OR run_attempt = excluded.run_attempt)
@@ -56,6 +58,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             AND (status = excluded.status OR status = 'waiting' OR excluded.status = 'completed'
                  OR ((status = 'queued' OR conclusion = 'expired') AND excluded.status = 'in_progress'))
             AND (status <> excluded.status OR status_at IS NOT excluded.status_at OR labels <> excluded.labels
+                 OR label_keys IS NOT excluded.label_keys
                  OR (direct_after IS NOT NULL AND excluded.status IN ('queued', 'in_progress'))
                  OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
                  OR runner_name IS NOT coalesce(excluded.runner_name, runner_name)
@@ -66,7 +69,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
                  OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at`,
     args: {
       $job: job.id, $repository: job.repository, $installation: job.installation, $run: job.run, $attempt: job.attempt,
-      $created: job.createdAt, $labels: JSON.stringify(job.labels), $status: job.status,
+      $created: job.createdAt, $labels: JSON.stringify(job.labels), $keys: keys ? JSON.stringify(keys) : null, $status: job.status,
       $conclusion: job.conclusion, $runner: job.runnerName, $at: job.statusAt,
       $event: job.metadata?.event ?? null, $actor: job.metadata?.actor ?? null, $trigger: job.metadata?.triggeringActor ?? null,
     },

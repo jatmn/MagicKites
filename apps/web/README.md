@@ -4,7 +4,7 @@ The dashboard opens on **Fleet**, which summarizes running resources and open al
 
 Installation Admins can open **Settings → GitHub App** to [connect an App](../manager/server/README.md#github-app-settings).
 Enable each public or private repository individually. **Refresh from GitHub** reconciles the selected repositories.
-**Reload settings** reads the saved selection. Replacing App credentials clears all selections.
+**Reload settings** reads the saved selection. Replacing App credentials disables all repositories. Pool restrictions remain in place.
 Suspended installations lose access immediately on receipt of their signed event.
 After a suspension, a removal and reinstall, or a switch from all repositories to selected repositories
 without a list of removals, review the selection and enable the intended repositories again.
@@ -58,6 +58,28 @@ Use **Sort pools** to surface the lowest success rate, longest median duration o
 Analytics keeps the existing metric, scope and range selectors. The chart shares a cursor between average and peak lines and supports zooming into buckets without treating missing measurements as zero.
 
 The [manager server](../manager/server/README.md) builds this page into its image and serves it at `/` with `Cache-Control: private, no-store`, alongside the API and GitHub sign-in routes. Only the content-hashed JavaScript and CSS files are cacheable. `index.html` declares `<meta name="color-scheme" content="light dark">` so dark-mode browsers avoid a light flash on initial load while keeping strict CSP with no inline scripts or styles; if dashboard initialization throws, `entry.ts` displays an error alert with a **Reload** button. Fleet health and summary cards explain missing readings inline. Runner details distinguish configured limits from Bunny pod maximums. The manager records when it first observes a restart counter increase for the same container. Bunny supplies no exact restart time, so a nonzero count at first observation has an unknown time.
+
+## GitHub pool routing
+
+In **Settings → GitHub App → Pool routing**, choose a GitHub or shared pool.
+The default set is `self-hosted,linux,x64,magickites`. Enter one comma-separated set per line.
+For example, give a light pool `self-hosted,linux,x64,magickites-light` and a heavy pool
+`self-hosted,linux,x64,magickites-heavy`. Clear **All enabled repositories** to restrict
+a pool to specific repositories. Removing a repository from the App preserves its ID
+in restricted lists so that losing the final selection cannot open the pool to everyone.
+
+A pool matches when a queued job requests every label in one of its sets, ignoring case.
+The largest matching set wins, then the lowest pool order (default 100), pool ID and
+set order. GitHub-hosted image labels starting with `ubuntu-`, `windows-`, `macos-` or
+`xcode-` rule out a match. Labels starting with `magickites-job-` are reserved for strict
+FIFO and do not affect pool selection.
+
+Use **Unrouted GitHub jobs** to check the repository and requested labels for unmatched
+queued jobs. Only installation Admins can see these jobs because they belong to no pool.
+MagicKites leaves them available to other runners. Matching prepares the selected labels
+and a unique runner name for JIT registration. [GitHub requires every requested label](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow)
+on the runner, so use a set covering all ordinary workflow labels. A pool match alone
+cannot satisfy additional labels. Dispatch is separate from this routing step.
 
 ## Savings and scaling presets
 

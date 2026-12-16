@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError, ddlStatements } from "./bunny";
 import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
+import { githubRegistration, routeChanges, routeDirectory } from "./github-routes";
 import { nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
@@ -274,6 +275,14 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   }]);
   expect((await first.listPools("*")).map(({ poolId, runners }) => [poolId, runners.length]))
     .toEqual([["pool-a", 0], ["pool-b", 1]]);
+
+  await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'" }]);
+  const routes = routeChanges({ poolId: "pool-b", poolRevision: 0, position: 1, labelSets: [["Linux"]], repositories: [5] });
+  const info = await first.runBatch([...routes!, routeDirectory]);
+  expect(info.at(-1)).toEqual([expect.objectContaining({ poolId: "pool-b", sets: '[["Linux"]]', repos: "[5]" })]);
+  expect(await githubRegistration(second, "pool-b", 13)).toMatchObject({ repositoryId: 5, labels: ["Linux"] });
+  await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'" }]);
+  expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
 
   const command: OperationSubmission = {
     poolId: "pool-a",

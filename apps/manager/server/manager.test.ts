@@ -10,6 +10,7 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { githubRegistration } from "../../../packages/control/store/github-routes.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
 import { authenticateRunner, issueRunnerCredential, mintRunnerToken } from "../../../packages/control/store/runner-credentials.ts";
@@ -6099,6 +6100,7 @@ test("an unconfigured manager leaves GitHub webhooks off and requires an install
     expect((await f.send("/github/events", { method: "POST" })).status).toBe(404);
     expect((await f.send(appSettings)).status).toBe(401);
     expect((await f.send(appSettings, { headers: editor({}).headers })).status).toBe(403);
+    expect((await f.send(appSettings + "?unrouted=1", { headers: editor({}).headers })).status).toBe(403);
     expect((await f.send(appSettings, editor({}))).status).toBe(403);
     expect((await f.send(appSettings, editor({}, "POST", { "X-CSRF-Token": "" }))).status).toBe(401);
   }
@@ -6287,8 +6289,8 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });
 
-async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"]) {
-  const f = await fixture({ log, webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
+async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"], grants?: string) {
+  const f = await fixture({ grants, log, webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
   await f.lease.step();
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const config = {
@@ -6778,4 +6780,97 @@ test("a throttled scan still expires an overdue queue entry", async () => {
   f.observe.run("UPDATE github_repositories SET rate_limited_until = ?", [f.parts.now!() + 120_000]);
   await renewFor(f, 60);
   expect(f.observe.query("SELECT conclusion FROM github_jobs").get()).toEqual({ conclusion: "expired" });
+});
+
+test("GitHub label routes use live pool priority, repository selection and a scoped unrouted list", async () => {
+  const f = await webhookFixture(async url => url.endsWith("/access_tokens")
+    ? Response.json({ token: "fixture", expires_at: "2030-01-01T00:00:00Z" })
+    : Response.json({ id: 456, run_attempt: 2, event: "push" }), undefined, "1234:admin:*");
+  seed(f.observe);
+  const editor = await sessionWithCsrf(f.send);
+  const read = async (suffix = "") => (await f.send(appSettings + suffix, { headers: editor({}).headers })).json();
+  expect((await read()).routes).toEqual([]);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.observe.run(`INSERT INTO pools (pool_id, routing_backend, region, registry_id, name_pattern, desired_version)
+    VALUES ('light', 'github', 'DE', 'registry', 'light-%d', '0.1.0')`);
+  f.observe.run("INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (3, 20, 'team/lib', 0, 1)");
+  expect((await read()).routes).toHaveLength(2);
+  const set = async (poolId: string, position: number, labelSets: string[][], repositories: number[] = [], status = 200) => {
+    const revision = (await read()).revision;
+    const data = { action: "routing", revision, poolId, poolRevision: 0, position, labelSets, repositories };
+    const response = await f.send(appSettings, editor(data));
+    expect(response.status).toBe(status);
+    if (status === 200) expect((await f.send(appSettings, editor(data))).status).toBe(409);
+  };
+  await set("pool-b", 1, [["linux"]], [], 409);
+  await set("light", 1, [["linux", "LINUX"]], [], 400);
+  await set("light", 1, [["magickites-job-123"]], [], 400);
+  await set("light", 1, [["ubuntu-latest"]], [], 400);
+  await set("light", 1, [], [], 400);
+  await set("light", 1, [["linux"]], [404], 409);
+  await set("light", 1, [["self-hosted", "linux"], ["LÉGER", "français"]]);
+  const heavy = ["self-hosted", "Linux", "Heavy"];
+  await set("pool-a", 2, [heavy], [2]);
+  const queue = async (id: number, labels: string[], repository = 2) => {
+    const payload = jobPayload("queued", { id, labels });
+    payload.repository.id = repository;
+    expect((await f.post("workflow_job", payload)).status).toBe(204);
+    await f.githubApp.processPending();
+  };
+  await queue(100, ["léger", "FRANÇAIS"]);
+  await queue(101, ["HEAVY", "Self-Hosted", "linux", "magickites-job-101"]);
+  await queue(102, heavy, 3);
+  await queue(103, ["linux"]);
+  for (const [i, image] of ["ubuntu-24.04-arm", "Windows-Latest", "macOS-15", "xcode-27"].entries()) {
+    await queue(104 + i, [image, "self-hosted", "linux"]);
+  }
+  const matches = () => f.observe.query("SELECT job_id, pool_id FROM github_job_routes WHERE routing = 'routed' ORDER BY job_id").all();
+  expect(matches()).toEqual([{ job_id: 100, pool_id: "light" }, { job_id: 101, pool_id: "pool-a" }, { job_id: 102, pool_id: "light" }]);
+  expect((await read("?unrouted=1")).jobs.map((job: { id: number }) => job.id)).toEqual([107, 106, 105, 104, 103]);
+  expect((await read("?unrouted=1&before=104")).jobs).toEqual([{ id: 103, runId: 456, repository: "team/app", labels: ["linux"] }]);
+  expect(await githubRegistration(f.store, "light", 100)).toMatchObject({ labels: ["LÉGER", "français"] });
+  const jit = await githubRegistration(f.store, "pool-a", 101);
+  expect(jit).toMatchObject({ repositoryId: 2, labels: heavy, name: expect.stringMatching(/^mk-/) });
+  expect((await githubRegistration(f.store, "pool-a", 101))?.name).not.toBe(jit?.name);
+  expect(await githubRegistration(f.store, "pool-a", 102)).toBeNull();
+  expect(await githubRegistration(f.store, "light", 103)).toBeNull();
+  f.observe.run("UPDATE github_installations SET suspended_at = 1");
+  expect(await githubRegistration(f.store, "pool-a", 101)).toBeNull();
+  expect((await read("?unrouted=1")).jobs).toEqual([]);
+  f.observe.run("UPDATE github_installations SET suspended_at = NULL");
+  await set("light", 1, [heavy]);
+  expect(matches()).toEqual([{ job_id: 101, pool_id: "light" }, { job_id: 102, pool_id: "light" }]);
+  await set("light", 3, [heavy]);
+  expect(matches()).toEqual([{ job_id: 101, pool_id: "pool-a" }, { job_id: 102, pool_id: "light" }]);
+  f.observe.run("UPDATE pools SET archived_at = 1 WHERE pool_id = 'light'");
+  expect(matches()).toEqual([{ job_id: 101, pool_id: "pool-a" }]);
+  f.observe.run("DELETE FROM github_repositories WHERE repository_id = 2");
+  expect(matches()).toEqual([]);
+  expect((await read()).routes[0].repositories).toEqual([2]);
+  expect((await read("?unrouted=1")).jobs).toEqual([expect.objectContaining({ id: 102 })]);
+  f.observe.run("UPDATE github_repositories SET enabled = 0");
+  expect((await read("?unrouted=1")).jobs).toEqual([]);
+  f.observe.run("UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-a'");
+  expect(f.observe.query("SELECT * FROM pool_label_routes WHERE pool_id = 'pool-a'").all()).toEqual([]);
+  expect(f.createdRequests).toEqual([]);
+});
+
+test("an unchanged poll restores missing Unicode routing keys once after migration", async () => {
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: url.includes("status=queued") ? [pollRun] : [] });
+    return Response.json({ jobs: [{ ...pollJob, labels: ["LÉGER"] }] });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.observe.run(`UPDATE pool_label_routes SET labels_json = '["léger"]', label_keys = '["léger"]' WHERE pool_id = 'pool-a'`);
+  await renewFor(f, 60);
+  f.observe.run("UPDATE github_jobs SET label_keys = NULL WHERE job_id = 123");
+  const route = () => f.observe.query("SELECT pool_id, received_at FROM github_job_routes WHERE job_id = 123").get();
+  expect(route()).toMatchObject({ pool_id: null });
+  await renewFor(f, 60);
+  const restored = route();
+  expect(restored).toEqual({ pool_id: "pool-a", received_at: f.parts.now!() });
+  await renewFor(f, 60);
+  expect(route()).toEqual(restored);
 });

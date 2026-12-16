@@ -1,3 +1,4 @@
+import { routeDirectory } from "./github-routes.ts";
 import type { Installation, Repository } from "../../providers/github-app.ts";
 import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
@@ -27,15 +28,19 @@ export async function readApp(store: BatchRunner, repository?: number) {
   };
 }
 
-export async function appDirectory(store: BatchRunner) {
-  const [, config, installations, repositories] = await store.runBatch([primary,
+export async function appDirectory(store: BatchRunner, admin: BatchStatement) {
+  const [, config, installations, repositories, pools] = await store.runBatch([admin,
     { sql: "SELECT revision, encrypted_config IS NOT NULL AS configured FROM github_app_config WHERE id = 1" },
     { sql: `SELECT installation_id AS id, account_login AS login, account_type AS type, suspended_at AS suspendedAt
             FROM github_installations ORDER BY account_login COLLATE NOCASE` },
     { sql: `SELECT repository_id AS id, installation_id AS installationId, full_name AS fullName, private, enabled
             FROM github_repositories ORDER BY installation_id, full_name COLLATE NOCASE` },
+    routeDirectory,
   ]);
-  return { revision: Number(config![0]!.revision), configured: !!config![0]!.configured, installations, repositories };
+  const routes = pools!.map(({ sets, repos, ...pool }) => ({
+    ...pool, labelSets: JSON.parse(String(sets)), repositories: JSON.parse(String(repos)),
+  }));
+  return { routes, revision: Number(config![0]!.revision), configured: !!config![0]!.configured, installations, repositories };
 }
 
 export async function changeApp(

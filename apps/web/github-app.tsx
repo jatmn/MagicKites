@@ -1,11 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { fetchResponse } from "./queries.ts";
+import { fetchJson, fetchResponse, queries } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
 import { Button } from "./ui/button.tsx";
 import { Card, CardTitle } from "./ui/card.tsx";
 
 const path = "/v1/settings/github-app";
 interface Directory {
+  routes: Route[];
   configured: boolean;
   revision: number;
   installations: { id: number; login: string; type: "User" | "Organization"; suspendedAt: number | null }[];
@@ -13,7 +15,7 @@ interface Directory {
 }
 
 export function Repositories({ data, busy, toggle }: {
-  data: Directory; busy: boolean; toggle(id: number, enabled: boolean): void;
+  data: Pick<Directory, "installations" | "repositories">; busy: boolean; toggle(id: number, enabled: boolean): void;
 }) {
   const byInstallation = new Map<number, Directory["repositories"]>();
   for (const repo of data.repositories) {
@@ -40,10 +42,97 @@ export function Repositories({ data, busy, toggle }: {
   })}</>;
 }
 
-export default function GitHubApp({ session }: { session: EditorSession }) {
+interface Route {
+  poolId: string;
+  poolRevision: number;
+  position: number;
+  labelSets: string[][];
+  repositories: number[];
+}
+
+export function RouteEditor({ route, repositories, busy, save }: {
+  route: Route; repositories: Directory["repositories"]; busy: boolean; save(route: Route): void;
+}) {
+  const [all, setAll] = useState(!route.repositories.length);
+  const [selection, setSelection] = useState(route.repositories);
+  const names = new Map(repositories.map(repo => [repo.id, repo.fullName + (repo.enabled ? "" : " (disabled)")]));
+  for (const id of route.repositories) if (!names.has(id)) names.set(id, "Unavailable repository #" + id);
+  return <form className="settings-form" onSubmit={event => {
+    event.preventDefault();
+    if (!all && !selection.length) return;
+    const values = new FormData(event.currentTarget);
+    const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
+      .map(line => line.split(",").map(label => label.trim()));
+    save({ ...route, position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
+  }}>
+    <label className="field">Label sets
+      <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
+      <span>One set per line, with commas between labels. The longest matching set wins.</span>
+    </label>
+    <label className="field">Pool order
+      <input name="position" type="number" min="0" step="1" required defaultValue={route.position} />
+      <span>For equally specific sets, lower numbers come first. Equal numbers use pool ID order.</span>
+    </label>
+    <fieldset className="choice">
+      <legend>Allowed repositories</legend>
+      <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />
+        All enabled repositories, including future ones</label>
+      {!all && [...names].map(([id, name]) => <label key={id}>
+        <input type="checkbox" checked={selection.includes(id)} onChange={event => setSelection(event.target.checked
+          ? [...selection, id] : selection.filter(value => value !== id))} /> {name}
+      </label>)}
+      {!all && !selection.length && <small>Choose at least one repository.</small>}
+    </fieldset>
+    <Button type="submit" disabled={busy || (!all && !selection.length)}>Save pool routing</Button>
+  </form>;
+}
+
+interface UnroutedPage {
+  jobs: { id: number; runId: number; repository: string; labels: string[] }[];
+  next: number | null;
+}
+
+export function UnroutedList({ jobs }: Pick<UnroutedPage, "jobs">) {
+  if (!jobs.length) return <p>No unrouted jobs on this page.</p>;
+  return <div className="table-wrap" tabIndex={0} role="region" aria-label="Unrouted GitHub jobs">
+    <table className="jobs-table">
+      <thead><tr><th>Repository</th><th>Job</th><th>Requested labels</th></tr></thead>
+      <tbody>{jobs.map(job => <tr key={job.id}>
+        <td>{job.repository}</td>
+        <td><a target="_blank" rel="noopener noreferrer"
+          href={`https://github.com/${job.repository}/actions/runs/${job.runId}/job/${job.id}`}>#{job.id}</a></td>
+        <td>{job.labels.join(", ") || "No labels"}</td>
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+function UnroutedJobs({ viewer, revision }: { viewer: number; revision: number }) {
+  const [before, setBefore] = useState<number | null>(null);
+  const url = path + "?unrouted=1" + (before === null ? "" : "&before=" + before);
+  const query = useQuery({
+    queryKey: ["github-unrouted", viewer, revision, url], queryFn: ({ signal }) => fetchJson<UnroutedPage>(url, signal),
+    gcTime: 0, refetchInterval: 30_000,
+  }, queries);
+  return <>
+    <p>These queued jobs have no matching pool. They remain available to other runners.</p>
+    {query.isError ? <p role="alert">Couldn’t load unrouted jobs.</p>
+      : query.data ? <UnroutedList jobs={query.data.jobs} /> : <p>Loading jobs…</p>}
+    <div className="settings-actions">
+      <Button disabled={query.isFetching} onClick={() => void query.refetch()}>Refresh jobs</Button>
+      {before !== null && <Button onClick={() => setBefore(null)}>Newest jobs</Button>}
+      {query.data?.next && <Button onClick={() => setBefore(query.data!.next)}>Older jobs</Button>}
+    </div>
+  </>;
+}
+
+export default function GitHubApp({ session }: { session: EditorSession & { githubUserId: number } }) {
   const [data, setData] = useState<Directory>();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [poolId, setPoolId] = useState("");
+  const [showJobs, setShowJobs] = useState(false);
+  const route = data?.routes.find(row => row.poolId === poolId) ?? data?.routes[0];
 
   async function update(change?: object, signal?: AbortSignal) {
     setBusy(true);
@@ -105,6 +194,24 @@ export default function GitHubApp({ session }: { session: EditorSession }) {
     </details>}
     {data?.configured && <Repositories data={data} busy={busy}
       toggle={(id, enabled) => void update({ action: "repository", id, enabled })} />}
+    {data?.configured && <>
+      <details>
+        <summary>Pool routing</summary>
+        {route ? <>
+          <label className="field">GitHub or shared pool
+            <select value={route.poolId} disabled={busy} onChange={event => setPoolId(event.target.value)}>
+              {data.routes.map(row => <option key={row.poolId} value={row.poolId}>{row.poolId} · order {row.position}</option>)}
+            </select>
+          </label>
+          <RouteEditor key={JSON.stringify([route.poolId, data.revision])} route={route}
+            repositories={data.repositories} busy={busy} save={value => void update({ action: "routing", ...value })} />
+        </> : <p>Create a GitHub or shared pool to configure routing.</p>}
+      </details>
+      <details onToggle={event => setShowJobs(event.currentTarget.open)}>
+        <summary>Unrouted GitHub jobs</summary>
+        {showJobs && <UnroutedJobs key={data.revision} viewer={session.githubUserId} revision={data.revision} />}
+      </details>
+    </>}
     <div className="settings-actions">
       {data?.configured && <Button disabled={busy} onClick={() => void update({ action: "refresh" })}>Refresh from GitHub</Button>}
       <Button disabled={busy} onClick={() => void update()}>Reload settings</Button>
