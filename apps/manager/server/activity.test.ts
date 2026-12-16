@@ -1,3 +1,4 @@
+import { createApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -602,4 +603,52 @@ test("missing Bunny Statistics permission raises one specific alert and suppress
     poolId: "pool-b",
     severity: "warning",
   }));
+});
+
+test("API pressure is admin only, uses the alert lifecycle and clears after recovery or reset", async () => {
+  let clock = now;
+  const store = new SqliteControlStore(":memory:", () => clock);
+  cleanup.push(() => store.close());
+  store.applyMigrations(store.claimLease("usage", 86_400_000)!);
+  const route = createActivityRoutes({
+    now: () => clock, store, grants: new GitHubGrants("1:admin:*,2:manager:*,3:admin:pool-a"),
+    readPrincipal: async request => ({ githubUserId: Number(request.headers.get("x-id")), login: "fixture", role: request.headers.get("x-id") === "2" ? "manager" : "admin" }),
+    readPools: async () => [], bunny: { getLogs: async () => ({ items: [], nextOffset: null }) },
+  });
+  const get = async (id = 1, action?: string, key?: string) => {
+    const response = await route(new Request("https://manager.test/v1/alerts" + (action ? "/" + action : ""), {
+      headers: { "x-id": String(id), "Content-Type": "application/json" },
+      method: action ? "POST" : "GET", body: action ? JSON.stringify({ keys: [key] }) : undefined,
+    }));
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const usage = createApiUsage(store, () => clock);
+  const read = usage.client("Buildkite")("fleet");
+  const sample = (remaining: string) => read("success", new Headers({
+    "RateLimit-Limit": "100", "RateLimit-Remaining": remaining, "RateLimit-Reset": "60",
+  }));
+  sample("20");
+  usage.client("Bunny")("scaling")("rate-limited");
+  await usage.flush();
+  const high = "api-rate-limit:Buildkite:REST:organization";
+  const limited = "api-rate-limit:Bunny:REST:limited";
+  const initial = await get();
+  expect(initial.alerts).toContainEqual(expect.objectContaining({ key: high, link: "#/settings/api-usage" }));
+  expect(initial.alerts).toContainEqual(expect.objectContaining({ key: limited }));
+  for (const id of [2, 3]) expect(JSON.stringify(await get(id))).not.toContain("api-rate-limit");
+  expect((await get(1, "acknowledge", high)).alerts).toContainEqual(expect.objectContaining({ key: high, status: "acknowledged" }));
+  expect(JSON.stringify((await get(1, "dismiss", limited)).alerts)).not.toContain(limited);
+  clock += 10_000;
+  sample("21");
+  await usage.flush();
+  const recovered = await get();
+  expect(recovered.resolved).toContainEqual(expect.objectContaining({ key: high }));
+  expect(JSON.stringify(recovered.alerts)).not.toContain(limited);
+  clock += 5 * 60_000;
+  sample("5");
+  await usage.flush();
+  expect((await get()).alerts).toContainEqual(expect.objectContaining({ key: high, status: "open" }));
+  clock += 60_000;
+  expect((await get()).resolved).toContainEqual(expect.objectContaining({ key: high }));
 });

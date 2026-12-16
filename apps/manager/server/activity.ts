@@ -182,6 +182,7 @@ function buildAlertsSnapshot(reconciled: { active: ReconciledAlert[]; resolved: 
 }
 
 function canSeeEvent(grant: GrantSummary, event: { kind: string; poolId?: string | null }) {
+  if (event.kind === "api-rate-limit") return grant.role === "admin" && grant.pools === "*" && !grant.scopes;
   if (event.kind !== "budget" && !event.kind.startsWith("budget-")) return true;
   const pools = allowedPools(grant, "view-usage");
   return pools === "*" || Boolean(event.poolId && pools.includes(event.poolId));
@@ -189,7 +190,8 @@ function canSeeEvent(grant: GrantSummary, event: { kind: string; poolId?: string
 
 // Filter after reconciliation so hiding an alert from a viewer never resolves it for another user.
 function visibleAlerts(grant: GrantSummary, snapshot: AlertsSnapshot) {
-  if (!grant.scopes) return snapshot;
+  // Explicit pool lists already exclude fleet-only alerts during reconciliation.
+  if (!grant.scopes && (grant.pools !== "*" || grant.role === "admin")) return snapshot;
   return buildAlertsSnapshot({
     active: snapshot.alerts.filter(alert => canSeeEvent(grant, alert)),
     resolved: snapshot.resolved.filter(alert => canSeeEvent(grant, alert)),
@@ -231,6 +233,16 @@ export function computeAlerts(input: {
     return found?.power?.off === true && found.inFlight === 0 && (found.power.remaining ?? 0) === 0;
   };
 
+  for (const { provider, api, scope } of facts.apiPressure ?? []) {
+    const key = stableAlertKey(["api-rate-limit", provider, api, scope]);
+    alerts.push({
+      key, kind: "api-rate-limit", severity: "warning", link: "#/settings/api-usage",
+      eventFingerprint: key,
+      message: scope === "limited"
+        ? `${provider} ${api} rate-limited the manager in the last five minutes.`
+        : `${provider} ${api} has used at least 80% of its ${scope} quota.`,
+    });
+  }
   if (facts.githubStale) {
     alerts.push({
       key: "github-reconcile-stale",

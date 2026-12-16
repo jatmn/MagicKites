@@ -1,3 +1,4 @@
+import { apiPressure } from "./api-usage.ts";
 import { parseStoredScalingPolicy, type PoolPolicyNotice } from "../activity/policy.ts";
 import type { BatchRow, BatchRunner, BatchStatement } from "./batch";
 import type { InventoryFailure } from "./operations.ts";
@@ -333,6 +334,7 @@ export async function readActivity(store: BatchRunner, poolIds: "*" | readonly s
 
 export interface AlertFacts {
   githubStale?: number;
+  apiPressure?: Array<{ provider: string; api: string; scope: string }>;
   /** The control loop's last heartbeat, or null before its first pass. */
   heartbeatAt: number | null;
   /** Unfinished operations well past their deadline, such as a drain waiting on a job. */
@@ -370,7 +372,7 @@ export async function readAlertFacts(
   options?: { databaseBytes?: number | null },
 ): Promise<AlertFacts> {
   const args = { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds) };
-  const [lease, overdue, quota, registration, controlFailures, github] = await store.runBatch([
+  const [lease, overdue, quota, registration, controlFailures, github, pressure] = await store.runBatch([
     { sql: "SELECT last_heartbeat_at AS at FROM manager_lease WHERE id = 1" },
     {
       sql: `SELECT id, pool_id AS poolId, kind, deadline FROM operations
@@ -412,6 +414,7 @@ export async function readAlertFacts(
             WHERE $all = 1 AND enabled = 1 AND suspended_at IS NULL AND coalesce(last_reconciled_at, reconcile_started_at) < $since`,
       args: { $all: args.$all, $since: now - 15 * 60_000 },
     },
+    ...(poolIds === "*" ? [apiPressure(now)] : []),
   ]);
   const heartbeat = lease![0]?.at;
   const latest = quota![0];
@@ -419,6 +422,7 @@ export async function readAlertFacts(
     ? (options.databaseBytes ?? null)
     : await readDatabaseBytes(store);
   return {
+    apiPressure: pressure?.map(row => ({ provider: String(row.provider), api: String(row.api), scope: String(row.scope) })),
     githubStale: Number(github![0]?.stale ?? 0),
     heartbeatAt: heartbeat === null || heartbeat === undefined ? null : Number(heartbeat),
     overdue: overdue!.map((row) => ({ id: String(row.id), poolId: String(row.poolId), kind: String(row.kind), deadline: Number(row.deadline) })),
@@ -518,6 +522,7 @@ export interface ReconcileAlertsOptions {
 /** Fleet-wide alert kinds visible only to callers with wildcard (`*`) pool access. */
 export const fleetOnlyAlertKinds = new Set([
   "github-reconcile-stale",
+  "api-rate-limit",
   "inventory-startup-failed",
   "bunny-statistics-permission-missing",
   "budget-hold",

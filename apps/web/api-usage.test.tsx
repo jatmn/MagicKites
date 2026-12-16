@@ -1,0 +1,36 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { safeAlertLink } from "./activity-model.ts";
+import { parseDashboardRoute } from "./dashboard-navigation.ts";
+import { ApiReport } from "./api-usage.tsx";
+
+test("API usage links to Settings and shows quota headroom, missing headers, combined purposes and failures", () => {
+  const link = safeAlertLink({ kind: "api-rate-limit", severity: "warning", message: "Limited", link: "#/settings/api-usage" });
+  expect(link?.label).toContain("API usage");
+  expect(parseDashboardRoute(link!.href)).toEqual({ section: "settings" });
+  const html = renderToStaticMarkup(<ApiReport data={{
+    from: 0, to: 119_000, width: 60_000,
+    quotas: [
+      { provider: "Buildkite", api: "GraphQL", scope: "organization", observedAt: 1_000, limit: 100, remaining: 20, resetAt: 301_000, complexity: null },
+      { provider: "Buildkite", api: "GraphQL", scope: "query", observedAt: 1_000, limit: null, remaining: null, resetAt: null, complexity: 42 },
+    ],
+    buckets: [
+      { at: 0, provider: "Buildkite", api: "GraphQL", purpose: "fleet", requests: 3, limited: 1, errors: 0 },
+      { at: 0, provider: "Bunny", api: "REST", purpose: "fleet", requests: 3, limited: 0, errors: 2 },
+      { at: 60_000, provider: "Buildkite", api: "REST", purpose: "jobs", requests: 2, limited: 0, errors: 0 },
+    ],
+  }} />);
+  for (const text of ["80% used", "20 of 100 remaining", "Reset ", "42 points", "No rate-limit headers reported.",
+    "8 requests", "Fleet observation", "Jobs", "6 requests · 1 rate-limited · 2 errors", "75%", "25%", "Requests per minute"]) {
+    expect(html).toContain(text);
+  }
+});
+
+test("API usage labels log reads separately from fleet observations", () => {
+  const html = renderToStaticMarkup(<ApiReport data={{
+    from: 0, to: 1_000, width: 60_000, quotas: [],
+    buckets: [{ at: 0, provider: "Bunny", api: "REST", purpose: "logs", requests: 1, limited: 0, errors: 0 }],
+  }} />);
+  expect(html).toContain("Runner logs");
+  expect(html).not.toContain("Fleet observation");
+});

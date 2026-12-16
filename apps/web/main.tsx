@@ -49,6 +49,7 @@ type RunnerDetailBundle = {
 const roleLabels: Record<Session["role"], string> = {
   "read-only": "Read-only", manager: "Manager", admin: "Admin",
 };
+const ApiUsage = lazy(() => import("./api-usage.tsx"));
 const GitHubApp = lazy(() => import("./github-app.tsx"));
 const Users = lazy(() => import("./users.tsx"));
 const Savings = lazy(() => import("./savings.tsx").catch(() => ({
@@ -1001,13 +1002,17 @@ export function startDashboard(options?: StartDashboardOptions) {
         autoOpenedSetup = true;
         create();
       }
-    } else if (section === "settings" && data && session && canViewPolicy) {
+    } else if (section === "settings" && session && canViewPolicy) {
+      const admin = session.role === "admin" && session.pools === "*" && !session.scopes;
       lead = <>
-        {session.role === "admin" && session.pools === "*" && !session.scopes && <Suspense fallback={<p>Loading GitHub App settings…</p>}>
+        {admin && <Suspense fallback={<p>Loading API usage…</p>}>
+          <ApiUsage key={session.githubUserId} />
+        </Suspense>}
+        {admin && data && <Suspense fallback={<p>Loading GitHub App settings…</p>}>
           <GitHubApp key={session.githubUserId} session={session} />
         </Suspense>}
-        <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
-          settings={(target) => openSettingsDialog(target, session, "settings")} />
+        {data && <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
+          settings={(target) => openSettingsDialog(target, session, "settings")} />}
       </>;
     }
     if (section !== "setup") autoOpenedSetup = false;
@@ -1532,6 +1537,7 @@ export function startDashboard(options?: StartDashboardOptions) {
     if (route.section === "history") void queries.invalidateQueries({ queryKey: ["manager-history"] });
     if (route.section === "settings" && currentSession) {
       void queries.invalidateQueries({ queryKey: ["manager-capacity"] });
+      void queries.invalidateQueries({ queryKey: ["api-usage"] });
       loadFleetCapacity(currentSession);
     }
     alerts.refresh();

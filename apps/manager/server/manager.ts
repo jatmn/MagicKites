@@ -1,3 +1,4 @@
+import { apiWindows, readApiUsage } from "../../../packages/control/store/api-usage.ts";
 import { createGitHubApp } from "./github-app.ts";
 import { createAccess } from "./access.ts";
 import { AnalyticsLive, liveAnalyticsBucket } from "./analytics-live.ts";
@@ -484,8 +485,8 @@ export function createManager(parts: ManagerParts) {
     }
   }
 
-  async function listInventory(signal?: AbortSignal) {
-    const apps = await parts.bunny.listApps(signal);
+  async function listInventory(signal?: AbortSignal, purpose: "fleet" | "setup" = "fleet") {
+    const apps = await parts.bunny.listApps(signal, purpose);
     inventorySuccesses++;
     updatePermissionFromLive("listApps", { status: "ok" });
     if (inventoryStartupFailure !== null) {
@@ -656,10 +657,10 @@ export function createManager(parts: ManagerParts) {
         ? await listActiveRunnerApps(parts.store).then((apps) => apps[0]?.appId ?? null, () => null)
         : null;
       const report = await probeBunnyPermissions({
-        listApps: (signal) => listInventory(signal),
-        getApp: (appId, signal) => parts.bunny.getApp(appId, signal),
-        getCharts: (appId, query, signal) => parts.bunny.getCharts(appId, query, signal),
-        getSummary: (appId, signal) => parts.bunny.getSummary(appId, signal),
+        listApps: (signal) => listInventory(signal, "setup"),
+        getApp: (appId, signal) => parts.bunny.getApp(appId, signal, "setup"),
+        getCharts: (appId, query, signal) => parts.bunny.getCharts(appId, query, signal, "setup"),
+        getSummary: (appId, signal) => parts.bunny.getSummary(appId, signal, "setup"),
         checkKeyScopes: (zones, signal) => parts.bunny.checkKeyScopes(zones, signal),
       }, { preferredAppId, now, signal: options.signal, zones: config.bunnyZones });
 
@@ -757,6 +758,16 @@ export function createManager(parts: ManagerParts) {
     publicUrl: config.publicUrl,
     access: request => access.handle(request, auth),
     githubSettings: githubApp.settings,
+    apiUsage: async request => {
+      if (request.method !== "GET") return Response.json({ error: "method-not-allowed" }, { status: 405 });
+      const user = await auth.readPrincipal(request);
+      if (!user) return Response.json({ error: "authentication-required" }, { status: 401 });
+      const admin = await access.adminGuard(user.githubUserId);
+      if (!admin) return Response.json({ error: "forbidden" }, { status: 403 });
+      const range = new URL(request.url).searchParams.get("range") ?? "24h";
+      if (!Object.hasOwn(apiWindows, range)) return Response.json({ error: "invalid-range" }, { status: 400 });
+      return Response.json(await readApiUsage(parts.store, now(), range as keyof typeof apiWindows, admin));
+    },
     githubEvent: githubApp.events,
     auth: (request, peer) => auth.handle(request, () => {
       const wait = logoutReads.blockedFor(peer);

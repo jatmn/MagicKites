@@ -50,6 +50,17 @@ receipts to attribute late completions. Buildkite observations older than
 a day are pruned in bounded batches once their claims have ended.
 Provider credentials and JIT payloads stay outside the ledger.
 
+The manager batches outgoing API counts every 15 seconds. Each process writes
+its own cumulative minute totals. Replaying a batch after an ambiguous commit
+keeps one copy, and concurrent managers contribute separate counts. Each flush
+moves complete hours older than the 24-hour view into hourly totals across
+writers in the same transaction. The 30-day view combines those totals with
+recent minutes across 720 hours including the current hour. The flush also
+prunes expired hours. A crash may lose
+unflushed observations. During a database outage the manager retries up to one
+hour of counters in memory. Only the latest numeric quota sample per scope is
+stored, separately from request counts.
+
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image
 from the previous release can be rolled back onto a schema the newer release

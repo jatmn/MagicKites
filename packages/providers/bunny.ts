@@ -1,6 +1,6 @@
 import {
-  invalidWrite, ProviderError, providerFailure, ProviderWriteError, readProviderJson, sendProviderWrite,
-  type ProviderFailure, type ProviderFetch,
+  invalidWrite, ProviderError, providerFailure, ProviderWriteError, providerHttp,
+  type ProviderFailure, type ApiMeter, type ProviderFetch,
 } from "./http.ts";
 
 const apiRoot = "https://api.bunny.net/mc/";
@@ -12,6 +12,7 @@ const maxLogOffset = 2_147_483_647;
 interface BunnyClientOptions {
   accessKey: string;
   fetch?: ProviderFetch;
+  meter?: ApiMeter;
   writeTimeoutMs?: number;
 }
 
@@ -301,6 +302,7 @@ export interface BunnyZoneKeys {
 export class BunnyClient {
   #accessKey: string;
   #fetch: ProviderFetch;
+  readonly #http: ReturnType<typeof providerHttp>;
 
   constructor(options: BunnyClientOptions) {
     if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
@@ -308,13 +310,16 @@ export class BunnyClient {
     }
     this.#accessKey = options.accessKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#http = providerHttp(options.meter);
   }
 
-  async #read(path: string, query?: URLSearchParams, signal?: AbortSignal) {
+  async #read(path: string, query: URLSearchParams | undefined, signal: AbortSignal | undefined,
+    purpose: "analytics" | "fleet" | "setup" | "logs") {
     const url = new URL(path, apiRoot);
     if (query) url.search = query.toString();
-    return readProviderJson({
+    return this.#http.readJson({
       url,
+      purpose,
       fetch: this.#fetch,
       signal,
       headers: { AccessKey: this.#accessKey },
@@ -335,7 +340,8 @@ export class BunnyClient {
       const permission = typeof expected === "string" ? expected : "No access" as const;
       const meta = { id, label, permission };
       try {
-        await readProviderJson({
+        await this.#http.readJson({
+          purpose: "setup",
           url: new URL(path, apiRoot), headers: { AccessKey: accessKey }, fetch: this.#fetch,
           signal, successStatus: 200, discardBody: true, retry: false,
         });
@@ -368,7 +374,7 @@ export class BunnyClient {
   }
 
   async getPodLimits(signal?: AbortSignal): Promise<{ cpuMillis: number | null; memoryBytes: number | null }> {
-    const limits = record(await this.#read("limits", undefined, signal));
+    const limits = record(await this.#read("limits", undefined, signal, "setup"));
     return {
       cpuMillis: optionalCount(limits.maxCpuMilliCoresPerPod),
       memoryBytes: optionalCount(limits.maxMemoryBytesPerPod),
@@ -376,7 +382,7 @@ export class BunnyClient {
   }
 
   async listRegistries(signal?: AbortSignal): Promise<BunnyRegistryChoice[]> {
-    const result = record(await this.#read("registries", undefined, signal));
+    const result = record(await this.#read("registries", undefined, signal, "setup"));
     // Registry objects also contain account identifiers and credential hints.
     return items(result.items).map((entry) => {
       const registry = record(entry);
@@ -392,11 +398,12 @@ export class BunnyClient {
         throw new ProviderError("invalid-response");
       }
       return { id, name: text(region.name), hasCapacity: region.hasCapacity };
-    }, signal);
+    }, signal, "setup");
   }
 
   async #readRegistry(path: string, body: object, signal?: AbortSignal) {
-    return readProviderJson({
+    return this.#http.readJson({
+      purpose: "releases",
       url: new URL(`registries/${path}`, apiRoot), fetch: this.#fetch, signal,
       headers: { AccessKey: this.#accessKey }, body,
     });
@@ -447,18 +454,18 @@ export class BunnyClient {
     return result.digest;
   }
 
-  async listApps(signal?: AbortSignal) {
-    return this.#listPages("apps", parseAppItem, signal);
+  async listApps(signal?: AbortSignal, purpose: "fleet" | "setup" = "fleet") {
+    return this.#listPages("apps", parseAppItem, signal, purpose);
   }
 
-  async #listPages<T extends { id: string }>(path: string, parse: (entry: unknown) => T, signal?: AbortSignal): Promise<T[]> {
+  async #listPages<T extends { id: string }>(path: string, parse: (entry: unknown) => T, signal: AbortSignal | undefined, purpose: "fleet" | "setup"): Promise<T[]> {
     const entries: T[] = [];
     const ids = new Set<string>();
     const cursors = new Set<string>();
     const query = new URLSearchParams({ limit: String(pageSize) });
     let expectedTotal: number | null = null;
     for (let page = 0; page < maxListPages; page++) {
-      const result = record(await this.#read(path, query, signal));
+      const result = record(await this.#read(path, query, signal, purpose));
       const pageTotal = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
       expectedTotal ??= pageTotal;
       if (pageTotal !== null && pageTotal !== expectedTotal) throw new ProviderError("invalid-response");
@@ -482,23 +489,23 @@ export class BunnyClient {
     throw new ProviderError("invalid-response");
   }
 
-  async getApp(appId: string, signal?: AbortSignal) {
-    const app = parseApp(await this.#read(appPath(appId), undefined, signal));
+  async getApp(appId: string, signal?: AbortSignal, purpose: "fleet" | "setup" = "fleet") {
+    const app = parseApp(await this.#read(appPath(appId), undefined, signal, purpose));
     if (app.id !== appId) throw new ProviderError("invalid-response");
     return app;
   }
 
-  async getOverview(appId: string, signal?: AbortSignal) {
-    return parseOverview(await this.#read(`${appPath(appId)}/overview`, undefined, signal));
+  async getOverview(appId: string, signal?: AbortSignal, purpose: "fleet" | "analytics" = "fleet") {
+    return parseOverview(await this.#read(`${appPath(appId)}/overview`, undefined, signal, purpose));
   }
 
-  async getCharts(appId: string, options: BunnyChartsQuery, signal?: AbortSignal) {
+  async getCharts(appId: string, options: BunnyChartsQuery, signal?: AbortSignal, purpose: "analytics" | "setup" = "analytics") {
     const query = rangeParams(options, "fromDate", "toDate");
     if (!["Minute", "Hourly", "Daily"].includes(options.granularity)) {
       throw new ProviderError("invalid-request");
     }
     query.set("granularity", options.granularity);
-    return parseCharts(await this.#read(`${appPath(appId)}/statistics/charts`, query, signal));
+    return parseCharts(await this.#read(`${appPath(appId)}/statistics/charts`, query, signal, purpose));
   }
 
   async getLogs(appId: string, options: BunnyLogsQuery, signal?: AbortSignal) {
@@ -519,7 +526,7 @@ export class BunnyClient {
     query.set("limit", String(limit));
     query.set("offset", String(offset));
 
-    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal));
+    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal, "logs"));
     const logs = items(result.items);
     const nextOffset = result.meta == null ? null : optionalCount(record(result.meta).nextOffset);
     if (logs.length > limit ||
@@ -529,8 +536,8 @@ export class BunnyClient {
     return { items: logs.map(parseLog), nextOffset };
   }
 
-  async getSummary(appId: string, signal?: AbortSignal) {
-    const summary = record(await this.#read(`${appPath(appId)}/summary`, undefined, signal));
+  async getSummary(appId: string, signal?: AbortSignal, purpose: "analytics" | "setup" = "analytics") {
+    const summary = record(await this.#read(`${appPath(appId)}/summary`, undefined, signal, purpose));
     return { monthlyCost: quantity(summary.monthlyCost) };
   }
 }
@@ -884,6 +891,7 @@ function inspectBunnyError(body: unknown) {
 export class BunnyWriteClient {
   #accessKey: string;
   #fetch: ProviderFetch;
+  readonly #http: ReturnType<typeof providerHttp>;
   #writeTimeoutMs?: number;
 
   constructor(options: BunnyClientOptions) {
@@ -892,6 +900,7 @@ export class BunnyWriteClient {
     }
     this.#accessKey = options.accessKey;
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#http = providerHttp(options.meter);
     this.#writeTimeoutMs = options.writeTimeoutMs;
   }
 
@@ -974,9 +983,10 @@ export class BunnyWriteClient {
         },
       } : {}),
     }));
-    const { status, data } = await sendProviderWrite({
+    const { status, data } = await this.#http.write({
       url: new URL("apps", apiRoot),
       method: "POST",
+      purpose: "scaling",
       fetch: this.#fetch,
       timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },
@@ -1013,9 +1023,10 @@ export class BunnyWriteClient {
    */
   async deleteApp(appId: string): Promise<void> {
     if (typeof appId !== "string" || !/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
-    await sendProviderWrite({
+    await this.#http.write({
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",
+      purpose: "scaling",
       fetch: this.#fetch,
       timeoutMs: this.#writeTimeoutMs,
       headers: { AccessKey: this.#accessKey },

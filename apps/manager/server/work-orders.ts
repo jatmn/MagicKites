@@ -72,7 +72,7 @@ export function createWorkOrders(options: {
           if (!options.buildkite.createQueueAgentToken) return empty(503);
           const expires = new Date(Math.floor(options.now() / 1000) * 1000 + 300_000).toISOString();
           const agentToken = await options.buildkite.createQueueAgentToken(String(reservation.cluster_id),
-            String(reservation.queue_id), "MagicKites " + claimId, AbortSignal.timeout(5000), expires);
+            String(reservation.queue_id), "MagicKites " + claimId, AbortSignal.timeout(5000), expires, "jobs");
           order = { source: "buildkite", jobId: reservation.external_id, agentToken };
         }
         const payload = JSON.stringify({ action: "run", claimId, ...order });

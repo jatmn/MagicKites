@@ -156,6 +156,7 @@ export function safeAlertLink(alert: AlertView): { href: string; label: string }
     : href.startsWith("#/jobs") ? "View jobs →"
     : href === "#/usage/budgets" ? "View budgets →"
     : href.startsWith("#/usage") ? "View costs →"
+    : href === "#/settings/api-usage" ? "View API usage →"
     : href === "#/settings" ? "Open settings →"
     : href === "#/activity" ? "View activity →"
     : "Open details →";
