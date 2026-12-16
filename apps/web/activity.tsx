@@ -4,9 +4,9 @@ import { useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   activityCategory, activityToCsv, activityToJson, alertFilterCounts, alertKey, canManageAlert, countOpenAlerts,
-  describeActivity, describeEventKind, describeOperationAction, filterActivityEntries, filterAlertsByStatus,
-  formatOperationDuration, operationDurationMs, safeAlertLink, type ActivityFilter, type ActivityView,
-  type AlertSession, type AlertStatusFilter, type AlertsPayload, type AlertView,
+  describeActivity, describeEventKind, describeOperationAction, describeOperationCode, filterActivityEntries,
+  filterAlertsByStatus, formatOperationDuration, operationDurationMs, safeAlertLink, type ActivityFilter,
+  type ActivityView, type AlertSession, type AlertStatusFilter, type AlertsPayload, type AlertView,
 } from "./activity-model.ts";
 import { activityLabels } from "./dashboard-labels.ts";
 import { dashboardHref } from "./dashboard-navigation.ts";
@@ -257,6 +257,10 @@ export function AlertsPanel({ data, session, onUpdated, initialFilter = "open" }
                 {alert.runnerName && <span className="meta-pill">{alert.runnerName}</span>}
               </div>
               <p className="alert-message">{alert.message}</p>
+              {alert.technicalDetail && <details className="technical-details">
+                <summary>Technical details</summary>
+                <p className="muted"><code>{alert.technicalDetail}</code></p>
+              </details>}
               <div className="alert-meta muted">
                 {alert.firstSeenAt !== undefined && <span>
                   {count > 1 || (alert.lastSeenAt !== undefined && alert.lastSeenAt !== alert.firstSeenAt)
@@ -387,7 +391,25 @@ function ActivityTable({ entries }: { entries: ActivityView[] }) {
                 {duration !== null && <span className="meta-pill meta-duration" title="Action duration">{formatOperationDuration(duration)}</span>}
               </div>
             </td>
-            <td>{describeActivity(entry)}</td>
+            <td>
+              <span>{describeActivity(entry)}</span>
+              {entry.operation && (entry.operation.errorCode || entry.operation.lastOutcome || entry.operation.inventoryFailure) && (
+                <details className="technical-details">
+                  <summary>Technical details</summary>
+                  <p className="muted">
+                    {[
+                      `action: ${entry.action}`,
+                      `phase: ${entry.operation.phase}`,
+                      entry.operation.errorCode ? `code: ${entry.operation.errorCode}` : null,
+                      entry.operation.lastOutcome ? `outcome: ${entry.operation.lastOutcome}` : null,
+                      entry.operation.inventoryFailure
+                        ? `bunny: ${[entry.operation.inventoryFailure.kind, entry.operation.inventoryFailure.status ? `HTTP ${entry.operation.inventoryFailure.status}` : null, entry.operation.inventoryFailure.providerCode ?? null].filter(Boolean).join(" · ")}`
+                        : null,
+                    ].filter(Boolean).join(" · ")}
+                  </p>
+                </details>
+              )}
+            </td>
           </tr>;
         })}</tbody>
       </table>
@@ -405,10 +427,23 @@ function SelectedActivity({ target }: { target: ActivityTarget }) {
   }, queries);
   return <section className="analytics-detail" aria-label="Selected Activity event">
     <h3>Selected event</h3>
-    {isPending ? <p role="status">Loading event…</p> : isError || !data ? <p role="status">This event is unavailable.</p> :
+    {isPending ? <p role="status">Loading event…</p> : isError || !data ? <p role="status">This event is unavailable.</p> : <>
       <p><time dateTime={new Date(data.event.at).toISOString()}>{dateTime.format(data.event.at)}</time>
         {" · "}{data.event.poolId}{" · "}{describeEventKind(data.event.kind)}{" · "}{describeOperationAction(data.event.action)}
-      </p>}
+        {data.event.outcome ? ` · ${describeOperationCode(data.event.outcome)}` : ""}
+      </p>
+      <details className="technical-details">
+        <summary>Technical details</summary>
+        <p className="muted">
+          {[
+            `id: ${data.event.id}`,
+            `kind: ${data.event.kind}`,
+            `action: ${data.event.action}`,
+            data.event.outcome ? `outcome: ${data.event.outcome}` : null,
+          ].filter(Boolean).join(" · ")}
+        </p>
+      </details>
+    </>}
     <a href="#/activity">Clear selected event</a>
   </section>;
 }

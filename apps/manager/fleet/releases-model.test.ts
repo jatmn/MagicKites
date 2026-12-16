@@ -26,6 +26,7 @@ test("MagicKites's update notice and a failed check are worded for the reader", 
   expect(managerNotice(view({ manager: { version: "0.3.0", updateAvailable: false } }))).toBeNull();
   expect(checkProblem(view({}))).toBeNull();
   expect(checkProblem(view({ error: "unavailable" }))).toBe("Couldn't check for new versions: GitHub couldn't be reached.");
+  expect(checkProblem(view({ error: "unexpected-gateway-error" }))).toBe("Couldn't check for new versions: unexpected gateway error.");
   expect(registryNotice(view({}))).toBeNull();
   expect(registryNotice(view({ registryConfigured: false }))).toContain("Bunny image registry");
 });

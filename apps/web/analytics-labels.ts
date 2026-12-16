@@ -9,8 +9,9 @@ export interface LabelSpec {
  * Centralized plain-language labels and explanatory tooltips for Analytics,
  * Fleet totals, and the global CommandStrip (Issues #159, #165).
  *
- * Displayed labels strictly avoid Rule 9 infrastructure jargon; tooltips may
- * explain technical terms and name the data source for operators who want details.
+ * Plain-language dashboard copy policy (#165): displayed labels avoid
+ * technical/vendor jargon; tooltips may explain technical terms and name the
+ * data source for operators who want details.
  */
 export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   runners: {

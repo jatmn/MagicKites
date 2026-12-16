@@ -40,7 +40,7 @@ import {
 import { RateCardForm, UsageDetails, type UsageResponse } from "./usage.tsx";
 import { computeAlerts } from "../manager/server/activity.ts";
 
-/** Rule 9 banned jargon across all visible dashboard text (technical terms belong only in tooltips). */
+/** Plain-language dashboard copy policy (#165): banned technical/vendor jargon in visible UI text (tooltips and collapsed technical-details disclosures are allowed). */
 const bannedJargon = new RegExp(
   [
     "\\bephemeral\\b",
@@ -202,7 +202,7 @@ const sampleReport: AnalyticsResponse = {
   rateCardMissing: false,
 };
 
-test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label contains Rule 9 banned jargon", () => {
+test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label violates the plain-language copy policy (#165)", () => {
   const catalogLabels = [
     ...allDisplayedAnalyticsLabels(),
     ...allDisplayedDashboardLabels(),
@@ -235,7 +235,12 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     formatFailure(422, { error: "invalid-field", field: "ramBlockHour" }),
     formatFailure(404, { error: "job-not-found" }),
     formatFailure(502, { error: "reorder-requeue-failed" }),
+    formatFailure(422, { field: "customMemoryLimit" }),
     formatFailure(500, { error: "some-unknown-code" }),
+    formatFailure(500, { error: "pod-drain-headroom-error" }),
+    describeOperationCode("application-quota")!,
+    describeOperationCode("fleet-stopped")!,
+    describeOperationCode("runners-not-ready")!,
     describeOperationCode("pool-ceiling")!,
     describeOperationCode("fleet-ceiling")!,
     describeOperationCode("pod-resource-limit-exceeded")!,
@@ -244,6 +249,8 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     describeOperationCode("container-unhealthy-rate-limited")!,
     describeOperationCode("container-digest-mismatch")!,
     describeOperationCode("container-env-unreadable")!,
+    describeOperationCode("unmapped-engine-reason")!,
+    describeOperationCode("custom-pod-drain-code")!,
     describeActivity({
       at: 1, kind: "operation", poolId: "pool-a", actor: "system:control-loop", action: "scale",
       operation: { id: "op1", phase: "needs_attention", reason: "loop", target: { runners: 2 }, errorCode: "registration-timeout", finished: true, uncertain: false, lastOutcome: "registration-timeout" },
@@ -281,6 +288,9 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     checkProblem({
       latest: null, checkedAt: 1, error: "unavailable", manager: { version: "1.1.0", updateAvailable: false }, registryConfigured: true, pools: [],
     })!,
+    checkProblem({
+      latest: null, checkedAt: 1, error: "rate-limited-upstream", manager: { version: "1.1.0", updateAvailable: false }, registryConfigured: true, pools: [],
+    })!,
     describeRolloutSafety({
       poolId: "pool-a", revision: 1, version: "1.2.0", digest: "sha256:aaa", previous: { version: "1.1.0", digest: "sha256:bbb" },
       reducedCapacity: false, changedBy: null, changedAt: null, runners: 2, outdated: 1, upgradeAvailable: false,
@@ -313,7 +323,7 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
   expect(violations).toEqual([]);
 });
 
-test("rendered dashboard components and CSV exports contain zero Rule 9 banned jargon and zero Unknown", () => {
+test("rendered dashboard components and CSV exports contain zero banned jargon (#165) and zero Unknown", () => {
   const rows = containerRows(sampleFleet.pools);
   const renderedSamples = [
     ["OverviewStatusHeader", renderToStaticMarkup(createElement(OverviewStatusHeader, { summary: sampleSummary, fleet: sampleFleet, canSeeCost: true, compare: false }))],
@@ -504,6 +514,19 @@ test("rendered dashboard components and CSV exports contain zero Rule 9 banned j
   }).split("\n")[0]!;
   expect(usageCsvHeader).toContain("Data sent out (GB)");
   expect(usageCsvHeader).not.toMatch(bannedJargon);
+});
+
+test("unmapped error, operation, field, and release-check codes are humanized instead of dropped", () => {
+  expect(describeOperationCode("application-quota")).toBe("Bunny app limit reached");
+  expect(describeOperationCode("fleet-stopped")).toBe("fleet is stopped");
+  expect(describeOperationCode("runners-not-ready")).toBe("existing runners aren't ready yet");
+  expect(describeOperationCode("unmapped-engine-reason")).toBe("unmapped engine reason");
+  expect(describeOperationCode("custom-pod-drain-code")).toBe("custom runner shut down code");
+  expect(formatFailure(500, { error: "backend-timeout-exceeded" })).toBe("The change couldn't be saved: backend timeout exceeded.");
+  expect(formatFailure(422, { field: "pool.customTimeoutMinutes" })).toBe("Check custom timeout minutes.");
+  expect(checkProblem({
+    latest: null, checkedAt: 1, error: "github-rate-limited", manager: { version: "1.1.0", updateAvailable: false }, registryConfigured: true, pools: [],
+  })).toBe("Couldn't check for new versions: github rate limited.");
 });
 
 test("plain-language tooltips preserve technical definitions where operators need them", () => {

@@ -1,3 +1,5 @@
+import { humanizeCode } from "./dashboard-labels.ts";
+
 /** The Releases view as the manager sends it, and its wording. */
 
 export interface PoolReleaseView {
@@ -53,9 +55,9 @@ export function checkProblem(view: ReleasesView): string | null {
     "invalid-response": "the release details didn't check out",
     "no-release": "no release has been published on this channel yet",
   };
-  return why[view.error]
-    ? `Couldn't check for new versions: ${why[view.error]}.`
-    : "Couldn't check for new versions.";
+  if (why[view.error]) return `Couldn't check for new versions: ${why[view.error]}.`;
+  const detail = humanizeCode(view.error);
+  return detail ? `Couldn't check for new versions: ${detail}.` : "Couldn't check for new versions.";
 }
 
 export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned" | "unknown";

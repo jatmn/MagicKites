@@ -140,8 +140,9 @@ export const runnerDetailLabels = {
   reportedHeading: "Reported by the runner",
   jobPeakMemory: "Most memory this job used",
   jobCpuTime: "CPU time this job used",
-  memoryInUse: "Memory in use",
-  memoryUse10s: "Memory use (last 10 s)",
+  jobMemoryInUse: "Job memory in use",
+  runnerMemoryInUse: "Runner memory in use",
+  memoryUse10s: "Memory pressure (10 s)",
   oomStops: "Jobs stopped for running out of memory",
   oomStopsTooltip: "Out-of-memory (OOM) kills reported inside the runner.",
   cpuSlowed: "Time slowed by the CPU limit",
@@ -438,7 +439,77 @@ function collectStrings(value: unknown, skipTooltipKeys: boolean): string[] {
   return [];
 }
 
-/** Collect all displayed labels (excluding tooltip-only strings) for automated Rule 9 audits. */
+/**
+ * Convert an unmapped internal code or identifier (`camelCase`, `kebab-case`, `snake_case`,
+ * or dotted path) into plain, readable words while substituting banned technical terms (#165)
+ * so fallback messages never silently drop failure causes or leak jargon.
+ */
+export function humanizeCode(code: string | null | undefined): string {
+  if (!code) return "";
+  const trimmed = code.trim();
+  if (!trimmed) return "";
+  const leaf = trimmed.includes(".") ? trimmed.slice(trimmed.lastIndexOf(".") + 1) : trimmed;
+  let text = leaf
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_:/-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  const substitutions: ReadonlyArray<[RegExp, string]> = [
+    [/\bhttp\s+\d{3}\b/g, "server error"],
+    [/\bcontrol\s+loop\b/g, "automatic scaling"],
+    [/\bprovider\s+writes\b/g, "changes to Bunny"],
+    [/\brate\s+cards?\b/g, "prices"],
+    [/\bin[\s-]+flight\b/g, "active"],
+    [/\bpods\b/g, "runners"],
+    [/\bpod\b/g, "runner"],
+    [/\bcontainers\b/g, "services"],
+    [/\bcontainer\b/g, "service"],
+    [/\bdraining\b/g, "shutting down"],
+    [/\bdrain\b/g, "shut down"],
+    [/\bretirement\b/g, "removal"],
+    [/\bephemeral\b/g, "temporary"],
+    [/\begress\b/g, "data sent out"],
+    [/\bceilings\b/g, "maximums"],
+    [/\bceiling\b/g, "maximum"],
+    [/\bheadroom\b/g, "room"],
+    [/\benvelopes\b/g, "sizes"],
+    [/\benvelope\b/g, "size"],
+    [/\bregistrations\b/g, "connections"],
+    [/\bregistration\b/g, "connection"],
+    [/\bregisters\b/g, "connects"],
+    [/\bobservations\b/g, "checks"],
+    [/\bobservation\b/g, "check"],
+    [/\bobserved\b/g, "checked"],
+    [/\bunobserved\b/g, "unchecked"],
+    [/\btelemetry\b/g, "readings"],
+    [/\brollout\b/g, "update"],
+    [/\binventory\b/g, "runner list"],
+    [/\bpreflight\b/g, "check"],
+    [/\bholds\b/g, "spending stops"],
+    [/\bhold\b/g, "spending stop"],
+    [/\bstale\b/g, "out of date"],
+    [/\bpartial\b/g, "incomplete"],
+    [/\bclamped\b/g, "limited"],
+    [/\bburstiness\b/g, "activity"],
+    [/\beconomy\b/g, "scale to zero"],
+    [/\bdrift\b/g, "version difference"],
+    [/\boom\b/g, "out of memory"],
+    [/\bthrottled?\b/g, "slowed"],
+    [/\bmcpu\b/g, "CPU"],
+    [/\bmib\b/g, "MB"],
+    [/\bgib\b/g, "GB"],
+    [/\bsse\b/g, "live stream"],
+    [/\bunknown\b/g, "unavailable"],
+  ];
+  for (const [pattern, replacement] of substitutions) {
+    text = text.replace(pattern, replacement);
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** Collect all displayed labels (excluding tooltip-only strings) for automated plain-language policy (#165) audits. */
 export function allDisplayedDashboardLabels(): string[] {
   return collectStrings([
     streamLabels,

@@ -188,9 +188,11 @@ export function createRunnerActions(panel: HTMLElement, onChanged: () => void) {
           void readProgress(state.operationId);
         } else if (response.status < 500) {
           state.pending = null;
+          const reason = data.error ? describeOperationCode(data.error) : null;
           state.message = data.error === "writes-disabled" ? `${shellLabels.writesOff}.`
             : data.error === "retirement-not-verified" ? maintenanceLabels.safetyChecksPending
             : response.status === 409 ? "The pool changed or another action is running. Review the refreshed runner."
+            : reason ? `${runnerActionLabels.refused} (${reason})`
             : runnerActionLabels.refused;
           if (states.get(key) === state) onChanged();
         } else throw new Error("submit-unavailable");

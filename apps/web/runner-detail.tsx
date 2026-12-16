@@ -349,7 +349,7 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
         ? [["Limit enforcement", formatLimitEnforcement(pod.reported.limitEnforcement)] as SectionEntry] : []),
       [runnerDetailLabels.jobPeakMemory, pod.reported.job?.peakMemoryBytes == null ? "No current job" : bytes(pod.reported.job.peakMemoryBytes)],
       [runnerDetailLabels.jobCpuTime, pod.reported.job?.cpuSeconds == null ? "No current job" : `${pod.reported.job.cpuSeconds.toFixed(1)} CPU-seconds`],
-      [runnerDetailLabels.memoryInUse, pod.reported.memoryBytes === null ? <MissingDash reason="Not reported by the runner" /> : bytes(pod.reported.memoryBytes)],
+      [pod.reported.limitEnforcement === "supervisor" ? runnerDetailLabels.jobMemoryInUse : runnerDetailLabels.runnerMemoryInUse, pod.reported.memoryBytes === null ? <MissingDash reason="Not reported by the runner" /> : bytes(pod.reported.memoryBytes)],
       [runnerDetailLabels.memoryUse10s, pod.reported.memoryPressure === null ? <MissingDash reason="Not reported by the runner" /> : `${pod.reported.memoryPressure}%`],
       [runnerDetailLabels.oomStops, count(pod.reported.oomKills), runnerDetailLabels.oomStopsTooltip],
       [runnerDetailLabels.cpuSlowed, pod.reported.throttledSeconds === null ? <MissingDash reason="Not reported by the runner" /> : `${pod.reported.throttledSeconds.toFixed(1)} s`, runnerDetailLabels.cpuSlowedTooltip],

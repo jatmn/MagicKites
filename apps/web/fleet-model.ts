@@ -4,7 +4,7 @@ import {
 import type { FleetResponse } from "../manager/fleet/routes.ts";
 import { runnerCsvDiskLabels } from "./analytics-labels.ts";
 import { csvCell } from "./analytics-model.ts";
-import { formatDisplaySizeLabel } from "./dashboard-labels.ts";
+import { formatDisplaySizeLabel, humanizeCode } from "./dashboard-labels.ts";
 
 export { csvCell };
 export type { FleetResponse };
@@ -353,9 +353,17 @@ export function containerRows(pools: readonly Pool[], now = Date.now()): Contain
 
 export function containerStatusLabel({ ready, status }: Container): string {
   if (ready) return "Ready";
-  if (status === undefined) return "Not ready";
-  if (status === "Unknown") return "Status unavailable";
-  return status;
+  const raw = status?.trim();
+  if (!raw) return "Not ready";
+  if (crashLoopPattern.test(raw) || imagePullErrorPattern.test(raw) || oomPattern.test(raw) || failureStatusPattern.test(raw)) {
+    return "Not responding";
+  }
+  if (pullingStatusPattern.test(raw)) return "Downloading image";
+  if (/^(pending|waiting)$/i.test(raw)) return "Waiting to start";
+  if (creatingStatusPattern.test(raw) || bootingStatusPattern.test(raw) || /^starting$/i.test(raw)) return "Starting";
+  if (unknownStatusPattern.test(raw)) return "Status unavailable";
+  const humanized = humanizeCode(raw);
+  return humanized ? humanized[0]!.toUpperCase() + humanized.slice(1) : "Not ready";
 }
 
 function sumReadings(readings: readonly (number | null)[]): number | null {

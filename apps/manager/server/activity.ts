@@ -77,12 +77,13 @@ export interface Alert {
   runnerName?: string;
   podId?: string;
   link?: string;
+  technicalDetail?: string;
   eventFingerprint: string;
   count: number;
 }
 
 export interface AlertsSnapshot {
-  alerts: ReconciledAlert[];
+  alerts: Array<ReconciledAlert & { technicalDetail?: string }>;
   resolved: ReconciledAlert[];
   openCount: number;
   criticalOpenCount: number;
@@ -118,6 +119,7 @@ interface RawAlert {
   runnerName?: string;
   podId?: string;
   link?: string;
+  technicalDetail?: string;
   eventFingerprint: string;
 }
 
@@ -217,13 +219,22 @@ export function computeAlerts(input: {
   const startupFailure = input.inventoryStartupFailure;
   if (startupFailure) {
     const { kind, status, providerCode } = startupFailure;
+    const cause = kind === "forbidden" || kind === "unauthorized"
+      ? "Bunny rejected the API key. Check that its Bunny key has Read access for all apps."
+      : kind === "rate-limited"
+        ? "Bunny rate-limited the request. MagicKites will try again."
+        : kind === "unavailable"
+          ? "Bunny was temporarily unavailable. MagicKites will try again."
+          : "Check Settings for Bunny API key permissions.";
+    const technicalDetail = [kind, status !== undefined ? `HTTP ${status}` : null, providerCode ?? null].filter(Boolean).join(" · ");
     alerts.push({
       key: "inventory-startup-failed",
       kind: "inventory-startup-failed",
       severity: "warning",
       link: "#/settings",
+      technicalDetail: technicalDetail || undefined,
       eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
-      message: "MagicKites couldn't list your Bunny apps. Check that its Bunny key has Read access for all apps.",
+      message: `MagicKites couldn't list your Bunny apps: ${cause}`,
     });
   }
   const metricsForbidden = new Set(input.collectionFailures?.metricsForbidden);
@@ -772,11 +783,15 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
       ]);
       // The fleet budget covers every pool's spend, so only a caller with every pool sees it.
       const visible = budgets && [...(poolIds === "*" ? [budgets.fleet] : []), ...budgets.pools.values()];
-      const activeAlerts: ActiveAlertInput[] = computeAlerts({
+      const computedAlerts = computeAlerts({
         pools, facts: { ...rawFacts, databaseBytes }, budgets: visible, podCeiling, queueSummaries, now: time, collectionFailures,
         inventoryStartupFailure: startupFailure,
         statisticsPermissionMissing,
       });
+      const technicalByKey = new Map(
+        computedAlerts.filter((a) => a.technicalDetail).map((a) => [a.key, a.technicalDetail!]),
+      );
+      const activeAlerts: ActiveAlertInput[] = computedAlerts;
       const unobservedPoolIds = new Set(pools.filter((pool) => pool.current === null).map((pool) => pool.id));
       const reconciled = await reconcileAlertStates(options.store, poolIds, activeAlerts, time, {
         budgetsUnavailable: budgets === null,
@@ -784,6 +799,12 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         unobservedPoolIds,
       });
       const snapshot = buildAlertsSnapshot(reconciled);
+      if (technicalByKey.size > 0) {
+        snapshot.alerts = snapshot.alerts.map((alert) => {
+          const detail = technicalByKey.get(alert.key);
+          return detail ? { ...alert, technicalDetail: detail } : alert;
+        });
+      }
       // Don't cache degraded alerts when budgets or pool observations failed to load.
       const cacheable = budgets !== null && unobservedPoolIds.size === 0;
       if (cacheable && gen === generation) {

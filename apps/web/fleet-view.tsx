@@ -700,6 +700,7 @@ function AgentState({ row }: { row: ContainerRow }) {
   const showContainerStatus = pod.id !== "" && !container.ready &&
     lifecycle.state !== "Failed" && lifecycle.state !== "Stopped" &&
     lifecycle.state !== "Pulling image" && lifecycle.state !== "Creating runner" && lifecycle.state !== "Booting";
+  const containerLabel = showContainerStatus ? containerStatusLabel(container) : null;
   return <>
     <div className="state-badges">
       <LifecycleBadge lifecycle={lifecycle} />
@@ -707,7 +708,7 @@ function AgentState({ row }: { row: ContainerRow }) {
       {health.map((badge) => <Badge key={badge.kind} label={badge.label} tone={badge.tone} title={badge.title} />)}
     </div>
     {lifecycle.detail && <small>{lifecycle.detail}</small>}
-    {showContainerStatus && <small>{containerStatusLabel(container)}</small>}
+    {containerLabel && <small title={container.status && container.status !== containerLabel ? container.status : undefined}>{containerLabel}</small>}
   </>;
 }
 

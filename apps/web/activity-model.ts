@@ -2,7 +2,7 @@
 
 import { describePolicyIssues } from "../../packages/control/activity/policy.ts";
 import type { InventoryFailure } from "../../packages/control/store/operations.ts";
-import { activityLabels } from "./dashboard-labels.ts";
+import { activityLabels, humanizeCode } from "./dashboard-labels.ts";
 import { csvCell, formatDuration } from "./fleet-model.ts";
 
 export type AlertSeverity = "critical" | "warning" | "info";
@@ -27,6 +27,7 @@ export interface AlertView {
   runnerName?: string;
   podId?: string;
   link?: string;
+  technicalDetail?: string;
 }
 
 export interface AlertsPayload {
@@ -351,8 +352,15 @@ export function activityToJson(entries: readonly ActivityView[]): string {
   })), null, 2);
 }
 
-export function describeInventoryFailure({ retries }: InventoryFailure): string {
-  return `Couldn't list runners on Bunny (${retries} failed ${retries === 1 ? "attempt" : "attempts"}).`;
+export function describeInventoryFailure({ kind, retries }: InventoryFailure): string {
+  const cause = kind === "forbidden" || kind === "unauthorized"
+    ? "Bunny rejected MagicKites' API key"
+    : kind === "rate-limited"
+      ? "Bunny rate-limited requests"
+      : kind === "unavailable"
+        ? "Bunny was temporarily unavailable"
+        : `Bunny returned an error (${humanizeCode(kind)})`;
+  return `Couldn't list runners on Bunny: ${cause} (${retries} failed ${retries === 1 ? "attempt" : "attempts"}).`;
 }
 
 function who(actor: string): string {
@@ -362,33 +370,91 @@ function who(actor: string): string {
   return actor.replace(/^system:/, "");
 }
 
+const operationCodeMessages: Readonly<Record<string, string>> = {
+  "application-quota": "Bunny app limit reached",
+  "fleet-stopped": "fleet is stopped",
+  "fleet-stop-cleared": "fleet stop was lifted",
+  "pool-off": "pool is turned off",
+  "runners-not-ready": "existing runners aren't ready yet",
+  "runner-not-ready": "runner isn't ready yet",
+  "runner-missing": "runner is no longer present",
+  "runner-retiring": "runner is already shutting down",
+  "runner-name-taken": "runner name is already in use on Bunny",
+  deadline: "timed out before finishing",
+  "dispatch-late": "took too long before sending to Bunny",
+  "authorization-revoked": "permission was removed",
+  "capacity-policy-missing": "scaling limits aren't configured yet",
+  "capacity-limit": "runner limit was reached",
+  "pool-ceiling": "pool maximum runners reached",
+  "fleet-ceiling": "fleet maximum runners reached",
+  "pool-image-missing": "pool has no runner image configured",
+  "agent-token-unreadable": "saved Buildkite token couldn't be read",
+  "agent-not-connected": "runner isn't connected to Buildkite",
+  "already-paused": "runner was already paused",
+  "not-paused": "runner wasn't paused",
+  "invalid-target": "invalid scaling target",
+  "unsupported-operation": "unsupported action",
+  "create-unconfirmed": "Bunny didn't confirm the new runner yet",
+  "duplicate-runner-apps": "more than one Bunny app matched this runner name",
+  "app-claimed-elsewhere": "Bunny app is already used by another runner",
+  "unattributed-create": "new runner couldn't be matched to this pool",
+  "pause-unconfirmed": "Buildkite didn't confirm pausing this runner",
+  "resume-unconfirmed": "Buildkite didn't confirm resuming this runner",
+  "registration-unknown": "runner connection to Buildkite couldn't be confirmed",
+  "registration-timeout": "runner didn't connect to Buildkite within 15 minutes",
+  "retirement-not-verified": "safety checks before removing runners haven't passed yet",
+  "retirement-identity-invalid": "runner identity on Bunny didn't match",
+  "retirement-identity-unknown": "couldn't confirm which Bunny app belongs to this runner",
+  "retirement-pre-existing-pause": "runner was already paused before removal",
+  "replacement-headroom": "not enough room under the runner limit to start a replacement first",
+  "stale-surplus": "extra runner is no longer idle",
+  "budget-hold": "spending stop is active",
+  "budget-shutdown-active": "budget shutdown is active",
+  "budget-shutdown-released": "budget shutdown was lifted",
+  "budget-exhausted": "monthly budget is used up",
+  "budget-stale": "budget usage is out of date",
+  "budget-missing": "budget usage hasn't been measured yet",
+  "budget-unverified": "budget estimate hasn't been checked against Bunny's bill yet",
+  "budget-unpriced": "some recent usage has no price set",
+  "quota-hold": "Bunny app limit reached",
+  "writes-disabled": "changes to Bunny are turned off",
+  "pod-resource-limit-exceeded": "runner size limits are above Bunny's maximum",
+  "ephemeral-storage-high": "temporary disk almost full (10 GB limit)",
+  "container-unhealthy": "an extra service stopped responding; replacing runner",
+  "container-unhealthy-rate-limited": "too many extra service replacements; runner paused",
+  "container-digest-mismatch": "deployed runner image doesn't match the pool's chosen version",
+  "container-env-unreadable": "saved sidecar environment couldn't be read",
+  "delete-ownership-unconfirmed": "couldn't confirm this pool owns the Bunny app",
+  "upgrade-smoke-failed": "test job on the new runner version failed",
+  "upgrade-smoke-unconfirmed": "test job on the new runner version wasn't confirmed",
+  "upgrade-smoke-superseded": "superseded by a newer version change",
+  "upgrade-smoke-not-configured": "version test job isn't configured",
+  "upgrade-smoke-cluster-mismatch": "version test job is on a different Buildkite cluster",
+  "upgrade-smoke-trigger-deadline": "timed out starting the version test job",
+  "upgrade-smoke-pool-off": "pool was turned off before the version test job ran",
+};
+
 export function describeOperationCode(code: string | null | undefined): string | null {
   if (!code) return null;
-  if (code === "pool-ceiling") return "pool maximum runners reached";
-  if (code === "fleet-ceiling") return "fleet maximum runners reached";
-  if (code === "pod-resource-limit-exceeded") return "runner size limits are above Bunny's maximum";
-  if (code === "ephemeral-storage-high") return "temporary disk almost full (10 GB limit)";
-  if (code === "container-unhealthy") return "an extra service stopped responding; replacing runner";
-  if (code === "container-unhealthy-rate-limited") return "too many extra service replacements; runner paused";
-  if (code === "container-digest-mismatch") return "deployed runner image doesn't match the pool's chosen version";
-  if (code === "container-env-unreadable") return "saved sidecar environment couldn't be read";
-  if (code === "delete-ownership-unconfirmed") return "couldn't confirm this pool owns the Bunny app";
-  if (code === "writes-disabled") return "changes to Bunny are turned off";
-  if (code === "budget-hold") return "spending stop is active";
-  if (code === "quota-hold") return "Bunny app limit reached";
-  return null;
+  const trimmed = code.trim();
+  if (!trimmed) return null;
+  if (Object.hasOwn(operationCodeMessages, trimmed)) return operationCodeMessages[trimmed]!;
+  if (trimmed.startsWith("registration-unknown-")) return "Buildkite didn't respond";
+  if (/^delete-app-refused/.test(trimmed)) return "Bunny refused to delete the runner";
+  if (/^pause-agent-refused/.test(trimmed)) return "Buildkite refused to pause the runner";
+  if (/^resume-agent-refused/.test(trimmed)) return "Buildkite refused to resume the runner";
+  if (trimmed.startsWith("create-")) return `Bunny couldn't create the runner (${humanizeCode(trimmed.slice("create-".length))})`;
+  if (trimmed.startsWith("pause-")) return `Buildkite couldn't pause the runner (${humanizeCode(trimmed.slice("pause-".length))})`;
+  if (trimmed.startsWith("resume-")) return `Buildkite couldn't resume the runner (${humanizeCode(trimmed.slice("resume-".length))})`;
+  if (trimmed.startsWith("upgrade-smoke-")) return `version test job couldn't run (${humanizeCode(trimmed.slice("upgrade-smoke-".length))})`;
+  if (trimmed.startsWith("budget-")) return `blocked by budget (${humanizeCode(trimmed.slice("budget-".length))})`;
+  if (trimmed.startsWith("retirement-")) return `runner removal paused (${humanizeCode(trimmed.slice("retirement-".length))})`;
+  const humanized = humanizeCode(trimmed);
+  return humanized || null;
 }
 
 function describeRawReason(code: string | null | undefined): string | null {
-  if (!code) return null;
-  const known = describeOperationCode(code);
-  if (known) return known;
-  if (code.startsWith("registration-unknown-")) return "Buildkite didn't respond";
-  if (code === "registration-timeout") return "runner didn't connect to Buildkite within 15 minutes";
-  if (/^delete-app-refused/.test(code)) return "Bunny refused to delete the runner";
-  if (/^pause-agent-refused/.test(code)) return "Buildkite refused to pause the runner";
-  if (/^resume-agent-refused/.test(code)) return "Buildkite refused to resume the runner";
-  return null;
+  return describeOperationCode(code);
 }
 
 /** One line for an activity entry: what happened, where, its progress and who started it. */

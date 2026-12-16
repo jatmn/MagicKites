@@ -17,6 +17,14 @@ test("describes operations with their progress and who started them, and setting
     .toBe("Scale pool to 2 on pool pool-a, postponed: pool maximum runners reached, started by automatic scaling.");
   expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "fleet-ceiling" }), actor: "system:control-loop" }))
     .toBe("Scale pool to 2 on pool pool-a, postponed: fleet maximum runners reached, started by automatic scaling.");
+  expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "application-quota" }), actor: "system:control-loop" }))
+    .toBe("Scale pool to 2 on pool pool-a, postponed: Bunny app limit reached, started by automatic scaling.");
+  expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "fleet-stopped" }), actor: "system:control-loop" }))
+    .toBe("Scale pool to 2 on pool pool-a, postponed: fleet is stopped, started by automatic scaling.");
+  expect(describeActivity({ ...operation({ phase: "deferred", finished: true, errorCode: "runners-not-ready" }), actor: "system:control-loop" }))
+    .toBe("Scale pool to 2 on pool pool-a, postponed: existing runners aren't ready yet, started by automatic scaling.");
+  expect(describeActivity({ ...operation({ phase: "needs_attention", finished: true, errorCode: "unexpected-custom_code" }), actor: "system:control-loop" }))
+    .toBe("Scale pool to 2 on pool pool-a, needs attention: unexpected custom code, started by automatic scaling.");
   expect(describeActivity(operation({ phase: "verify", lastOutcome: "registration-unknown-forbidden" })))
     .toContain("in progress: Buildkite didn't respond");
   expect(describeActivity(operation({ phase: "needs_attention", finished: true, errorCode: "registration-timeout" })))

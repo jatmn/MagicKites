@@ -10,12 +10,19 @@ import {
 
 const filters: Filters = { worker: "", pool: "", region: "", state: "", release: "" };
 
-test("labels projected runner statuses and keeps readiness for older snapshots", () => {
+test("labels projected runner statuses in plain language and keeps readiness for older snapshots", () => {
   const { container } = containerRows(samplePools())[0]!;
   expect(containerStatusLabel({ ...container, status: "ACTIVE" })).toBe("Ready");
-  expect(containerStatusLabel({ ...container, status: "PullingImage", ready: false })).toBe("PullingImage");
+  expect(containerStatusLabel({ ...container, status: "PullingImage", ready: false })).toBe("Downloading image");
+  expect(containerStatusLabel({ ...container, status: "Starting", ready: false })).toBe("Starting");
+  expect(containerStatusLabel({ ...container, status: "Initializing", ready: false })).toBe("Starting");
+  expect(containerStatusLabel({ ...container, status: "Pending", ready: false })).toBe("Waiting to start");
+  expect(containerStatusLabel({ ...container, status: "Waiting", ready: false })).toBe("Waiting to start");
   expect(containerStatusLabel({ ...container, status: "Unknown", ready: false })).toBe("Status unavailable");
-  expect(containerStatusLabel({ ...container, status: "Failed", ready: false })).toBe("Failed");
+  expect(containerStatusLabel({ ...container, status: "Failed", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "CrashLoopBackOff", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "ImagePullBackOff", ready: false })).toBe("Not responding");
+  expect(containerStatusLabel({ ...container, status: "CustomProviderState", ready: false })).toBe("Custom provider state");
   expect(containerStatusLabel(container)).toBe("Ready");
   expect(containerStatusLabel({ ...container, ready: false })).toBe("Not ready");
 });

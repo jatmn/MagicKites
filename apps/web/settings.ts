@@ -1,4 +1,4 @@
-import { serverErrorReasons, serverFieldLabels } from "./dashboard-labels.ts";
+import { humanizeCode, serverErrorReasons, serverFieldLabels } from "./dashboard-labels.ts";
 
 export interface EditorSession {
   csrfToken: string;
@@ -46,9 +46,17 @@ export function formatFailure(
   const body = data ?? {};
   const label = resolveFieldLabel(body.field, labels);
   if (body.message) return label ? `${label}: ${body.message}` : body.message;
-  if (body.field) return label ? `Check ${label}.` : "Check the highlighted field.";
+  if (body.field) {
+    if (label) return `Check ${label}.`;
+    const humanizedField = humanizeCode(body.field);
+    return humanizedField ? `Check ${humanizedField}.` : "Check the highlighted field.";
+  }
   if (body.error && Object.hasOwn(serverErrorReasons, body.error)) {
     return `The change couldn't be saved. ${serverErrorReasons[body.error]}`;
+  }
+  if (body.error) {
+    const humanizedError = humanizeCode(body.error);
+    if (humanizedError) return `The change couldn't be saved: ${humanizedError}.`;
   }
   return "The change couldn't be saved.";
 }

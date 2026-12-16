@@ -62,11 +62,11 @@ function makeRow(
   };
 }
 
-test("labels reported memory as Memory in use and reports plain-language limit enforcement modes", () => {
+test("distinguishes Job memory in use from Runner memory in use and reports plain-language limit enforcement modes", () => {
   const baseReported = {
     receivedAt: 1_700_000_000_000,
     memoryBytes: 64 * 2 ** 20,
-    memoryPressure: null,
+    memoryPressure: 12,
     oomKills: 0,
     throttledSeconds: 0.5,
     buildsBytes: 4096,
@@ -77,7 +77,8 @@ test("labels reported memory as Memory in use and reports plain-language limit e
   const supervisorHtml = renderToStaticMarkup(
     <RunnerDetail row={makeRow({ ...baseReported, limitEnforcement: "supervisor" })} viewLogs={false} />,
   );
-  expect(supervisorHtml).toContain("<dt>Memory in use</dt><dd>64 MB</dd>");
+  expect(supervisorHtml).toContain("<dt>Job memory in use</dt><dd>64 MB</dd>");
+  expect(supervisorHtml).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
   expect(supervisorHtml).not.toContain("Container memory");
   expect(supervisorHtml).toContain("Enforced by runner");
   expect(supervisorHtml).toContain('class="badge good"');
@@ -86,7 +87,8 @@ test("labels reported memory as Memory in use and reports plain-language limit e
   for (const mode of ["cgroup-v2", "none", undefined] as const) {
     const reported = mode === undefined ? baseReported : { ...baseReported, limitEnforcement: mode };
     const html = renderToStaticMarkup(<RunnerDetail row={makeRow(reported)} viewLogs={false} />);
-    expect(html).toContain("<dt>Memory in use</dt><dd>64 MB</dd>");
+    expect(html).toContain("<dt>Runner memory in use</dt><dd>64 MB</dd>");
+    expect(html).toContain("<dt>Memory pressure (10 s)</dt><dd>12%</dd>");
     if (mode === "cgroup-v2") {
       expect(html).toContain("Enforced by Linux");
       expect(html).toContain('class="badge good"');

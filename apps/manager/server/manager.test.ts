@@ -2804,7 +2804,10 @@ test("a failed Bunny startup inventory check is logged and visible to installati
     const { alerts } = await response.json();
     const startup = alerts.find(({ kind }: { kind: string }) => kind === "inventory-startup-failed");
     if (grants.endsWith("*")) {
-      expect(startup).toMatchObject({ message: expect.stringContaining("MagicKites couldn't list your Bunny apps. Check that its Bunny key has Read access for all apps.") });
+      expect(startup).toMatchObject({
+        message: expect.stringContaining("MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps."),
+        technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
+      });
     } else expect(startup).toBeUndefined();
     expect(f.observe.query("SELECT id FROM operations").all()).toEqual([]);
   }
