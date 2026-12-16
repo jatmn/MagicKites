@@ -8,7 +8,7 @@ import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loa
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
 import { readActivity } from "./activity";
-import { readAnalyticsValues } from "./analytics";
+import { readAnalyticsValues, readPoolHealth } from "./analytics";
 import { loadLoopState } from "./loop";
 import { readUsagePeriodInputs } from "./usage";
 
@@ -647,6 +647,13 @@ test.skipIf(!upgradeReferenceUrl)("upgrades a pre-024 sqld database with histori
     { slot: slot + 1_200_000, label: null },
     { slot: slot + 1_500_000, label: null },
   ]);
+
+  const health = await readPoolHealth(store, { pools: ["pool-a"], group: "fleet", filters: {} },
+    { from: slot, to: slot + 3_600_000, bucketMilliseconds: 300_000, readTier: "five-minute" }, 12);
+  expect(health.pools).toMatchObject([{
+    poolId: "pool-a", totalJobs: 2, successRate: 100, durationP50Seconds: 60, queueWaitP95Seconds: null,
+    buckets: [{ index: 0, passed: 2, failed: 0, canceled: 0, waitSeconds: null }],
+  }]);
 
   // Verify sample-backed analytics across the entire seeded window, including multi-runner,
   // mixed-size, and mixed labelled+unlabelled samples.

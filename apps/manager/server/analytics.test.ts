@@ -842,9 +842,11 @@ test("pool health scopes both windows, preserves missing waits and matches Analy
     };
     expect(await (await read("poolHealth=1&range=1h")).json()).toMatchObject({ pools: [] });
     job("prior", "a", hour * 2, 5, null, "passed");
+    job("prior-cancel", "a", hour + 2 * minute, 5, null, "canceled");
+    // Insert the latest bucket first. The API returns chronological buckets.
+    job("a3", "a", minute, 20, null, "canceled");
     job("a1", "a", hour, 10, 0, "passed");
     job("a2", "a", 59 * minute, 40, 4, "soft-failed");
-    job("a3", "a", minute, 20, null, "canceled");
     job("future", "a", 0, 200, 100, "failed");
     job("b1", "b", 2 * minute, 42, null, "canceled");
     job("b2", "b", hour + 1, 40, 12, "timed-out");
