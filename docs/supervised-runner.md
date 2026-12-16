@@ -2,6 +2,9 @@
 
 `RUNNER_MODE=supervised` runs one manager-issued order at a time.
 
+For GitHub App setup and pool configuration, see
+[Direct GitHub Actions routing alongside Buildkite](github-actions-routing.md).
+
 ## Managed pools
 
 For GitHub or shared pools, build and publish

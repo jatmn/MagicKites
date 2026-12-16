@@ -215,6 +215,9 @@ Installs the SHA256-verified Linux x64 `actions/runner` `2.339.0` archive into
 [GitHub Actions runner mode guide](github-actions-mode.md) for JIT registration,
 credential files, signal deregistration, and post-job cleanup details.
 
+For managed GitHub or shared pools, see
+[Direct GitHub Actions routing](github-actions-routing.md).
+
 ## Building and smoke-testing variants
 
 Build any variant for Linux AMD64 from the repository root:
