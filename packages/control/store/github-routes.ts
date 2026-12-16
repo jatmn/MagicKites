@@ -38,8 +38,8 @@ export function routeChanges(body: Record<string, unknown>): BatchStatement[] | 
     guard("github-route-repositories", `NOT EXISTS (
       SELECT 1 FROM json_each($repositories) WHERE value NOT IN (SELECT repository_id FROM github_repositories)
       AND value NOT IN (SELECT repository_id FROM pool_repositories WHERE pool_id = $pool))`, selection),
-    { sql: "DELETE FROM pool_label_routes WHERE pool_id = $pool", args },
-    { sql: `INSERT INTO pool_label_routes (pool_id, position, ordinal, labels_json, label_keys)
+    { sql: "DELETE FROM pool_label_route_settings WHERE pool_id = $pool", args },
+    { sql: `INSERT INTO pool_label_route_settings (pool_id, position, ordinal, labels_json, label_keys)
             SELECT $pool, $position, key, value -> '$.labels', value ->> '$.keys' FROM json_each($sets)`,
       args: { ...args, $position: position, $sets: JSON.stringify(labelSets.map(labels => ({ labels, keys: labelKeys(labels) }))) } },
     { sql: "DELETE FROM pool_repositories WHERE pool_id = $pool", args },
@@ -63,11 +63,14 @@ export async function githubRegistration(store: BatchRunner, poolId: string, job
   } : null;
 }
 
-export async function unroutedJobs(store: BatchRunner, admin: BatchStatement, before: number | null) {
+export async function unroutedJobs(store: BatchRunner, admin: BatchStatement, before: number | null, includeHosted: boolean) {
   const [, rows] = await store.runBatch([admin, {
     sql: `SELECT job_id AS id, run_id AS runId, full_name AS repository, labels FROM github_job_routes
-          WHERE routing = 'unrouted' AND job_id <= $max ORDER BY job_id DESC LIMIT 51`,
-    args: { $max: before === null ? Number.MAX_SAFE_INTEGER : before - 1 },
+          WHERE routing = 'unrouted' AND job_id <= $max
+            AND ($includeHosted OR NOT hosted OR EXISTS (
+              SELECT 1 FROM json_each(labels) WHERE value = 'self-hosted' COLLATE NOCASE))
+          ORDER BY job_id DESC LIMIT 51`,
+    args: { $includeHosted: Number(includeHosted), $max: before === null ? Number.MAX_SAFE_INTEGER : before - 1 },
   }]);
   const jobs = rows!.slice(0, 50).map(row => ({ ...row, labels: JSON.parse(String(row.labels)) as string[] }));
   return { jobs, next: rows!.length > 50 ? Number(rows![49]!.id) : null };

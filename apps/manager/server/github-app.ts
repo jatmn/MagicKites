@@ -70,7 +70,7 @@ export function createGitHubApp(options: {
         if (!query.has("unrouted")) return Response.json(await appDirectory(store, admin));
         const before = query.has("before") ? Number(query.get("before")) : null;
         if (before !== null && !id(before)) return failure(400, "Check the job cursor.");
-        return Response.json(await unroutedJobs(store, admin, before));
+        return Response.json(await unroutedJobs(store, admin, before, query.get("includeHosted") === "1"));
       }
       if (request.method !== "POST") return failure(405, "Method not allowed.");
       if (!request.headers.get("Content-Type")?.startsWith("application/json")) return failure(415, "Use JSON.");
@@ -120,6 +120,9 @@ export function createGitHubApp(options: {
       if (body.action === "repository" && body.enabled) void processPending();
       return Response.json(await appDirectory(store, admin));
     } catch (error) {
+      if (error instanceof GuardFailedError && error.guard === "github-route-repositories") {
+        return failure(400, "Select known repositories for this pool.");
+      }
       if (error instanceof GuardFailedError) return failure(409, "Settings changed. Reload and try again.");
       return failure(503, "Couldn’t update GitHub App settings. Check the App credentials and availability.");
     }

@@ -69,6 +69,12 @@ The manager validates the inventory before replacing settings. It encrypts the t
 with `SECRETS_KEY` and never returns them. `GET /v1/settings/github-app` returns the installation directory
 and a revision. Admin changes use `POST` with that revision and the session CSRF token.
 
+**Upgrading to migration 035.** Each existing GitHub or shared pool receives
+the `self-hosted,linux,x64,magickites` set at order 100, initially allowing
+all enabled repositories. Review these defaults in **Settings → GitHub App →
+Pool routing** and restrict repositories before enabling dispatch.
+Switching through Buildkite preserves saved sets, order and restrictions.
+
 The directory also includes `routes` for GitHub and shared pools. Save one pool with
 `POST /v1/settings/github-app` and the current App and pool revisions. This request selects the light pool.
 
@@ -77,9 +83,11 @@ The directory also includes `routes` for GitHub and shared pools. Save one pool 
 ```
 
 An empty `repositories` array allows every enabled repository. Removed IDs stay on
-the list until an Admin changes it. A stale revision returns 409. Installation Admins
+the list until an Admin changes it. An unknown new ID returns 400.
+A stale revision returns 409. Installation Admins
 can read `GET /v1/settings/github-app?unrouted=1` for up to 50 currently queued jobs
-without a matching pool. Pass `next` as `before` for the next page. See the
+without a matching pool. Add `includeHosted=1` for GitHub-hosted jobs that
+do not request `self-hosted`. Pass `next` as `before` for the next page. See the
 [pool routing rules](../../web/README.md#github-pool-routing).
 
 Discovery uses a temporary metadata-read token to enumerate each installation’s selected repositories.

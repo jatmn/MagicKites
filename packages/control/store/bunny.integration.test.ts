@@ -283,6 +283,11 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await githubRegistration(second, "pool-b", 13)).toMatchObject({ repositoryId: 5, labels: ["Linux"] });
   await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'" }]);
   expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
+  await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'" }]);
+  expect(await githubRegistration(second, "pool-b", 13)).toMatchObject({ repositoryId: 5, labels: ["Linux"] });
+  await first.runBatch([recordJob({ ...job, labels: ["linux", "gpu"] })]);
+  expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
+  await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'" }]);
 
   const command: OperationSubmission = {
     poolId: "pool-a",

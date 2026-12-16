@@ -67,7 +67,7 @@ export function RouteEditor({ route, repositories, busy, save }: {
   }}>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
-      <span>One set per line, with commas between labels. The longest matching set wins.</span>
+      <span>One set per line, with commas between labels. Match the workflow’s labels exactly, ignoring case, order and per-job FIFO labels.</span>
     </label>
     <label className="field">Pool order
       <input name="position" type="number" min="0" step="1" required defaultValue={route.position} />
@@ -109,13 +109,18 @@ export function UnroutedList({ jobs }: Pick<UnroutedPage, "jobs">) {
 
 function UnroutedJobs({ viewer, revision }: { viewer: number; revision: number }) {
   const [before, setBefore] = useState<number | null>(null);
-  const url = path + "?unrouted=1" + (before === null ? "" : "&before=" + before);
+  const [includeHosted, setIncludeHosted] = useState(false);
+  const url = path + "?unrouted=1" + (includeHosted ? "&includeHosted=1" : "") + (before === null ? "" : "&before=" + before);
   const query = useQuery({
     queryKey: ["github-unrouted", viewer, revision, url], queryFn: ({ signal }) => fetchJson<UnroutedPage>(url, signal),
     gcTime: 0, refetchInterval: 30_000,
   }, queries);
   return <>
     <p>These queued jobs have no matching pool. They remain available to other runners.</p>
+    <label><input type="checkbox" checked={includeHosted} onChange={event => {
+      setIncludeHosted(event.target.checked);
+      setBefore(null);
+    }} /> Include GitHub-hosted jobs</label>
     {query.isError ? <p role="alert">Couldn’t load unrouted jobs.</p>
       : query.data ? <UnroutedList jobs={query.data.jobs} /> : <p>Loading jobs…</p>}
     <div className="settings-actions">

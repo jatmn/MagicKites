@@ -68,18 +68,22 @@ For example, give a light pool `self-hosted,linux,x64,magickites-light` and a he
 a pool to specific repositories. Removing a repository from the App preserves its ID
 in restricted lists so that losing the final selection cannot open the pool to everyone.
 
-A pool matches when a queued job requests every label in one of its sets, ignoring case.
-The largest matching set wins, then the lowest pool order (default 100), pool ID and
-set order. GitHub-hosted image labels starting with `ubuntu-`, `windows-`, `macos-` or
-`xcode-` rule out a match. Labels starting with `magickites-job-` are reserved for strict
-FIFO and do not affect pool selection.
+[GitHub requires every requested label](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow)
+on the runner. Configure a set matching all ordinary labels in the workflow's
+`runs-on` list. Order, case and repeated labels do not matter. For example, a job
+requesting `self-hosted,linux,gpu` stays unrouted if the only set is `self-hosted,linux`.
+Labels starting with `magickites-job-` are reserved for strict FIFO and do not affect
+pool selection. Among eligible sets the lowest pool order wins (default 100),
+followed by pool ID and set order. Switching to Buildkite disables routing and
+preserves the settings for a later switch back.
 
-Use **Unrouted GitHub jobs** to check the repository and requested labels for unmatched
-queued jobs. Only installation Admins can see these jobs because they belong to no pool.
-MagicKites leaves them available to other runners. Matching prepares the selected labels
-and a unique runner name for JIT registration. [GitHub requires every requested label](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/use-in-a-workflow)
-on the runner, so use a set covering all ordinary workflow labels. A pool match alone
-cannot satisfy additional labels. Dispatch is separate from this routing step.
+Use **Unrouted GitHub jobs** to check unmatched queued jobs. Only installation
+Admins can see them because they belong to no pool. GitHub-hosted image labels
+starting with `ubuntu-`, `windows-`, `macos-` or `xcode-` rule out a match.
+Select **Include GitHub-hosted jobs** to see these jobs too. Conflicting requests
+that also specify `self-hosted` always appear. MagicKites leaves unmatched jobs
+available to other runners. Matching prepares the configured set and a unique
+runner name for JIT registration. Dispatch is separate from this routing step.
 
 ## Savings and scaling presets
 

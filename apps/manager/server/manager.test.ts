@@ -6807,7 +6807,7 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   await set("light", 1, [["magickites-job-123"]], [], 400);
   await set("light", 1, [["ubuntu-latest"]], [], 400);
   await set("light", 1, [], [], 400);
-  await set("light", 1, [["linux"]], [404], 409);
+  await set("light", 1, [["linux"]], [404], 400);
   await set("light", 1, [["self-hosted", "linux"], ["LÉGER", "français"]]);
   const heavy = ["self-hosted", "Linux", "Heavy"];
   await set("pool-a", 2, [heavy], [2]);
@@ -6821,13 +6821,21 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   await queue(101, ["HEAVY", "Self-Hosted", "linux", "magickites-job-101"]);
   await queue(102, heavy, 3);
   await queue(103, ["linux"]);
+  await queue(108, ["self-hosted", "linux", "gpu"]);
+  await queue(109, ["ubuntu-latest"]);
+  await queue(110, ["self-hosted", "linux", "LINUX"]);
   for (const [i, image] of ["ubuntu-24.04-arm", "Windows-Latest", "macOS-15", "xcode-27"].entries()) {
     await queue(104 + i, [image, "self-hosted", "linux"]);
   }
   const matches = () => f.observe.query("SELECT job_id, pool_id FROM github_job_routes WHERE routing = 'routed' ORDER BY job_id").all();
-  expect(matches()).toEqual([{ job_id: 100, pool_id: "light" }, { job_id: 101, pool_id: "pool-a" }, { job_id: 102, pool_id: "light" }]);
-  expect((await read("?unrouted=1")).jobs.map((job: { id: number }) => job.id)).toEqual([107, 106, 105, 104, 103]);
-  expect((await read("?unrouted=1&before=104")).jobs).toEqual([{ id: 103, runId: 456, repository: "team/app", labels: ["linux"] }]);
+  expect(matches()).toEqual([{ job_id: 100, pool_id: "light" }, { job_id: 101, pool_id: "pool-a" }, { job_id: 110, pool_id: "light" }]);
+  expect((await read("?unrouted=1")).jobs.map((job: { id: number }) => job.id)).toEqual([108, 107, 106, 105, 104, 103, 102]);
+  expect((await read("?unrouted=1&includeHosted=1")).jobs[0].id).toBe(109);
+  expect(await githubRegistration(f.store, "light", 102)).toBeNull();
+  expect(await githubRegistration(f.store, "light", 108)).toBeNull();
+  expect(await githubRegistration(f.store, "light", 110)).toMatchObject({ labels: ["self-hosted", "linux"] });
+  expect((await read("?unrouted=1&before=104")).jobs).toEqual([{ id: 103, runId: 456, repository: "team/app", labels: ["linux"] },
+    { id: 102, runId: 456, repository: "team/lib", labels: heavy }]);
   expect(await githubRegistration(f.store, "light", 100)).toMatchObject({ labels: ["LÉGER", "français"] });
   const jit = await githubRegistration(f.store, "pool-a", 101);
   expect(jit).toMatchObject({ repositoryId: 2, labels: heavy, name: expect.stringMatching(/^mk-/) });
@@ -6852,6 +6860,9 @@ test("GitHub label routes use live pool priority, repository selection and a sco
   expect((await read("?unrouted=1")).jobs).toEqual([]);
   f.observe.run("UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-a'");
   expect(f.observe.query("SELECT * FROM pool_label_routes WHERE pool_id = 'pool-a'").all()).toEqual([]);
+  expect((await read()).routes).toEqual([]);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  expect((await read()).routes).toMatchObject([{ poolId: "pool-a", position: 2, labelSets: [heavy], repositories: [2] }]);
   expect(f.createdRequests).toEqual([]);
 });
 
@@ -6863,7 +6874,7 @@ test("an unchanged poll restores missing Unicode routing keys once after migrati
   });
   seed(f.observe);
   f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
-  f.observe.run(`UPDATE pool_label_routes SET labels_json = '["léger"]', label_keys = '["léger"]' WHERE pool_id = 'pool-a'`);
+  f.observe.run(`UPDATE pool_label_route_settings SET labels_json = '["léger"]', label_keys = '["léger"]' WHERE pool_id = 'pool-a'`);
   await renewFor(f, 60);
   f.observe.run("UPDATE github_jobs SET label_keys = NULL WHERE job_id = 123");
   const route = () => f.observe.query("SELECT pool_id, received_at FROM github_job_routes WHERE job_id = 123").get();
