@@ -3,6 +3,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AlertsPayload } from "./activity-model.ts";
 import { describeFleetLoadError, type FleetResponse } from "./fleet-model.ts";
+import { CapacityLimits } from "./limits.tsx";
 import { startDashboard } from "./main.tsx";
 import { resetQueries } from "./queries.ts";
 
@@ -360,6 +361,73 @@ const healthyFleet: FleetResponse = {
   }],
   runnerActions: { writesEnabled: true, missingRetirementChecks: [] },
 };
+
+test("a capped pool links to its own runner limit alongside app, region and pod headroom", async () => {
+  const harness = createDashboardHarness("#/pools/pool-a");
+  const pool = healthyFleet.pools[0]!;
+  const runner = pool.runners![0]!;
+  const fleet: FleetResponse = {
+    ...healthyFleet,
+    limits: {
+      maxReplicasPerAppPerRegion: 5, podCeiling: { cpuMillis: 4_000, memoryBytes: 16 * 2 ** 30 },
+      account: { fleetCeiling: 20, applicationQuota: 3, occupiedRunners: 16, pendingCreates: 1, inventory: { count: 2, at: 1_800_000_000_000 } },
+    },
+    pools: [{
+      ...pool, occupiedRunners: 16, limitingPolicy: "operatingMaximum", capped: { requested: 18, maximum: 16 },
+      resourceLimits: { cpuMillis: 1_000, memoryMiB: 4_096 }, maxRunnersPerPod: 2,
+      runners: [
+        { ...runner, replicasByRegion: [{ region: "DE", count: 4 }], resourceLimits: { containersPerPod: 2 } },
+        { ...runner, id: "r2", name: "ci-02", pods: [], replicasByRegion: [{ region: "DE", count: 5 }, { region: "NY", count: 1 }] },
+      ],
+    }],
+  };
+  harness.setFetch(url => {
+    if (url === "/v1/session") return Response.json(adminSession);
+    if (url === "/v1/fleet") return Response.json(fleet);
+    if (url === "/v1/policies/fleet") return Response.json({ revision: 1, applicationQuota: 3, fleetCeiling: 20 });
+    if (url === "/v1/alerts") return Response.json({ alerts: [] });
+    return new Response("not found", { status: 404 });
+  });
+  const dashboard = startDashboard({ createContainerRoot: harness.createContainerRoot });
+  cleanup.push(() => dashboard.stop());
+  await waitFor(() => harness.html("pools-panel").includes("View limit"));
+  const link = harness.html("pools-panel").match(/href="([^"]+)">View limit/)!;
+  expect(link[1]).toBe("#/settings/limits?pool=pool-a");
+  harness.navigate(link[1]!);
+  const html = harness.html("dashboard-page-intro");
+  expect(html).toContain('aria-label="Limits"');
+  const readings = html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+  expect(readings).toContain("Maximum runners (all pools) 16 / 20 4 Close");
+  expect(readings).toContain("3 / 3 0 Reached Scale-out waits for a free app slot.");
+  expect(readings).toContain("The pool is limited to 16 by Maximum runners right now.");
+  expect(readings).toContain("Replicas · ci-01 · DE 4 / 5 1 Close");
+  expect(readings).toContain("Replicas · ci-02 · DE 5 / 5 0 Reached");
+  expect(readings).toContain("Replicas · ci-02 · NY 1 / 5 4 Room available");
+  expect(readings).toContain("Runners per pod 2 / 2 0 Reached");
+  expect(readings).toContain("Pod CPU 1 core / 4 cores 3 cores");
+  expect(readings).toContain("Pod memory 512 MB / 16 GB 15.5 GB");
+  expect(readings).toContain("No runner or pod disk reading.");
+});
+
+test("Limits explains incomplete provider readings without treating them as zero usage", () => {
+  const pool = healthyFleet.pools[0]!;
+  const data: FleetResponse = {
+    ...healthyFleet,
+    limits: {
+      maxReplicasPerAppPerRegion: 4, podCeiling: { memoryBytes: 8 * 2 ** 30 },
+      account: { applicationQuota: 5, fleetCeiling: null, inventory: null, pendingCreates: 0, occupiedRunners: 1 },
+    },
+  };
+  const html = renderToStaticMarkup(<CapacityLimits data={data} pools={[{
+    ...pool, status: "unknown", runners: null, providerAuthErrors: [{ provider: "bunny", status: 403 }],
+  }]} editable={false} />);
+  expect(html).toContain("Bunny denied access to the app overview.");
+  expect(html).toContain("Bunny did not report the pod maximum.");
+  expect(html).toContain("No current Bunny inventory.");
+  expect(html).toContain("Set the fleet maximum in Fleet capacity.");
+  expect(html).not.toContain("0 / 5");
+  expect(html).not.toContain("Room available");
+});
 
 test("signed-in admin keeps navigation, identity, Settings, and Setup usable while /v1/fleet returns 503 and recovers automatically", async () => {
   const harness = createDashboardHarness();

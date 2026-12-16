@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ObservationStaleInfo, PoolSnapshot, ProviderAuthIssue, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
-import { deriveSizeLabel, isImageDigestPin } from "../../../packages/control/store/runner-resources.ts";
+import { occupyingStates } from "../../../packages/control/store/operations.ts";
+import { deriveSizeLabel, isImageDigestPin, runnerCapacityFromLimits } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import {
@@ -98,6 +99,7 @@ function authIssueFromError(provider: "bunny" | "buildkite", error: unknown): Pr
 }
 
 // Admitted runners occupy capacity until retirement finishes.
+const occupying = new Set<string>(occupyingStates);
 const liveStates = new Set(["creating", "starting", "ready", "draining"]);
 const readyStatuses = new Set(["running", "ready", "active"]);
 const offlineStates = new Set(["never_connected", "disconnected", "stopped", "lost"]);
@@ -167,6 +169,15 @@ function agentSnapshot(
 }
 
 type ObservedPod = NonNullable<PoolSnapshot["current"]>["runners"][number]["pods"][number];
+
+// Bunny reports an app-wide active count. Only split it when the regional
+// inventories account for every instance, including regions with zero pods.
+function regionalReplicas(overview: Overview, region: string) {
+  const { regions, activeInstances } = overview;
+  if (regions.length <= 1) return [{ region: regions[0]?.region ?? region, count: activeInstances }];
+  const complete = regions.reduce((n, entry) => n + entry.pods.length, 0) === activeInstances;
+  return regions.map(({ region, pods }) => ({ region, count: complete ? pods.length : null }));
+}
 
 function podSnapshot(pod: Pod, region: string, overview: Overview, previous: ObservedPod | undefined, observedAt: number) {
   return {
@@ -378,6 +389,7 @@ export function createFleetReader(sources: FleetSources) {
       const sizeLabel = runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.runnerResources?.limits) ?? undefined;
       return {
         id: runner.runnerId,
+        replicasByRegion: overview ? regionalReplicas(overview, pool.region) : undefined,
         name: runner.plannedName,
         state: runner.state,
         ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
@@ -895,6 +907,9 @@ export function createFleetReader(sources: FleetSources) {
         ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
         ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
         ...(pool.remoteBuilder ? { remoteBuilder: pool.remoteBuilder } : {}),
+        occupiedRunners: pool.runners.reduce((sum, runner) =>
+          sum + (occupying.has(runner.state) ? runnerCapacityFromLimits(runner.resourceLimits) : 0), 0),
+        pendingCreates: pool.runners.filter(runner => runner.state === "creating" && runner.appId === null).length,
         inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         power: { off: pool.powerOff === true, remaining: pool.runners.length },
         lastObservedAt,

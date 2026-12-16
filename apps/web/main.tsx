@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { CapacityLimits } from "./limits.tsx";
 import { isInvite, startInvite } from "./invite.ts";
 import {
   FleetTotals, PoolsPanel, RunnerTable, initialRunnerTableState, powerChangeMessage,
@@ -1004,6 +1005,7 @@ export function startDashboard(options?: StartDashboardOptions) {
       }
     } else if (section === "settings" && session && canViewPolicy) {
       const admin = session.role === "admin" && session.pools === "*" && !session.scopes;
+      const visible = data?.pools.filter(canViewSettings) ?? [];
       lead = <>
         {admin && <Suspense fallback={<p>Loading API usage…</p>}>
           <ApiUsage key={session.githubUserId} />
@@ -1011,8 +1013,11 @@ export function startDashboard(options?: StartDashboardOptions) {
         {admin && data && <Suspense fallback={<p>Loading GitHub App settings…</p>}>
           <GitHubApp key={session.githubUserId} session={session} />
         </Suspense>}
-        {data && <PoolDirectory pools={data.pools.filter(canViewSettings)} power={powerControls}
+        {data && <PoolDirectory pools={visible} power={powerControls}
           settings={(target) => openSettingsDialog(target, session, "settings")} />}
+        {data ? <CapacityLimits data={data} pools={visible} selected={route.section === "settings" ? route.limitPool : undefined}
+          editable={session.capabilities.installation.includes("set-application-quota")} />
+          : <p role="status">Limits are unavailable until fleet status loads.</p>}
       </>;
     }
     if (section !== "setup") autoOpenedSetup = false;

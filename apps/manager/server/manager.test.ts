@@ -77,6 +77,7 @@ async function fixture(options: {
   setupFetch?: ProviderFetch;
   preflightFetch?: ProviderFetch;
   analyticsJobs?: ManagerParts["buildkite"]["getAgentJobs"];
+  maxReplicasPerAppPerRegion?: number;
   warmObservations?: boolean;
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "manager-server-"));
@@ -129,6 +130,7 @@ async function fixture(options: {
     log: options.log,
     warmObservations: options.warmObservations ?? false,
     config: {
+      maxReplicasPerAppPerRegion: options.maxReplicasPerAppPerRegion,
       publicUrl,
       extraHosts: options.extraHosts,
       runnerHttpsProxyIps: options.runnerHttpsProxyIps,
@@ -2405,6 +2407,8 @@ test("an Admin creates a pool, sets the fleet capacity and scales it through the
 
   await f.pump.pass();
   expect(f.created).toEqual([{ id: "app-1", name: "ci-linux-01", status: "active" }]);
+  const fleet = await (await f.send("/v1/fleet", { headers: write(null).headers })).json();
+  expect(fleet.limits.account).toMatchObject({ inventory: { count: 1 }, pendingCreates: 0, occupiedRunners: 1 });
   // Retirement deletes apps, so it waits until the operator records every pilot check.
   const fewer = await f.send("/v1/pools/pool-c/operations",
     write({ action: "scale", runners: 0, revision: 2 }, "POST", { "Idempotency-Key": "scale-request-4" }));
@@ -2916,7 +2920,7 @@ test("the fleet says when the operating maximum holds a pool below its scaling p
     expect((await f.send("/v1/pools/pool-c/operating-limit", write({ revision: 1, operatingMaximum: 2 }, "PUT"))).status).toBe(200);
     await f.loop.pass();
     expect((await (await f.send("/v1/fleet", { headers })).json()).pools[0])
-      .toMatchObject({ desired: 2, capped: { requested: 3, maximum: 2 } });
+      .toMatchObject({ desired: 2, limitingPolicy: "operatingMaximum", capped: { requested: 3, maximum: 2 } });
   } finally {
     await f.pump.stop();
   }
@@ -4922,6 +4926,49 @@ test("alert acknowledge and dismiss routes enforce CSRF, origin, and admin role 
   expect(dismissRes.status).toBe(200);
   const afterDismiss = await (await f.send("/v1/alerts", { headers: { Cookie: cookie } })).json();
   expect(afterDismiss.alerts.some((a: { key: string }) => a.key === unregistered.key)).toBe(false);
+});
+
+test("fleet limits reuse inventory, count packed runners and scope account usage", async () => {
+  for (const grants of ["1234:read-only:*", "1234:read-only:pool-a"]) {
+    const f = await fixture({ grants, maxReplicasPerAppPerRegion: 5 });
+    await f.lease.step();
+    seed(f.observe);
+    f.observe.run(`UPDATE runners SET resource_limits_json = '{"containersPerPod":2,"replicas":4}'`);
+    f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, application_quota,
+      actor_type, actor_id, changed_at) VALUES ('fleet', '*', 1, 10, 2, 'github', '1234', 1)`);
+    f.providers.overview = async (appId) => {
+      if (appId === "app-a") return { ...overview(), activeInstances: 4 };
+      const de = overview("pod-2").regions[0]!;
+      return { ...overview(), activeInstances: 2, regions: [de, { ...overview("pod-3").regions[0]!, region: "NY" }] };
+    };
+    f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state, create_request_key, created_at)
+      VALUES ('runner-b', 'pool-a', 2, 'ci-02', 'app-b', 'sha256:fixture', 'ready', 'request-b', 1)`);
+    f.observe.run(`INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling,
+      actor_type, actor_id, changed_at) VALUES ('pool', 'pool-a', 1, 8, 'github', '1234', 1)`);
+    f.created.push({ id: "app-a", name: "ci-01", status: "active" }, { id: "app-b", name: "ci-02", status: "active" },
+      { id: "other", name: "private-app", status: "active" });
+    const list = spyOn(f.parts.bunny, "listApps");
+    await f.checkInventoryAtStartup();
+    const headers = { Cookie: await signIn(f.send) };
+    const fleet = await (await f.send("/v1/fleet", { headers })).json();
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(f.calls.overview).toBe(2);
+    expect(fleet.limits.maxReplicasPerAppPerRegion).toBe(5);
+    expect(fleet.pools[0]).toMatchObject({
+      occupiedRunners: 9, limitingPolicy: "adminCeiling", runners: [
+        { replicasByRegion: [{ region: "DE", count: 4 }] },
+        { replicasByRegion: [{ region: "DE", count: 1 }, { region: "NY", count: 1 }] },
+      ],
+    });
+    expect(JSON.stringify(fleet)).not.toContain("private-app");
+    if (grants.endsWith("*")) {
+      expect(fleet.limits.account).toMatchObject({ fleetCeiling: 10, applicationQuota: 2, inventory: { count: 3 } });
+      f.parts.bunny.listApps = async () => { throw new ProviderError("forbidden", 403); };
+      await f.checkInventoryAtStartup();
+      const failed = await (await f.send("/v1/fleet", { headers })).json();
+      expect(failed.limits.account.inventory).toBeNull();
+    } else expect(fleet.limits.account).toBeUndefined();
+  }
 });
 
 test("GET /v1/fleet includes each pool's scalingMode and effectiveOperatingMaximum from capacity_policy", async () => {

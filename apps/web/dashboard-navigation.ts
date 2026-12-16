@@ -52,7 +52,8 @@ export function buildHref(source: BuildRef["source"], id: string) {
 }
 
 export type DashboardRoute =
-  | { section: Exclude<DashboardSection, "fleet" | "pools" | "activity" | "usage" | "history" | "jobs"> }
+  | { section: Exclude<DashboardSection, "fleet" | "pools" | "activity" | "usage" | "history" | "jobs" | "settings"> }
+  | { section: "settings"; limitPool?: string }
   | { section: "fleet"; period?: FleetPeriod }
   | { section: "jobs"; poolId?: string; historyQuery?: string; build?: BuildRef }
   | { section: "activity"; event?: ActivityLink }
@@ -105,6 +106,10 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
   const rawPeriod = queryParams?.get("period");
   const period = isFleetPeriod(rawPeriod) ? rawPeriod : undefined;
 
+  if (baseFragment === "#/settings/limits") {
+    const limitPool = queryParams?.get("pool");
+    return limitPool ? { section: "settings", limitPool } : { section: "settings" };
+  }
   if (baseFragment === "#/fleet") {
     return period ? { section: "fleet", period } : { section: "fleet" };
   }
@@ -146,6 +151,9 @@ export function parseDashboardRoute(fragment: string): DashboardRoute {
 }
 
 export function dashboardHref(route: DashboardRoute): string {
+  if (route.section === "settings" && route.limitPool) {
+    return `#/settings/limits?${new URLSearchParams({ pool: route.limitPool })}`;
+  }
   if (route.section === "jobs" && route.build) {
     return "#/jobs/build?" + new URLSearchParams({ source: route.build.source, build: route.build.id });
   }

@@ -1,9 +1,9 @@
 import {
   bytesPerMiB, defaultPodResourceCeiling, deriveSizeLabel, redactExtraContainers, redactRemoteBuilder, validatePoolResources,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits, type StoredRunnerLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { PoolControlFacts } from "../../../packages/control/store/activity.ts";
-import type { PoolScalingMode } from "../../../packages/control/store/policy.ts";
+import type { PoolPolicySummary, PoolScalingMode } from "../../../packages/control/store/policy.ts";
 
 export type FleetUnavailableReason =
   | "store-unavailable"
@@ -180,7 +180,8 @@ interface RunnerSnapshot {
   readonly release: string;
   readonly recordedRelease?: string;
   readonly digest: string | null;
-  readonly resourceLimits?: RunnerResourceLimits;
+  readonly resourceLimits?: StoredRunnerLimits;
+  readonly replicasByRegion?: { region: string; count: number | null }[];
   readonly sizeLabel?: string;
   readonly pods: readonly PodSnapshot[];
 }
@@ -207,6 +208,9 @@ export interface PoolSnapshot {
   readonly desired?: number;
   /** With a current target, when the pool's ceiling or operating maximum holds it below what scaling asks for. */
   readonly capped?: { readonly requested: number; readonly maximum: number };
+  readonly limitingPolicy?: PoolPolicySummary["limitingPolicy"];
+  readonly occupiedRunners?: number;
+  readonly pendingCreates?: number;
   readonly inFlight: number;
   /** Stored runner rows still awaiting confirmed removal. */
   readonly power?: { readonly off: boolean; readonly remaining: number };
@@ -227,9 +231,21 @@ export interface PoolSnapshot {
   } | null;
 }
 
+interface FleetLimits {
+  maxReplicasPerAppPerRegion: number;
+  podCeiling: Partial<PodResourceCeiling>;
+  account?: {
+    applicationQuota: number | null;
+    fleetCeiling: number | null;
+    occupiedRunners: number;
+    pendingCreates: number;
+    inventory: { count: number; at: number } | null;
+  };
+}
+
 interface FleetRoutesOptions {
   /** Resolve grants after validating the canonical origin and the current session. */
-  authorize(request: Request): Promise<FleetAccess | null>;
+  authorize(request: Request): Promise<(FleetAccess & { canViewFleetPolicy?: boolean }) | null>;
   /** Restrict the lookup to this server-resolved scope before reading providers. */
   readPools(scope: PoolScope): Promise<readonly PoolSnapshot[]>;
   /** The fleet-wide ceiling, read only for installation-wide grants. */
@@ -245,6 +261,7 @@ interface FleetRoutesOptions {
   ): Promise<{
     pools: readonly PoolSnapshot[];
     targetLimit: number | null;
+    limits?: FleetLimits;
     archivedPools?: readonly string[];
     periodJobs?: ReadonlyMap<string, PoolPeriodJobs> | null;
     timings?: { storeMs?: number; observeMs?: number };
@@ -430,12 +447,13 @@ function projectPool(
   }, podCeiling);
   const { counts, jobsRunningNow } = poolRunnerCounts(pool);
   const jobRecord = periodJobs ? (periodJobs.get(pool.id) ?? { jobsRun: 0, passed: 0, failed: 0, canceled: 0 }) : null;
-  const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, recordedRelease, digest, pods, resourceLimits, sizeLabel }: RunnerSnapshot) => {
+  const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, recordedRelease, digest, pods, resourceLimits, replicasByRegion, sizeLabel }: RunnerSnapshot) => {
     const resolvedSize = sizeLabel ?? deriveSizeLabel(resourceLimits ?? pool.resourceLimits) ?? undefined;
     return {
       id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
       release, ...(recordedRelease ? { recordedRelease } : {}), digest, ...(resourceLimits ? { resourceLimits } : {}),
       ...(resolvedSize ? { sizeLabel: resolvedSize } : {}),
+      ...(replicasByRegion ? { replicasByRegion } : {}),
       pods: pods.map((pod) => projectPod(pod, reported)),
     };
   };
@@ -457,6 +475,9 @@ function projectPool(
     ...(pool.effectiveOperatingMaximum !== undefined ? { effectiveOperatingMaximum: pool.effectiveOperatingMaximum } : {}),
     desired: pool.desired ?? null,
     ...(pool.capped ? { capped: pool.capped } : {}),
+    limitingPolicy: pool.limitingPolicy,
+    occupiedRunners: pool.occupiedRunners,
+    maxRunnersPerPod: pool.runnerResources?.overrides.length ? 1 : pool.runnerResources?.maxRunnersPerPod,
     inFlight: pool.inFlight,
     ...(pool.power ? { power: pool.power } : {}),
     ...(pool.control ? { control: pool.control } : {}),
@@ -722,10 +743,11 @@ export type FleetTotalsPayload = OptionalKeys<
   | "unconfiguredRamRunners"
 >;
 
-export type ProjectedPoolPayload = OptionalKeys<RawProjectedPool, "counts" | "jobs">;
+export type ProjectedPoolPayload = OptionalKeys<RawProjectedPool, "counts" | "jobs" | "limitingPolicy" | "occupiedRunners" | "maxRunnersPerPod">;
 
 export type FleetResponse = {
   access: RawFleetResponse["access"];
+  limits?: FleetLimits;
   period?: FleetPeriod;
   totals: FleetTotalsPayload;
   pools: ProjectedPoolPayload[];
@@ -787,6 +809,7 @@ export function createFleetRoutes({
       const emptyQuery = "poolIds" in query && query.poolIds.length === 0;
 
       let snapshots: readonly PoolSnapshot[];
+      let limits: FleetLimits | undefined;
       let targetLimit: number | null;
       let archivedPools: readonly string[] | undefined;
       let podCeiling: PodResourceCeiling;
@@ -798,6 +821,10 @@ export function createFleetRoutes({
           readPodCeiling ? track("read-pod-ceiling", readPodCeiling()) : defaultPodResourceCeiling,
         ]);
         snapshots = snapshot.pools;
+        if (snapshot.limits) {
+          const { account, ...packing } = snapshot.limits;
+          limits = includeTargetLimit && authorized.canViewFleetPolicy ? { ...packing, account } : packing;
+        }
         targetLimit = includeTargetLimit ? snapshot.targetLimit : null;
         archivedPools = includeArchived ? snapshot.archivedPools : undefined;
         podCeiling = ceiling;
@@ -832,7 +859,7 @@ export function createFleetRoutes({
       if (pathname === "/v1/fleet") {
         return reply({
           ...makeFleet(access, pools, targetLimit, podCeiling, reported, period, periodJobs),
-          archivedPools, poolArchiveEnabled, runnerActions,
+          limits, archivedPools, poolArchiveEnabled, runnerActions,
         }, 200, headers);
       }
       return reply({ pools: pools.map((pool) => projectPool(pool, podCeiling, reported, period, periodJobs)) }, 200, headers);

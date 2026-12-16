@@ -607,6 +607,8 @@ export function PoolDirectory({ pools, settings, canViewSettings, power, canCrea
             {enforcement && <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}
             {pool.capped && <Badge tone="attention" label={`Limited to ${count(pool.capped.maximum)} of ${count(pool.capped.requested)} runners`}
               title={`Scaling asked for ${pool.capped.requested} runners but the pool's maximum is ${pool.capped.maximum}.`} />}
+            {pool.capped && settings && (!canViewSettings || canViewSettings(pool)) &&
+              <a href={dashboardHref({ section: "settings", limitPool: pool.id })}>View limit</a>}
             <PoolPowerSwitch pool={pool} controls={power} />
             {settings && (!canViewSettings || canViewSettings(pool)) && <IconButton icon="settings" size="row" hasPopup="dialog" label={`Settings for ${pool.name}`}
               tooltip="Pool settings" onClick={() => settings(pool)} />}
