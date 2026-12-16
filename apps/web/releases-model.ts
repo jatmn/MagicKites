@@ -18,7 +18,14 @@ export interface PoolReleaseView {
 
 export interface ReleasesView {
   latest: {
-    version: string; tag: string; prerelease: boolean; publishedAt: string | null; url: string; notes: string; digest: string; agentVersion: string;
+    version: string;
+    tag: string;
+    prerelease: boolean;
+    publishedAt: string | null;
+    url: string;
+    notes: string;
+    digest: string;
+    agentVersion: string;
   } | null;
   checkedAt: number | null;
   error: string | null;
@@ -31,7 +38,12 @@ export interface ReleasesView {
 /** One line for a pool: its version and how far its runners have moved to it. */
 export function describePoolRelease(pool: PoolReleaseView): string {
   const runners = pool.runners === 1 ? "1 runner" : `${pool.runners} runners`;
-  const moving = pool.outdated === 0 ? "" : pool.outdated === pool.runners ? ", all on an older version" : `, ${pool.outdated} on an older version`;
+  const moving =
+    pool.outdated === 0
+      ? ""
+      : pool.outdated === pool.runners
+        ? ", all on an older version"
+        : `, ${pool.outdated} on an older version`;
   return `Pool ${pool.poolId} runs ${pool.version} (${runners}${moving}).`;
 }
 
@@ -55,12 +67,16 @@ export function checkProblem(view: ReleasesView): string | null {
     "invalid-response": "the release details didn't check out",
     "no-release": "no release has been published on this channel yet",
   };
-  if (why[view.error]) return `Couldn't check for new versions: ${why[view.error]}.`;
+  if (why[view.error])
+    return `Couldn't check for new versions: ${why[view.error]}.`;
   const detail = humanizeCode(view.error);
-  return detail ? `Couldn't check for new versions: ${detail}.` : "Couldn't check for new versions.";
+  return detail
+    ? `Couldn't check for new versions: ${detail}.`
+    : "Couldn't check for new versions.";
 }
 
-export type PoolDriftKind = "latest" | "outdated" | "custom" | "unpinned" | "unknown";
+export type PoolDriftKind =
+  "latest" | "outdated" | "custom" | "unpinned" | "unknown";
 export type PoolReleaseFilter = "all" | "outdated" | "up-to-date" | "upgrading";
 
 export interface PoolRolloutInfo {
@@ -100,25 +116,36 @@ export interface FleetRolloutSummary {
 /** Short display form of a sha256 digest while keeping the full digest for tooltips. */
 export function shortDigest(digest: string | null): string | null {
   if (!digest) return null;
-  return digest.startsWith("sha256:") ? digest.slice(0, 19) : digest.slice(0, 12);
+  return digest.startsWith("sha256:")
+    ? digest.slice(0, 19)
+    : digest.slice(0, 12);
 }
 
 /** Classify a pool's release drift and in-flight runner rollout progress. */
-export function poolRolloutInfo(pool: PoolReleaseView, latest: ReleasesView["latest"]): PoolRolloutInfo {
+export function poolRolloutInfo(
+  pool: PoolReleaseView,
+  latest: ReleasesView["latest"],
+): PoolRolloutInfo {
   const total = Math.max(0, pool.runners);
   const staleRunners = Math.min(total, Math.max(0, pool.outdated));
   const onTargetRunners = total - staleRunners;
-  const drift: PoolDriftKind = pool.digest === null ? "unpinned"
-    : latest === null ? "unknown"
-    : pool.upgradeAvailable ? "outdated"
-    : pool.digest === latest.digest ? "latest"
-    : "custom";
+  const drift: PoolDriftKind =
+    pool.digest === null
+      ? "unpinned"
+      : latest === null
+        ? "unknown"
+        : pool.upgradeAvailable
+          ? "outdated"
+          : pool.digest === latest.digest
+            ? "latest"
+            : "custom";
   return {
     drift,
     upgrading: staleRunners > 0,
     onTargetRunners,
     staleRunners,
-    rolloutPercent: total === 0 ? null : Math.round((onTargetRunners / total) * 100),
+    rolloutPercent:
+      total === 0 ? null : Math.round((onTargetRunners / total) * 100),
   };
 }
 
@@ -153,18 +180,25 @@ export function summarizeFleetRollout(view: ReleasesView): FleetRolloutSummary {
     upgradingRunners += info.staleRunners;
     if (info.drift === "latest") onLatestRunners += info.onTargetRunners;
     else if (info.drift === "outdated") outdatedRunners += info.onTargetRunners;
-    else if (info.drift === "custom" || info.drift === "unpinned") customOrUnpinnedRunners += info.onTargetRunners;
+    else if (info.drift === "custom" || info.drift === "unpinned")
+      customOrUnpinnedRunners += info.onTargetRunners;
   }
 
   const totalPools = view.pools.length;
   const customOrUnpinnedPools = customPools + unpinnedPools;
-  const targetConvergedPercent = totalRunners > 0
-    ? Math.round((onTargetRunners / totalRunners) * 100)
-    : totalPools > 0 ? Math.round(((totalPools - upgradingPools) / totalPools) * 100) : 100;
-  const rolloutPercent = !latestKnown ? null
+  const targetConvergedPercent =
+    totalRunners > 0
+      ? Math.round((onTargetRunners / totalRunners) * 100)
+      : totalPools > 0
+        ? Math.round(((totalPools - upgradingPools) / totalPools) * 100)
+        : 100;
+  const rolloutPercent = !latestKnown
+    ? null
     : totalRunners > 0
       ? Math.round((onLatestRunners / totalRunners) * 100)
-      : totalPools > 0 ? Math.round((onLatestPools / totalPools) * 100) : 100;
+      : totalPools > 0
+        ? Math.round((onLatestPools / totalPools) * 100)
+        : 100;
 
   return {
     latestKnown,
@@ -195,21 +229,27 @@ export function filterPoolReleases(
 ): PoolReleaseView[] {
   const needle = query.trim().toLowerCase();
   return pools.filter((pool) => {
-    const matchesStatus = status === "all"
-      || (status === "outdated" && pool.upgradeAvailable)
-      || (status === "upgrading" && pool.outdated > 0)
-      || (status === "up-to-date" && !pool.upgradeAvailable && pool.outdated === 0);
+    const matchesStatus =
+      status === "all" ||
+      (status === "outdated" && pool.upgradeAvailable) ||
+      (status === "upgrading" && pool.outdated > 0) ||
+      (status === "up-to-date" &&
+        !pool.upgradeAvailable &&
+        pool.outdated === 0);
     if (!matchesStatus) return false;
     if (!needle) return true;
-    return pool.poolId.toLowerCase().includes(needle)
-      || pool.version.toLowerCase().includes(needle)
-      || (pool.digest?.toLowerCase().includes(needle) ?? false);
+    return (
+      pool.poolId.toLowerCase().includes(needle) ||
+      pool.version.toLowerCase().includes(needle) ||
+      (pool.digest?.toLowerCase().includes(needle) ?? false)
+    );
   });
 }
 
 /** Concise note explaining one-at-a-time replacement and rollback safety for a pool. */
 export function describeRolloutSafety(pool: PoolReleaseView): string {
-  const replacement = "Runners are replaced one at a time; running jobs finish before an older runner shuts down.";
+  const replacement =
+    "Runners are replaced one at a time; running jobs finish before an older runner shuts down.";
   if (!pool.previous) return replacement;
   const prevDigest = shortDigest(pool.previous.digest);
   return `${replacement} Going back restores ${pool.previous.version}${prevDigest ? ` (${prevDigest})` : ""} the same way.`;

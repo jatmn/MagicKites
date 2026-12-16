@@ -1,6 +1,12 @@
 import {
-  invalidWrite, ProviderError, providerFailure, ProviderWriteError, providerHttp,
-  type ProviderFailure, type ApiMeter, type ProviderFetch,
+  invalidWrite,
+  ProviderError,
+  providerFailure,
+  ProviderWriteError,
+  providerHttp,
+  type ProviderFailure,
+  type ApiMeter,
+  type ProviderFetch,
 } from "./http.ts";
 
 const apiRoot = "https://api.bunny.net/mc/";
@@ -86,7 +92,8 @@ function optionalBoolean(value: unknown): boolean | null {
 
 function timestamp(value: unknown): string {
   const raw = text(value);
-  if (!Number.isFinite(Date.parse(raw))) throw new ProviderError("invalid-response");
+  if (!Number.isFinite(Date.parse(raw)))
+    throw new ProviderError("invalid-response");
   return raw;
 }
 
@@ -95,13 +102,20 @@ function appPath(appId: string): string {
   return `apps/${appId}`;
 }
 
-function rangeParams(range: DateRange, fromKey: string, toKey: string): URLSearchParams {
+function rangeParams(
+  range: DateRange,
+  fromKey: string,
+  toKey: string,
+): URLSearchParams {
   const from = range.from.getTime();
   const to = range.to.getTime();
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) {
     throw new ProviderError("invalid-request");
   }
-  return new URLSearchParams({ [fromKey]: range.from.toISOString(), [toKey]: range.to.toISOString() });
+  return new URLSearchParams({
+    [fromKey]: range.from.toISOString(),
+    [toKey]: range.to.toISOString(),
+  });
 }
 
 function parseAppItem(value: unknown) {
@@ -132,27 +146,46 @@ function parseApp(value: unknown) {
 function parseOverviewContainer(value: unknown) {
   const container = record(value);
   const exitCode = container.exitCode;
-  if (exitCode != null && (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))) {
+  if (
+    exitCode != null &&
+    (typeof exitCode !== "number" || !Number.isSafeInteger(exitCode))
+  ) {
     throw new ProviderError("invalid-response");
   }
   const ready = optionalBoolean(container.ready ?? container.isReady);
-  const healthStatus = optionalText(container.healthStatus ?? container.readinessStatus);
+  const healthStatus = optionalText(
+    container.healthStatus ?? container.readinessStatus,
+  );
   return {
     id: text(container.id),
     name: text(container.name),
     status: text(container.status),
     restarts: optionalCount(container.numberOfRestarts),
     // Expose only recognized status codes, never free-form provider messages.
-    ...(typeof container.reason === "string" && /^(OOMKilled|Error|Completed|CrashLoopBackOff|ContainerCannotRun|Evicted)$/i.test(container.reason)
-      ? { reason: container.reason } : {}),
+    ...(typeof container.reason === "string" &&
+    /^(OOMKilled|Error|Completed|CrashLoopBackOff|ContainerCannotRun|Evicted)$/i.test(
+      container.reason,
+    )
+      ? { reason: container.reason }
+      : {}),
     exitCode: exitCode ?? null,
     ...(ready === null ? {} : { ready }),
     ...(healthStatus === null ? {} : { healthStatus }),
   };
 }
 
-const bunnyReadyContainerStatuses = new Set(["running", "ready", "active", "healthy"]);
-const bunnyHealthyReadinessStatuses = new Set(["ready", "healthy", "passing", "ok"]);
+const bunnyReadyContainerStatuses = new Set([
+  "running",
+  "ready",
+  "active",
+  "healthy",
+]);
+const bunnyHealthyReadinessStatuses = new Set([
+  "ready",
+  "healthy",
+  "passing",
+  "ok",
+]);
 
 /**
  * Determine whether a Bunny overview container is ready.
@@ -165,7 +198,10 @@ export function isBunnyContainerReady(container: {
   healthStatus?: string | null;
 }): boolean {
   if (container.ready === false) return false;
-  if (container.healthStatus != null && !bunnyHealthyReadinessStatuses.has(container.healthStatus.toLowerCase())) {
+  if (
+    container.healthStatus != null &&
+    !bunnyHealthyReadinessStatuses.has(container.healthStatus.toLowerCase())
+  ) {
     return false;
   }
   return bunnyReadyContainerStatuses.has(container.status.toLowerCase());
@@ -176,12 +212,15 @@ function parsePod(value: unknown) {
   return {
     name: text(pod.name),
     status: text(pod.status),
-    lastHeartbeat: pod.lastHeartBeat == null ? null : timestamp(pod.lastHeartBeat),
+    lastHeartbeat:
+      pod.lastHeartBeat == null ? null : timestamp(pod.lastHeartBeat),
     cpuCores: optionalQuantity(pod.cpuUsageCores),
     ramBytes: optionalQuantity(pod.ramUsageBytes),
     ephemeralStorageBytes: optionalCount(pod.ephemeralStorageUsageBytes),
     ephemeralStorageLimitBytes: optionalCount(pod.ephemeralStorageLimitBytes),
-    outboundBytesPerSecond: optionalQuantity(pod.outboundBandwidthBytesPerSecond),
+    outboundBytesPerSecond: optionalQuantity(
+      pod.outboundBandwidthBytesPerSecond,
+    ),
     containers: items(pod.containers).map(parseOverviewContainer),
   };
 }
@@ -196,11 +235,16 @@ function parseOverview(value: unknown) {
     limits: {
       cpuCores: optionalQuantity(limits.cpuCores),
       ramBytes: optionalQuantity(limits.ramBytes),
-      outboundBytesPerSecond: optionalQuantity(limits.outboundBandwidthBytesPerSecond),
+      outboundBytesPerSecond: optionalQuantity(
+        limits.outboundBandwidthBytesPerSecond,
+      ),
     },
     regions: items(overview.regions).map((item) => {
       const region = record(item);
-      return { region: text(region.region), pods: items(region.pods).map(parsePod) };
+      return {
+        region: text(region.region),
+        pods: items(region.pods).map(parsePod),
+      };
     }),
   };
 }
@@ -224,13 +268,18 @@ function volumeSeries(value: unknown) {
   if (value == null) return [];
   return Object.entries(record(value)).map(([volume, value]) => {
     const series = record(value);
-    return { volume, region: text(series.region), buckets: buckets(series.chart) };
+    return {
+      volume,
+      region: text(series.region),
+      buckets: buckets(series.chart),
+    };
   });
 }
 
 function parseRelease(value: unknown) {
   const release = record(value);
-  if (typeof release.rolledBack !== "boolean") throw new ProviderError("invalid-response");
+  if (typeof release.rolledBack !== "boolean")
+    throw new ProviderError("invalid-response");
   return {
     at: timestamp(release.time),
     region: text(release.region),
@@ -250,14 +299,18 @@ function parseRelease(value: unknown) {
 function parseCharts(value: unknown) {
   const charts = record(value);
   return {
-    instances: charts.instancesChart == null ? [] : buckets(charts.instancesChart),
+    instances:
+      charts.instancesChart == null ? [] : buckets(charts.instancesChart),
     cpuPercent: podSeries(charts.cpuUsageSplitChart),
     ramBytes: podSeries(charts.ramUsageSplitChart),
     trafficBytes: podSeries(charts.trafficSplitChart),
     ephemeralStorageBytes: podSeries(charts.ephemeralStorageSplitUsageChart),
-    ephemeralStorageLimitBytes: podSeries(charts.ephemeralStorageSplitLimitChart),
+    ephemeralStorageLimitBytes: podSeries(
+      charts.ephemeralStorageSplitLimitChart,
+    ),
     volumeCapacity: volumeSeries(charts.volumesSplitCapacityChart),
-    releases: charts.releases == null ? [] : items(charts.releases).map(parseRelease),
+    releases:
+      charts.releases == null ? [] : items(charts.releases).map(parseRelease),
   };
 }
 
@@ -270,7 +323,10 @@ function parseLog(value: unknown) {
     timestamp: timestamp(log.timestamp),
     pod: optionalText(labels.pod),
     container: optionalText(labels.container),
-    message: typeof log.message === "string" ? log.message : JSON.stringify(log.message),
+    message:
+      typeof log.message === "string"
+        ? log.message
+        : JSON.stringify(log.message),
   };
 }
 
@@ -305,7 +361,10 @@ export class BunnyClient {
   readonly #http: ReturnType<typeof providerHttp>;
 
   constructor(options: BunnyClientOptions) {
-    if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
+    if (
+      typeof options.accessKey !== "string" ||
+      !/^[\x21-\x7e]+$/.test(options.accessKey)
+    ) {
       throw new ProviderError("invalid-request");
     }
     this.#accessKey = options.accessKey;
@@ -313,8 +372,12 @@ export class BunnyClient {
     this.#http = providerHttp(options.meter);
   }
 
-  async #read(path: string, query: URLSearchParams | undefined, signal: AbortSignal | undefined,
-    purpose: "analytics" | "fleet" | "setup" | "logs") {
+  async #read(
+    path: string,
+    query: URLSearchParams | undefined,
+    signal: AbortSignal | undefined,
+    purpose: "analytics" | "fleet" | "setup" | "logs",
+  ) {
     const url = new URL(path, apiRoot);
     if (query) url.search = query.toString();
     return this.#http.readJson({
@@ -325,56 +388,116 @@ export class BunnyClient {
       headers: { AccessKey: this.#accessKey },
       errorCode: {
         status: 403,
-        read: (body: unknown) => body && typeof body === "object" && "errorKey" in body &&
-          body.errorKey === "scopedApiKey.forbidden" ? body.errorKey : undefined,
+        read: (body: unknown) =>
+          body &&
+          typeof body === "object" &&
+          "errorKey" in body &&
+          body.errorKey === "scopedApiKey.forbidden"
+            ? body.errorKey
+            : undefined,
       },
     });
   }
 
   /** Probe only the configured keys. Discard zone contents without decoding them. */
-  async checkKeyScopes(zones: BunnyZoneKeys = {}, signal?: AbortSignal): Promise<BunnyPermissionCheck[]> {
+  async checkKeyScopes(
+    zones: BunnyZoneKeys = {},
+    signal?: AbortSignal,
+  ): Promise<BunnyPermissionCheck[]> {
     const check = async (
-      id: BunnyPermissionCheckId, label: string, expected: BunnyPermissionName | { deny: BunnyKeyName },
-      path: string, accessKey: string,
+      id: BunnyPermissionCheckId,
+      label: string,
+      expected: BunnyPermissionName | { deny: BunnyKeyName },
+      path: string,
+      accessKey: string,
     ): Promise<BunnyPermissionCheck> => {
-      const permission = typeof expected === "string" ? expected : "No access" as const;
+      const permission =
+        typeof expected === "string" ? expected : ("No access" as const);
       const meta = { id, label, permission };
       try {
         await this.#http.readJson({
           purpose: "setup",
-          url: new URL(path, apiRoot), headers: { AccessKey: accessKey }, fetch: this.#fetch,
-          signal, successStatus: 200, discardBody: true, retry: false,
+          url: new URL(path, apiRoot),
+          headers: { AccessKey: accessKey },
+          fetch: this.#fetch,
+          signal,
+          successStatus: 200,
+          discardBody: true,
+          retry: false,
         });
         return typeof expected === "string"
           ? { ...meta, status: "ok" }
           : { ...meta, status: "over-broad", keyName: expected.deny };
       } catch (error) {
         const failure = providerFailure(error);
-        if (failure.status !== 403) return { ...meta, status: "unavailable", failure };
-        return typeof expected === "string" ? { ...meta, status: "missing-permission", failure } : { ...meta, status: "ok" };
+        if (failure.status !== 403)
+          return { ...meta, status: "unavailable", failure };
+        return typeof expected === "string"
+          ? { ...meta, status: "missing-permission", failure }
+          : { ...meta, status: "ok" };
       }
     };
     const checks = [
-      check("listDnsZones", "Manager key · DNS zones", { deny: "BUNNY_API_KEY" }, "/dnszone", this.#accessKey),
-      check("listPullZones", "Manager key · pull zones", { deny: "BUNNY_API_KEY" }, "/pullzone", this.#accessKey),
+      check(
+        "listDnsZones",
+        "Manager key · DNS zones",
+        { deny: "BUNNY_API_KEY" },
+        "/dnszone",
+        this.#accessKey,
+      ),
+      check(
+        "listPullZones",
+        "Manager key · pull zones",
+        { deny: "BUNNY_API_KEY" },
+        "/pullzone",
+        this.#accessKey,
+      ),
     ];
     if (zones.dns) {
       checks.push(
-        check("getDnsZone", "DNS key · selected zone", "DnsZone.Read", `/dnszone/${encodeURIComponent(zones.dns.zoneId)}`, zones.dns.accessKey),
-        check("dnsApps", "DNS key · apps", { deny: "BUNNY_DNS_API_KEY" }, "/mc/apps", zones.dns.accessKey),
+        check(
+          "getDnsZone",
+          "DNS key · selected zone",
+          "DnsZone.Read",
+          `/dnszone/${encodeURIComponent(zones.dns.zoneId)}`,
+          zones.dns.accessKey,
+        ),
+        check(
+          "dnsApps",
+          "DNS key · apps",
+          { deny: "BUNNY_DNS_API_KEY" },
+          "/mc/apps",
+          zones.dns.accessKey,
+        ),
       );
     }
     if (zones.pull) {
       checks.push(
-        check("getPullZone", "Pull key · selected zone", "PullZone.Read", `/pullzone/${encodeURIComponent(zones.pull.zoneId)}`, zones.pull.accessKey),
-        check("pullApps", "Pull key · apps", { deny: "BUNNY_PULLZONE_API_KEY" }, "/mc/apps", zones.pull.accessKey),
+        check(
+          "getPullZone",
+          "Pull key · selected zone",
+          "PullZone.Read",
+          `/pullzone/${encodeURIComponent(zones.pull.zoneId)}`,
+          zones.pull.accessKey,
+        ),
+        check(
+          "pullApps",
+          "Pull key · apps",
+          { deny: "BUNNY_PULLZONE_API_KEY" },
+          "/mc/apps",
+          zones.pull.accessKey,
+        ),
       );
     }
     return Promise.all(checks);
   }
 
-  async getPodLimits(signal?: AbortSignal): Promise<{ cpuMillis: number | null; memoryBytes: number | null }> {
-    const limits = record(await this.#read("limits", undefined, signal, "setup"));
+  async getPodLimits(
+    signal?: AbortSignal,
+  ): Promise<{ cpuMillis: number | null; memoryBytes: number | null }> {
+    const limits = record(
+      await this.#read("limits", undefined, signal, "setup"),
+    );
     return {
       cpuMillis: optionalCount(limits.maxCpuMilliCoresPerPod),
       memoryBytes: optionalCount(limits.maxMemoryBytesPerPod),
@@ -382,48 +505,79 @@ export class BunnyClient {
   }
 
   async listRegistries(signal?: AbortSignal): Promise<BunnyRegistryChoice[]> {
-    const result = record(await this.#read("registries", undefined, signal, "setup"));
+    const result = record(
+      await this.#read("registries", undefined, signal, "setup"),
+    );
     // Registry objects also contain account identifiers and credential hints.
     return items(result.items).map((entry) => {
       const registry = record(entry);
-      return { id: String(count(registry.id)), name: text(registry.displayName) };
+      return {
+        id: String(count(registry.id)),
+        name: text(registry.displayName),
+      };
     });
   }
 
   async listRegions(signal?: AbortSignal): Promise<BunnyRegionChoice[]> {
-    return this.#listPages("regions", (value) => {
-      const region = record(value);
-      const id = text(region.id);
-      if (!/^[A-Za-z0-9-]{1,32}$/.test(id) || typeof region.hasCapacity !== "boolean") {
-        throw new ProviderError("invalid-response");
-      }
-      return { id, name: text(region.name), hasCapacity: region.hasCapacity };
-    }, signal, "setup");
+    return this.#listPages(
+      "regions",
+      (value) => {
+        const region = record(value);
+        const id = text(region.id);
+        if (
+          !/^[A-Za-z0-9-]{1,32}$/.test(id) ||
+          typeof region.hasCapacity !== "boolean"
+        ) {
+          throw new ProviderError("invalid-response");
+        }
+        return { id, name: text(region.name), hasCapacity: region.hasCapacity };
+      },
+      signal,
+      "setup",
+    );
   }
 
   async #readRegistry(path: string, body: object, signal?: AbortSignal) {
     return this.#http.readJson({
       purpose: "releases",
-      url: new URL(`registries/${path}`, apiRoot), fetch: this.#fetch, signal,
-      headers: { AccessKey: this.#accessKey }, body,
+      url: new URL(`registries/${path}`, apiRoot),
+      fetch: this.#fetch,
+      signal,
+      headers: { AccessKey: this.#accessKey },
+      body,
     });
   }
 
-  async listImageRepositories(registryId: string, prefix: string, signal?: AbortSignal): Promise<BunnyImageRepository[]> {
-    if (!registryIdPattern.test(registryId) || prefix.length > 100 || (prefix && !imagePrefixPattern.test(prefix))) {
+  async listImageRepositories(
+    registryId: string,
+    prefix: string,
+    signal?: AbortSignal,
+  ): Promise<BunnyImageRepository[]> {
+    if (
+      !registryIdPattern.test(registryId) ||
+      prefix.length > 100 ||
+      (prefix && !imagePrefixPattern.test(prefix))
+    ) {
       throw new ProviderError("invalid-request");
     }
     const isPublic = registryId === "dockerhub" || registryId === "github";
     if (isPublic && !prefix) throw new ProviderError("invalid-request");
     const response = isPublic
-      ? await this.#readRegistry("public-images/search", { registryId, prefix, size: 25 }, signal)
+      ? await this.#readRegistry(
+          "public-images/search",
+          { registryId, prefix, size: 25 },
+          signal,
+        )
       : await this.#readRegistry("images", { registryId }, signal);
     const matches = new Map<string, BunnyImageRepository>();
     for (const value of items(response)) {
       const entry = record(value);
-      if (!validImagePart(entry.namespace) || !validImagePart(entry.id)) continue;
+      if (!validImagePart(entry.namespace) || !validImagePart(entry.id))
+        continue;
       const namespace = entry.namespace;
-      const name = entry.id.startsWith(namespace + "/") ? entry.id.slice(namespace.length + 1) : entry.id;
+      const name = entry.id.startsWith(namespace + "/")
+        ? entry.id.slice(namespace.length + 1)
+        : entry.id;
       if (!validImagePart(name)) continue;
       const repository = `${namespace}/${name}`;
       if (!repository.startsWith(prefix) && !name.startsWith(prefix)) continue;
@@ -433,24 +587,67 @@ export class BunnyClient {
     return [...matches.values()];
   }
 
-  async listImageTags(registryId: string, image: BunnyImageRepository, signal?: AbortSignal): Promise<string[]> {
-    if (!registryIdPattern.test(registryId) || !validImagePart(image.namespace) || !validImagePart(image.name)) {
+  async listImageTags(
+    registryId: string,
+    image: BunnyImageRepository,
+    signal?: AbortSignal,
+  ): Promise<string[]> {
+    if (
+      !registryIdPattern.test(registryId) ||
+      !validImagePart(image.namespace) ||
+      !validImagePart(image.name)
+    ) {
       throw new ProviderError("invalid-request");
     }
-    const response = record(await this.#readRegistry("tags/paged", {
-      registryId, imageNamespace: image.namespace, imageName: image.name, limit: 100,
-    }, signal));
-    return [...new Set(items(response.items).slice(0, 100).map(value => record(value).name).filter(validImageTag))];
+    const response = record(
+      await this.#readRegistry(
+        "tags/paged",
+        {
+          registryId,
+          imageNamespace: image.namespace,
+          imageName: image.name,
+          limit: 100,
+        },
+        signal,
+      ),
+    );
+    return [
+      ...new Set(
+        items(response.items)
+          .slice(0, 100)
+          .map((value) => record(value).name)
+          .filter(validImageTag),
+      ),
+    ];
   }
 
-  async resolveImageDigest(registryId: string, image: BunnyImageReference, signal?: AbortSignal): Promise<string> {
-    if (!registryIdPattern.test(registryId) || !validImagePart(image.namespace) || !validImagePart(image.name) ||
-        !validImageTag(image.tag)) throw new ProviderError("invalid-request");
+  async resolveImageDigest(
+    registryId: string,
+    image: BunnyImageReference,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (
+      !registryIdPattern.test(registryId) ||
+      !validImagePart(image.namespace) ||
+      !validImagePart(image.name) ||
+      !validImageTag(image.tag)
+    )
+      throw new ProviderError("invalid-request");
     // Bunny's configuration suggestions pin the manifest for its supported platform, Linux AMD64.
-    const result = record(await this.#readRegistry("config-suggestions", {
-      registryId, imageNamespace: image.namespace, imageName: image.name, tag: image.tag,
-    }, signal));
-    if (typeof result.digest !== "string" || !digestPattern.test(result.digest)) throw new ProviderError("invalid-response");
+    const result = record(
+      await this.#readRegistry(
+        "config-suggestions",
+        {
+          registryId,
+          imageNamespace: image.namespace,
+          imageName: image.name,
+          tag: image.tag,
+        },
+        signal,
+      ),
+    );
+    if (typeof result.digest !== "string" || !digestPattern.test(result.digest))
+      throw new ProviderError("invalid-response");
     return result.digest;
   }
 
@@ -458,7 +655,12 @@ export class BunnyClient {
     return this.#listPages("apps", parseAppItem, signal, purpose);
   }
 
-  async #listPages<T extends { id: string }>(path: string, parse: (entry: unknown) => T, signal: AbortSignal | undefined, purpose: "fleet" | "setup"): Promise<T[]> {
+  async #listPages<T extends { id: string }>(
+    path: string,
+    parse: (entry: unknown) => T,
+    signal: AbortSignal | undefined,
+    purpose: "fleet" | "setup",
+  ): Promise<T[]> {
     const entries: T[] = [];
     const ids = new Set<string>();
     const cursors = new Set<string>();
@@ -466,9 +668,13 @@ export class BunnyClient {
     let expectedTotal: number | null = null;
     for (let page = 0; page < maxListPages; page++) {
       const result = record(await this.#read(path, query, signal, purpose));
-      const pageTotal = result.meta == null ? null : optionalCount(record(result.meta).totalItems);
+      const pageTotal =
+        result.meta == null
+          ? null
+          : optionalCount(record(result.meta).totalItems);
       expectedTotal ??= pageTotal;
-      if (pageTotal !== null && pageTotal !== expectedTotal) throw new ProviderError("invalid-response");
+      if (pageTotal !== null && pageTotal !== expectedTotal)
+        throw new ProviderError("invalid-response");
       for (const item of items(result.items)) {
         const parsed = parse(item);
         if (ids.has(parsed.id)) throw new ProviderError("invalid-response");
@@ -477,7 +683,11 @@ export class BunnyClient {
       }
       const cursor = optionalText(result.cursor);
       if (cursor === null) {
-        if (expectedTotal === null ? result.cursor === undefined : entries.length !== expectedTotal) {
+        if (
+          expectedTotal === null
+            ? result.cursor === undefined
+            : entries.length !== expectedTotal
+        ) {
           throw new ProviderError("invalid-response");
         }
         return entries;
@@ -489,65 +699,127 @@ export class BunnyClient {
     throw new ProviderError("invalid-response");
   }
 
-  async getApp(appId: string, signal?: AbortSignal, purpose: "fleet" | "setup" = "fleet") {
-    const app = parseApp(await this.#read(appPath(appId), undefined, signal, purpose));
+  async getApp(
+    appId: string,
+    signal?: AbortSignal,
+    purpose: "fleet" | "setup" = "fleet",
+  ) {
+    const app = parseApp(
+      await this.#read(appPath(appId), undefined, signal, purpose),
+    );
     if (app.id !== appId) throw new ProviderError("invalid-response");
     return app;
   }
 
-  async getOverview(appId: string, signal?: AbortSignal, purpose: "fleet" | "analytics" = "fleet") {
-    return parseOverview(await this.#read(`${appPath(appId)}/overview`, undefined, signal, purpose));
+  async getOverview(
+    appId: string,
+    signal?: AbortSignal,
+    purpose: "fleet" | "analytics" = "fleet",
+  ) {
+    return parseOverview(
+      await this.#read(
+        `${appPath(appId)}/overview`,
+        undefined,
+        signal,
+        purpose,
+      ),
+    );
   }
 
-  async getCharts(appId: string, options: BunnyChartsQuery, signal?: AbortSignal, purpose: "analytics" | "setup" = "analytics") {
+  async getCharts(
+    appId: string,
+    options: BunnyChartsQuery,
+    signal?: AbortSignal,
+    purpose: "analytics" | "setup" = "analytics",
+  ) {
     const query = rangeParams(options, "fromDate", "toDate");
     if (!["Minute", "Hourly", "Daily"].includes(options.granularity)) {
       throw new ProviderError("invalid-request");
     }
     query.set("granularity", options.granularity);
-    return parseCharts(await this.#read(`${appPath(appId)}/statistics/charts`, query, signal, purpose));
+    return parseCharts(
+      await this.#read(
+        `${appPath(appId)}/statistics/charts`,
+        query,
+        signal,
+        purpose,
+      ),
+    );
   }
 
   async getLogs(appId: string, options: BunnyLogsQuery, signal?: AbortSignal) {
     const query = rangeParams(options, "from", "to");
     const limit = options.limit ?? 100;
     const offset = options.offset ?? 0;
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > maxLogEntries ||
-        !Number.isSafeInteger(offset) || offset < 0 || offset > maxLogOffset) {
+    if (
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > maxLogEntries ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > maxLogOffset
+    ) {
       throw new ProviderError("invalid-request");
     }
     for (const field of ["pod", "container"] as const) {
       const value = options[field];
       if (value === undefined) continue;
-      if (!value.trim() || value.includes(",")) throw new ProviderError("invalid-request");
+      if (!value.trim() || value.includes(","))
+        throw new ProviderError("invalid-request");
       query.set(field, value);
     }
     if (options.search !== undefined) query.set("search", options.search);
     query.set("limit", String(limit));
     query.set("offset", String(offset));
 
-    const result = record(await this.#read(`${appPath(appId)}/logs`, query, signal, "logs"));
+    const result = record(
+      await this.#read(`${appPath(appId)}/logs`, query, signal, "logs"),
+    );
     const logs = items(result.items);
-    const nextOffset = result.meta == null ? null : optionalCount(record(result.meta).nextOffset);
-    if (logs.length > limit ||
-        (nextOffset !== null && (nextOffset <= offset || nextOffset > maxLogOffset))) {
+    const nextOffset =
+      result.meta == null
+        ? null
+        : optionalCount(record(result.meta).nextOffset);
+    if (
+      logs.length > limit ||
+      (nextOffset !== null &&
+        (nextOffset <= offset || nextOffset > maxLogOffset))
+    ) {
       throw new ProviderError("invalid-response");
     }
     return { items: logs.map(parseLog), nextOffset };
   }
 
-  async getSummary(appId: string, signal?: AbortSignal, purpose: "analytics" | "setup" = "analytics") {
-    const summary = record(await this.#read(`${appPath(appId)}/summary`, undefined, signal, purpose));
+  async getSummary(
+    appId: string,
+    signal?: AbortSignal,
+    purpose: "analytics" | "setup" = "analytics",
+  ) {
+    const summary = record(
+      await this.#read(`${appPath(appId)}/summary`, undefined, signal, purpose),
+    );
     return { monthlyCost: quantity(summary.monthlyCost) };
   }
 }
 
-export type BunnyPermissionName = "Read" | "Statistics" | "DnsZone.Read" | "PullZone.Read";
-export type BunnyPermissionCheckId = "listApps" | "getApp" | "getCharts" | "getSummary"
-  | "listDnsZones" | "listPullZones" | "getDnsZone" | "dnsApps" | "getPullZone" | "pullApps";
-export type BunnyPermissionCheckStatus = "ok" | "missing-permission" | "over-broad" | "unavailable" | "skipped";
+export type BunnyPermissionName =
+  "Read" | "Statistics" | "DnsZone.Read" | "PullZone.Read";
+export type BunnyPermissionCheckId =
+  | "listApps"
+  | "getApp"
+  | "getCharts"
+  | "getSummary"
+  | "listDnsZones"
+  | "listPullZones"
+  | "getDnsZone"
+  | "dnsApps"
+  | "getPullZone"
+  | "pullApps";
+export type BunnyPermissionCheckStatus =
+  "ok" | "missing-permission" | "over-broad" | "unavailable" | "skipped";
 
-type BunnyKeyName = "BUNNY_API_KEY" | "BUNNY_DNS_API_KEY" | "BUNNY_PULLZONE_API_KEY";
+type BunnyKeyName =
+  "BUNNY_API_KEY" | "BUNNY_DNS_API_KEY" | "BUNNY_PULLZONE_API_KEY";
 
 export interface BunnyPermissionCheck {
   /** Only the name of the setting that unexpectedly allowed a read. */
@@ -567,7 +839,10 @@ export interface BunnyPermissionsReport {
   readonly missingPermissions: readonly BunnyPermissionName[];
 }
 
-export type BunnyPermissionProbeClient = Pick<BunnyClient, "listApps" | "getApp" | "getCharts" | "getSummary" | "checkKeyScopes">;
+export type BunnyPermissionProbeClient = Pick<
+  BunnyClient,
+  "listApps" | "getApp" | "getCharts" | "getSummary" | "checkKeyScopes"
+>;
 
 export interface ProbeBunnyPermissionsOptions {
   zones?: BunnyZoneKeys;
@@ -589,14 +864,33 @@ const permissionCheckMeta: ReadonlyArray<{
   { id: "getSummary", label: "Cost summary", permission: "Statistics" },
 ];
 
-export function isBunnyMissingPermissionFailure(failure: ProviderFailure): boolean {
-  return failure.kind === "forbidden" || failure.status === 403 || failure.providerCode === "scopedApiKey.forbidden";
+export function isBunnyMissingPermissionFailure(
+  failure: ProviderFailure,
+): boolean {
+  return (
+    failure.kind === "forbidden" ||
+    failure.status === 403 ||
+    failure.providerCode === "scopedApiKey.forbidden"
+  );
 }
 
-export function missingBunnyPermissions(checks: readonly BunnyPermissionCheck[]): BunnyPermissionName[] {
+export function missingBunnyPermissions(
+  checks: readonly BunnyPermissionCheck[],
+): BunnyPermissionName[] {
   const missing: BunnyPermissionName[] = [];
-  for (const permission of ["Read", "Statistics", "DnsZone.Read", "PullZone.Read"] as const) {
-    if (checks.some((check) => check.permission === permission && check.status === "missing-permission")) {
+  for (const permission of [
+    "Read",
+    "Statistics",
+    "DnsZone.Read",
+    "PullZone.Read",
+  ] as const) {
+    if (
+      checks.some(
+        (check) =>
+          check.permission === permission &&
+          check.status === "missing-permission",
+      )
+    ) {
       missing.push(permission);
     }
   }
@@ -611,7 +905,9 @@ function classifyPermissionProbeFailure(
   const failure = providerFailure(error);
   return {
     ...meta,
-    status: isBunnyMissingPermissionFailure(failure) ? "missing-permission" : "unavailable",
+    status: isBunnyMissingPermissionFailure(failure)
+      ? "missing-permission"
+      : "unavailable",
     failure,
   };
 }
@@ -635,27 +931,52 @@ export async function probeBunnyPermissions(
   let listedApps: Array<{ id: string }> | null = null;
   try {
     listedApps = await client.listApps(signal);
-    listCheck = { id: "listApps", label: "List apps", permission: "Read", status: "ok" };
+    listCheck = {
+      id: "listApps",
+      label: "List apps",
+      permission: "Read",
+      status: "ok",
+    };
   } catch (error) {
     listCheck = classifyPermissionProbeFailure("listApps", error);
   }
 
-  const probedAppId = listedApps !== null
-    ? (preferredAppId && listedApps.some((app) => app.id === preferredAppId)
-      ? preferredAppId
-      : listedApps[0]?.id ?? null)
-    : preferredAppId;
+  const probedAppId =
+    listedApps !== null
+      ? preferredAppId && listedApps.some((app) => app.id === preferredAppId)
+        ? preferredAppId
+        : (listedApps[0]?.id ?? null)
+      : preferredAppId;
 
   if (probedAppId === null) {
-    const detail = listedApps !== null
-      ? "No Magic Containers apps exist in the account yet to probe."
-      : "Skipped because app inventory could not be listed.";
+    const detail =
+      listedApps !== null
+        ? "No Magic Containers apps exist in the account yet to probe."
+        : "Skipped because app inventory could not be listed.";
     const checks: BunnyPermissionCheck[] = [
       listCheck,
-      { id: "getApp", label: "Read app", permission: "Read", status: "skipped", detail },
-      { id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "skipped", detail },
-      { id: "getSummary", label: "Cost summary", permission: "Statistics", status: "skipped", detail },
-      ...await scopeChecks,
+      {
+        id: "getApp",
+        label: "Read app",
+        permission: "Read",
+        status: "skipped",
+        detail,
+      },
+      {
+        id: "getCharts",
+        label: "Metrics charts",
+        permission: "Statistics",
+        status: "skipped",
+        detail,
+      },
+      {
+        id: "getSummary",
+        label: "Cost summary",
+        permission: "Statistics",
+        status: "skipped",
+        detail,
+      },
+      ...(await scopeChecks),
     ];
     return {
       checkedAt,
@@ -672,20 +993,41 @@ export async function probeBunnyPermissions(
   };
   const [appCheck, chartsCheck, summaryCheck] = await Promise.all([
     client.getApp(probedAppId, signal).then(
-      (): BunnyPermissionCheck => ({ id: "getApp", label: "Read app", permission: "Read", status: "ok" }),
+      (): BunnyPermissionCheck => ({
+        id: "getApp",
+        label: "Read app",
+        permission: "Read",
+        status: "ok",
+      }),
       (error) => classifyPermissionProbeFailure("getApp", error),
     ),
     client.getCharts(probedAppId, chartsRange, signal).then(
-      (): BunnyPermissionCheck => ({ id: "getCharts", label: "Metrics charts", permission: "Statistics", status: "ok" }),
+      (): BunnyPermissionCheck => ({
+        id: "getCharts",
+        label: "Metrics charts",
+        permission: "Statistics",
+        status: "ok",
+      }),
       (error) => classifyPermissionProbeFailure("getCharts", error),
     ),
     client.getSummary(probedAppId, signal).then(
-      (): BunnyPermissionCheck => ({ id: "getSummary", label: "Cost summary", permission: "Statistics", status: "ok" }),
+      (): BunnyPermissionCheck => ({
+        id: "getSummary",
+        label: "Cost summary",
+        permission: "Statistics",
+        status: "ok",
+      }),
       (error) => classifyPermissionProbeFailure("getSummary", error),
     ),
   ]);
 
-  const checks: BunnyPermissionCheck[] = [listCheck, appCheck, chartsCheck, summaryCheck, ...await scopeChecks];
+  const checks: BunnyPermissionCheck[] = [
+    listCheck,
+    appCheck,
+    chartsCheck,
+    summaryCheck,
+    ...(await scopeChecks),
+  ];
   return {
     checkedAt,
     probedAppId,
@@ -752,17 +1094,34 @@ export function allContainersMatchDigests(
   runnerDigest: string | null | undefined,
   extraContainers: readonly { name: string; image: { digest: string } }[] = [],
 ): boolean {
-  const byName = new Map(appContainers.map((container) => [container.name, container.imageDigest]));
+  const byName = new Map(
+    appContainers.map((container) => [container.name, container.imageDigest]),
+  );
   const extraNames = new Set(extraContainers.map((extra) => extra.name));
-  if (!extraContainers.every((extra) => byName.get(extra.name) === extra.image.digest)) return false;
-  const runnerEntries = [...byName.entries()].filter(([name]) => !extraNames.has(name));
+  if (
+    !extraContainers.every(
+      (extra) => byName.get(extra.name) === extra.image.digest,
+    )
+  )
+    return false;
+  const runnerEntries = [...byName.entries()].filter(
+    ([name]) => !extraNames.has(name),
+  );
   if (runnerEntries.length === 0) return false;
-  const matchesRunnerDigest = (digest: string | null) => !runnerDigest || digest === runnerDigest;
+  const matchesRunnerDigest = (digest: string | null) =>
+    !runnerDigest || digest === runnerDigest;
   if (runnerEntries.length === 1) {
-    return runnerEntries[0]![0] === "runner" && matchesRunnerDigest(runnerEntries[0]![1]);
+    return (
+      runnerEntries[0]![0] === "runner" &&
+      matchesRunnerDigest(runnerEntries[0]![1])
+    );
   }
-  const expectedNames = new Set(Array.from({ length: runnerEntries.length }, (_, i) => `runner-${i + 1}`));
-  return runnerEntries.every(([name, digest]) => expectedNames.has(name) && matchesRunnerDigest(digest));
+  const expectedNames = new Set(
+    Array.from({ length: runnerEntries.length }, (_, i) => `runner-${i + 1}`),
+  );
+  return runnerEntries.every(
+    ([name, digest]) => expectedNames.has(name) && matchesRunnerDigest(digest),
+  );
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -775,11 +1134,19 @@ const imagePartPattern = /^[a-z0-9]+(?:[./_-]{1,2}[a-z0-9]+)*$/;
 const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 
 function validImagePart(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 100 && imagePartPattern.test(value);
+  return (
+    typeof value === "string" &&
+    value.length <= 100 &&
+    imagePartPattern.test(value)
+  );
 }
 
 function validImageTag(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 100 && imageTagPattern.test(value);
+  return (
+    typeof value === "string" &&
+    value.length <= 100 &&
+    imageTagPattern.test(value)
+  );
 }
 
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
@@ -787,25 +1154,43 @@ const environmentNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const fieldPattern = /^[A-Za-z0-9_.$[\]-]{1,128}$/;
 
 function validMountPath(path: unknown): path is string {
-  return typeof path === "string" && path.length >= 2 && path.length <= 256 && mountPathPattern.test(path) &&
-    !path.split("/").some((segment) => segment === "..");
+  return (
+    typeof path === "string" &&
+    path.length >= 2 &&
+    path.length <= 256 &&
+    mountPathPattern.test(path) &&
+    !path.split("/").some((segment) => segment === "..")
+  );
 }
 
 function validateRunnerApp(request: RunnerAppRequest): void {
   const { image, environment } = request;
   const validBase =
-    typeof request.name === "string" && appNamePattern.test(request.name) &&
-    typeof request.region === "string" && /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
-    typeof request.registryId === "string" && /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
-    typeof image.namespace === "string" && imagePartPattern.test(image.namespace) &&
-    typeof image.name === "string" && imagePartPattern.test(image.name) &&
-    typeof image.tag === "string" && image.tag.length <= 128 && imageTagPattern.test(image.tag) &&
-    (image.digest === undefined || (typeof image.digest === "string" && digestPattern.test(image.digest))) &&
+    typeof request.name === "string" &&
+    appNamePattern.test(request.name) &&
+    typeof request.region === "string" &&
+    /^[A-Za-z0-9-]{1,32}$/.test(request.region) &&
+    typeof request.registryId === "string" &&
+    /^[\x21-\x7e]{1,128}$/.test(request.registryId) &&
+    typeof image.namespace === "string" &&
+    imagePartPattern.test(image.namespace) &&
+    typeof image.name === "string" &&
+    imagePartPattern.test(image.name) &&
+    typeof image.tag === "string" &&
+    image.tag.length <= 128 &&
+    imageTagPattern.test(image.tag) &&
+    (image.digest === undefined ||
+      (typeof image.digest === "string" && digestPattern.test(image.digest))) &&
     Number.isSafeInteger(request.terminationGracePeriodSeconds) &&
     // Bunny's schema caps the grace period at 300 seconds.
-    request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 300 &&
-    Object.entries(environment).every(([name, value]) =>
-      environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"));
+    request.terminationGracePeriodSeconds >= 1 &&
+    request.terminationGracePeriodSeconds <= 300 &&
+    Object.entries(environment).every(
+      ([name, value]) =>
+        environmentNamePattern.test(name) &&
+        typeof value === "string" &&
+        !value.includes("\0"),
+    );
   if (!validBase) throw invalidWrite();
 
   const volumes = request.volumes ?? [];
@@ -813,12 +1198,21 @@ function validateRunnerApp(request: RunnerAppRequest): void {
   const volumeNames = new Set<string>();
   const runnerMountPaths = new Set<string>();
   for (const volume of volumes) {
-    if (typeof volume.name !== "string" || !containerLabelPattern.test(volume.name) || volumeNames.has(volume.name) ||
-        !Number.isSafeInteger(volume.sizeGb) || volume.sizeGb < 1 || volume.sizeGb > 100) {
+    if (
+      typeof volume.name !== "string" ||
+      !containerLabelPattern.test(volume.name) ||
+      volumeNames.has(volume.name) ||
+      !Number.isSafeInteger(volume.sizeGb) ||
+      volume.sizeGb < 1 ||
+      volume.sizeGb > 100
+    ) {
       throw invalidWrite();
     }
     if (volume.runnerMountPath !== undefined && volume.runnerMountPath !== "") {
-      if (!validMountPath(volume.runnerMountPath) || runnerMountPaths.has(volume.runnerMountPath)) {
+      if (
+        !validMountPath(volume.runnerMountPath) ||
+        runnerMountPaths.has(volume.runnerMountPath)
+      ) {
         throw invalidWrite();
       }
       runnerMountPaths.add(volume.runnerMountPath);
@@ -828,38 +1222,78 @@ function validateRunnerApp(request: RunnerAppRequest): void {
 
   const runnerContainers = request.runnerContainers ?? 1;
   const replicas = request.replicas ?? 1;
-  if (!Number.isSafeInteger(runnerContainers) || runnerContainers < 1 || runnerContainers > 32) throw invalidWrite();
-  if (!Number.isSafeInteger(replicas) || replicas < 1 || replicas > 100) throw invalidWrite();
+  if (
+    !Number.isSafeInteger(runnerContainers) ||
+    runnerContainers < 1 ||
+    runnerContainers > 32
+  )
+    throw invalidWrite();
+  if (!Number.isSafeInteger(replicas) || replicas < 1 || replicas > 100)
+    throw invalidWrite();
 
   const extraContainers = request.extraContainers ?? [];
-  if (!Array.isArray(extraContainers) || extraContainers.length > 4) throw invalidWrite();
+  if (!Array.isArray(extraContainers) || extraContainers.length > 4)
+    throw invalidWrite();
   const containerNames = new Set<string>(
     runnerContainers === 1
       ? ["runner"]
-      : Array.from({ length: runnerContainers }, (_, index) => `runner-${index + 1}`),
+      : Array.from(
+          { length: runnerContainers },
+          (_, index) => `runner-${index + 1}`,
+        ),
   );
   for (const extra of extraContainers) {
     const validExtra =
-      typeof extra.name === "string" && containerLabelPattern.test(extra.name) && !containerNames.has(extra.name) &&
-      typeof extra.registryId === "string" && /^[\x21-\x7e]{1,128}$/.test(extra.registryId) &&
-      typeof extra.image.namespace === "string" && imagePartPattern.test(extra.image.namespace) &&
-      typeof extra.image.name === "string" && imagePartPattern.test(extra.image.name) &&
-      typeof extra.image.tag === "string" && extra.image.tag.length <= 128 && imageTagPattern.test(extra.image.tag) &&
-      typeof extra.image.digest === "string" && digestPattern.test(extra.image.digest) &&
-      (extra.environment === undefined || Object.entries(extra.environment).every(([name, value]) =>
-        environmentNamePattern.test(name) && typeof value === "string" && !value.includes("\0"))) &&
-      (extra.readinessProbe === undefined || (
-        (extra.readinessProbe.type === "tcp" || extra.readinessProbe.type === "http") &&
-        Number.isSafeInteger(extra.readinessProbe.port) && extra.readinessProbe.port >= 1 && extra.readinessProbe.port <= 65_535 &&
-        (extra.readinessProbe.type !== "http" || extra.readinessProbe.path === undefined ||
-          (typeof extra.readinessProbe.path === "string" && extra.readinessProbe.path.startsWith("/") && !extra.readinessProbe.path.includes("\0"))) &&
-        ([extra.readinessProbe.initialDelaySeconds, extra.readinessProbe.periodSeconds, extra.readinessProbe.timeoutSeconds, extra.readinessProbe.failureThreshold])
-          .every((value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= 3_600))
-      ));
+      typeof extra.name === "string" &&
+      containerLabelPattern.test(extra.name) &&
+      !containerNames.has(extra.name) &&
+      typeof extra.registryId === "string" &&
+      /^[\x21-\x7e]{1,128}$/.test(extra.registryId) &&
+      typeof extra.image.namespace === "string" &&
+      imagePartPattern.test(extra.image.namespace) &&
+      typeof extra.image.name === "string" &&
+      imagePartPattern.test(extra.image.name) &&
+      typeof extra.image.tag === "string" &&
+      extra.image.tag.length <= 128 &&
+      imageTagPattern.test(extra.image.tag) &&
+      typeof extra.image.digest === "string" &&
+      digestPattern.test(extra.image.digest) &&
+      (extra.environment === undefined ||
+        Object.entries(extra.environment).every(
+          ([name, value]) =>
+            environmentNamePattern.test(name) &&
+            typeof value === "string" &&
+            !value.includes("\0"),
+        )) &&
+      (extra.readinessProbe === undefined ||
+        ((extra.readinessProbe.type === "tcp" ||
+          extra.readinessProbe.type === "http") &&
+          Number.isSafeInteger(extra.readinessProbe.port) &&
+          extra.readinessProbe.port >= 1 &&
+          extra.readinessProbe.port <= 65_535 &&
+          (extra.readinessProbe.type !== "http" ||
+            extra.readinessProbe.path === undefined ||
+            (typeof extra.readinessProbe.path === "string" &&
+              extra.readinessProbe.path.startsWith("/") &&
+              !extra.readinessProbe.path.includes("\0"))) &&
+          [
+            extra.readinessProbe.initialDelaySeconds,
+            extra.readinessProbe.periodSeconds,
+            extra.readinessProbe.timeoutSeconds,
+            extra.readinessProbe.failureThreshold,
+          ].every(
+            (value) =>
+              value === undefined ||
+              (Number.isSafeInteger(value) && value >= 1 && value <= 3_600),
+          )));
     if (!validExtra) throw invalidWrite();
     const mountPaths = new Set<string>();
     for (const mount of extra.volumeMounts ?? []) {
-      if (!volumeNames.has(mount.volumeName) || !validMountPath(mount.mountPath) || mountPaths.has(mount.mountPath)) {
+      if (
+        !volumeNames.has(mount.volumeName) ||
+        !validMountPath(mount.mountPath) ||
+        mountPaths.has(mount.mountPath)
+      ) {
         throw invalidWrite();
       }
       mountPaths.add(mount.mountPath);
@@ -869,18 +1303,31 @@ function validateRunnerApp(request: RunnerAppRequest): void {
 }
 
 function inspectBunnyError(body: unknown) {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return {};
+  if (typeof body !== "object" || body === null || Array.isArray(body))
+    return {};
   const error = body as Record<string, unknown>;
   // Keep validation field names and an app ID. Messages can echo submitted values.
   const fields = Array.isArray(error.errors)
     ? error.errors.flatMap((item) => {
-      const field = typeof item === "object" && item !== null ? (item as Record<string, unknown>).field : null;
-      return typeof field === "string" && fieldPattern.test(field) ? [field] : [];
-    })
+        const field =
+          typeof item === "object" && item !== null
+            ? (item as Record<string, unknown>).field
+            : null;
+        return typeof field === "string" && fieldPattern.test(field)
+          ? [field]
+          : [];
+      })
     : [];
-  const appId = typeof error.id === "string" && /^[a-z0-9_-]{1,128}$/i.test(error.id) ? error.id : undefined;
+  const appId =
+    typeof error.id === "string" && /^[a-z0-9_-]{1,128}$/i.test(error.id)
+      ? error.id
+      : undefined;
   // An ID still indicates a partial save when its format prevents exposing it.
-  return { uncertain: error.id != null, ...(fields.length ? { fields } : {}), ...(appId ? { appId } : {}) };
+  return {
+    uncertain: error.id != null,
+    ...(fields.length ? { fields } : {}),
+    ...(appId ? { appId } : {}),
+  };
 }
 
 /**
@@ -895,7 +1342,10 @@ export class BunnyWriteClient {
   #writeTimeoutMs?: number | undefined;
 
   constructor(options: BunnyClientOptions) {
-    if (typeof options.accessKey !== "string" || !/^[\x21-\x7e]+$/.test(options.accessKey)) {
+    if (
+      typeof options.accessKey !== "string" ||
+      !/^[\x21-\x7e]+$/.test(options.accessKey)
+    ) {
       throw new ProviderError("invalid-request");
     }
     this.#accessKey = options.accessKey;
@@ -913,42 +1363,61 @@ export class BunnyWriteClient {
     const volumes = request.volumes ?? [];
     const extraContainers = request.extraContainers ?? [];
     const runnerVolumeMounts = volumes
-      .filter((volume) => typeof volume.runnerMountPath === "string" && volume.runnerMountPath.length > 0)
-      .map((volume) => ({ name: volume.name, mountPath: volume.runnerMountPath! }));
-    const baseAgentName = request.environment.BUILDKITE_AGENT_NAME ?? request.name;
-    const runnerTemplates = runnerContainers === 1
-      ? [{
-        name: "runner",
-        imageNamespace: image.namespace,
-        imageName: image.name,
-        imageTag: image.tag,
-        ...(image.digest !== undefined ? { imageDigest: image.digest } : {}),
-        imageRegistryId: request.registryId,
-        imagePullPolicy: "ifNotPresent",
-        environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
-        endpoints: [],
-        volumeMounts: runnerVolumeMounts,
-      }]
-      : Array.from({ length: runnerContainers }, (_, index) => {
-        const slotIndex = index + 1;
-        const containerEnv: Record<string, string> = {
-          ...request.environment,
-          BUILDKITE_AGENT_NAME: `${baseAgentName}-c${slotIndex}`,
-          BUILDKITE_AGENT_SPAWN: "1",
-        };
-        return {
-          name: `runner-${slotIndex}`,
-          imageNamespace: image.namespace,
-          imageName: image.name,
-          imageTag: image.tag,
-          ...(image.digest !== undefined ? { imageDigest: image.digest } : {}),
-          imageRegistryId: request.registryId,
-          imagePullPolicy: "ifNotPresent",
-          environmentVariables: Object.entries(containerEnv).map(([name, value]) => ({ name, value })),
-          endpoints: [],
-          volumeMounts: runnerVolumeMounts,
-        };
-      });
+      .filter(
+        (volume) =>
+          typeof volume.runnerMountPath === "string" &&
+          volume.runnerMountPath.length > 0,
+      )
+      .map((volume) => ({
+        name: volume.name,
+        mountPath: volume.runnerMountPath!,
+      }));
+    const baseAgentName =
+      request.environment.BUILDKITE_AGENT_NAME ?? request.name;
+    const runnerTemplates =
+      runnerContainers === 1
+        ? [
+            {
+              name: "runner",
+              imageNamespace: image.namespace,
+              imageName: image.name,
+              imageTag: image.tag,
+              ...(image.digest !== undefined
+                ? { imageDigest: image.digest }
+                : {}),
+              imageRegistryId: request.registryId,
+              imagePullPolicy: "ifNotPresent",
+              environmentVariables: Object.entries(request.environment).map(
+                ([name, value]) => ({ name, value }),
+              ),
+              endpoints: [],
+              volumeMounts: runnerVolumeMounts,
+            },
+          ]
+        : Array.from({ length: runnerContainers }, (_, index) => {
+            const slotIndex = index + 1;
+            const containerEnv: Record<string, string> = {
+              ...request.environment,
+              BUILDKITE_AGENT_NAME: `${baseAgentName}-c${slotIndex}`,
+              BUILDKITE_AGENT_SPAWN: "1",
+            };
+            return {
+              name: `runner-${slotIndex}`,
+              imageNamespace: image.namespace,
+              imageName: image.name,
+              imageTag: image.tag,
+              ...(image.digest !== undefined
+                ? { imageDigest: image.digest }
+                : {}),
+              imageRegistryId: request.registryId,
+              imagePullPolicy: "ifNotPresent",
+              environmentVariables: Object.entries(containerEnv).map(
+                ([name, value]) => ({ name, value }),
+              ),
+              endpoints: [],
+              volumeMounts: runnerVolumeMounts,
+            };
+          });
     const extraTemplates = extraContainers.map((extra) => ({
       name: extra.name,
       imageNamespace: extra.image.namespace,
@@ -957,31 +1426,71 @@ export class BunnyWriteClient {
       imageDigest: extra.image.digest,
       imageRegistryId: extra.registryId,
       imagePullPolicy: "ifNotPresent",
-      environmentVariables: Object.entries(extra.environment ?? {}).map(([name, value]) => ({ name, value })),
+      environmentVariables: Object.entries(extra.environment ?? {}).map(
+        ([name, value]) => ({ name, value }),
+      ),
       endpoints: [],
-      volumeMounts: (extra.volumeMounts ?? []).map((mount) => ({ name: mount.volumeName, mountPath: mount.mountPath })),
-      ...(extra.readinessProbe ? {
-        probes: {
-          readiness: extra.readinessProbe.type === "http"
-            ? {
-                type: "http",
-                port: extra.readinessProbe.port,
-                httpGet: { path: extra.readinessProbe.path ?? "/" },
-                ...(extra.readinessProbe.initialDelaySeconds !== undefined ? { initialDelaySeconds: extra.readinessProbe.initialDelaySeconds } : {}),
-                ...(extra.readinessProbe.periodSeconds !== undefined ? { periodSeconds: extra.readinessProbe.periodSeconds } : {}),
-                ...(extra.readinessProbe.timeoutSeconds !== undefined ? { timeoutSeconds: extra.readinessProbe.timeoutSeconds } : {}),
-                ...(extra.readinessProbe.failureThreshold !== undefined ? { failureThreshold: extra.readinessProbe.failureThreshold } : {}),
-              }
-            : {
-                type: "tcp",
-                port: extra.readinessProbe.port,
-                ...(extra.readinessProbe.initialDelaySeconds !== undefined ? { initialDelaySeconds: extra.readinessProbe.initialDelaySeconds } : {}),
-                ...(extra.readinessProbe.periodSeconds !== undefined ? { periodSeconds: extra.readinessProbe.periodSeconds } : {}),
-                ...(extra.readinessProbe.timeoutSeconds !== undefined ? { timeoutSeconds: extra.readinessProbe.timeoutSeconds } : {}),
-                ...(extra.readinessProbe.failureThreshold !== undefined ? { failureThreshold: extra.readinessProbe.failureThreshold } : {}),
-              },
-        },
-      } : {}),
+      volumeMounts: (extra.volumeMounts ?? []).map((mount) => ({
+        name: mount.volumeName,
+        mountPath: mount.mountPath,
+      })),
+      ...(extra.readinessProbe
+        ? {
+            probes: {
+              readiness:
+                extra.readinessProbe.type === "http"
+                  ? {
+                      type: "http",
+                      port: extra.readinessProbe.port,
+                      httpGet: { path: extra.readinessProbe.path ?? "/" },
+                      ...(extra.readinessProbe.initialDelaySeconds !== undefined
+                        ? {
+                            initialDelaySeconds:
+                              extra.readinessProbe.initialDelaySeconds,
+                          }
+                        : {}),
+                      ...(extra.readinessProbe.periodSeconds !== undefined
+                        ? { periodSeconds: extra.readinessProbe.periodSeconds }
+                        : {}),
+                      ...(extra.readinessProbe.timeoutSeconds !== undefined
+                        ? {
+                            timeoutSeconds: extra.readinessProbe.timeoutSeconds,
+                          }
+                        : {}),
+                      ...(extra.readinessProbe.failureThreshold !== undefined
+                        ? {
+                            failureThreshold:
+                              extra.readinessProbe.failureThreshold,
+                          }
+                        : {}),
+                    }
+                  : {
+                      type: "tcp",
+                      port: extra.readinessProbe.port,
+                      ...(extra.readinessProbe.initialDelaySeconds !== undefined
+                        ? {
+                            initialDelaySeconds:
+                              extra.readinessProbe.initialDelaySeconds,
+                          }
+                        : {}),
+                      ...(extra.readinessProbe.periodSeconds !== undefined
+                        ? { periodSeconds: extra.readinessProbe.periodSeconds }
+                        : {}),
+                      ...(extra.readinessProbe.timeoutSeconds !== undefined
+                        ? {
+                            timeoutSeconds: extra.readinessProbe.timeoutSeconds,
+                          }
+                        : {}),
+                      ...(extra.readinessProbe.failureThreshold !== undefined
+                        ? {
+                            failureThreshold:
+                              extra.readinessProbe.failureThreshold,
+                          }
+                        : {}),
+                    },
+            },
+          }
+        : {}),
     }));
     const { status, data } = await this.#http.write({
       url: new URL("apps", apiRoot),
@@ -1002,16 +1511,29 @@ export class BunnyWriteClient {
         terminationGracePeriodSeconds: request.terminationGracePeriodSeconds,
         deploy: true,
         containerTemplates: [...runnerTemplates, ...extraTemplates],
-        volumes: volumes.map((volume) => ({ name: volume.name, size: volume.sizeGb })),
+        volumes: volumes.map((volume) => ({
+          name: volume.name,
+          size: volume.sizeGb,
+        })),
       },
       // Bunny documents 409 for a reached application count limit.
-      classify: (status) => status === 409 ? "quota" : status === 422 ? "invalid-request" : undefined,
+      classify: (status) =>
+        status === 409
+          ? "quota"
+          : status === 422
+            ? "invalid-request"
+            : undefined,
       inspectError: inspectBunnyError,
     });
-    const id = typeof data === "object" && data !== null ? (data as Record<string, unknown>).id : undefined;
+    const id =
+      typeof data === "object" && data !== null
+        ? (data as Record<string, unknown>).id
+        : undefined;
     if (typeof id !== "string" || !/^[a-z0-9_-]{1,128}$/i.test(id)) {
       // Bunny accepted the request, so the app may exist without a usable ID.
-      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+      throw new ProviderWriteError("invalid-response", status, {
+        uncertain: true,
+      });
     }
     return { id };
   }
@@ -1022,7 +1544,8 @@ export class BunnyWriteClient {
    * was already gone.
    */
   async deleteApp(appId: string): Promise<void> {
-    if (typeof appId !== "string" || !/^[a-z0-9_-]+$/i.test(appId)) throw invalidWrite();
+    if (typeof appId !== "string" || !/^[a-z0-9_-]+$/i.test(appId))
+      throw invalidWrite();
     await this.#http.write({
       url: new URL(appPath(appId), apiRoot),
       method: "DELETE",

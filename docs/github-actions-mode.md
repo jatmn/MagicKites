@@ -157,22 +157,22 @@ self-hosted runner management permission (`Administration: write` for repository
 scope or `Self-hosted runners: write` for organization scope) via an environment
 variable or a mounted secret file:
 
-| Variable | Required | Default | Description |
-| --- | --- | --- | --- |
-| `RUNNER_MODE` | Yes (default on `github-actions-runner`) | `buildkite` | Set to `github-actions` to enable GitHub Actions JIT mode. |
-| `GITHUB_ACTIONS_TOKEN` | One of token or `*_FILE` | — | GitHub PAT or installation token used to mint a JIT config and remove the runner on termination. |
-| `GITHUB_ACTIONS_TOKEN_FILE` | One of token or `*_FILE` | — | Path to a readable file containing the token (leading/trailing whitespace is stripped). Set only one of `GITHUB_ACTIONS_TOKEN` or `GITHUB_ACTIONS_TOKEN_FILE`. |
-| `GITHUB_ACTIONS_SCOPE` | Yes | — | Registration scope: `org` or `repo`. |
-| `GITHUB_ACTIONS_ORG` | When scope is `org` | — | Target GitHub organization login (calls `/orgs/{org}/actions/runners/...`). |
-| `GITHUB_ACTIONS_REPO` | When scope is `repo` | — | Target repository in `owner/repo` format (calls `/repos/{owner}/{repo}/actions/runners/...`). |
-| `GITHUB_API_URL` | No | `https://api.github.com` | Base URL for the GitHub REST API (override for GitHub Enterprise Server or local testing). |
-| `GITHUB_ACTIONS_RUNNER_NAME` | No | `magickites-<pod-or-host>` | Runner name registered with GitHub (up to 64 characters). |
-| `GITHUB_ACTIONS_LABELS` | No | `self-hosted,linux,x64,magickites` | Comma-separated runner labels applied to the JIT registration. |
-| `GITHUB_ACTIONS_RUNNER_GROUP_ID` | No | `1` | Positive integer runner group ID. |
-| `GITHUB_ACTIONS_WORK_DIR` | No | `/var/lib/buildkite-agent/builds` | Working directory passed as `work_folder` and cleaned by `cleanup-job.sh` after the job. |
-| `GITHUB_ACTIONS_API_TIMEOUT` | No | `30` | Timeout in seconds for GitHub API registration and removal calls. |
-| `BK_BUNNY_JOB_CPU_MILLIS` | No | Unset | Optional CPU limit in millicores enforced through `bunny-limit-job`. |
-| `BK_BUNNY_JOB_MEMORY_MIB` | No | Unset | Optional memory limit in MiB enforced through `bunny-limit-job`. |
+| Variable                         | Required                                 | Default                            | Description                                                                                                                                                    |
+| -------------------------------- | ---------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RUNNER_MODE`                    | Yes (default on `github-actions-runner`) | `buildkite`                        | Set to `github-actions` to enable GitHub Actions JIT mode.                                                                                                     |
+| `GITHUB_ACTIONS_TOKEN`           | One of token or `*_FILE`                 | —                                  | GitHub PAT or installation token used to mint a JIT config and remove the runner on termination.                                                               |
+| `GITHUB_ACTIONS_TOKEN_FILE`      | One of token or `*_FILE`                 | —                                  | Path to a readable file containing the token (leading/trailing whitespace is stripped). Set only one of `GITHUB_ACTIONS_TOKEN` or `GITHUB_ACTIONS_TOKEN_FILE`. |
+| `GITHUB_ACTIONS_SCOPE`           | Yes                                      | —                                  | Registration scope: `org` or `repo`.                                                                                                                           |
+| `GITHUB_ACTIONS_ORG`             | When scope is `org`                      | —                                  | Target GitHub organization login (calls `/orgs/{org}/actions/runners/...`).                                                                                    |
+| `GITHUB_ACTIONS_REPO`            | When scope is `repo`                     | —                                  | Target repository in `owner/repo` format (calls `/repos/{owner}/{repo}/actions/runners/...`).                                                                  |
+| `GITHUB_API_URL`                 | No                                       | `https://api.github.com`           | Base URL for the GitHub REST API (override for GitHub Enterprise Server or local testing).                                                                     |
+| `GITHUB_ACTIONS_RUNNER_NAME`     | No                                       | `magickites-<pod-or-host>`         | Runner name registered with GitHub (up to 64 characters).                                                                                                      |
+| `GITHUB_ACTIONS_LABELS`          | No                                       | `self-hosted,linux,x64,magickites` | Comma-separated runner labels applied to the JIT registration.                                                                                                 |
+| `GITHUB_ACTIONS_RUNNER_GROUP_ID` | No                                       | `1`                                | Positive integer runner group ID.                                                                                                                              |
+| `GITHUB_ACTIONS_WORK_DIR`        | No                                       | `/var/lib/buildkite-agent/builds`  | Working directory passed as `work_folder` and cleaned by `cleanup-job.sh` after the job.                                                                       |
+| `GITHUB_ACTIONS_API_TIMEOUT`     | No                                       | `30`                               | Timeout in seconds for GitHub API registration and removal calls.                                                                                              |
+| `BK_BUNNY_JOB_CPU_MILLIS`        | No                                       | Unset                              | Optional CPU limit in millicores enforced through `bunny-limit-job`.                                                                                           |
+| `BK_BUNNY_JOB_MEMORY_MIB`        | No                                       | Unset                              | Optional memory limit in MiB enforced through `bunny-limit-job`.                                                                                               |
 
 Example container environment for an organization-scoped runner:
 
@@ -199,11 +199,11 @@ When an upstream controller or orchestrator mints the JIT configuration before
 starting the container, pass the encoded config directly without giving the
 container a GitHub API token:
 
-| Variable | Required | Description |
-| --- | --- | --- |
-| `GITHUB_ACTIONS_JIT_CONFIG` | One of JIT config or `*_FILE` | Pre-encoded JIT configuration string returned by `generate-jitconfig`. |
-| `GITHUB_ACTIONS_JIT_CONFIG_FILE` | One of JIT config or `*_FILE` | Path to a readable file containing the pre-encoded JIT configuration. |
-| `GITHUB_ACTIONS_RUNNER_ID` | No | Optional numeric runner ID (paired with token + scope) if you also want the container to call `DELETE` on termination signals. |
+| Variable                         | Required                      | Description                                                                                                                    |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `GITHUB_ACTIONS_JIT_CONFIG`      | One of JIT config or `*_FILE` | Pre-encoded JIT configuration string returned by `generate-jitconfig`.                                                         |
+| `GITHUB_ACTIONS_JIT_CONFIG_FILE` | One of JIT config or `*_FILE` | Path to a readable file containing the pre-encoded JIT configuration.                                                          |
+| `GITHUB_ACTIONS_RUNNER_ID`       | No                            | Optional numeric runner ID (paired with token + scope) if you also want the container to call `DELETE` on termination signals. |
 
 ## Ephemeral one-job lifecycle
 
@@ -215,10 +215,10 @@ container a GitHub API token:
    entrypoint calls:
    - Organization scope: `POST ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/generate-jitconfig`
    - Repository scope: `POST ${GITHUB_API_URL}/repos/${GITHUB_ACTIONS_REPO}/actions/runners/generate-jitconfig`
-   with JSON `{ name, runner_group_id, labels, work_folder }` and validates the
-   returned `runner.id` and `encoded_jit_config`. Any HTTP error, invalid JSON,
-   or missing field prints a redacted diagnostic to stderr and exits non-zero
-   without starting `actions/runner`.
+     with JSON `{ name, runner_group_id, labels, work_folder }` and validates the
+     returned `runner.id` and `encoded_jit_config`. Any HTTP error, invalid JSON,
+     or missing field prints a redacted diagnostic to stderr and exits non-zero
+     without starting `actions/runner`.
 3. **Run one job:** The entrypoint launches
    `/opt/actions-runner/run.sh --jitconfig <encoded_jit_config>` (wrapped with
    `bunny-limit-job` when `BK_BUNNY_JOB_CPU_MILLIS` or `BK_BUNNY_JOB_MEMORY_MIB`
@@ -243,7 +243,7 @@ Magic Containers scale-down or replacement):
    removes the registration via:
    - `DELETE ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/${RUNNER_ID}`
    - `DELETE ${GITHUB_API_URL}/repos/${GITHUB_ACTIONS_REPO}/actions/runners/${RUNNER_ID}`
-   (`404 Not Found` is treated as already removed.)
+     (`404 Not Found` is treated as already removed.)
 3. It runs `/usr/local/bin/bunny-cleanup-job --post-job` and exits `0`.
 
 ## Security boundaries

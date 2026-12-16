@@ -2,11 +2,25 @@ import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import { allowedPools, type GitHubGrants } from "../auth/grants.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
-  applyPoolRelease, readPoolReleases, readPoolReleaseWithReplacement, type PoolRelease,
+  applyPoolRelease,
+  readPoolReleases,
+  readPoolReleaseWithReplacement,
+  type PoolRelease,
 } from "../../../packages/control/store/releases.ts";
-import { variantPinOverrides, type RunnerImageVariantMap, type VariantPinOverrides } from "../../../packages/control/store/runner-resources.ts";
-import { digestPattern, versionPattern } from "../../../packages/providers/release-manifest.ts";
-import { ReleaseCheckError, type PublishedRelease, type ReleaseChannel } from "../../../packages/providers/releases.ts";
+import {
+  variantPinOverrides,
+  type RunnerImageVariantMap,
+  type VariantPinOverrides,
+} from "../../../packages/control/store/runner-resources.ts";
+import {
+  digestPattern,
+  versionPattern,
+} from "../../../packages/providers/release-manifest.ts";
+import {
+  ReleaseCheckError,
+  type PublishedRelease,
+  type ReleaseChannel,
+} from "../../../packages/providers/releases.ts";
 
 /** How often the manager looks for a new release. */
 const checkIntervalMs = 6 * 60 * 60_000;
@@ -45,7 +59,10 @@ export class ReleaseWatcher {
   #runId = 0;
 
   constructor(options: {
-    source: ReleaseSource; channel: ReleaseChannel; now?: () => number; intervalMs?: number;
+    source: ReleaseSource;
+    channel: ReleaseChannel;
+    now?: () => number;
+    intervalMs?: number;
     log?: (event: string, detail?: Record<string, string | number>) => void;
   }) {
     this.#source = options.source;
@@ -66,7 +83,8 @@ export class ReleaseWatcher {
         const release = await this.#source.latest(this.#channel);
         this.#state = { release, checkedAt: this.#now(), error: null };
       } catch (error) {
-        const kind = error instanceof ReleaseCheckError ? error.kind : "unavailable";
+        const kind =
+          error instanceof ReleaseCheckError ? error.kind : "unavailable";
         this.#state = { ...this.#state, checkedAt: this.#now(), error: kind };
         this.#log?.("release-check-failed", { reason: kind });
       } finally {
@@ -152,24 +170,38 @@ export interface ReleaseRoutesOptions {
 }
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly field?: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly field?: string,
+  ) {
     super(code);
   }
 }
 
 function reply(data: unknown, status = 200): Response {
-  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "private, no-store" },
+  });
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new RequestError(415, "json-required");
+  if (
+    !request.headers
+      .get("Content-Type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
+    throw new RequestError(415, "json-required");
   let body: unknown;
   try {
     body = await request.json();
   } catch {
     throw new RequestError(400, "invalid-body");
   }
-  if (typeof body !== "object" || body === null || Array.isArray(body)) throw new RequestError(400, "invalid-body");
+  if (typeof body !== "object" || body === null || Array.isArray(body))
+    throw new RequestError(400, "invalid-body");
   return body as Record<string, unknown>;
 }
 
@@ -177,9 +209,17 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
  * A release's runner image can replace a pool's only when the pool pulls that same repository: through the
  * registry the operator named for the project's images, with the same repository path.
  */
-function sameImage(pool: PoolRelease, release: PublishedRelease, registryId: string | undefined): boolean {
-  return registryId !== undefined && pool.registryId === registryId && pool.image !== null &&
-    release.manifest.repository.endsWith(`/${pool.image}`);
+function sameImage(
+  pool: PoolRelease,
+  release: PublishedRelease,
+  registryId: string | undefined,
+): boolean {
+  return (
+    registryId !== undefined &&
+    pool.registryId === registryId &&
+    pool.image !== null &&
+    release.manifest.repository.endsWith(`/${pool.image}`)
+  );
 }
 
 function presentPool(
@@ -190,10 +230,13 @@ function presentPool(
 ) {
   // Pools pinned via a per-variant digest or explicit tag in BK_BUNNY_VARIANT_IMAGES_JSON stay
   // on that override until the env var is updated, so automatic base-image upgrades are not offered.
-  const variantOverride = pool.imageVariant && pool.imageVariant !== "base"
-    ? variantPins?.[pool.imageVariant]
-    : undefined;
-  const pinnedByVariantOverride = Boolean(variantOverride && variantOverride !== "bare");
+  const variantOverride =
+    pool.imageVariant && pool.imageVariant !== "base"
+      ? variantPins?.[pool.imageVariant]
+      : undefined;
+  const pinnedByVariantOverride = Boolean(
+    variantOverride && variantOverride !== "bare",
+  );
   return {
     poolId: pool.poolId,
     revision: pool.revision,
@@ -205,8 +248,14 @@ function presentPool(
     changedAt: pool.changedAt,
     runners: pool.runners,
     outdated: pool.outdated,
-    upgradeAvailable: !pinnedByVariantOverride && latest !== null && sameImage(pool, latest, registryId) && latest.manifest.digest !== pool.digest && !latest.manifest.version.includes("+") &&
-      (!versionPattern.test(pool.version) || compareVersions(latest.manifest.version, pool.version) >= 0),
+    upgradeAvailable:
+      !pinnedByVariantOverride &&
+      latest !== null &&
+      sameImage(pool, latest, registryId) &&
+      latest.manifest.digest !== pool.digest &&
+      !latest.manifest.version.includes("+") &&
+      (!versionPattern.test(pool.version) ||
+        compareVersions(latest.manifest.version, pool.version) >= 0),
   };
 }
 
@@ -223,72 +272,189 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
   async function list(user: AuthenticatedPrincipal): Promise<Response> {
     const grant = options.grants.summarize(user);
     if (!grant) throw new RequestError(401, "authentication-required");
-    const pools = (await readPoolReleases(options.store, allowedPools(grant, "view-policy"), variantPins))
-      .filter((pool) => options.grants.allows(user, "view-policy", { kind: "pool", poolId: pool.poolId }));
+    const pools = (
+      await readPoolReleases(
+        options.store,
+        allowedPools(grant, "view-policy"),
+        variantPins,
+      )
+    ).filter((pool) =>
+      options.grants.allows(user, "view-policy", {
+        kind: "pool",
+        poolId: pool.poolId,
+      }),
+    );
     const { release, checkedAt, error } = options.watcher.state;
     const manager = options.managerRelease;
     return reply({
       latest: release && {
-        version: release.manifest.version, tag: release.tag, prerelease: release.prerelease, publishedAt: release.publishedAt,
-        url: release.url, notes: release.notes, digest: release.manifest.digest, agentVersion: release.manifest.agentVersion,
+        version: release.manifest.version,
+        tag: release.tag,
+        prerelease: release.prerelease,
+        publishedAt: release.publishedAt,
+        url: release.url,
+        notes: release.notes,
+        digest: release.manifest.digest,
+        agentVersion: release.manifest.agentVersion,
       },
       checkedAt,
       error,
       manager: {
         version: manager,
-        updateAvailable: release !== null && versionPattern.test(manager) && compareVersions(release.manifest.version, manager) > 0,
+        updateAvailable:
+          release !== null &&
+          versionPattern.test(manager) &&
+          compareVersions(release.manifest.version, manager) > 0,
       },
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
-      pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId, variantPins)),
+      pools: pools.map((pool) =>
+        presentPool(pool, release, options.releaseRegistryId, variantPins),
+      ),
     });
   }
 
-  async function change(request: Request, user: AuthenticatedPrincipal, poolId: string): Promise<Response> {
+  async function change(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    poolId: string,
+  ): Promise<Response> {
     const where = { kind: "pool", poolId } as const;
-    if (!options.grants.allows(user, "view-policy", where)) throw new RequestError(404, "not-found");
-    if (!options.grants.allows(user, "change-pool-release", where)) throw new RequestError(403, "forbidden");
+    if (!options.grants.allows(user, "view-policy", where))
+      throw new RequestError(404, "not-found");
+    if (!options.grants.allows(user, "change-pool-release", where))
+      throw new RequestError(403, "forbidden");
     const body = await readJson(request);
     const { revision, version, digest, reducedCapacity } = body;
-    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) throw new RequestError(400, "invalid-field", "revision");
-    if (typeof version !== "string" || version.length > 128) throw new RequestError(400, "invalid-field", "version");
-    if (typeof digest !== "string" || !digestPattern.test(digest)) throw new RequestError(400, "invalid-field", "digest");
-    if (reducedCapacity !== undefined && typeof reducedCapacity !== "boolean") throw new RequestError(400, "invalid-field", "reducedCapacity");
-    const currentState = await readPoolReleaseWithReplacement(options.store, poolId, digest, version, variantPins);
+    if (
+      typeof revision !== "number" ||
+      !Number.isSafeInteger(revision) ||
+      revision < 0
+    )
+      throw new RequestError(400, "invalid-field", "revision");
+    if (typeof version !== "string" || version.length > 128)
+      throw new RequestError(400, "invalid-field", "version");
+    if (typeof digest !== "string" || !digestPattern.test(digest))
+      throw new RequestError(400, "invalid-field", "digest");
+    if (reducedCapacity !== undefined && typeof reducedCapacity !== "boolean")
+      throw new RequestError(400, "invalid-field", "reducedCapacity");
+    const currentState = await readPoolReleaseWithReplacement(
+      options.store,
+      poolId,
+      digest,
+      version,
+      variantPins,
+    );
     if (!currentState) throw new RequestError(404, "not-found");
     const { pool: current, needsReplacement } = currentState;
     // Going back to the release the last change replaced is a rollback; anything else is an upgrade.
-    const rollingBack = current.previous !== null && current.previous.digest === digest && current.previous.version === version;
+    const rollingBack =
+      current.previous !== null &&
+      current.previous.digest === digest &&
+      current.previous.version === version;
     // A new release is SemVer without build metadata, since the version is also the image tag. A rollback
     // names the recorded release exactly, which may be a tag such as `v0.1.0` the pool was created with.
-    if (!rollingBack && (!versionPattern.test(version) || version.includes("+"))) throw new RequestError(400, "invalid-field", "version");
-    if (!options.grants.allows(user, rollingBack ? "rollback" : "upgrade", where)) throw new RequestError(403, "forbidden");
+    if (
+      !rollingBack &&
+      (!versionPattern.test(version) || version.includes("+"))
+    )
+      throw new RequestError(400, "invalid-field", "version");
+    if (
+      !options.grants.allows(user, rollingBack ? "rollback" : "upgrade", where)
+    )
+      throw new RequestError(403, "forbidden");
     // Changing a release requires an existing image pin. Published releases also require a matching registry and repository.
     const published = options.watcher.state.release;
-    if (current.image === null ||
-        (!rollingBack && published !== null && digest === published.manifest.digest && !sameImage(current, published, options.releaseRegistryId))) {
-      return reply({ error: "release-not-pullable", pool: presentPool(current, published, options.releaseRegistryId, variantPins) }, 409);
+    if (
+      current.image === null ||
+      (!rollingBack &&
+        published !== null &&
+        digest === published.manifest.digest &&
+        !sameImage(current, published, options.releaseRegistryId))
+    ) {
+      return reply(
+        {
+          error: "release-not-pullable",
+          pool: presentPool(
+            current,
+            published,
+            options.releaseRegistryId,
+            variantPins,
+          ),
+        },
+        409,
+      );
     }
     if (current.digest === digest && current.version === version) {
-      return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId, variantPins) }, 409);
+      return reply(
+        {
+          error: "unchanged",
+          pool: presentPool(
+            current,
+            options.watcher.state.release,
+            options.releaseRegistryId,
+            variantPins,
+          ),
+        },
+        409,
+      );
     }
     if (needsReplacement) {
-      if (!options.upgradeSmoke) return reply({ error: "upgrade-smoke-not-configured" }, 409);
-      const compatible = await options.upgradeSmoke.matchesCluster(current.clusterId).catch(() => null);
-      if (compatible === null) return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
-      if (!compatible) return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
+      if (!options.upgradeSmoke)
+        return reply({ error: "upgrade-smoke-not-configured" }, 409);
+      const compatible = await options.upgradeSmoke
+        .matchesCluster(current.clusterId)
+        .catch(() => null);
+      if (compatible === null)
+        return reply({ error: "upgrade-smoke-pipeline-unavailable" }, 503);
+      if (!compatible)
+        return reply({ error: "upgrade-smoke-cluster-mismatch" }, 409);
     }
-    const applied = await applyPoolRelease(options.store, {
-      poolId, expectedRevision: revision, version, digest, reducedCapacity: reducedCapacity === true,
-      actorId: String(user.githubUserId), now: now(), requireNoReplacement: !needsReplacement,
-    }, variantPins);
+    const applied = await applyPoolRelease(
+      options.store,
+      {
+        poolId,
+        expectedRevision: revision,
+        version,
+        digest,
+        reducedCapacity: reducedCapacity === true,
+        actorId: String(user.githubUserId),
+        now: now(),
+        requireNoReplacement: !needsReplacement,
+      },
+      variantPins,
+    );
     if (applied.status !== "saved") {
-      const [latest] = await readPoolReleases(options.store, [poolId], variantPins);
-      return reply({ error: applied.status, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId, variantPins) }, 409);
+      const [latest] = await readPoolReleases(
+        options.store,
+        [poolId],
+        variantPins,
+      );
+      return reply(
+        {
+          error: applied.status,
+          pool:
+            latest &&
+            presentPool(
+              latest,
+              options.watcher.state.release,
+              options.releaseRegistryId,
+              variantPins,
+            ),
+        },
+        409,
+      );
     }
     options.onChanged?.();
-    return reply({ pool: presentPool(applied.pool, options.watcher.state.release, options.releaseRegistryId, variantPins) });
+    return reply({
+      pool: presentPool(
+        applied.pool,
+        options.watcher.state.release,
+        options.releaseRegistryId,
+        variantPins,
+      ),
+    });
   }
 
   return async function route(request: Request): Promise<Response> {
@@ -296,17 +462,23 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     try {
       const user = await options.readPrincipal(request);
       if (path === "/v1/releases") {
-        if (request.method !== "GET") throw new RequestError(405, "method-not-allowed");
+        if (request.method !== "GET")
+          throw new RequestError(405, "method-not-allowed");
         if (!user) throw new RequestError(401, "authentication-required");
         return await list(user);
       }
       const match = poolReleasePath.exec(path);
       if (!match) throw new RequestError(404, "not-found");
-      if (request.method !== "PUT") throw new RequestError(405, "method-not-allowed");
+      if (request.method !== "PUT")
+        throw new RequestError(405, "method-not-allowed");
       if (!user) throw new RequestError(401, "authentication-required");
       return await change(request, user, match[1]!);
     } catch (error) {
-      if (error instanceof RequestError) return reply({ error: error.code, ...(error.field ? { field: error.field } : {}) }, error.status);
+      if (error instanceof RequestError)
+        return reply(
+          { error: error.code, ...(error.field ? { field: error.field } : {}) },
+          error.status,
+        );
       return reply({ error: "releases-unavailable" }, 503);
     }
   };

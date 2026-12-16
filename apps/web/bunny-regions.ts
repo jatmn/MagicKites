@@ -169,7 +169,9 @@ const regionCatalog: Readonly<Record<string, RegionMetadata>> = {
 };
 
 /** Format one Bunny region choice with city, country, code and geographic group. */
-export function formatBunnyRegion(region: BunnyRegionChoice): BunnyRegionOption {
+export function formatBunnyRegion(
+  region: BunnyRegionChoice,
+): BunnyRegionOption {
   const code = region.id.trim();
   const meta = regionCatalog[code.toUpperCase()];
   const apiName = region.name.trim();
@@ -189,7 +191,9 @@ export function formatBunnyRegion(region: BunnyRegionChoice): BunnyRegionOption 
 }
 
 /** Group Bunny region choices by geography with readable city/country labels, omitting empty groups. */
-export function groupBunnyRegions(regions: readonly BunnyRegionChoice[] | null | undefined): GroupedBunnyRegions[] {
+export function groupBunnyRegions(
+  regions: readonly BunnyRegionChoice[] | null | undefined,
+): GroupedBunnyRegions[] {
   if (!regions?.length) return [];
   const byGroup = new Map<BunnyRegionGroup, BunnyRegionOption[]>();
   for (const region of regions) {
@@ -209,7 +213,10 @@ export function groupBunnyRegions(regions: readonly BunnyRegionChoice[] | null |
 }
 
 /** Resolve a readable label for a selected or manually entered Bunny region code. */
-export function describeBunnyRegionCode(code: string, regions?: readonly BunnyRegionChoice[] | null): string {
+export function describeBunnyRegionCode(
+  code: string,
+  regions?: readonly BunnyRegionChoice[] | null,
+): string {
   const trimmed = code.trim();
   if (!trimmed) return "";
   const listed = regions?.find((entry) => entry.id === trimmed);

@@ -26,20 +26,35 @@ interface LiveRunner {
   outbound: number | null;
 }
 
-interface LivePool { runners: LiveRunner[] | null }
-interface LiveSample { at: number; allPools: boolean; pools: Map<string, LivePool> }
+interface LivePool {
+  runners: LiveRunner[] | null;
+}
+interface LiveSample {
+  at: number;
+  allPools: boolean;
+  pools: Map<string, LivePool>;
+}
 
 const liveResourceMetrics = new Set<AnalyticsMetric>([
-  "cpuCores", "cpuPeak", "ramBytes", "ramPeak", "ephemeralStorageBytes", "outboundBytes",
+  "cpuCores",
+  "cpuPeak",
+  "ramBytes",
+  "ramPeak",
+  "ephemeralStorageBytes",
+  "outboundBytes",
 ]);
 
-const liveGetters: Partial<Record<AnalyticsMetric, (runner: LiveRunner) => number | null>> = {
+const liveGetters: Partial<
+  Record<AnalyticsMetric, (runner: LiveRunner) => number | null>
+> = {
   cpuCores: (runner) => runner.cpu,
   cpuPeak: (runner) => runner.cpu,
-  ramBytes: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
-  ramPeak: (runner) => runner.ram === null ? null : runner.ram / 1073741824,
-  ephemeralStorageBytes: (runner) => runner.ephemeral === null ? null : runner.ephemeral / 1073741824,
-  outboundBytes: (runner) => runner.outbound === null ? null : runner.outbound / 1e9,
+  ramBytes: (runner) => (runner.ram === null ? null : runner.ram / 1073741824),
+  ramPeak: (runner) => (runner.ram === null ? null : runner.ram / 1073741824),
+  ephemeralStorageBytes: (runner) =>
+    runner.ephemeral === null ? null : runner.ephemeral / 1073741824,
+  outboundBytes: (runner) =>
+    runner.outbound === null ? null : runner.outbound / 1e9,
   activePods: (runner) => runner.activePods,
   runners: () => 1,
   running: ({ state }) => Number(state === "ready"),
@@ -73,7 +88,11 @@ export class AnalyticsLive {
     };
     evict();
     const frameAt = (stamp: number) => {
-      const frame = this.#samples.get(stamp) ?? { at: stamp, allPools: false, pools: new Map() };
+      const frame = this.#samples.get(stamp) ?? {
+        at: stamp,
+        allPools: false,
+        pools: new Map(),
+      };
       this.#samples.set(stamp, frame);
       return frame;
     };
@@ -82,33 +101,86 @@ export class AnalyticsLive {
     for (const pool of pools) {
       if (!pool.current || pool.lastObservedAt === null) {
         const frame = frameAt(at);
-        if (!frame.pools.has(pool.id)) frame.pools.set(pool.id, { runners: null });
+        if (!frame.pools.has(pool.id))
+          frame.pools.set(pool.id, { runners: null });
         continue;
       }
-      const sampledAt = Math.floor(pool.lastObservedAt / liveAnalyticsBucket) * liveAnalyticsBucket;
+      const sampledAt =
+        Math.floor(pool.lastObservedAt / liveAnalyticsBucket) *
+        liveAnalyticsBucket;
       if (sampledAt < at - retentionMs || sampledAt > at) continue;
       const frame = frameAt(sampledAt);
       completedFrames.set(sampledAt, (completedFrames.get(sampledAt) ?? 0) + 1);
       const runners = pool.current.runners.map((runner): LiveRunner => {
-        const activity = runner.pods.map(({ agent, agentStatusUnavailable }) => agent === "unknown" || agentStatusUnavailable ||
-          agent?.activity === "unknown" || agent?.connection === "unknown" || agent?.paused === null ? null :
-          agent?.connection === "connected" ? agent.activity === "busy" ? "busy" : agent.paused ? "paused" : "idle" : "offline");
+        const activity = runner.pods.map(({ agent, agentStatusUnavailable }) =>
+          agent === "unknown" ||
+          agentStatusUnavailable ||
+          agent?.activity === "unknown" ||
+          agent?.connection === "unknown" ||
+          agent?.paused === null
+            ? null
+            : agent?.connection === "connected"
+              ? agent.activity === "busy"
+                ? "busy"
+                : agent.paused
+                  ? "paused"
+                  : "idle"
+              : "offline",
+        );
         const onlyRegion = new Set(runner.pods.map(({ region }) => region));
         const [region] = onlyRegion;
         return {
-          id: runner.id, region: onlyRegion.size === 1 ? region! : onlyRegion.size === 0 ? pool.region : "", release: runner.release || runner.digest || "",
-          size: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits) ?? "Unknown",
+          id: runner.id,
+          region:
+            onlyRegion.size === 1
+              ? region!
+              : onlyRegion.size === 0
+                ? pool.region
+                : "",
+          release: runner.release || runner.digest || "",
+          size:
+            runner.sizeLabel ??
+            deriveSizeLabel(runner.resourceLimits ?? pool.resourceLimits) ??
+            "Unknown",
           state: runner.state,
-          busy: activity.includes(null) ? null : Number(activity.includes("busy")),
-          idle: activity.includes(null) ? null : Number(activity.includes("idle") && !activity.includes("busy")),
-          paused: activity.includes(null) ? null : Number(activity.includes("paused") && !activity.includes("busy") && !activity.includes("idle")),
-          activePods: runner.pods.filter(({ status }) => isBunnyReadyStatus(status)).length,
-          containers: runner.pods.reduce((sum, pod) => sum + pod.containers.filter(({ ready }) => ready).length, 0),
-          cpu: runner.pods.length ? addKnown(runner.pods.map(({ cpuCores }) => cpuCores)) : null,
-          ram: runner.pods.length ? addKnown(runner.pods.map(({ ramBytes }) => ramBytes)) : null,
-          ephemeral: runner.pods.length ? addKnown(runner.pods.map(({ ephemeralBytes }) => ephemeralBytes)) : null,
+          busy: activity.includes(null)
+            ? null
+            : Number(activity.includes("busy")),
+          idle: activity.includes(null)
+            ? null
+            : Number(activity.includes("idle") && !activity.includes("busy")),
+          paused: activity.includes(null)
+            ? null
+            : Number(
+                activity.includes("paused") &&
+                  !activity.includes("busy") &&
+                  !activity.includes("idle"),
+              ),
+          activePods: runner.pods.filter(({ status }) =>
+            isBunnyReadyStatus(status),
+          ).length,
+          containers: runner.pods.reduce(
+            (sum, pod) =>
+              sum + pod.containers.filter(({ ready }) => ready).length,
+            0,
+          ),
+          cpu: runner.pods.length
+            ? addKnown(runner.pods.map(({ cpuCores }) => cpuCores))
+            : null,
+          ram: runner.pods.length
+            ? addKnown(runner.pods.map(({ ramBytes }) => ramBytes))
+            : null,
+          ephemeral: runner.pods.length
+            ? addKnown(runner.pods.map(({ ephemeralBytes }) => ephemeralBytes))
+            : null,
           outbound: runner.pods.length
-            ? addKnown(runner.pods.map(({ egressBytesPerSecond }) => egressBytesPerSecond === null ? null : egressBytesPerSecond * bucketSeconds))
+            ? addKnown(
+                runner.pods.map(({ egressBytesPerSecond }) =>
+                  egressBytesPerSecond === null
+                    ? null
+                    : egressBytesPerSecond * bucketSeconds,
+                ),
+              )
             : null,
         };
       });
@@ -120,7 +192,8 @@ export class AnalyticsLive {
         const frame = frameAt(sampledAt);
         frame.allPools = true;
         const expected = new Set(pools.map(({ id }) => id));
-        for (const id of frame.pools.keys()) if (!expected.has(id)) frame.pools.delete(id);
+        for (const id of frame.pools.keys())
+          if (!expected.has(id)) frame.pools.delete(id);
       }
       if (!pools.length) frameAt(at).allPools = true;
     }
@@ -128,13 +201,20 @@ export class AnalyticsLive {
   }
 
   #matchingFrames(selection: AnalyticsSelection, from: number, to: number) {
-    const matched: Array<{ at: number; allPools: boolean; pools: [string, LivePool][] }> = [];
+    const matched: Array<{
+      at: number;
+      allPools: boolean;
+      pools: [string, LivePool][];
+    }> = [];
     for (const sample of this.#samples.values()) {
       if (sample.at < from || sample.at >= to) continue;
       const pools: [string, LivePool][] = [];
       for (const entry of sample.pools) {
         const [id] = entry;
-        if ((selection.pools === "*" || selection.pools.includes(id)) && (!selection.filters.pool || selection.filters.pool === id)) {
+        if (
+          (selection.pools === "*" || selection.pools.includes(id)) &&
+          (!selection.filters.pool || selection.filters.pool === id)
+        ) {
           pools.push(entry);
         }
       }
@@ -144,10 +224,16 @@ export class AnalyticsLive {
     return matched;
   }
 
-  #coversScope(selection: AnalyticsSelection, frame: { allPools: boolean; pools: [string, LivePool][] }): boolean {
-    if (selection.filters.pool) return frame.pools.some(([id]) => id === selection.filters.pool);
+  #coversScope(
+    selection: AnalyticsSelection,
+    frame: { allPools: boolean; pools: [string, LivePool][] },
+  ): boolean {
+    if (selection.filters.pool)
+      return frame.pools.some(([id]) => id === selection.filters.pool);
     if (selection.pools === "*") return frame.allPools;
-    return selection.pools.every((id) => frame.pools.some(([found]) => found === id));
+    return selection.pools.every((id) =>
+      frame.pools.some(([found]) => found === id),
+    );
   }
 
   #grouped(selection: AnalyticsSelection, pools: [string, LivePool][]) {
@@ -163,23 +249,37 @@ export class AnalyticsLive {
         if (group === "pool") push(poolId, null);
         continue;
       }
-      const selected = pool.runners.filter((runner) => (!filters.runner || runner.id === filters.runner) &&
-        (!filters.region || runner.region === filters.region) && (!filters.release || runner.release === filters.release) &&
-        (!filters.size || runner.size === filters.size));
+      const selected = pool.runners.filter(
+        (runner) =>
+          (!filters.runner || runner.id === filters.runner) &&
+          (!filters.region || runner.region === filters.region) &&
+          (!filters.release || runner.release === filters.release) &&
+          (!filters.size || runner.size === filters.size),
+      );
       if (group === "fleet" || group === "pool") {
-        if (selected.length || (!filters.runner && !filters.region && !filters.release && !filters.size)) push(group === "fleet" ? "*" : poolId, selected);
-      }
-      else for (const runner of selected) {
-        const id = group === "runner" ? runner.id : runner[group];
-        if (id) push(id, [runner]);
-      }
+        if (
+          selected.length ||
+          (!filters.runner &&
+            !filters.region &&
+            !filters.release &&
+            !filters.size)
+        )
+          push(group === "fleet" ? "*" : poolId, selected);
+      } else
+        for (const runner of selected) {
+          const id = group === "runner" ? runner.id : runner[group];
+          if (id) push(id, [runner]);
+        }
     }
     return groups;
   }
 
   /** Read multiple live metrics in one pass over matched, grouped frames. */
   readMany(
-    selection: AnalyticsSelection, from: number, to: number, metrics: readonly AnalyticsMetric[],
+    selection: AnalyticsSelection,
+    from: number,
+    to: number,
+    metrics: readonly AnalyticsMetric[],
   ): Partial<Record<AnalyticsMetric, AnalyticsValue[] | null>> {
     const out: Partial<Record<AnalyticsMetric, AnalyticsValue[] | null>> = {};
     const supported = metrics.filter((metric) => {
@@ -191,18 +291,29 @@ export class AnalyticsLive {
     });
     if (!supported.length) return out;
     const frames = this.#matchingFrames(selection, from, to)
-      .filter((frame) => selection.group === "pool" || selection.group === "runner" || this.#coversScope(selection, frame))
-      .map((frame) => ({ at: frame.at, groups: [...this.#grouped(selection, frame.pools)] }));
+      .filter(
+        (frame) =>
+          selection.group === "pool" ||
+          selection.group === "runner" ||
+          this.#coversScope(selection, frame),
+      )
+      .map((frame) => ({
+        at: frame.at,
+        groups: [...this.#grouped(selection, frame.pools)],
+      }));
     for (const metric of supported) {
       const valueFor = liveGetters[metric]!;
       const isResource = liveResourceMetrics.has(metric);
       const values: AnalyticsValue[] = [];
       for (const { at, groups } of frames) {
         for (const [id, runners] of groups) {
-          const value = runners.includes(null) ? null : addKnown(runners.flatMap((rows) => rows!.map(valueFor)));
+          const value = runners.includes(null)
+            ? null
+            : addKnown(runners.flatMap((rows) => rows!.map(valueFor)));
           const withoutRunner = runners.every((rows) => !rows?.length);
           values.push({
-            id, at,
+            id,
+            at,
             value: isResource && withoutRunner ? null : value,
             samples: value === null || (isResource && withoutRunner) ? 0 : 1,
           });
@@ -213,15 +324,41 @@ export class AnalyticsLive {
     return out;
   }
 
-  read(selection: AnalyticsSelection, from: number, to: number, metric: AnalyticsMetric): AnalyticsValue[] | null {
+  read(
+    selection: AnalyticsSelection,
+    from: number,
+    to: number,
+    metric: AnalyticsMetric,
+  ): AnalyticsValue[] | null {
     return this.readMany(selection, from, to, [metric])[metric] ?? null;
   }
 
   currentContainers(selection: AnalyticsSelection, now: number): number | null {
-    const frame = this.#matchingFrames(selection, now - 30_000, now + 1).findLast((candidate) => this.#coversScope(selection, candidate));
+    const frame = this.#matchingFrames(
+      selection,
+      now - 30_000,
+      now + 1,
+    ).findLast((candidate) => this.#coversScope(selection, candidate));
     if (!frame) return null;
-    if (!frame.pools.length && !selection.filters.region && !selection.filters.runner && !selection.filters.release && !selection.filters.size) return 0;
-    const grouped = this.#grouped({ ...selection, group: "fleet" }, frame.pools).get("*");
-    return grouped ? addKnown(grouped.map((rows) => rows?.reduce((sum, runner) => sum + runner.containers, 0) ?? null)) : null;
+    if (
+      !frame.pools.length &&
+      !selection.filters.region &&
+      !selection.filters.runner &&
+      !selection.filters.release &&
+      !selection.filters.size
+    )
+      return 0;
+    const grouped = this.#grouped(
+      { ...selection, group: "fleet" },
+      frame.pools,
+    ).get("*");
+    return grouped
+      ? addKnown(
+          grouped.map(
+            (rows) =>
+              rows?.reduce((sum, runner) => sum + runner.containers, 0) ?? null,
+          ),
+        )
+      : null;
   }
 }

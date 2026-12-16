@@ -3,7 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const pipeline = Bun.YAML.parse(readFileSync(new URL("../examples/cache/.buildkite/pipeline.yml", import.meta.url), "utf8")) as {
+const pipeline = Bun.YAML.parse(
+  readFileSync(
+    new URL("../examples/cache/.buildkite/pipeline.yml", import.meta.url),
+    "utf8",
+  ),
+) as {
   steps: { agents: { queue: string }; command: string }[];
 };
 const step = pipeline.steps[0]!;
@@ -41,9 +46,17 @@ test.each([
   ["downloads_only", 0, "restore bun_downloads,install,save bun_downloads,run"],
   ["web_dist", 0, "restore web_dist,install,run"],
   ["bun_downloads", 0, "restore web_dist,restore bun_downloads,install,run"],
-  ["miss", 0, "restore web_dist,restore bun_downloads,install,save bun_downloads,run,save web_dist"],
+  [
+    "miss",
+    0,
+    "restore web_dist,restore bun_downloads,install,save bun_downloads,run,save web_dist",
+  ],
   ["hit", 0, "restore web_dist"],
-  ["build_failure", 23, "restore web_dist,restore bun_downloads,install,save bun_downloads,run"],
+  [
+    "build_failure",
+    23,
+    "restore web_dist,restore bun_downloads,install,save bun_downloads,run",
+  ],
 ] as const)("trusted cache pipeline handles %s", (scenario, status, calls) => {
   expect(step.agents.queue).toBe("trusted-cache");
   const cwd = mkdtempSync(join(tmpdir(), "cache-example-"));
@@ -52,13 +65,18 @@ test.each([
     const result = Bun.spawnSync(["bash", "-c", standIns + step.command], {
       cwd,
       env: {
-        PATH: process.env.PATH, SCENARIO: scenario, BUILDKITE_COMMIT: "fixture",
-        BUILDKITE_AGENT_CACHE_STORE_URL: scenario === "no_store" ? "" : "fixture",
+        PATH: process.env.PATH,
+        SCENARIO: scenario,
+        BUILDKITE_COMMIT: "fixture",
+        BUILDKITE_AGENT_CACHE_STORE_URL:
+          scenario === "no_store" ? "" : "fixture",
         BK_BUNNY_CACHE_WEB_DIST: scenario === "downloads_only" ? "off" : "on",
       },
     });
     expect(result.exitCode).toBe(status);
-    expect(result.stdout.toString().trim().split("\n")).toEqual(calls.split(","));
+    expect(result.stdout.toString().trim().split("\n")).toEqual(
+      calls.split(","),
+    );
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

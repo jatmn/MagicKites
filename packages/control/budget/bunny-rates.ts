@@ -22,34 +22,86 @@ export const bunnyDefaultUnknownRegionEgressGb = 60_000;
 
 export const bunnyRegionZoneMap: Readonly<Record<string, EgressZone>> = {
   // Europe and North America
-  DE: "Europe and North America", NL: "Europe and North America", UK: "Europe and North America", GB: "Europe and North America",
-  FR: "Europe and North America", ES: "Europe and North America", IT: "Europe and North America", SE: "Europe and North America",
-  PL: "Europe and North America", CZ: "Europe and North America", RO: "Europe and North America", BG: "Europe and North America",
-  AT: "Europe and North America", CH: "Europe and North America", BE: "Europe and North America", NO: "Europe and North America",
-  DK: "Europe and North America", FI: "Europe and North America", IE: "Europe and North America", PT: "Europe and North America",
-  NY: "Europe and North America", LA: "Europe and North America", MI: "Europe and North America", WA: "Europe and North America",
-  TX: "Europe and North America", IL: "Europe and North America", GA: "Europe and North America", VA: "Europe and North America",
-  CA: "Europe and North America", US: "Europe and North America", NJ: "Europe and North America", FL: "Europe and North America",
-  EU: "Europe and North America", NA: "Europe and North America",
+  DE: "Europe and North America",
+  NL: "Europe and North America",
+  UK: "Europe and North America",
+  GB: "Europe and North America",
+  FR: "Europe and North America",
+  ES: "Europe and North America",
+  IT: "Europe and North America",
+  SE: "Europe and North America",
+  PL: "Europe and North America",
+  CZ: "Europe and North America",
+  RO: "Europe and North America",
+  BG: "Europe and North America",
+  AT: "Europe and North America",
+  CH: "Europe and North America",
+  BE: "Europe and North America",
+  NO: "Europe and North America",
+  DK: "Europe and North America",
+  FI: "Europe and North America",
+  IE: "Europe and North America",
+  PT: "Europe and North America",
+  NY: "Europe and North America",
+  LA: "Europe and North America",
+  MI: "Europe and North America",
+  WA: "Europe and North America",
+  TX: "Europe and North America",
+  IL: "Europe and North America",
+  GA: "Europe and North America",
+  VA: "Europe and North America",
+  CA: "Europe and North America",
+  US: "Europe and North America",
+  NJ: "Europe and North America",
+  FL: "Europe and North America",
+  EU: "Europe and North America",
+  NA: "Europe and North America",
   // Asia and Oceania
-  SG: "Asia and Oceania", JP: "Asia and Oceania", HK: "Asia and Oceania", KR: "Asia and Oceania",
-  IN: "Asia and Oceania", AU: "Asia and Oceania", NZ: "Asia and Oceania", SY: "Asia and Oceania",
-  TW: "Asia and Oceania", ID: "Asia and Oceania", MY: "Asia and Oceania", TH: "Asia and Oceania",
-  AP: "Asia and Oceania", OC: "Asia and Oceania",
+  SG: "Asia and Oceania",
+  JP: "Asia and Oceania",
+  HK: "Asia and Oceania",
+  KR: "Asia and Oceania",
+  IN: "Asia and Oceania",
+  AU: "Asia and Oceania",
+  NZ: "Asia and Oceania",
+  SY: "Asia and Oceania",
+  TW: "Asia and Oceania",
+  ID: "Asia and Oceania",
+  MY: "Asia and Oceania",
+  TH: "Asia and Oceania",
+  AP: "Asia and Oceania",
+  OC: "Asia and Oceania",
   // South America
-  BR: "South America", SP: "South America", AR: "South America", CL: "South America",
-  PE: "South America", UY: "South America", SA: "South America", LATAM: "South America",
+  BR: "South America",
+  SP: "South America",
+  AR: "South America",
+  CL: "South America",
+  PE: "South America",
+  UY: "South America",
+  SA: "South America",
+  LATAM: "South America",
   // Middle East and Africa
-  ZA: "Middle East and Africa", AE: "Middle East and Africa", BH: "Middle East and Africa",
-  QA: "Middle East and Africa", EG: "Middle East and Africa", KE: "Middle East and Africa",
-  NG: "Middle East and Africa", TR: "Middle East and Africa", MEA: "Middle East and Africa",
+  ZA: "Middle East and Africa",
+  AE: "Middle East and Africa",
+  BH: "Middle East and Africa",
+  QA: "Middle East and Africa",
+  EG: "Middle East and Africa",
+  KE: "Middle East and Africa",
+  NG: "Middle East and Africa",
+  TR: "Middle East and Africa",
+  MEA: "Middle East and Africa",
 };
 
 /** Map a Bunny region code to its published Bunny regional egress tier, or null if unknown. */
-export function bunnyRegionalEgressForCode(region: string): { zone: EgressZone; microdollarsPerGb: number } | null {
+export function bunnyRegionalEgressForCode(
+  region: string,
+): { zone: EgressZone; microdollarsPerGb: number } | null {
   const zone = bunnyRegionZoneMap[region.trim().toUpperCase()];
   if (!zone) return null;
-  return { zone, microdollarsPerGb: bunnyRegionalEgress.microdollarsPerGb[zone] };
+  return {
+    zone,
+    microdollarsPerGb: bunnyRegionalEgress.microdollarsPerGb[zone],
+  };
 }
 
 /**
@@ -58,7 +110,10 @@ export function bunnyRegionalEgressForCode(region: string): { zone: EgressZone; 
  * tier ($0.06/GB) so cost estimates and budgets do not understate spend.
  */
 export function bunnyDefaultEgressForRegion(region: string): number {
-  return bunnyRegionalEgressForCode(region)?.microdollarsPerGb ?? bunnyDefaultUnknownRegionEgressGb;
+  return (
+    bunnyRegionalEgressForCode(region)?.microdollarsPerGb ??
+    bunnyDefaultUnknownRegionEgressGb
+  );
 }
 
 /**
@@ -78,7 +133,10 @@ export function bunnyDefaultEgressSql(regionColumn: string): string {
     codes.push(`'${code}'`);
   }
   const branches = [...byRate.entries()]
-    .map(([rate, codes]) => `WHEN upper(trim(${regionColumn})) IN (${codes.join(", ")}) THEN ${rate}`)
+    .map(
+      ([rate, codes]) =>
+        `WHEN upper(trim(${regionColumn})) IN (${codes.join(", ")}) THEN ${rate}`,
+    )
     .join(" ");
   return `(CASE ${branches} ELSE ${bunnyDefaultUnknownRegionEgressGb} END)`;
 }

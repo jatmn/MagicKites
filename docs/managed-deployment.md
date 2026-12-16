@@ -102,8 +102,8 @@ pull credentials and record its registry ID. [Bunny image registries](https://bu
      `PILOT_CHECKOUT_KEY` in the Buildkite cluster's **Secrets**, restrict
      access to the pilot pipeline and trusted branches. Choose **Use remote
      URL** when creating the pipeline and enter `git@github.com:OWNER/REPO.git`.
-   [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
-   [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
+     [Buildkite checkout credentials](https://buildkite.com/docs/agent/self-hosted/code-access) ·
+     [GitHub deploy keys](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys#deploy-keys)
 3. To create the token manually, open **Agent Tokens** and select
    **Selected queues** with only the pilot queue. To generate a token in
    **Create pool**, run preflight with `--generate-agent-token`. A manually
@@ -545,6 +545,7 @@ resuming sign-in. Keep the restriction in place if the check failed.
    Set **Maximum runners** and choose a runner name pattern distinct from your
    manually deployed runners. The manager checks the pattern against existing
    Bunny apps.
+
 3. Save a scaling policy, either with **Save a scaling policy with the pool**
    in **Create pool** or afterwards: in **Pools**, open the pool and choose
    **Settings**. Start with a Fixed target of one runner for the pilot. Automatic scaling
@@ -668,14 +669,14 @@ workloads.
 
 MagicKites uses one operator-facing name for each capacity and resource limit:
 
-| Limit | Scope | What it caps |
-| --- | --- | --- |
-| **Maximum runners** | Pool (Admin) | Hard cap on how many runners the pool can run at once. Lowering it also clamps active targets and **Maximum runners right now** without rewriting the saved scaling policy. |
-| **Maximum runners right now** | Pool (Manager or Admin) | Temporary day-to-day cap on live runners in the pool. Cannot exceed the pool's **Maximum runners**. |
-| **Fleet maximum runners** | Installation (Admin) | Hard cap on total runners across all managed pools combined. |
-| **Bunny application quota** | Installation (Admin) | Total Bunny Magic Containers apps allowed in the account, including the manager and any non-runner apps. |
-| **Maximum CPU** | Pool default or runner number | Per-runner CPU limit in cores (0.001-core increments), up to Bunny's maximum CPU (normally 8 cores, or 1 core on trial accounts). |
-| **Maximum memory** | Pool default or runner number | Per-runner memory limit in whole MB, up to Bunny's maximum memory (normally 32 GB, or 4 GB on trial accounts). |
+| Limit                         | Scope                         | What it caps                                                                                                                                                                |
+| ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Maximum runners**           | Pool (Admin)                  | Hard cap on how many runners the pool can run at once. Lowering it also clamps active targets and **Maximum runners right now** without rewriting the saved scaling policy. |
+| **Maximum runners right now** | Pool (Manager or Admin)       | Temporary day-to-day cap on live runners in the pool. Cannot exceed the pool's **Maximum runners**.                                                                         |
+| **Fleet maximum runners**     | Installation (Admin)          | Hard cap on total runners across all managed pools combined.                                                                                                                |
+| **Bunny application quota**   | Installation (Admin)          | Total Bunny Magic Containers apps allowed in the account, including the manager and any non-runner apps.                                                                    |
+| **Maximum CPU**               | Pool default or runner number | Per-runner CPU limit in cores (0.001-core increments), up to Bunny's maximum CPU (normally 8 cores, or 1 core on trial accounts).                                           |
+| **Maximum memory**            | Pool default or runner number | Per-runner memory limit in whole MB, up to Bunny's maximum memory (normally 32 GB, or 4 GB on trial accounts).                                                              |
 
 ## Validate retirement after the first smoke build
 
@@ -787,14 +788,14 @@ reference also covers [empty-pool archival](../apps/manager/server/README.md#poo
 
 Each pool can choose a canonical runner image variant (`imageVariant`) when created (`POST /v1/pools`) or updated while empty (`PUT /v1/pools/{id}/configuration`), or in the dashboard under **Create pool**, **Pool settings → Image**, and **Runner setup**. Existing pools with `imageVariant` unset keep using their configured default runner image unchanged.
 
-| `imageVariant` | Name | Best for |
-| --- | --- | --- |
-| `base` (default / unset) | Base (default) | General shell scripts, Git checkouts, and lightweight CI jobs. |
-| `bun` | Bun | TypeScript, JavaScript, and Bun builds, tests, and web bundles. |
-| `rust` | Rust | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
-| `node` | Node.js | Node.js services, npm or pnpm builds, and frontend test suites. |
-| `lua` | Lua | Lua scripts, embedded runtime libraries, and LuaRocks packages. |
-| `cpp` | C/C++ | C and C++ builds with GCC or Clang, CMake, Make, and Ninja. |
+| `imageVariant`           | Name           | Best for                                                             |
+| ------------------------ | -------------- | -------------------------------------------------------------------- |
+| `base` (default / unset) | Base (default) | General shell scripts, Git checkouts, and lightweight CI jobs.       |
+| `bun`                    | Bun            | TypeScript, JavaScript, and Bun builds, tests, and web bundles.      |
+| `rust`                   | Rust           | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
+| `node`                   | Node.js        | Node.js services, npm or pnpm builds, and frontend test suites.      |
+| `lua`                    | Lua            | Lua scripts, embedded runtime libraries, and LuaRocks packages.      |
+| `cpp`                    | C/C++          | C and C++ builds with GCC or Clang, CMake, Make, and Ninja.          |
 
 Unknown variant IDs are rejected with HTTP 400 (`invalid-image-variant`).
 

@@ -14,9 +14,18 @@ const variantClasses: Record<ButtonVariant, string> = {
 };
 
 export function Button({
-  className, variant = "outline", asChild = false, type = "button", ...props
+  className,
+  variant = "outline",
+  asChild = false,
+  type = "button",
+  ...props
 }: ComponentProps<"button"> & { variant?: ButtonVariant; asChild?: boolean }) {
-  const classNames = className ? `${baseClasses} ${variantClasses[variant]} ${className}` : `${baseClasses} ${variantClasses[variant]}`;
-  if (asChild) return <Slot data-slot="button" className={classNames} {...props} />;
-  return <button data-slot="button" type={type} className={classNames} {...props} />;
+  const classNames = className
+    ? `${baseClasses} ${variantClasses[variant]} ${className}`
+    : `${baseClasses} ${variantClasses[variant]}`;
+  if (asChild)
+    return <Slot data-slot="button" className={classNames} {...props} />;
+  return (
+    <button data-slot="button" type={type} className={classNames} {...props} />
+  );
 }

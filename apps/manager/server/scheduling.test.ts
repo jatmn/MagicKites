@@ -5,7 +5,7 @@ import { OperationPump } from "./pump.ts";
 
 // Let the async pass and its finalizer settle before advancing to the next deadline.
 const nextTurn = setImmediate;
-const settle = () => new Promise<void>(resolve => nextTurn(resolve));
+const settle = () => new Promise<void>((resolve) => nextTurn(resolve));
 async function elapse(ms: number) {
   jest.advanceTimersByTime(ms);
   await settle();
@@ -14,10 +14,17 @@ async function elapse(ms: number) {
 test("hints during a pass coalesce with rechecks without increasing collection frequency", async () => {
   const passes: number[] = [];
   const collections = { metrics: 0, costs: 0, analytics: 0 };
-  const unexpected = async () => { throw new Error("unexpected provider read"); };
+  const unexpected = async () => {
+    throw new Error("unexpected provider read");
+  };
   const collector = (name: keyof typeof collections) => ({
     // Stop each background job at its first store read, before any provider work.
-    store: { runBatch: async () => { collections[name]++; throw new Error("offline"); } },
+    store: {
+      runBatch: async () => {
+        collections[name]++;
+        throw new Error("offline");
+      },
+    },
     lease: () => ({ holderId: "leader", fence: 1 }),
     now: () => Date.now(),
   });
@@ -25,13 +32,31 @@ test("hints during a pass coalesce with rechecks without increasing collection f
   const loop = new ControlLoop({
     loop: {
       store: { runBatch: unexpected, submitOperation: unexpected },
-      lease: () => { passes.push(Date.now()); return null; },
+      lease: () => {
+        passes.push(Date.now());
+        return null;
+      },
       buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
-      writesEnabled: false, verified: new Set(), now: () => Date.now(),
+      writesEnabled: false,
+      verified: new Set(),
+      now: () => Date.now(),
     },
-    metrics: { ...collector("metrics"), bunny: { getApp: unexpected, getOverview: unexpected, getCharts: unexpected } },
-    usage: { ...collector("costs"), bunny: { getApp: unexpected, getSummary: unexpected } },
-    analytics: { ...collector("analytics"), buildkite: { getAgentJobs: unexpected } },
+    metrics: {
+      ...collector("metrics"),
+      bunny: {
+        getApp: unexpected,
+        getOverview: unexpected,
+        getCharts: unexpected,
+      },
+    },
+    usage: {
+      ...collector("costs"),
+      bunny: { getApp: unexpected, getSummary: unexpected },
+    },
+    analytics: {
+      ...collector("analytics"),
+      buildkite: { getAgentJobs: unexpected },
+    },
     holdsLease: () => leader,
     onSubmitted: () => {},
   });
@@ -98,15 +123,23 @@ test("hints during a pass coalesce with rechecks without increasing collection f
 
 test("a hint during an unhinted pass waits 30 seconds from that pass start", async () => {
   const passes: number[] = [];
-  const unexpected = async () => { throw new Error("unexpected provider read"); };
+  const unexpected = async () => {
+    throw new Error("unexpected provider read");
+  };
   const loop = new ControlLoop({
     loop: {
       store: { runBatch: unexpected, submitOperation: unexpected },
-      lease: () => { passes.push(Date.now()); return null; },
+      lease: () => {
+        passes.push(Date.now());
+        return null;
+      },
       buildkite: { listAgents: unexpected, getAgentStatus: unexpected },
-      writesEnabled: false, verified: new Set(), now: () => Date.now(),
+      writesEnabled: false,
+      verified: new Set(),
+      now: () => Date.now(),
     },
-    holdsLease: () => true, onSubmitted: () => {},
+    holdsLease: () => true,
+    onSubmitted: () => {},
   });
   jest.useFakeTimers({ now: 100_000 });
   try {
@@ -126,29 +159,46 @@ test("a hint during an unhinted pass waits 30 seconds from that pass start", asy
 });
 
 test("the pump yields at the batch boundary, follows a near deadline and caps idle sleep", async () => {
-  const pending = [{ id: "one", due: 100_000 }, { id: "two", due: 100_000 }, { id: "three", due: 103_000 }];
+  const pending = [
+    { id: "one", due: 100_000 },
+    { id: "two", due: 100_000 },
+    { id: "three", due: 103_000 },
+  ];
   const reads: number[] = [];
   const steps: string[] = [];
   // A due operation can have finished by the time the engine loads it.
-  const unused = () => { throw new Error("operation already finished"); };
+  const unused = () => {
+    throw new Error("operation already finished");
+  };
   const engine: EngineDependencies = {
     bunny: { listApps: unused, getApp: unused, getOverview: unused },
     bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
     buildkite: { listAgents: unused, getAgent: unused, getAgentStatus: unused },
     buildkiteWrite: { pauseAgent: unused, resumeAgent: unused },
-    writesEnabled: false, verified: new Set(), terminationGracePeriodSeconds: 60,
-    openAgentToken: unused, authorized: unused, newId: unused,
-    now: () => Date.now(), lease: () => ({ holderId: "leader", fence: 1 }),
-    store: { runBatch: async statements => {
-      if (statements.length === 1) {
-        reads.push(Date.now());
-        return [pending.slice(0, Number(statements[0]!.args!.$limit))];
-      }
-      steps.push(pending.shift()!.id);
-      return statements.map(() => []);
-    } },
+    writesEnabled: false,
+    verified: new Set(),
+    terminationGracePeriodSeconds: 60,
+    openAgentToken: unused,
+    authorized: unused,
+    newId: unused,
+    now: () => Date.now(),
+    lease: () => ({ holderId: "leader", fence: 1 }),
+    store: {
+      runBatch: async (statements) => {
+        if (statements.length === 1) {
+          reads.push(Date.now());
+          return [pending.slice(0, Number(statements[0]!.args!.$limit))];
+        }
+        steps.push(pending.shift()!.id);
+        return statements.map(() => []);
+      },
+    },
   };
-  const pump = new OperationPump({ engine, holdsLease: () => true, batchSize: 1 });
+  const pump = new OperationPump({
+    engine,
+    holdsLease: () => true,
+    batchSize: 1,
+  });
   jest.useFakeTimers({ now: 100_000 });
   try {
     pump.start();
@@ -182,26 +232,35 @@ test("OperationPump.pass() never overlaps an in-flight kicked pass", async () =>
   let active = 0;
   let maxActive = 0;
   let calls = 0;
-  const unused = () => { throw new Error("unused"); };
+  const unused = () => {
+    throw new Error("unused");
+  };
   const engine: EngineDependencies = {
     bunny: { listApps: unused, getApp: unused, getOverview: unused },
     bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
     buildkite: { listAgents: unused, getAgent: unused, getAgentStatus: unused },
     buildkiteWrite: { pauseAgent: unused, resumeAgent: unused },
-    writesEnabled: false, verified: new Set(), terminationGracePeriodSeconds: 60,
-    openAgentToken: unused, authorized: unused, newId: unused,
-    now: () => Date.now(), lease: () => ({ holderId: "leader", fence: 1 }),
-    store: { runBatch: async () => {
-      active++;
-      maxActive = Math.max(maxActive, active);
-      calls++;
-      if (calls === 1) {
-        started.resolve();
-        await gate.promise;
-      }
-      active--;
-      return [[]];
-    } },
+    writesEnabled: false,
+    verified: new Set(),
+    terminationGracePeriodSeconds: 60,
+    openAgentToken: unused,
+    authorized: unused,
+    newId: unused,
+    now: () => Date.now(),
+    lease: () => ({ holderId: "leader", fence: 1 }),
+    store: {
+      runBatch: async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        calls++;
+        if (calls === 1) {
+          started.resolve();
+          await gate.promise;
+        }
+        active--;
+        return [[]];
+      },
+    },
   };
   const pump = new OperationPump({ engine, holdsLease: () => true });
   try {

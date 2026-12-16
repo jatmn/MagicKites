@@ -1,4 +1,11 @@
-import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
+import {
+  guard,
+  GuardFailedError,
+  leaseGuard,
+  type BatchRow,
+  type BatchRunner,
+  type BatchStatement,
+} from "./batch";
 import { issueRunnerCredential } from "./runner-credentials.ts";
 import type { LeaseIdentity, RoutingBackendId } from "./contracts";
 import {
@@ -17,11 +24,21 @@ import {
   type VariantPinOverrides,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
-import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
+import {
+  confirmAfterMs,
+  missingAppRevision,
+  rewindPodRollups,
+} from "./metrics.ts";
 import type { ProviderFailure } from "../../providers/http.ts";
 
 /** Runner states that occupy capacity, from creation intent until deletion is confirmed. */
-export const occupyingStates = ["creating", "starting", "ready", "draining", "deleting"] as const;
+export const occupyingStates = [
+  "creating",
+  "starting",
+  "ready",
+  "draining",
+  "deleting",
+] as const;
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 /** Number of Buildkite runner agents represented by one `runners` row (1 for single-runner apps, containersPerPod * replicas for packed apps). */
 export const runnerCapacitySql =
@@ -56,21 +73,28 @@ export function effectivePoolPinSql(
 END`;
 }
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
-const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
+const poweredOffPool =
+  "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
   OR json_extract(progress_json, '$.pausedForShutdown') = 1
   OR json_extract(progress_json, '$.parkedForPinChange') = 1)`;
 
 /** Called before changing a runner's state, in the same fenced transaction. */
 function invalidateMissingRunnerMetrics(
-  now: number, runnerPredicate: string, args: NonNullable<BatchStatement["args"]>,
+  now: number,
+  runnerPredicate: string,
+  args: NonNullable<BatchStatement["args"]>,
 ): BatchStatement[] {
   const runner = `SELECT runner_id FROM runners WHERE ${runnerPredicate}`;
   return [
-    ...rewindPodRollups(now, `FROM pods WHERE runner_id IN (${runner})
+    ...rewindPodRollups(
+      now,
+      `FROM pods WHERE runner_id IN (${runner})
       AND last_seen_at + $confirm >= coalesce((
         SELECT position FROM metric_watermarks WHERE name = 'collected:' || app_id
-      ), 0)`, { ...args, $confirm: confirmAfterMs }),
+      ), 0)`,
+      { ...args, $confirm: confirmAfterMs },
+    ),
     {
       sql: `INSERT INTO metric_watermarks (name, position)
         SELECT $revision, 1 WHERE EXISTS (${runner})
@@ -103,9 +127,14 @@ function releaseCoveredReservations(
 
 /** Record a confirmed absence if the same app is still available for reconciliation. */
 export async function markRunnerAppMissing(
-  store: BatchRunner, lease: LeaseIdentity, runnerId: string, appId: string, now: number,
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  runnerId: string,
+  appId: string,
+  now: number,
 ): Promise<void> {
-  const runner = "runner_id = $runnerId AND app_id = $appId AND state IN ('creating', 'starting', 'ready')";
+  const runner =
+    "runner_id = $runnerId AND app_id = $appId AND state IN ('creating', 'starting', 'ready')";
   const args = { $runnerId: runnerId, $appId: appId };
   await store.runBatch([
     leaseGuard(lease),
@@ -119,7 +148,14 @@ export async function markRunnerAppMissing(
 }
 
 export type OperationPhase =
-  | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";
+  | "inspect"
+  | "drain"
+  | "apply"
+  | "verify"
+  | "release"
+  | "done"
+  | "deferred"
+  | "needs_attention";
 
 export interface EnginePool {
   routingBackend: RoutingBackendId;
@@ -210,7 +246,8 @@ export interface EngineState {
 }
 
 function integer(value: unknown): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new Error("Invalid stored integer");
+  if (typeof value !== "number" || !Number.isSafeInteger(value))
+    throw new Error("Invalid stored integer");
   return value;
 }
 
@@ -264,7 +301,10 @@ const latestPolicy = (column: string, kind: string, id: string) => `
    ORDER BY revision DESC LIMIT 1)`;
 
 /** Read an operation with its pool, runners and the capacity limits that apply to it. */
-export async function loadEngineState(store: BatchRunner, operationId: string): Promise<EngineState | null> {
+export async function loadEngineState(
+  store: BatchRunner,
+  operationId: string,
+): Promise<EngineState | null> {
   const args = { $id: operationId };
   const [operations, pools, runners, limits] = await store.runBatch([
     { sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args },
@@ -327,16 +367,43 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       region: text(pool.region),
       registryId: text(pool.registryId),
       namePattern: text(pool.namePattern),
-      encryptedAgentToken: pool.token === null ? new Uint8Array() : bytes(pool.token),
+      encryptedAgentToken:
+        pool.token === null ? new Uint8Array() : bytes(pool.token),
       desiredVersion: text(pool.desiredVersion),
-      ...(isRunnerImageVariant(pool.imageVariant) ? { imageVariant: pool.imageVariant } : {}),
+      ...(isRunnerImageVariant(pool.imageVariant)
+        ? { imageVariant: pool.imageVariant }
+        : {}),
       powerOff: pool.powerOff === 1,
-      ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(pool.runnerResourcesJson) } : {}),
-      ...(typeof pool.extraContainersJson === "string" ? { extraContainers: JSON.parse(pool.extraContainersJson) as PoolExtraContainer[] } : {}),
-      ...(typeof pool.volumesJson === "string" ? { volumes: JSON.parse(pool.volumesJson) as PoolVolume[] } : {}),
-      ...(typeof pool.remoteBuilderJson === "string" ? { remoteBuilder: JSON.parse(pool.remoteBuilderJson) as PoolRemoteBuilder } : {}),
+      ...(typeof pool.runnerResourcesJson === "string"
+        ? {
+            runnerResources: parseStoredRunnerResources(
+              pool.runnerResourcesJson,
+            ),
+          }
+        : {}),
+      ...(typeof pool.extraContainersJson === "string"
+        ? {
+            extraContainers: JSON.parse(
+              pool.extraContainersJson,
+            ) as PoolExtraContainer[],
+          }
+        : {}),
+      ...(typeof pool.volumesJson === "string"
+        ? { volumes: JSON.parse(pool.volumesJson) as PoolVolume[] }
+        : {}),
+      ...(typeof pool.remoteBuilderJson === "string"
+        ? {
+            remoteBuilder: JSON.parse(
+              pool.remoteBuilderJson,
+            ) as PoolRemoteBuilder,
+          }
+        : {}),
       image: imageParts.every((part) => typeof part === "string")
-        ? { namespace: text(pool.imageNamespace), name: text(pool.imageName), digest: text(pool.imageDigest) }
+        ? {
+            namespace: text(pool.imageNamespace),
+            name: text(pool.imageName),
+            digest: text(pool.imageDigest),
+          }
         : null,
     },
     runners: runners!.map((runner) => ({
@@ -349,14 +416,23 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       releaseDigest: text(runner.releaseDigest),
       releaseVersion: optionalText(runner.releaseVersion),
       state: text(runner.state),
-      registrationTimeout: runner.registrationTimeout === "scale" || runner.registrationTimeout === "upgrade"
-        ? runner.registrationTimeout : null,
+      registrationTimeout:
+        runner.registrationTimeout === "scale" ||
+        runner.registrationTimeout === "upgrade"
+          ? runner.registrationTimeout
+          : null,
       powerDrainRetryAt: optionalInteger(runner.powerDrainRetryAt),
       activityGeneration: integer(runner.activityGeneration),
       ...(typeof runner.resourceLimitsJson === "string"
-        ? { resourceLimits: JSON.parse(runner.resourceLimitsJson) as StoredRunnerLimits }
+        ? {
+            resourceLimits: JSON.parse(
+              runner.resourceLimitsJson,
+            ) as StoredRunnerLimits,
+          }
         : {}),
-      ...(typeof runner.sizeLabel === "string" ? { sizeLabel: runner.sizeLabel } : {}),
+      ...(typeof runner.sizeLabel === "string"
+        ? { sizeLabel: runner.sizeLabel }
+        : {}),
     })),
     limits: {
       applicationQuota: optionalInteger(limit.applicationQuota),
@@ -373,23 +449,31 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
  * Operations whose next step is due, oldest first. Finished operations can
  * still need provider readback or parked smoke verification.
  */
-export async function listDueOperations(store: BatchRunner, now: number, limit: number): Promise<string[]> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT id FROM operations
+export async function listDueOperations(
+  store: BatchRunner,
+  now: number,
+  limit: number,
+): Promise<string[]> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT id FROM operations
       WHERE ${pendingStep} AND next_at <= $now
       ORDER BY next_at, id LIMIT $limit`,
-    args: { $now: now, $limit: limit },
-  }]);
+      args: { $now: now, $limit: limit },
+    },
+  ]);
   return rows!.map((row) => text(row.id));
 }
 
 /** Include the nearest future step in the same read used for idle scheduling. */
 export async function upcomingOperations(store: BatchRunner, limit: number) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT id, next_at AS due FROM operations WHERE ${pendingStep} ORDER BY next_at, id LIMIT $limit`,
-    args: { $limit: limit },
-  }]);
-  return rows!.map(row => ({ id: text(row.id), due: integer(row.due) }));
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT id, next_at AS due FROM operations WHERE ${pendingStep} ORDER BY next_at, id LIMIT $limit`,
+      args: { $limit: limit },
+    },
+  ]);
+  return rows!.map((row) => ({ id: text(row.id), due: integer(row.due) }));
 }
 
 export interface NewRunner {
@@ -433,7 +517,11 @@ export interface OperationStep {
   phase: OperationPhase;
   nextAt: number;
   /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
-  resumeUpgrade?: { digest: string; deadline: number; variantPins?: VariantPinOverrides };
+  resumeUpgrade?: {
+    digest: string;
+    deadline: number;
+    variantPins?: VariantPinOverrides;
+  };
   progress: unknown;
   now: number;
   /** Set when the step finishes the operation. */
@@ -467,22 +555,49 @@ export interface BudgetAdmission {
   poolGross: number | null;
 }
 
-function budgetStatements(operationId: string, now: number, admission: BudgetAdmission): BatchStatement[] {
+function budgetStatements(
+  operationId: string,
+  now: number,
+  admission: BudgetAdmission,
+): BatchStatement[] {
   const scopes = [
-    { kind: "fleet", id: "*", version: admission.fleetVersion, gross: admission.fleetGross },
-    { kind: "pool", id: admission.poolId, version: admission.poolVersion, gross: admission.poolGross },
+    {
+      kind: "fleet",
+      id: "*",
+      version: admission.fleetVersion,
+      gross: admission.fleetGross,
+    },
+    {
+      kind: "pool",
+      id: admission.poolId,
+      version: admission.poolVersion,
+      gross: admission.poolGross,
+    },
   ];
   const statements: BatchStatement[] = [];
   for (const scope of scopes) {
-    const args = { $kind: scope.kind, $id: scope.id, $version: scope.version, $gross: scope.gross, $allowance: admission.allowance };
+    const args = {
+      $kind: scope.kind,
+      $id: scope.id,
+      $version: scope.version,
+      $gross: scope.gross,
+      $allowance: admission.allowance,
+    };
     statements.push(
-      guard("budget", `
+      guard(
+        "budget",
+        `
         coalesce((SELECT version FROM budget_state WHERE scope_kind = $kind AND scope_id = $id), 0) = $version
         AND ($gross IS NULL OR (SELECT coalesce(sum(allowance_microdollars), 0) FROM capacity_reservations
           WHERE scope_kind = $kind AND scope_id = $id AND released_at IS NULL
             AND covered_until > coalesce((SELECT json_extract(usage_json, '$.coveredThroughMs') FROM budget_state
-              WHERE scope_kind = $kind AND scope_id = $id), 0)) + $allowance <= $gross)`, args),
-      releaseCoveredReservations(now, "scope_kind = $kind AND scope_id = $id", { $kind: scope.kind, $id: scope.id }),
+              WHERE scope_kind = $kind AND scope_id = $id), 0)) + $allowance <= $gross)`,
+        args,
+      ),
+      releaseCoveredReservations(now, "scope_kind = $kind AND scope_id = $id", {
+        $kind: scope.kind,
+        $id: scope.id,
+      }),
     );
     if (admission.allowance > 0) {
       // One allowance per runner this operation still has, the new one included, so a create that
@@ -498,7 +613,14 @@ function budgetStatements(operationId: string, now: number, admission: BudgetAdm
             allowance_microdollars = excluded.allowance_microdollars,
             covered_until = max(covered_until, excluded.covered_until),
             released_at = NULL`,
-        args: { $operationId: operationId, $kind: scope.kind, $id: scope.id, $allowance: admission.allowance, $now: now, $until: admission.coveredUntil },
+        args: {
+          $operationId: operationId,
+          $kind: scope.kind,
+          $id: scope.id,
+          $allowance: admission.allowance,
+          $now: now,
+          $until: admission.coveredUntil,
+        },
       });
     }
   }
@@ -510,15 +632,27 @@ function budgetStatements(operationId: string, now: number, admission: BudgetAdm
  * GuardFailedError if the lease moved, the operation advanced elsewhere or a
  * new runner would exceed its limits.
  */
-export async function commitOperationStep(store: BatchRunner, lease: LeaseIdentity, step: OperationStep): Promise<void> {
+export async function commitOperationStep(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  step: OperationStep,
+): Promise<void> {
   const statements: BatchStatement[] = [
     leaseGuard(lease),
-    guard("operation", `EXISTS (
+    guard(
+      "operation",
+      `EXISTS (
       SELECT 1 FROM operations WHERE id = $id AND generation = $generation
         AND ${pendingStep}
-    )`, { $id: step.operationId, $generation: step.expectedGeneration }),
+    )`,
+      { $id: step.operationId, $generation: step.expectedGeneration },
+    ),
   ];
-  if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
+  if (step.resumeUpgrade)
+    statements.push(
+      guard(
+        "resume-upgrade",
+        `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id
       AND (${effectivePoolPinSql("pools.image_variant", "pools.desired_version", "pools.image_digest")}) = $digest
@@ -531,11 +665,16 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       AND NOT EXISTS (SELECT 1 FROM operations AS other WHERE other.pool_id = original.pool_id
         AND other.id <> original.id AND other.affects_capacity = 1
         AND (other.finished_at IS NULL OR other.provider_effect_uncertain = 1))
-  )`, {
-    $id: step.operationId,
-    $digest: step.resumeUpgrade.digest,
-    $variantPins: step.resumeUpgrade.variantPins ? JSON.stringify(step.resumeUpgrade.variantPins) : null,
-  }));
+  )`,
+        {
+          $id: step.operationId,
+          $digest: step.resumeUpgrade.digest,
+          $variantPins: step.resumeUpgrade.variantPins
+            ? JSON.stringify(step.resumeUpgrade.variantPins)
+            : null,
+        },
+      ),
+    );
   const runner = step.insertRunner;
   if (runner) {
     // Re-read the current policy here, so a ceiling or quota an Admin lowered
@@ -544,7 +683,10 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
     const poolCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND pool_id = $poolId AND state IN (${occupying})), 0)`;
     const fleetCount = `coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0)`;
     const adding = runnerCapacityFromLimits(runner.resourceLimits);
-    statements.push(guard("capacity", `
+    statements.push(
+      guard(
+        "capacity",
+        `
       ${poolCount} + $adding <= $target
       AND ${poolCount} + $adding <= ${latestPolicy("admin_ceiling", "pool", "$poolId")}
       AND ${poolCount} + $adding <= coalesce(${latestPolicy("operating_maximum", "pool", "$poolId")}, ${latestPolicy("admin_ceiling", "pool", "$poolId")})
@@ -555,51 +697,94 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         < ${latestPolicy("application_quota", "fleet", "'*'")}
       AND NOT ${stoppedPool}
       AND NOT ${poweredOffPool}
-    `, { $poolId: runner.poolId, $target: runner.target, $adding: adding, $accountApps: runner.accountApps,
-      $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null }), {
-      sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
+    `,
+        {
+          $poolId: runner.poolId,
+          $target: runner.target,
+          $adding: adding,
+          $accountApps: runner.accountApps,
+          $listed: runner.listedIds ? JSON.stringify(runner.listedIds) : null,
+        },
+      ),
+      {
+        sql: `INSERT INTO runners (runner_id, pool_id, slot, planned_name, release_digest, release_version, state,
           create_request_key, created_at, supervised, telemetry_token_hash, telemetry_url, resource_limits_json, size_label)
         VALUES ($runnerId, $poolId, $slot, $plannedName, $releaseDigest, $releaseVersion, 'creating', $requestKey, $createdAt, $supervised, $tokenHash, $telemetryUrl, $resourceLimits, $sizeLabel)`,
-      args: {
-        $runnerId: runner.runnerId, $poolId: runner.poolId, $slot: runner.slot,
-        $plannedName: runner.plannedName, $releaseDigest: runner.releaseDigest, $releaseVersion: runner.releaseVersion,
-        $requestKey: runner.createRequestKey, $createdAt: runner.createdAt, $tokenHash: runner.telemetryTokenHash ?? null,
-        $supervised: Number(Boolean(runner.credentialHash)), $telemetryUrl: runner.telemetryUrl ?? null,
-        $resourceLimits: runner.resourceLimits ? JSON.stringify(runner.resourceLimits) : null,
-        $sizeLabel: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
+        args: {
+          $runnerId: runner.runnerId,
+          $poolId: runner.poolId,
+          $slot: runner.slot,
+          $plannedName: runner.plannedName,
+          $releaseDigest: runner.releaseDigest,
+          $releaseVersion: runner.releaseVersion,
+          $requestKey: runner.createRequestKey,
+          $createdAt: runner.createdAt,
+          $tokenHash: runner.telemetryTokenHash ?? null,
+          $supervised: Number(Boolean(runner.credentialHash)),
+          $telemetryUrl: runner.telemetryUrl ?? null,
+          $resourceLimits: runner.resourceLimits
+            ? JSON.stringify(runner.resourceLimits)
+            : null,
+          $sizeLabel:
+            runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
+        },
       },
-    });
-    if (runner.credentialHash) statements.push(issueRunnerCredential(runner.runnerId, runner.credentialHash));
+    );
+    if (runner.credentialHash)
+      statements.push(
+        issueRunnerCredential(runner.runnerId, runner.credentialHash),
+      );
   }
-  if (step.budget) statements.push(...budgetStatements(step.operationId, step.now, step.budget));
+  if (step.budget)
+    statements.push(
+      ...budgetStatements(step.operationId, step.now, step.budget),
+    );
   const change = step.updateRunner;
   if (change) {
     // An app ID belongs to one runner. Recording one another runner holds aborts.
     if (change.appId) {
-      statements.push(guard("app-unclaimed", "NOT EXISTS (SELECT 1 FROM runners WHERE app_id = $appId AND runner_id != $runnerId)",
-        { $appId: change.appId, $runnerId: change.runnerId }));
+      statements.push(
+        guard(
+          "app-unclaimed",
+          "NOT EXISTS (SELECT 1 FROM runners WHERE app_id = $appId AND runner_id != $runnerId)",
+          { $appId: change.appId, $runnerId: change.runnerId },
+        ),
+      );
     }
     if (change.appMissing) {
-      statements.push(...invalidateMissingRunnerMetrics(change.deletedAt ?? step.now,
-        "runner_id = $runnerId AND app_missing = 0", { $runnerId: change.runnerId }));
+      statements.push(
+        ...invalidateMissingRunnerMetrics(
+          change.deletedAt ?? step.now,
+          "runner_id = $runnerId AND app_missing = 0",
+          { $runnerId: change.runnerId },
+        ),
+      );
     }
     // A stale step cannot revive a runner removed by background collection.
-    statements.push({
-      sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
+    statements.push(
+      {
+        sql: `UPDATE runners SET state = $state, app_id = coalesce($appId, app_id), deleted_at = $deletedAt,
           app_acknowledged_at = coalesce(app_acknowledged_at, $acknowledgedAt),
           registration_timeout = CASE WHEN $state IN ('ready', 'deleted') THEN NULL
             ELSE coalesce($registrationTimeout, registration_timeout) END,
           power_drain_retry_at = coalesce($powerDrainRetryAt, power_drain_retry_at), app_missing = $appMissing
         WHERE runner_id = $runnerId AND app_missing = 0 AND pool_id = (SELECT pool_id FROM operations WHERE id = $id)
           AND ($expectedState IS NULL OR state = $expectedState)`,
-      args: {
-        $state: change.state, $appId: change.appId ?? null, $deletedAt: change.deletedAt ?? null,
-        $acknowledgedAt: change.appAcknowledgedAt ?? null,
-        $runnerId: change.runnerId, $id: step.operationId, $expectedState: change.expectedState ?? null,
-        $registrationTimeout: change.registrationTimeout ?? null, $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
-        $appMissing: change.appMissing ? 1 : 0,
+        args: {
+          $state: change.state,
+          $appId: change.appId ?? null,
+          $deletedAt: change.deletedAt ?? null,
+          $acknowledgedAt: change.appAcknowledgedAt ?? null,
+          $runnerId: change.runnerId,
+          $id: step.operationId,
+          $expectedState: change.expectedState ?? null,
+          $registrationTimeout: change.registrationTimeout ?? null,
+          $powerDrainRetryAt: change.powerDrainRetryAt ?? null,
+          $appMissing: change.appMissing ? 1 : 0,
+        },
       },
-    }, guard("runner", "changes() = 1"));
+      guard("runner", "changes() = 1"),
+    );
     if (change.state === "deleted") {
       // A create that never happened (withheld, refused or confirmed absent) gives back its share of the
       // operation's reservation. Created runners keep theirs until usage covers them.
@@ -624,31 +809,37 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
       );
     }
   }
-  statements.push({
-    sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,
+  statements.push(
+    {
+      sql: `UPDATE operations SET phase = $phase, next_at = $nextAt, progress_json = $progress,
         generation = generation + 1, finished_at = $finishedAt, error_code = $errorCode,
         provider_effect_uncertain = $uncertain, deadline = coalesce($deadline, deadline)
       WHERE id = $id`,
-    args: {
-      $id: step.operationId,
-      $phase: step.phase,
-      $nextAt: step.nextAt,
-      $progress: JSON.stringify(step.progress ?? {}),
-      $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
-      $errorCode: step.errorCode ?? null,
-      $uncertain: step.uncertain ? 1 : 0,
-      $deadline: step.resumeUpgrade?.deadline ?? null,
+      args: {
+        $id: step.operationId,
+        $phase: step.phase,
+        $nextAt: step.nextAt,
+        $progress: JSON.stringify(step.progress ?? {}),
+        $finishedAt: step.finished ? (step.finishedAt ?? step.now) : null,
+        $errorCode: step.errorCode ?? null,
+        $uncertain: step.uncertain ? 1 : 0,
+        $deadline: step.resumeUpgrade?.deadline ?? null,
+      },
     },
-  }, {
-    sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
+    {
+      sql: `INSERT INTO operation_events (operation_id, sequence, occurred_at, initiator_type, initiator_id,
         from_phase, to_phase, outcome_code)
       SELECT id, generation, $now, 'system', 'operation-engine', $fromPhase, $phase, $outcome
       FROM operations WHERE id = $id`,
-    args: {
-      $id: step.operationId, $now: step.now, $fromPhase: step.fromPhase, $phase: step.phase,
-      $outcome: step.outcome ?? step.errorCode ?? null,
+      args: {
+        $id: step.operationId,
+        $now: step.now,
+        $fromPhase: step.fromPhase,
+        $phase: step.phase,
+        $outcome: step.outcome ?? step.errorCode ?? null,
+      },
     },
-  });
+  );
   await store.runBatch(statements);
 }
 
@@ -691,7 +882,11 @@ export async function rescheduleOperation(
  * closed whatever the app count does later, until an Admin enters the quota
  * again as a new revision.
  */
-export async function latchApplicationQuota(store: BatchRunner, lease: LeaseIdentity, now: number): Promise<void> {
+export async function latchApplicationQuota(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  now: number,
+): Promise<void> {
   await store.runBatch([
     leaseGuard(lease),
     {
@@ -706,24 +901,37 @@ export async function latchApplicationQuota(store: BatchRunner, lease: LeaseIden
 }
 
 /** Whether this manager still holds the lease, read just before a provider mutation. */
-export async function leaseStillHeld(store: BatchRunner, lease: LeaseIdentity): Promise<boolean> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT 1 AS held FROM manager_lease
+export async function leaseStillHeld(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+): Promise<boolean> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT 1 AS held FROM manager_lease
       WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}`,
-    args: { $holder: lease.holderId, $fence: lease.fence },
-  }]);
+      args: { $holder: lease.holderId, $fence: lease.fence },
+    },
+  ]);
   return rows!.length === 1;
 }
 
 /** Check the current stored ownership before sending a runner deletion or resend. */
 export async function ownsRunnerApp(
-  store: BatchRunner, plan: { poolId: string; runnerId: string; appId: string; appName: string },
+  store: BatchRunner,
+  plan: { poolId: string; runnerId: string; appId: string; appName: string },
 ): Promise<boolean> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT 1 FROM runners WHERE pool_id = $pool AND runner_id = $runner
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT 1 FROM runners WHERE pool_id = $pool AND runner_id = $runner
       AND app_id = $app AND planned_name = $name AND deleted_at IS NULL`,
-    args: { $pool: plan.poolId, $runner: plan.runnerId, $app: plan.appId, $name: plan.appName },
-  }]);
+      args: {
+        $pool: plan.poolId,
+        $runner: plan.runnerId,
+        $app: plan.appId,
+        $name: plan.appName,
+      },
+    },
+  ]);
   return rows!.length === 1;
 }
 
@@ -732,52 +940,97 @@ export async function ownsRunnerApp(
  * shutdown's pause or delete goes out only if this manager still holds the lease and a shutdown hold on the
  * fleet or the pool still stands, or the pool is off.
  */
-export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }>;
 export async function leaseAndShutdownHold(
-  store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest: string,
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  poolId: string,
+): Promise<{ lease: boolean; hold: boolean }>;
+export async function leaseAndShutdownHold(
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  poolId: string,
+  rollbackDigest: string,
   variantPins?: VariantPinOverrides,
 ): Promise<{ lease: boolean; hold: boolean; pinMatches: boolean }>;
 export async function leaseAndShutdownHold(
-  store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest?: string,
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  poolId: string,
+  rollbackDigest?: string,
   variantPins?: VariantPinOverrides,
 ) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT
         EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder AND fence = $fence AND lease_until > {{now}}) AS lease,
         ${poweredOffPool} OR EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
         EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId
           AND (${effectivePoolPinSql("image_variant", "desired_version", "image_digest")}) = $digest) AS pinMatches`,
-    args: {
-      $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $digest: rollbackDigest ?? null,
-      $variantPins: variantPins ? JSON.stringify(variantPins) : null,
+      args: {
+        $holder: lease.holderId,
+        $fence: lease.fence,
+        $poolId: poolId,
+        $digest: rollbackDigest ?? null,
+        $variantPins: variantPins ? JSON.stringify(variantPins) : null,
+      },
     },
-  }]);
+  ]);
   const row = rows![0]!;
-  const result = { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1 };
-  return rollbackDigest === undefined ? result : { ...result, pinMatches: Number(row.pinMatches) === 1 };
+  const result = {
+    lease: Number(row.lease) === 1,
+    hold: Number(row.hold) === 1,
+  };
+  return rollbackDigest === undefined
+    ? result
+    : { ...result, pinMatches: Number(row.pinMatches) === 1 };
 }
 
 export async function leaseAndFleetStop(
-  store: BatchRunner, lease: LeaseIdentity, poolId: string, operationId?: string,
-): Promise<{ lease: boolean; hold: boolean; powerOff: boolean; deadline: number | null }> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
+  store: BatchRunner,
+  lease: LeaseIdentity,
+  poolId: string,
+  operationId?: string,
+): Promise<{
+  lease: boolean;
+  hold: boolean;
+  powerOff: boolean;
+  deadline: number | null;
+}> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT EXISTS (SELECT 1 FROM manager_lease WHERE id = 1 AND holder_id = $holder
       AND fence = $fence AND lease_until > {{now}}) AS lease, ${stoppedPool} AS hold, ${poweredOffPool} AS powerOff,
       (SELECT deadline FROM operations WHERE id = $operationId) AS deadline`,
-    args: { $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $operationId: operationId ?? null },
-  }]);
+      args: {
+        $holder: lease.holderId,
+        $fence: lease.fence,
+        $poolId: poolId,
+        $operationId: operationId ?? null,
+      },
+    },
+  ]);
   const row = rows![0]!;
-  return { lease: Number(row.lease) === 1, hold: Number(row.hold) === 1, powerOff: row.powerOff === 1,
-    deadline: optionalInteger(row.deadline) };
+  return {
+    lease: Number(row.lease) === 1,
+    hold: Number(row.hold) === 1,
+    powerOff: row.powerOff === 1,
+    deadline: optionalInteger(row.deadline),
+  };
 }
 
 /** An earlier submission with this request key, so a replay returns it before current limits apply. */
-export async function findOperationByKey(store: BatchRunner, poolId: string, requestKey: string) {
-  const [rows] = await store.runBatch([{
-    sql: "SELECT id, request_hash AS requestHash FROM operations WHERE pool_id = $poolId AND request_key = $key",
-    args: { $poolId: poolId, $key: requestKey },
-  }]);
+export async function findOperationByKey(
+  store: BatchRunner,
+  poolId: string,
+  requestKey: string,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: "SELECT id, request_hash AS requestHash FROM operations WHERE pool_id = $poolId AND request_key = $key",
+      args: { $poolId: poolId, $key: requestKey },
+    },
+  ]);
   const row = rows![0];
   return row ? { id: text(row.id), requestHash: text(row.requestHash) } : null;
 }
@@ -831,23 +1084,48 @@ export async function createPool(
   pool: Omit<NewPool, "encryptedAgentToken"> & {
     namePrefix: string;
     githubRouting?: { guards: BatchStatement[]; changes: BatchStatement[] };
-    encryptedAgentToken: NewPool["encryptedAgentToken"] | (() => Promise<NewPool["encryptedAgentToken"]>);
+    encryptedAgentToken:
+      | NewPool["encryptedAgentToken"]
+      | (() => Promise<NewPool["encryptedAgentToken"]>);
   },
   verifyName?: () => Promise<void>,
-): Promise<"created" | "exists" | "prefix-overlap" | "queue-in-use" | "pool-creation-in-progress"> {
+): Promise<
+  | "created"
+  | "exists"
+  | "prefix-overlap"
+  | "queue-in-use"
+  | "pool-creation-in-progress"
+> {
   const args = { $poolId: pool.poolId };
   const prefix = { $prefix: pool.namePrefix };
   const poolAvailable = [
     ...(pool.githubRouting?.guards ?? []),
-    guard("pool-absent", "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)", args),
-    guard("prefix-free", `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`, prefix),
-    ...(pool.routingBackend === "github" ? [] : [queueAssignmentGuard(pool.poolId, pool)]),
+    guard(
+      "pool-absent",
+      "NOT EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId)",
+      args,
+    ),
+    guard(
+      "prefix-free",
+      `NOT EXISTS (SELECT 1 FROM pools WHERE archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)})`,
+      prefix,
+    ),
+    ...(pool.routingBackend === "github"
+      ? []
+      : [queueAssignmentGuard(pool.poolId, pool)]),
   ];
-  const noClaim = guard("pool-creation-in-progress", `NOT ${claimsPrefix} AND NOT EXISTS (
-    SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`, { ...args, ...prefix });
+  const noClaim = guard(
+    "pool-creation-in-progress",
+    `NOT ${claimsPrefix} AND NOT EXISTS (
+    SELECT 1 FROM pool_creation_claims WHERE pool_id = $poolId AND expires_at > {{now}})`,
+    { ...args, ...prefix },
+  );
   const prepareToken = pool.encryptedAgentToken;
   const claimArgs = { ...args, $owner: crypto.randomUUID() };
-  const releaseClaim = { sql: "DELETE FROM pool_creation_claims WHERE pool_id = $poolId AND owner = $owner", args: claimArgs };
+  const releaseClaim = {
+    sql: "DELETE FROM pool_creation_claims WHERE pool_id = $poolId AND owner = $owner",
+    args: claimArgs,
+  };
   let claimed = false;
   let tokenPrepared = false;
   try {
@@ -859,19 +1137,30 @@ export async function createPool(
       // The provider call happens outside the transaction. A shared store
       // claim outlives the bounded save request and expires after a crash.
       await store.runBatch([
-        ...poolAvailable, noClaim,
+        ...poolAvailable,
+        noClaim,
         { sql: "DELETE FROM pool_creation_claims WHERE expires_at <= {{now}}" },
-        { sql: `INSERT INTO pool_creation_claims (pool_id, name_prefix, owner, expires_at)
-          VALUES ($poolId, $prefix, $owner, {{now}} + ${poolCreationClaimMs})`, args: { ...claimArgs, ...prefix } },
+        {
+          sql: `INSERT INTO pool_creation_claims (pool_id, name_prefix, owner, expires_at)
+          VALUES ($poolId, $prefix, $owner, {{now}} + ${poolCreationClaimMs})`,
+          args: { ...claimArgs, ...prefix },
+        },
       ]);
       claimed = true;
     }
-    const token = typeof prepareToken === "function" ? await prepareToken() : prepareToken;
+    const token =
+      typeof prepareToken === "function" ? await prepareToken() : prepareToken;
     tokenPrepared = claimed;
     await store.runBatch([
       ...poolAvailable,
-      claimed ? guard("pool-creation-claim-lost", `EXISTS (SELECT 1 FROM pool_creation_claims
-        WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`, claimArgs) : noClaim,
+      claimed
+        ? guard(
+            "pool-creation-claim-lost",
+            `EXISTS (SELECT 1 FROM pool_creation_claims
+        WHERE pool_id = $poolId AND owner = $owner AND expires_at > {{now}})`,
+            claimArgs,
+          )
+        : noClaim,
       {
         sql: `INSERT INTO pools (pool_id, routing_backend, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
             name_pattern, encrypted_agent_token, desired_version, image_variant, image_namespace, image_name, image_digest,
@@ -879,27 +1168,54 @@ export async function createPool(
           VALUES ($poolId, $routing, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
             $version, $imageVariant, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
         args: {
-          ...args, $routing: pool.routingBackend ?? "buildkite", $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
-          $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
-          $pattern: pool.namePattern, $token: token, $version: pool.desiredVersion,
+          ...args,
+          $routing: pool.routingBackend ?? "buildkite",
+          $org: pool.orgSlug,
+          $cluster: pool.clusterId,
+          $queueId: pool.queueId,
+          $queueKey: pool.queueKey,
+          $region: pool.region,
+          $registry: pool.registryId,
+          $pattern: pool.namePattern,
+          $token: token,
+          $version: pool.desiredVersion,
           $imageVariant: pool.imageVariant ?? null,
-          $namespace: pool.image.namespace, $name: pool.image.name, $digest: pool.image.digest,
-          $runnerResources: pool.runnerResources ? JSON.stringify(pool.runnerResources) : null,
-          $extraContainers: pool.extraContainers?.length ? JSON.stringify(pool.extraContainers) : null,
+          $namespace: pool.image.namespace,
+          $name: pool.image.name,
+          $digest: pool.image.digest,
+          $runnerResources: pool.runnerResources
+            ? JSON.stringify(pool.runnerResources)
+            : null,
+          $extraContainers: pool.extraContainers?.length
+            ? JSON.stringify(pool.extraContainers)
+            : null,
           $volumes: pool.volumes?.length ? JSON.stringify(pool.volumes) : null,
-          $remoteBuilder: pool.remoteBuilder ? JSON.stringify(pool.remoteBuilder) : null,
+          $remoteBuilder: pool.remoteBuilder
+            ? JSON.stringify(pool.remoteBuilder)
+            : null,
         },
       },
       {
         sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum,
             scaling_json, actor_type, actor_id, changed_at)
           VALUES ('pool', $poolId, 1, $ceiling, $ceiling, $scaling, 'github', $actor, $now)`,
-        args: { ...args, $ceiling: pool.adminCeiling, $scaling: pool.scalingJson ?? null, $actor: pool.actorId, $now: pool.now },
+        args: {
+          ...args,
+          $ceiling: pool.adminCeiling,
+          $scaling: pool.scalingJson ?? null,
+          $actor: pool.actorId,
+          $now: pool.now,
+        },
       },
       // Never publish a default, unrestricted route before applying the submitted selection.
-      ...(pool.githubRouting ? [...pool.githubRouting.changes, {
-        sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1",
-      }] : []),
+      ...(pool.githubRouting
+        ? [
+            ...pool.githubRouting.changes,
+            {
+              sql: "UPDATE github_app_config SET revision = revision + 1 WHERE id = 1",
+            },
+          ]
+        : []),
       ...(claimed ? [releaseClaim] : []),
     ]);
   } catch (error) {
@@ -911,96 +1227,181 @@ export async function createPool(
     if (error instanceof GuardFailedError) {
       if (error.guard === "pool-absent") return "exists";
       if (error.guard === "prefix-free") return "prefix-overlap";
-      if (error.guard === "pool-creation-in-progress" || error.guard === "queue-in-use") return error.guard;
+      if (
+        error.guard === "pool-creation-in-progress" ||
+        error.guard === "queue-in-use"
+      )
+        return error.guard;
     }
     throw error;
   }
   return "created";
 }
 
-export async function readPoolConfiguration(store: BatchRunner, poolId: string) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
+export async function readPoolConfiguration(
+  store: BatchRunner,
+  poolId: string,
+) {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT revision, routing_backend AS routingBackend, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
       name_pattern AS namePattern, region, image_variant AS imageVariant, runner_resources_json AS runnerResourcesJson,
       extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
       remote_builder_json AS remoteBuilderJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
-    args: { $poolId: poolId },
-  }]);
+      args: { $poolId: poolId },
+    },
+  ]);
   const row = rows![0];
   if (!row) return null;
-  const { revision, imageVariant, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...configuration } = row;
+  const {
+    revision,
+    imageVariant,
+    runnerResourcesJson,
+    extraContainersJson,
+    volumesJson,
+    remoteBuilderJson,
+    ...configuration
+  } = row;
   return {
-    ...configuration, revision: integer(revision),
+    ...configuration,
+    revision: integer(revision),
     routingBackend: configuration.routingBackend as RoutingBackendId,
-    clusterId: optionalText(configuration.clusterId), queueId: optionalText(configuration.queueId),
+    clusterId: optionalText(configuration.clusterId),
+    queueId: optionalText(configuration.queueId),
     queueKey: optionalText(configuration.queueKey),
     ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
-    ...(typeof runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
-    ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
-    ...(typeof volumesJson === "string" ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
-    ...(typeof remoteBuilderJson === "string" ? { remoteBuilder: redactRemoteBuilder(JSON.parse(remoteBuilderJson) as PoolRemoteBuilder) } : {}),
+    ...(typeof runnerResourcesJson === "string"
+      ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) }
+      : {}),
+    ...(typeof extraContainersJson === "string"
+      ? {
+          extraContainers: redactExtraContainers(
+            JSON.parse(extraContainersJson) as PoolExtraContainer[],
+          ),
+        }
+      : {}),
+    ...(typeof volumesJson === "string"
+      ? { volumes: JSON.parse(volumesJson) as PoolVolume[] }
+      : {}),
+    ...(typeof remoteBuilderJson === "string"
+      ? {
+          remoteBuilder: redactRemoteBuilder(
+            JSON.parse(remoteBuilderJson) as PoolRemoteBuilder,
+          ),
+        }
+      : {}),
   };
 }
 
 /** Read the raw stored extra containers (including sealedEnvironment ciphertext) for server-side merge on PUT. */
-export async function readStoredExtraContainers(store: BatchRunner, poolId: string): Promise<PoolExtraContainer[] | undefined> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT extra_containers_json AS extraContainersJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
-    args: { $poolId: poolId },
-  }]);
+export async function readStoredExtraContainers(
+  store: BatchRunner,
+  poolId: string,
+): Promise<PoolExtraContainer[] | undefined> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT extra_containers_json AS extraContainersJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+      args: { $poolId: poolId },
+    },
+  ]);
   const raw = rows![0]?.extraContainersJson;
-  return typeof raw === "string" ? JSON.parse(raw) as PoolExtraContainer[] : undefined;
+  return typeof raw === "string"
+    ? (JSON.parse(raw) as PoolExtraContainer[])
+    : undefined;
 }
 
 /** Read the raw stored remote builder config (including sealedCredentials ciphertext) for server-side merge on PUT. */
-export async function readStoredRemoteBuilder(store: BatchRunner, poolId: string): Promise<PoolRemoteBuilder | undefined> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT remote_builder_json AS remoteBuilderJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
-    args: { $poolId: poolId },
-  }]);
+export async function readStoredRemoteBuilder(
+  store: BatchRunner,
+  poolId: string,
+): Promise<PoolRemoteBuilder | undefined> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT remote_builder_json AS remoteBuilderJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+      args: { $poolId: poolId },
+    },
+  ]);
   const raw = rows![0]?.remoteBuilderJson;
-  return typeof raw === "string" ? JSON.parse(raw) as PoolRemoteBuilder : undefined;
+  return typeof raw === "string"
+    ? (JSON.parse(raw) as PoolRemoteBuilder)
+    : undefined;
 }
 
-export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
-  poolId: string;
-  revision: number;
-  actor: string;
-  now: number;
-  name?: { pattern: string; prefix: string };
-  routingBackend?: RoutingBackendId;
-  orgSlug?: string;
-  queue?: { clusterId: string; queueId: string; queueKey: string };
-  token?: Uint8Array;
-  region?: string;
-  imageVariant?: RunnerImageVariantId | null;
-  runnerResources?: PoolRunnerResources;
-  extraContainers?: PoolExtraContainer[];
-  volumes?: PoolVolume[];
-  remoteBuilder?: PoolRemoteBuilder | null;
-}, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use"> {
+export async function setEmptyPoolConfiguration(
+  store: BatchRunner,
+  change: {
+    poolId: string;
+    revision: number;
+    actor: string;
+    now: number;
+    name?: { pattern: string; prefix: string };
+    routingBackend?: RoutingBackendId;
+    orgSlug?: string;
+    queue?: { clusterId: string; queueId: string; queueKey: string };
+    token?: Uint8Array;
+    region?: string;
+    imageVariant?: RunnerImageVariantId | null;
+    runnerResources?: PoolRunnerResources;
+    extraContainers?: PoolExtraContainer[];
+    volumes?: PoolVolume[];
+    remoteBuilder?: PoolRemoteBuilder | null;
+  },
+  verifyName?: (pattern: string) => Promise<void>,
+): Promise<
+  | "saved"
+  | "not-found"
+  | "revision-conflict"
+  | "pool-not-empty"
+  | "operation-active"
+  | "prefix-overlap"
+  | "queue-in-use"
+> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
   const eligible = [
-    guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
-    guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
-      { ...args, $revision: change.revision }),
-    guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
-    guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
-      AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
-    guard("prefix-overlap", `$prefix IS NULL OR (NOT ${claimsPrefix} AND NOT EXISTS (
+    guard(
+      "not-found",
+      "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)",
+      args,
+    ),
+    guard(
+      "revision-conflict",
+      "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+      { ...args, $revision: change.revision },
+    ),
+    guard(
+      "pool-not-empty",
+      "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)",
+      args,
+    ),
+    guard(
+      "operation-active",
+      `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+      AND (finished_at IS NULL OR provider_effect_uncertain = 1))`,
+      args,
+    ),
+    guard(
+      "prefix-overlap",
+      `$prefix IS NULL OR (NOT ${claimsPrefix} AND NOT EXISTS (
       SELECT 1 FROM pools WHERE pool_id <> $poolId AND archived_at IS NULL AND ${matchesPrefix(poolNamePrefix)}))`,
-      { ...args, $prefix: change.name?.prefix ?? null }),
-    ...(change.queue ? [queueAssignmentGuard(change.poolId, change.queue)] : []),
+      { ...args, $prefix: change.name?.prefix ?? null },
+    ),
+    ...(change.queue
+      ? [queueAssignmentGuard(change.poolId, change.queue)]
+      : []),
   ];
   try {
     if (verifyName && change.name) {
       const [current] = await store.runBatch([
-        { sql: "SELECT name_pattern AS pattern FROM pools WHERE pool_id = $poolId", args },
+        {
+          sql: "SELECT name_pattern AS pattern FROM pools WHERE pool_id = $poolId",
+          args,
+        },
         ...eligible,
       ]);
-      if (current![0]!.pattern !== change.name.pattern) await verifyName(change.name.pattern);
+      if (current![0]!.pattern !== change.name.pattern)
+        await verifyName(change.name.pattern);
     }
     await store.runBatch([
       ...eligible,
@@ -1019,56 +1420,123 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
           remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
-        args: { ...args, $routing: change.routingBackend ?? null, $org: change.orgSlug ?? null,
-          $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
-          $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
-          $token: change.token ?? null, $region: change.region ?? null,
+        args: {
+          ...args,
+          $routing: change.routingBackend ?? null,
+          $org: change.orgSlug ?? null,
+          $pattern: change.name?.pattern ?? null,
+          $cluster: change.queue?.clusterId ?? null,
+          $queue: change.queue?.queueId ?? null,
+          $queueKey: change.queue?.queueKey ?? null,
+          $token: change.token ?? null,
+          $region: change.region ?? null,
           $setImageVariant: change.imageVariant !== undefined ? 1 : 0,
           $imageVariant: change.imageVariant ?? null,
-          $runnerResources: change.runnerResources ? JSON.stringify(change.runnerResources) : null,
+          $runnerResources: change.runnerResources
+            ? JSON.stringify(change.runnerResources)
+            : null,
           $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
-          $extraContainers: change.extraContainers?.length ? JSON.stringify(change.extraContainers) : null,
+          $extraContainers: change.extraContainers?.length
+            ? JSON.stringify(change.extraContainers)
+            : null,
           $setVolumes: change.volumes !== undefined ? 1 : 0,
-          $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null,
+          $volumes: change.volumes?.length
+            ? JSON.stringify(change.volumes)
+            : null,
           $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
-          $remoteBuilder: change.remoteBuilder ? JSON.stringify(change.remoteBuilder) : null },
+          $remoteBuilder: change.remoteBuilder
+            ? JSON.stringify(change.remoteBuilder)
+            : null,
+        },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
           affects_capacity, target_json, initiator_type, initiator_id, reason, policy_revision, phase, next_at, deadline, finished_at, activity_at)
           VALUES ($id, $poolId, $id, $id, $revision, 'pool-configuration', 0,
             $target, 'github', $actor, 'pool-configuration', 0, 'done', $now, $now, $now, $now)`,
-        args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
-          $target: JSON.stringify({ namePattern: change.name?.pattern, routingBackend: change.routingBackend, queue: change.queue, region: change.region,
-            ...(change.imageVariant !== undefined ? { imageVariant: change.imageVariant } : {}),
-            runnerResources: change.runnerResources, extraContainers: redactExtraContainers(change.extraContainers), volumes: change.volumes,
-            ...(change.remoteBuilder !== undefined
-              ? { remoteBuilder: change.remoteBuilder === null ? null : redactRemoteBuilder(change.remoteBuilder) }
+        args: {
+          ...args,
+          $id: auditId,
+          $revision: change.revision,
+          $actor: change.actor,
+          $now: change.now,
+          $target: JSON.stringify({
+            namePattern: change.name?.pattern,
+            routingBackend: change.routingBackend,
+            queue: change.queue,
+            region: change.region,
+            ...(change.imageVariant !== undefined
+              ? { imageVariant: change.imageVariant }
               : {}),
-            tokenRotated: !!change.token }) },
+            runnerResources: change.runnerResources,
+            extraContainers: redactExtraContainers(change.extraContainers),
+            volumes: change.volumes,
+            ...(change.remoteBuilder !== undefined
+              ? {
+                  remoteBuilder:
+                    change.remoteBuilder === null
+                      ? null
+                      : redactRemoteBuilder(change.remoteBuilder),
+                }
+              : {}),
+            tokenRotated: !!change.token,
+          }),
+        },
       },
     ]);
     return "saved";
   } catch (error) {
-    if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
-        error.guard === "pool-not-empty" || error.guard === "operation-active" || error.guard === "prefix-overlap" ||
-        error.guard === "queue-in-use")) return error.guard;
+    if (
+      error instanceof GuardFailedError &&
+      (error.guard === "not-found" ||
+        error.guard === "revision-conflict" ||
+        error.guard === "pool-not-empty" ||
+        error.guard === "operation-active" ||
+        error.guard === "prefix-overlap" ||
+        error.guard === "queue-in-use")
+    )
+      return error.guard;
     throw error;
   }
 }
 
 export async function archivePool(
-  store: BatchRunner, poolId: string, expectedRevision: number, actorId: string, now: number,
-): Promise<"archived" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active"> {
+  store: BatchRunner,
+  poolId: string,
+  expectedRevision: number,
+  actorId: string,
+  now: number,
+): Promise<
+  | "archived"
+  | "not-found"
+  | "revision-conflict"
+  | "pool-not-empty"
+  | "operation-active"
+> {
   const args = { $poolId: poolId };
   try {
     await store.runBatch([
-      guard("not-found", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)", args),
-      guard("revision-conflict", "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
-        { ...args, $revision: expectedRevision }),
-      guard("pool-not-empty", "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)", args),
-      guard("operation-active", `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
-        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
+      guard(
+        "not-found",
+        "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)",
+        args,
+      ),
+      guard(
+        "revision-conflict",
+        "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND revision = $revision)",
+        { ...args, $revision: expectedRevision },
+      ),
+      guard(
+        "pool-not-empty",
+        "NOT EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId AND deleted_at IS NULL)",
+        args,
+      ),
+      guard(
+        "operation-active",
+        `NOT EXISTS (SELECT 1 FROM operations WHERE pool_id = $poolId
+        AND (finished_at IS NULL OR provider_effect_uncertain = 1))`,
+        args,
+      ),
       {
         sql: `UPDATE pools SET archived_at = $now, archived_by = $actor, revision = revision + 1,
           encrypted_agent_token = CASE WHEN routing_backend = 'github' THEN NULL ELSE X'00' END,
@@ -1078,8 +1546,14 @@ export async function archivePool(
     ]);
     return "archived";
   } catch (error) {
-    if (error instanceof GuardFailedError && (error.guard === "not-found" || error.guard === "revision-conflict" ||
-        error.guard === "pool-not-empty" || error.guard === "operation-active")) return error.guard;
+    if (
+      error instanceof GuardFailedError &&
+      (error.guard === "not-found" ||
+        error.guard === "revision-conflict" ||
+        error.guard === "pool-not-empty" ||
+        error.guard === "operation-active")
+    )
+      return error.guard;
     throw error;
   }
 }
@@ -1088,15 +1562,23 @@ export function archivedPoolsStatement(poolIds: "*" | readonly string[]) {
   return {
     sql: `SELECT pool_id FROM pools WHERE archived_at IS NOT NULL
       AND ($all OR pool_id IN (SELECT value FROM json_each($ids))) ORDER BY pool_id`,
-    args: { $all: poolIds === "*" ? 1 : 0, $ids: JSON.stringify(poolIds === "*" ? [] : poolIds) },
+    args: {
+      $all: poolIds === "*" ? 1 : 0,
+      $ids: JSON.stringify(poolIds === "*" ? [] : poolIds),
+    },
   };
 }
 
-export function parseArchivedPools(rows: readonly Record<string, unknown>[]): string[] {
+export function parseArchivedPools(
+  rows: readonly Record<string, unknown>[],
+): string[] {
   return rows.map(({ pool_id }) => String(pool_id));
 }
 
-export async function readArchivedPools(store: BatchRunner, poolIds: "*" | readonly string[]) {
+export async function readArchivedPools(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+) {
   const [rows] = await store.runBatch([archivedPoolsStatement(poolIds)]);
   return parseArchivedPools(rows!);
 }
@@ -1112,13 +1594,15 @@ export interface FleetCapacity {
 
 /** The pool's current runner count and the most it may have, for submission checks. */
 export async function readPoolCapacity(store: BatchRunner, poolId: string) {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT
         (SELECT count(*) FROM runners WHERE pool_id = $poolId AND state IN (${occupying})) AS occupied,
         ${latestPolicy("admin_ceiling", "pool", "$poolId")} AS ceiling,
         ${latestPolicy("operating_maximum", "pool", "$poolId")} AS operatingMaximum`,
-    args: { $poolId: poolId },
-  }]);
+      args: { $poolId: poolId },
+    },
+  ]);
   const row = rows![0]!;
   return {
     occupied: integer(row.occupied),
@@ -1139,13 +1623,19 @@ export function parseFleetCapacity(rows: readonly Record<string, unknown>[]) {
   const row = rows[0];
   return row
     ? {
-      revision: integer(row.revision),
-      applicationQuota: optionalInteger(row.applicationQuota),
-      fleetCeiling: optionalInteger(row.fleetCeiling),
-      actorId: text(row.actorId),
-      changedAt: integer(row.changedAt),
-    }
-    : { revision: 0, applicationQuota: null, fleetCeiling: null, actorId: null, changedAt: null };
+        revision: integer(row.revision),
+        applicationQuota: optionalInteger(row.applicationQuota),
+        fleetCeiling: optionalInteger(row.fleetCeiling),
+        actorId: text(row.actorId),
+        changedAt: integer(row.changedAt),
+      }
+    : {
+        revision: 0,
+        applicationQuota: null,
+        fleetCeiling: null,
+        actorId: null,
+        changedAt: null,
+      };
 }
 
 export async function readFleetCapacity(store: BatchRunner) {
@@ -1154,23 +1644,33 @@ export async function readFleetCapacity(store: BatchRunner) {
 }
 
 /** Record a new fleet capacity revision if the editor saw the current one. */
-export async function setFleetCapacity(store: BatchRunner, change: FleetCapacity): Promise<number | null> {
+export async function setFleetCapacity(
+  store: BatchRunner,
+  change: FleetCapacity,
+): Promise<number | null> {
   const current = `coalesce((SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'fleet' AND scope_id = '*'), 0)`;
   try {
     await store.runBatch([
-      guard("revision", `${current} = $expected`, { $expected: change.expectedRevision }),
+      guard("revision", `${current} = $expected`, {
+        $expected: change.expectedRevision,
+      }),
       {
         sql: `INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling,
             actor_type, actor_id, changed_at)
           VALUES ('fleet', '*', $expected + 1, $quota, $ceiling, 'github', $actor, $now)`,
         args: {
-          $expected: change.expectedRevision, $quota: change.applicationQuota,
-          $ceiling: change.fleetCeiling, $actor: change.actorId, $now: change.now,
+          $expected: change.expectedRevision,
+          $quota: change.applicationQuota,
+          $ceiling: change.fleetCeiling,
+          $actor: change.actorId,
+          $now: change.now,
         },
       },
       // Every pool's target is clamped by the fleet ceiling, so advance every pool revision: an
       // operation a control-loop pass computed from the old ceiling then fails admission.
-      { sql: "UPDATE pools SET revision = revision + 1 WHERE archived_at IS NULL" },
+      {
+        sql: "UPDATE pools SET revision = revision + 1 WHERE archived_at IS NULL",
+      },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError) return null;
@@ -1190,14 +1690,27 @@ export interface OperationView {
   nextAt: number;
 }
 
-export async function readOperationView(store: BatchRunner, operationId: string): Promise<OperationView | null> {
-  const [rows] = await store.runBatch([{ sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args: { $id: operationId } }]);
+export async function readOperationView(
+  store: BatchRunner,
+  operationId: string,
+): Promise<OperationView | null> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`,
+      args: { $id: operationId },
+    },
+  ]);
   const row = rows![0];
   if (!row) return null;
   const operation = readOperation(row);
   return {
-    id: operation.id, poolId: operation.poolId, kind: operation.kind, phase: operation.phase,
-    errorCode: operation.errorCode, finishedAt: operation.finishedAt, uncertain: operation.uncertain,
+    id: operation.id,
+    poolId: operation.poolId,
+    kind: operation.kind,
+    phase: operation.phase,
+    errorCode: operation.errorCode,
+    finishedAt: operation.finishedAt,
+    uncertain: operation.uncertain,
     nextAt: operation.nextAt,
   };
 }

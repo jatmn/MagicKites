@@ -16,11 +16,21 @@ export interface StoredRunnerLimits extends RunnerResourceLimits {
 }
 
 /** Total Buildkite runner agents represented by one stored runner app row. */
-export function runnerCapacityFromLimits(limits?: StoredRunnerLimits | null): number {
-  const containers = typeof limits?.containersPerPod === "number" && Number.isSafeInteger(limits.containersPerPod) && limits.containersPerPod >= 1
-    ? limits.containersPerPod : 1;
-  const replicas = typeof limits?.replicas === "number" && Number.isSafeInteger(limits.replicas) && limits.replicas >= 1
-    ? limits.replicas : 1;
+export function runnerCapacityFromLimits(
+  limits?: StoredRunnerLimits | null,
+): number {
+  const containers =
+    typeof limits?.containersPerPod === "number" &&
+    Number.isSafeInteger(limits.containersPerPod) &&
+    limits.containersPerPod >= 1
+      ? limits.containersPerPod
+      : 1;
+  const replicas =
+    typeof limits?.replicas === "number" &&
+    Number.isSafeInteger(limits.replicas) &&
+    limits.replicas >= 1
+      ? limits.replicas
+      : 1;
   return containers * replicas;
 }
 
@@ -121,11 +131,16 @@ export const ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS = [
   "REMOTE_BUILDER_TOKEN",
 ] as const;
 
-export type RemoteBuilderCredentialKey = (typeof ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS)[number];
+export type RemoteBuilderCredentialKey =
+  (typeof ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS)[number];
 
-const allowedRemoteBuilderCredentialKeySet = new Set<string>(ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS);
+const allowedRemoteBuilderCredentialKeySet = new Set<string>(
+  ALLOWED_REMOTE_BUILDER_CREDENTIAL_KEYS,
+);
 
-export function isAllowedRemoteBuilderCredentialKey(key: string): key is RemoteBuilderCredentialKey {
+export function isAllowedRemoteBuilderCredentialKey(
+  key: string,
+): key is RemoteBuilderCredentialKey {
   return allowedRemoteBuilderCredentialKeySet.has(key);
 }
 
@@ -136,7 +151,14 @@ export interface PodResourceCeiling {
 
 export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
 
-export const RUNNER_IMAGE_VARIANT_IDS = ["base", "bun", "rust", "node", "lua", "cpp"] as const;
+export const RUNNER_IMAGE_VARIANT_IDS = [
+  "base",
+  "bun",
+  "rust",
+  "node",
+  "lua",
+  "cpp",
+] as const;
 export type RunnerImageVariantId = (typeof RUNNER_IMAGE_VARIANT_IDS)[number];
 
 export interface RunnerImageVariantDefinition {
@@ -164,7 +186,9 @@ export interface RunnerImageVariantOverride {
   digest?: string;
 }
 
-export type RunnerImageVariantMap = Partial<Record<RunnerImageVariantId, RunnerImageVariantOverride>>;
+export type RunnerImageVariantMap = Partial<
+  Record<RunnerImageVariantId, RunnerImageVariantOverride>
+>;
 
 export const DEFAULT_RUNNER_IMAGE_VARIANT: RunnerImageVariantId = "base";
 
@@ -172,62 +196,78 @@ export const DEFAULT_RUNNER_IMAGE_VARIANT: RunnerImageVariantId = "base";
  * Canonical runner image variants selectable per pool.
  * Zero external dependencies so both manager and web dashboard can share it.
  */
-export const RUNNER_IMAGE_VARIANTS: ReadonlyArray<RunnerImageVariantDefinition> = [
-  {
-    id: "base",
-    name: "Base (default)",
-    summary: "Standard Linux runner image",
-    workload: "General shell scripts, Git checkouts, and lightweight CI jobs.",
-    isDefault: true,
-  },
-  {
-    id: "bun",
-    name: "Bun",
-    summary: "Base image with Bun preinstalled",
-    workload: "TypeScript, JavaScript, and Bun builds, tests, and web bundles.",
-  },
-  {
-    id: "rust",
-    name: "Rust",
-    summary: "Base image with Rust and Cargo preinstalled",
-    workload: "Rust crates, Cargo builds, Clippy checks, and workspace test suites.",
-  },
-  {
-    id: "node",
-    name: "Node.js",
-    summary: "Base image with Node.js and npm preinstalled",
-    workload: "Node.js services, npm or pnpm builds, and frontend test suites.",
-  },
-  {
-    id: "lua",
-    name: "Lua",
-    summary: "Base image with Lua and LuaRocks preinstalled",
-    workload: "Lua scripts, embedded runtime libraries, and LuaRocks packages.",
-  },
-  {
-    id: "cpp",
-    name: "C/C++",
-    summary: "Base image with C and C++ compilers and CMake preinstalled",
-    workload: "C and C++ builds with GCC or Clang, CMake, Make, and Ninja.",
-  },
-];
+export const RUNNER_IMAGE_VARIANTS: ReadonlyArray<RunnerImageVariantDefinition> =
+  [
+    {
+      id: "base",
+      name: "Base (default)",
+      summary: "Standard Linux runner image",
+      workload:
+        "General shell scripts, Git checkouts, and lightweight CI jobs.",
+      isDefault: true,
+    },
+    {
+      id: "bun",
+      name: "Bun",
+      summary: "Base image with Bun preinstalled",
+      workload:
+        "TypeScript, JavaScript, and Bun builds, tests, and web bundles.",
+    },
+    {
+      id: "rust",
+      name: "Rust",
+      summary: "Base image with Rust and Cargo preinstalled",
+      workload:
+        "Rust crates, Cargo builds, Clippy checks, and workspace test suites.",
+    },
+    {
+      id: "node",
+      name: "Node.js",
+      summary: "Base image with Node.js and npm preinstalled",
+      workload:
+        "Node.js services, npm or pnpm builds, and frontend test suites.",
+    },
+    {
+      id: "lua",
+      name: "Lua",
+      summary: "Base image with Lua and LuaRocks preinstalled",
+      workload:
+        "Lua scripts, embedded runtime libraries, and LuaRocks packages.",
+    },
+    {
+      id: "cpp",
+      name: "C/C++",
+      summary: "Base image with C and C++ compilers and CMake preinstalled",
+      workload: "C and C++ builds with GCC or Clang, CMake, Make, and Ninja.",
+    },
+  ];
 
-export function isRunnerImageVariant(value: unknown): value is RunnerImageVariantId {
-  return typeof value === "string" && (RUNNER_IMAGE_VARIANT_IDS as readonly string[]).includes(value);
+export function isRunnerImageVariant(
+  value: unknown,
+): value is RunnerImageVariantId {
+  return (
+    typeof value === "string" &&
+    (RUNNER_IMAGE_VARIANT_IDS as readonly string[]).includes(value)
+  );
 }
 
 export function runnerImageVariantDefinition(
   variant: RunnerImageVariantId | null | undefined,
 ): RunnerImageVariantDefinition {
   if (variant && isRunnerImageVariant(variant)) {
-    return RUNNER_IMAGE_VARIANTS.find((entry) => entry.id === variant) ?? RUNNER_IMAGE_VARIANTS[0]!;
+    return (
+      RUNNER_IMAGE_VARIANTS.find((entry) => entry.id === variant) ??
+      RUNNER_IMAGE_VARIANTS[0]!
+    );
   }
   return RUNNER_IMAGE_VARIANTS[0]!;
 }
 
 export function parseRunnerImageVariant(
   value: unknown,
-): { ok: true; value: RunnerImageVariantId | null } | { ok: false; code: "invalid-image-variant"; message: string } {
+):
+  | { ok: true; value: RunnerImageVariantId | null }
+  | { ok: false; code: "invalid-image-variant"; message: string } {
   if (value === null || value === undefined) {
     return { ok: true, value: null };
   }
@@ -246,7 +286,10 @@ export function parseRunnerImageVariant(
  * per-variant override is configured (e.g. `0.2.0` + `rust` -> `0.2.0-rust`).
  * Tags that already end with `-<variant>` are kept as-is.
  */
-export function variantImageTag(baseTag: string, variant: RunnerImageVariantId | null | undefined): string {
+export function variantImageTag(
+  baseTag: string,
+  variant: RunnerImageVariantId | null | undefined,
+): string {
   if (!variant || variant === DEFAULT_RUNNER_IMAGE_VARIANT) return baseTag;
   const suffix = `-${variant}`;
   return baseTag.endsWith(suffix) ? baseTag : `${baseTag}${suffix}`;
@@ -283,13 +326,19 @@ export function resolvePoolRunnerImage(
     registryId: override?.registryId ?? pool.registryId,
     namespace: override?.namespace ?? pool.image.namespace,
     name: override?.name ?? pool.image.name,
-    tag: override?.tag ?? (hasExplicitName ? pool.desiredVersion : variantImageTag(pool.desiredVersion, variant)),
+    tag:
+      override?.tag ??
+      (hasExplicitName
+        ? pool.desiredVersion
+        : variantImageTag(pool.desiredVersion, variant)),
     ...(override?.digest !== undefined ? { digest: override.digest } : {}),
   };
 }
 
 /** Whether a stored release pin is a real SHA-256 image digest (not a synthetic `tag:...` pin). */
-export function isImageDigestPin(pin: string | null | undefined): pin is string {
+export function isImageDigestPin(
+  pin: string | null | undefined,
+): pin is string {
   return typeof pin === "string" && pin.startsWith("sha256:");
 }
 
@@ -299,7 +348,9 @@ export function isImageDigestPin(pin: string | null | undefined): pin is string 
  * - `tag:<tag>` for unpinned non-default variants so upgrade smoke, outdated
  *   detection, and release rollouts track tag changes without inheriting the base digest.
  */
-export function runnerImageReleasePin(image: Pick<RunnerImageRef, "tag" | "digest">): string {
+export function runnerImageReleasePin(
+  image: Pick<RunnerImageRef, "tag" | "digest">,
+): string {
   return image.digest ?? `tag:${image.tag}`;
 }
 
@@ -322,9 +373,11 @@ export function resolvePoolReleasePin(
   }
   const override = variantImages?.[variant];
   if (override?.digest !== undefined) return override.digest;
-  const tag = override?.tag ?? (override?.name !== undefined
-    ? pool.desiredVersion
-    : variantImageTag(pool.desiredVersion, variant));
+  const tag =
+    override?.tag ??
+    (override?.name !== undefined
+      ? pool.desiredVersion
+      : variantImageTag(pool.desiredVersion, variant));
   return `tag:${tag}`;
 }
 
@@ -372,12 +425,19 @@ export interface DerivedRunnerSize {
 export const bytesPerMiB = 2 ** 20;
 export const bytesPerGiB = 2 ** 30;
 /** Standard Bunny Magic Containers per-pod hard maximum: 8 vCPU / 32 GiB. */
-export const defaultPodResourceCeiling: PodResourceCeiling = { cpuMillis: 8_000, memoryBytes: 32 * 2 ** 30 };
+export const defaultPodResourceCeiling: PodResourceCeiling = {
+  cpuMillis: 8_000,
+  memoryBytes: 32 * 2 ** 30,
+};
 /** Trial accounts have the smallest documented Bunny allocation: 1 vCPU / 4 GiB. */
-export const minimumPodResourceCeiling: PodResourceCeiling = { cpuMillis: 1_000, memoryBytes: 4 * 2 ** 30 };
+export const minimumPodResourceCeiling: PodResourceCeiling = {
+  cpuMillis: 1_000,
+  memoryBytes: 4 * 2 ** 30,
+};
 /** Fixed temporary disk per container on Bunny Magic Containers (wiped on replacement). */
 export const ephemeralStorageLimitGiB = 10;
-export const ephemeralStorageLimitBytes = ephemeralStorageLimitGiB * bytesPerGiB;
+export const ephemeralStorageLimitBytes =
+  ephemeralStorageLimitGiB * bytesPerGiB;
 export const ephemeralStorageWarningRatio = 0.8;
 export const ephemeralStorageCriticalRatio = 0.9;
 /**
@@ -402,10 +462,38 @@ export const defaultMultiRunnerHeadroomMiB = 2_048;
  * Every built-in preset fits within Bunny's standard per-pod maximum (8 vCPU / 32 GiB / 10 GiB ephemeral disk).
  */
 export const RUNNER_SIZE_PRESETS: ReadonlyArray<RunnerPresetDefinition> = [
-  { id: "slim", name: "Slim", cpuMillis: 1_000, memoryMiB: 5_120, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-slim" },
-  { id: "standard", name: "Standard", cpuMillis: 2_000, memoryMiB: 8_192, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (private)" },
-  { id: "large", name: "Large", cpuMillis: 4_000, memoryMiB: 16_384, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like ubuntu-latest (public) / 4-core" },
-  { id: "xl", name: "XL", cpuMillis: 8_000, memoryMiB: 32_768, ephemeralGiB: ephemeralStorageLimitGiB, githubLabel: "like 8-core larger" },
+  {
+    id: "slim",
+    name: "Slim",
+    cpuMillis: 1_000,
+    memoryMiB: 5_120,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+    githubLabel: "like ubuntu-slim",
+  },
+  {
+    id: "standard",
+    name: "Standard",
+    cpuMillis: 2_000,
+    memoryMiB: 8_192,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+    githubLabel: "like ubuntu-latest (private)",
+  },
+  {
+    id: "large",
+    name: "Large",
+    cpuMillis: 4_000,
+    memoryMiB: 16_384,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+    githubLabel: "like ubuntu-latest (public) / 4-core",
+  },
+  {
+    id: "xl",
+    name: "XL",
+    cpuMillis: 8_000,
+    memoryMiB: 32_768,
+    ephemeralGiB: ephemeralStorageLimitGiB,
+    githubLabel: "like 8-core larger",
+  },
 ];
 
 export function formatCores(cores: number): string {
@@ -414,7 +502,8 @@ export function formatCores(cores: number): string {
 }
 
 export function formatMemoryMiB(mib: number): string {
-  if (mib >= 1_024 && mib % 256 === 0) return `${Math.round((mib / 1_024) * 100) / 100} GB`;
+  if (mib >= 1_024 && mib % 256 === 0)
+    return `${Math.round((mib / 1_024) * 100) / 100} GB`;
   if (mib >= 1_024) return `${mib} MB (${(mib / 1_024).toFixed(1)} GB)`;
   return `${mib} MB`;
 }
@@ -429,18 +518,42 @@ export function deriveRunnerSize(
   fallbackCeiling?: PodResourceCeiling,
 ): DerivedRunnerSize | null {
   const cpuMillis = limits?.cpuMillis ?? fallbackCeiling?.cpuMillis;
-  const memoryMiB = limits?.memoryMiB ?? (fallbackCeiling ? Math.floor(fallbackCeiling.memoryBytes / bytesPerMiB) : undefined);
+  const memoryMiB =
+    limits?.memoryMiB ??
+    (fallbackCeiling
+      ? Math.floor(fallbackCeiling.memoryBytes / bytesPerMiB)
+      : undefined);
   if (cpuMillis === undefined && memoryMiB === undefined) return null;
   if (cpuMillis !== undefined && memoryMiB !== undefined) {
-    const preset = RUNNER_SIZE_PRESETS.find((entry) => entry.cpuMillis === cpuMillis && entry.memoryMiB === memoryMiB);
+    const preset = RUNNER_SIZE_PRESETS.find(
+      (entry) => entry.cpuMillis === cpuMillis && entry.memoryMiB === memoryMiB,
+    );
     const specLabel = `${formatCores(cpuMillis / 1_000)} / ${formatMemoryMiB(memoryMiB)}`;
     if (preset) {
-      return { presetId: preset.id, name: preset.name, specLabel, label: `${preset.name} · ${specLabel}` };
+      return {
+        presetId: preset.id,
+        name: preset.name,
+        specLabel,
+        label: `${preset.name} · ${specLabel}`,
+      };
     }
-    return { presetId: "custom", name: "Custom", specLabel, label: `Custom · ${specLabel}` };
+    return {
+      presetId: "custom",
+      name: "Custom",
+      specLabel,
+      label: `Custom · ${specLabel}`,
+    };
   }
-  const specLabel = cpuMillis !== undefined ? formatCores(cpuMillis / 1_000) : formatMemoryMiB(memoryMiB!);
-  return { presetId: "custom", name: "Custom", specLabel, label: `Custom · ${specLabel}` };
+  const specLabel =
+    cpuMillis !== undefined
+      ? formatCores(cpuMillis / 1_000)
+      : formatMemoryMiB(memoryMiB!);
+  return {
+    presetId: "custom",
+    name: "Custom",
+    specLabel,
+    label: `Custom · ${specLabel}`,
+  };
 }
 
 export function deriveSizeLabel(
@@ -458,7 +571,9 @@ export function shortSizeName(sizeLabel: string | null | undefined): string {
 }
 
 /** Group runner size labels into sorted count entries and a compact string such as "3 × Slim, 1 × Standard". */
-export function summarizeRunnerSizes(sizeLabels: readonly (string | null | undefined)[]): {
+export function summarizeRunnerSizes(
+  sizeLabels: readonly (string | null | undefined)[],
+): {
   counts: Array<{ label: string; shortName: string; count: number }>;
   summary: string;
 } {
@@ -467,9 +582,15 @@ export function summarizeRunnerSizes(sizeLabels: readonly (string | null | undef
     const label = raw && raw.trim() ? raw : "No limit";
     map.set(label, (map.get(label) ?? 0) + 1);
   }
-  const presetOrder = new Map<string, number>(RUNNER_SIZE_PRESETS.map((preset, index) => [preset.name, index]));
+  const presetOrder = new Map<string, number>(
+    RUNNER_SIZE_PRESETS.map((preset, index) => [preset.name, index]),
+  );
   const counts = [...map.entries()]
-    .map(([label, count]) => ({ label, shortName: shortSizeName(label), count }))
+    .map(([label, count]) => ({
+      label,
+      shortName: shortSizeName(label),
+      count,
+    }))
     .sort((a, b) => {
       const ao = presetOrder.get(a.shortName) ?? 99;
       const bo = presetOrder.get(b.shortName) ?? 99;
@@ -477,11 +598,17 @@ export function summarizeRunnerSizes(sizeLabels: readonly (string | null | undef
     });
   // If multiple distinct custom sizes exist, disambiguate with their spec label.
   const shortCounts = new Map<string, number>();
-  for (const entry of counts) shortCounts.set(entry.shortName, (shortCounts.get(entry.shortName) ?? 0) + 1);
-  const summary = counts.map(({ label, shortName, count }) => {
-    const display = (shortCounts.get(shortName) ?? 0) > 1 ? label : shortName;
-    return `${count} × ${display}`;
-  }).join(", ");
+  for (const entry of counts)
+    shortCounts.set(
+      entry.shortName,
+      (shortCounts.get(entry.shortName) ?? 0) + 1,
+    );
+  const summary = counts
+    .map(({ label, shortName, count }) => {
+      const display = (shortCounts.get(shortName) ?? 0) > 1 ? label : shortName;
+      return `${count} × ${display}`;
+    })
+    .join(", ");
   return { counts, summary };
 }
 
@@ -493,18 +620,26 @@ export function redactExtraContainers(
   containers: readonly PoolExtraContainer[] | undefined,
 ): PoolExtraContainer[] | undefined {
   if (!containers) return undefined;
-  return containers.map(({ environment, sealedEnvironment: _sealed, keepEnvironmentKeys, environmentKeys, ...rest }) => {
-    const keys = new Set<string>([
-      ...(environmentKeys ?? []),
-      ...(keepEnvironmentKeys ?? []),
-      ...Object.keys(environment ?? {}),
-    ]);
-    const sortedKeys = [...keys].sort();
-    return {
-      ...rest,
-      ...(sortedKeys.length ? { environmentKeys: sortedKeys } : {}),
-    };
-  });
+  return containers.map(
+    ({
+      environment,
+      sealedEnvironment: _sealed,
+      keepEnvironmentKeys,
+      environmentKeys,
+      ...rest
+    }) => {
+      const keys = new Set<string>([
+        ...(environmentKeys ?? []),
+        ...(keepEnvironmentKeys ?? []),
+        ...Object.keys(environment ?? {}),
+      ]);
+      const sortedKeys = [...keys].sort();
+      return {
+        ...rest,
+        ...(sortedKeys.length ? { environmentKeys: sortedKeys } : {}),
+      };
+    },
+  );
 }
 
 /**
@@ -532,14 +667,18 @@ export function redactRemoteBuilder(
   };
 }
 
-export function isRemoteBuilderEmpty(builder: PoolRemoteBuilder | null | undefined): boolean {
+export function isRemoteBuilderEmpty(
+  builder: PoolRemoteBuilder | null | undefined,
+): boolean {
   if (!builder) return true;
-  return builder.dockerHost === undefined &&
+  return (
+    builder.dockerHost === undefined &&
     builder.buildkitHost === undefined &&
     (!builder.credentials || Object.keys(builder.credentials).length === 0) &&
     (!builder.keepCredentialKeys || builder.keepCredentialKeys.length === 0) &&
     (!builder.credentialKeys || builder.credentialKeys.length === 0) &&
-    !builder.sealedCredentials;
+    !builder.sealedCredentials
+  );
 }
 
 const maxRemoteBuilderEndpointLength = 512;
@@ -547,7 +686,8 @@ const maxRemoteBuilderCredentialValueLength = 65_536;
 const remoteBuilderDisallowedChars = /[\s\x00-\x1f\x7f`$"';|&<>()\\]/;
 const remoteBuilderSchemePattern = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/;
 const dnsLabelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const ipv4Pattern = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const ipv4Pattern =
+  /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
 const ipv6BodyPattern = /^[0-9a-fA-F:]+$/;
 const sshUsernamePattern = /^[A-Za-z0-9._-]{1,64}$/;
 const allowedRemoteBuilderSchemes = new Set(["tcp", "tls", "ssh"]);
@@ -556,7 +696,9 @@ function isValidRemoteBuilderHost(host: string): boolean {
   if (!host || host.length > 253) return false;
   if (host.startsWith("[") && host.endsWith("]")) {
     const inner = host.slice(1, -1);
-    return inner.length >= 2 && inner.includes(":") && ipv6BodyPattern.test(inner);
+    return (
+      inner.length >= 2 && inner.includes(":") && ipv6BodyPattern.test(inner)
+    );
   }
   if (ipv4Pattern.test(host)) return true;
   const labels = host.split(".");
@@ -566,7 +708,10 @@ function isValidRemoteBuilderHost(host: string): boolean {
   return !/^\d+$/.test(last);
 }
 
-function parseRemoteHostPort(hostPort: string, requirePort: boolean): { host: string; port?: number } | null {
+function parseRemoteHostPort(
+  hostPort: string,
+  requirePort: boolean,
+): { host: string; port?: number } | null {
   if (!hostPort) return null;
   let host: string;
   let portText: string | undefined;
@@ -616,7 +761,10 @@ function validateRemoteBuilderEndpoint(
       message: `Enter a non-empty ${label} endpoint or omit it.`,
     };
   }
-  if (value.length > maxRemoteBuilderEndpointLength || remoteBuilderDisallowedChars.test(value)) {
+  if (
+    value.length > maxRemoteBuilderEndpointLength ||
+    remoteBuilderDisallowedChars.test(value)
+  ) {
     return {
       field,
       code: "invalid-remote-builder",
@@ -735,28 +883,41 @@ export function validateRemoteBuilder(
 ): PodLayoutIssue[] {
   if (builder === null || builder === undefined) return [];
   if (typeof builder !== "object" || Array.isArray(builder)) {
-    return [{
-      field: "remoteBuilder",
-      code: "invalid-remote-builder",
-      message: "Remote image builder settings must be an object.",
-    }];
+    return [
+      {
+        field: "remoteBuilder",
+        code: "invalid-remote-builder",
+        message: "Remote image builder settings must be an object.",
+      },
+    ];
   }
   const issues: PodLayoutIssue[] = [];
   if (builder.dockerHost !== undefined) {
-    const issue = validateRemoteBuilderEndpoint(builder.dockerHost, "dockerHost");
+    const issue = validateRemoteBuilderEndpoint(
+      builder.dockerHost,
+      "dockerHost",
+    );
     if (issue) issues.push(issue);
   }
   if (builder.buildkitHost !== undefined) {
-    const issue = validateRemoteBuilderEndpoint(builder.buildkitHost, "buildkitHost");
+    const issue = validateRemoteBuilderEndpoint(
+      builder.buildkitHost,
+      "buildkitHost",
+    );
     if (issue) issues.push(issue);
   }
   let hasCredentials = Boolean(builder.sealedCredentials);
   if (builder.credentials !== undefined) {
-    if (typeof builder.credentials !== "object" || builder.credentials === null || Array.isArray(builder.credentials)) {
+    if (
+      typeof builder.credentials !== "object" ||
+      builder.credentials === null ||
+      Array.isArray(builder.credentials)
+    ) {
       issues.push({
         field: "remoteBuilder.credentials",
         code: "invalid-remote-builder",
-        message: "Builder credentials must be a map of variable names to string values.",
+        message:
+          "Builder credentials must be a map of variable names to string values.",
       });
     } else {
       const entries = Object.entries(builder.credentials);
@@ -770,7 +931,12 @@ export function validateRemoteBuilder(
           });
           break;
         }
-        if (typeof value !== "string" || value.length === 0 || value.includes("\0") || value.length > maxRemoteBuilderCredentialValueLength) {
+        if (
+          typeof value !== "string" ||
+          value.length === 0 ||
+          value.includes("\0") ||
+          value.length > maxRemoteBuilderCredentialValueLength
+        ) {
           issues.push({
             field: "remoteBuilder.credentials",
             code: "invalid-remote-builder",
@@ -781,24 +947,39 @@ export function validateRemoteBuilder(
       }
     }
   }
-  for (const keyListField of ["credentialKeys", "keepCredentialKeys"] as const) {
+  for (const keyListField of [
+    "credentialKeys",
+    "keepCredentialKeys",
+  ] as const) {
     const list = builder[keyListField];
     if (list === undefined) continue;
-    if (!Array.isArray(list) || list.some((key) => typeof key !== "string" || !isAllowedRemoteBuilderCredentialKey(key))) {
+    if (
+      !Array.isArray(list) ||
+      list.some(
+        (key) =>
+          typeof key !== "string" || !isAllowedRemoteBuilderCredentialKey(key),
+      )
+    ) {
       issues.push({
         field: `remoteBuilder.${keyListField}`,
         code: "invalid-remote-builder",
-        message: "Remote image builder credential list includes a disallowed variable name.",
+        message:
+          "Remote image builder credential list includes a disallowed variable name.",
       });
     } else if (list.length > 0) {
       hasCredentials = true;
     }
   }
-  if (hasCredentials && builder.dockerHost === undefined && builder.buildkitHost === undefined) {
+  if (
+    hasCredentials &&
+    builder.dockerHost === undefined &&
+    builder.buildkitHost === undefined
+  ) {
     issues.push({
       field: "remoteBuilder.buildkitHost",
       code: "invalid-remote-builder",
-      message: "Set a DOCKER_HOST or BUILDKIT_HOST endpoint when saving builder credentials.",
+      message:
+        "Set a DOCKER_HOST or BUILDKIT_HOST endpoint when saving builder credentials.",
     });
   }
   return issues;
@@ -813,46 +994,80 @@ const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const mountPathPattern = /^\/[^\0]*$/;
 const variantRegistryIdPattern = /^[\x21-\x7e]{1,128}$/;
-const variantOverrideKeys = new Set(["registryId", "namespace", "name", "tag", "digest"]);
+const variantOverrideKeys = new Set([
+  "registryId",
+  "namespace",
+  "name",
+  "tag",
+  "digest",
+]);
 
 /**
  * Parse and validate a JSON-encoded map of per-variant runner image overrides
  * (used for `BK_BUNNY_VARIANT_IMAGES_JSON`). Returns null when invalid.
  */
-export function parseRunnerImageVariantMap(raw: string): RunnerImageVariantMap | null {
+export function parseRunnerImageVariantMap(
+  raw: string,
+): RunnerImageVariantMap | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return null;
   const result: RunnerImageVariantMap = {};
   for (const [key, value] of Object.entries(parsed)) {
     if (!isRunnerImageVariant(key)) return null;
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return null;
     const entry = value as Record<string, unknown>;
     const keys = Object.keys(entry);
-    if (keys.length === 0 || keys.some((field) => !variantOverrideKeys.has(field))) return null;
+    if (
+      keys.length === 0 ||
+      keys.some((field) => !variantOverrideKeys.has(field))
+    )
+      return null;
     const override: RunnerImageVariantOverride = {};
     if (Object.hasOwn(entry, "registryId")) {
-      if (typeof entry.registryId !== "string" || !variantRegistryIdPattern.test(entry.registryId)) return null;
+      if (
+        typeof entry.registryId !== "string" ||
+        !variantRegistryIdPattern.test(entry.registryId)
+      )
+        return null;
       override.registryId = entry.registryId;
     }
     if (Object.hasOwn(entry, "namespace")) {
-      if (typeof entry.namespace !== "string" || entry.namespace.length > 100 || !imagePartPattern.test(entry.namespace)) return null;
+      if (
+        typeof entry.namespace !== "string" ||
+        entry.namespace.length > 100 ||
+        !imagePartPattern.test(entry.namespace)
+      )
+        return null;
       override.namespace = entry.namespace;
     }
     if (Object.hasOwn(entry, "name")) {
-      if (typeof entry.name !== "string" || entry.name.length > 100 || !imagePartPattern.test(entry.name)) return null;
+      if (
+        typeof entry.name !== "string" ||
+        entry.name.length > 100 ||
+        !imagePartPattern.test(entry.name)
+      )
+        return null;
       override.name = entry.name;
     }
     if (Object.hasOwn(entry, "tag")) {
-      if (typeof entry.tag !== "string" || entry.tag.length > 128 || !imageTagPattern.test(entry.tag)) return null;
+      if (
+        typeof entry.tag !== "string" ||
+        entry.tag.length > 128 ||
+        !imageTagPattern.test(entry.tag)
+      )
+        return null;
       override.tag = entry.tag;
     }
     if (Object.hasOwn(entry, "digest")) {
-      if (typeof entry.digest !== "string" || !digestPattern.test(entry.digest)) return null;
+      if (typeof entry.digest !== "string" || !digestPattern.test(entry.digest))
+        return null;
       override.digest = entry.digest;
     }
     result[key] = override;
@@ -861,7 +1076,13 @@ export function parseRunnerImageVariantMap(raw: string): RunnerImageVariantMap |
 }
 
 function validMountPath(path: unknown): path is string {
-  if (typeof path !== "string" || path.length < 2 || path.length > 256 || !mountPathPattern.test(path)) return false;
+  if (
+    typeof path !== "string" ||
+    path.length < 2 ||
+    path.length > 256 ||
+    !mountPathPattern.test(path)
+  )
+    return false;
   return !path.split("/").some((segment) => segment === "..");
 }
 
@@ -879,11 +1100,20 @@ export function invalidRunnerLimit(
   ceiling: PodResourceCeiling,
 ): keyof RunnerResourceLimits | undefined {
   const { cpuMillis, memoryMiB } = limits;
-  if (cpuMillis !== undefined && (!Number.isSafeInteger(cpuMillis) || cpuMillis < 1 || cpuMillis > ceiling.cpuMillis)) {
+  if (
+    cpuMillis !== undefined &&
+    (!Number.isSafeInteger(cpuMillis) ||
+      cpuMillis < 1 ||
+      cpuMillis > ceiling.cpuMillis)
+  ) {
     return "cpuMillis";
   }
-  if (memoryMiB !== undefined && (!Number.isSafeInteger(memoryMiB) || memoryMiB < 1 ||
-      memoryMiB > Math.floor(ceiling.memoryBytes / bytesPerMiB))) {
+  if (
+    memoryMiB !== undefined &&
+    (!Number.isSafeInteger(memoryMiB) ||
+      memoryMiB < 1 ||
+      memoryMiB > Math.floor(ceiling.memoryBytes / bytesPerMiB))
+  ) {
     return "memoryMiB";
   }
 }
@@ -899,7 +1129,9 @@ export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
     overrides?: Array<Record<string, unknown>>;
     maxRunnersPerPod?: unknown;
   };
-  const pickLimits = (source: Record<string, unknown> | undefined): RunnerResourceLimits => {
+  const pickLimits = (
+    source: Record<string, unknown> | undefined,
+  ): RunnerResourceLimits => {
     const out: RunnerResourceLimits = {};
     if (typeof source?.cpuMillis === "number") out.cpuMillis = source.cpuMillis;
     if (typeof source?.memoryMiB === "number") out.memoryMiB = source.memoryMiB;
@@ -907,16 +1139,21 @@ export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
   };
   const overrides: RunnerResourceOverride[] = Array.isArray(parsed?.overrides)
     ? parsed.overrides
-      .filter((entry): entry is Record<string, unknown> & { slot: number } =>
-        typeof entry === "object" && entry !== null && typeof entry.slot === "number")
-      .map((entry) => ({ slot: entry.slot, ...pickLimits(entry) }))
+        .filter(
+          (entry): entry is Record<string, unknown> & { slot: number } =>
+            typeof entry === "object" &&
+            entry !== null &&
+            typeof entry.slot === "number",
+        )
+        .map((entry) => ({ slot: entry.slot, ...pickLimits(entry) }))
     : [];
-  const maxRunnersPerPod = typeof parsed?.maxRunnersPerPod === "number" &&
-      Number.isSafeInteger(parsed.maxRunnersPerPod) &&
-      parsed.maxRunnersPerPod >= 1 &&
-      parsed.maxRunnersPerPod <= maxRunnerSlot
-    ? parsed.maxRunnersPerPod
-    : undefined;
+  const maxRunnersPerPod =
+    typeof parsed?.maxRunnersPerPod === "number" &&
+    Number.isSafeInteger(parsed.maxRunnersPerPod) &&
+    parsed.maxRunnersPerPod >= 1 &&
+    parsed.maxRunnersPerPod <= maxRunnerSlot
+      ? parsed.maxRunnersPerPod
+      : undefined;
   return {
     limits: pickLimits(parsed?.limits),
     overrides,
@@ -924,7 +1161,10 @@ export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
   };
 }
 
-export function resolveRunnerLimits(resources: PoolRunnerResources | undefined, slot: number): RunnerResourceLimits {
+export function resolveRunnerLimits(
+  resources: PoolRunnerResources | undefined,
+  slot: number,
+): RunnerResourceLimits {
   const override = resources?.overrides.find((entry) => entry.slot === slot);
   const cpuMillis = override?.cpuMillis ?? resources?.limits.cpuMillis;
   const memoryMiB = override?.memoryMiB ?? resources?.limits.memoryMiB;
@@ -934,16 +1174,31 @@ export function resolveRunnerLimits(resources: PoolRunnerResources | undefined, 
   };
 }
 
-export function estimatePersistentVolumeMonthlyUsd(volumes: readonly PoolVolume[] | undefined): number {
+export function estimatePersistentVolumeMonthlyUsd(
+  volumes: readonly PoolVolume[] | undefined,
+): number {
   if (!volumes?.length) return 0;
-  const totalGb = volumes.reduce((sum, volume) => sum + (Number.isFinite(volume.sizeGb) && volume.sizeGb > 0 ? volume.sizeGb : 0), 0);
+  const totalGb = volumes.reduce(
+    (sum, volume) =>
+      sum +
+      (Number.isFinite(volume.sizeGb) && volume.sizeGb > 0 ? volume.sizeGb : 0),
+    0,
+  );
   return Math.round(totalGb * persistentVolumeUsdPerGbMonth * 100) / 100;
 }
 
-export function estimatePersistentVolumeMonthlyMicrodollars(volumes: readonly PoolVolume[] | undefined): number {
+export function estimatePersistentVolumeMonthlyMicrodollars(
+  volumes: readonly PoolVolume[] | undefined,
+): number {
   if (!volumes?.length) return 0;
-  return volumes.reduce((sum, volume) => sum + (Number.isSafeInteger(volume.sizeGb) && volume.sizeGb > 0
-    ? volume.sizeGb * persistentVolumeMicrodollarsPerGbMonth : 0), 0);
+  return volumes.reduce(
+    (sum, volume) =>
+      sum +
+      (Number.isSafeInteger(volume.sizeGb) && volume.sizeGb > 0
+        ? volume.sizeGb * persistentVolumeMicrodollarsPerGbMonth
+        : 0),
+    0,
+  );
 }
 
 export interface PodLayoutIssue {
@@ -976,7 +1231,10 @@ export function validatePodLayout(
   const volumes = layout.volumes ?? [];
 
   if (runnerLimits.cpuMillis !== undefined) {
-    if (!Number.isSafeInteger(runnerLimits.cpuMillis) || runnerLimits.cpuMillis < 1) {
+    if (
+      !Number.isSafeInteger(runnerLimits.cpuMillis) ||
+      runnerLimits.cpuMillis < 1
+    ) {
       issues.push({
         field: "runnerResources.limits.cpuMillis",
         code: "invalid-runner-cpu",
@@ -992,7 +1250,10 @@ export function validatePodLayout(
   }
 
   if (runnerLimits.memoryMiB !== undefined) {
-    if (!Number.isSafeInteger(runnerLimits.memoryMiB) || runnerLimits.memoryMiB < 1) {
+    if (
+      !Number.isSafeInteger(runnerLimits.memoryMiB) ||
+      runnerLimits.memoryMiB < 1
+    ) {
       issues.push({
         field: "runnerResources.limits.memoryMiB",
         code: "invalid-runner-memory",
@@ -1007,8 +1268,12 @@ export function validatePodLayout(
     }
   }
 
-  if (layout.runnerEphemeralGiB !== undefined &&
-      (!Number.isFinite(layout.runnerEphemeralGiB) || layout.runnerEphemeralGiB <= 0 || layout.runnerEphemeralGiB > ephemeralStorageLimitGiB)) {
+  if (
+    layout.runnerEphemeralGiB !== undefined &&
+    (!Number.isFinite(layout.runnerEphemeralGiB) ||
+      layout.runnerEphemeralGiB <= 0 ||
+      layout.runnerEphemeralGiB > ephemeralStorageLimitGiB)
+  ) {
     issues.push({
       field: "runnerResources.limits.ephemeralGiB",
       code: "ephemeral-disk-exceeds-maximum",
@@ -1028,7 +1293,11 @@ export function validatePodLayout(
   }
   volumes.forEach((volume, index) => {
     const prefix = `volumes[${index}]`;
-    if (typeof volume.name !== "string" || !volumeNamePattern.test(volume.name) || volumeNames.has(volume.name)) {
+    if (
+      typeof volume.name !== "string" ||
+      !volumeNamePattern.test(volume.name) ||
+      volumeNames.has(volume.name)
+    ) {
       issues.push({
         field: `${prefix}.name`,
         code: "invalid-volume-name",
@@ -1037,7 +1306,11 @@ export function validatePodLayout(
     } else {
       volumeNames.add(volume.name);
     }
-    if (!Number.isSafeInteger(volume.sizeGb) || volume.sizeGb < minPersistentVolumeSizeGb || volume.sizeGb > maxPersistentVolumeSizeGb) {
+    if (
+      !Number.isSafeInteger(volume.sizeGb) ||
+      volume.sizeGb < minPersistentVolumeSizeGb ||
+      volume.sizeGb > maxPersistentVolumeSizeGb
+    ) {
       issues.push({
         field: `${prefix}.sizeGb`,
         code: "invalid-volume-size",
@@ -1045,7 +1318,10 @@ export function validatePodLayout(
       });
     }
     if (volume.runnerMountPath !== undefined && volume.runnerMountPath !== "") {
-      if (!validMountPath(volume.runnerMountPath) || runnerMountPaths.has(volume.runnerMountPath)) {
+      if (
+        !validMountPath(volume.runnerMountPath) ||
+        runnerMountPaths.has(volume.runnerMountPath)
+      ) {
         issues.push({
           field: `${prefix}.runnerMountPath`,
           code: "invalid-volume-mount",
@@ -1072,19 +1348,27 @@ export function validatePodLayout(
 
   extraContainers.forEach((container, index) => {
     const prefix = `extraContainers[${index}]`;
-    if (typeof container.name !== "string" || !containerNamePattern.test(container.name) || containerNames.has(container.name)) {
+    if (
+      typeof container.name !== "string" ||
+      !containerNamePattern.test(container.name) ||
+      containerNames.has(container.name)
+    ) {
       issues.push({
         field: `${prefix}.name`,
         code: "invalid-container-name",
-        message: container.name === "runner"
-          ? `Extra service ${index + 1} cannot reuse the reserved name "runner".`
-          : `Extra service ${index + 1} needs a unique lowercase name (letters, digits and hyphens).`,
+        message:
+          container.name === "runner"
+            ? `Extra service ${index + 1} cannot reuse the reserved name "runner".`
+            : `Extra service ${index + 1} needs a unique lowercase name (letters, digits and hyphens).`,
       });
     } else {
       containerNames.add(container.name);
     }
 
-    if (typeof container.registryId !== "string" || !registryIdPattern.test(container.registryId)) {
+    if (
+      typeof container.registryId !== "string" ||
+      !registryIdPattern.test(container.registryId)
+    ) {
       issues.push({
         field: `${prefix}.registryId`,
         code: "invalid-container-registry",
@@ -1093,28 +1377,47 @@ export function validatePodLayout(
     }
 
     const image = container.image;
-    if (!image || typeof image.namespace !== "string" || image.namespace.length > 100 || !imagePartPattern.test(image.namespace)) {
+    if (
+      !image ||
+      typeof image.namespace !== "string" ||
+      image.namespace.length > 100 ||
+      !imagePartPattern.test(image.namespace)
+    ) {
       issues.push({
         field: `${prefix}.image.namespace`,
         code: "invalid-container-image",
         message: `Extra service "${container.name || index + 1}" needs a valid image owner.`,
       });
     }
-    if (!image || typeof image.name !== "string" || image.name.length > 100 || !imagePartPattern.test(image.name)) {
+    if (
+      !image ||
+      typeof image.name !== "string" ||
+      image.name.length > 100 ||
+      !imagePartPattern.test(image.name)
+    ) {
       issues.push({
         field: `${prefix}.image.name`,
         code: "invalid-container-image",
         message: `Extra service "${container.name || index + 1}" needs a valid image name.`,
       });
     }
-    if (!image || typeof image.tag !== "string" || image.tag.length > 128 || !imageTagPattern.test(image.tag)) {
+    if (
+      !image ||
+      typeof image.tag !== "string" ||
+      image.tag.length > 128 ||
+      !imageTagPattern.test(image.tag)
+    ) {
       issues.push({
         field: `${prefix}.image.tag`,
         code: "invalid-container-image",
         message: `Extra service "${container.name || index + 1}" needs a valid image version name.`,
       });
     }
-    if (!image || typeof image.digest !== "string" || !digestPattern.test(image.digest)) {
+    if (
+      !image ||
+      typeof image.digest !== "string" ||
+      !digestPattern.test(image.digest)
+    ) {
       issues.push({
         field: `${prefix}.image.digest`,
         code: "invalid-container-digest",
@@ -1123,7 +1426,11 @@ export function validatePodLayout(
     }
 
     if (container.environment !== undefined) {
-      if (typeof container.environment !== "object" || container.environment === null || Array.isArray(container.environment)) {
+      if (
+        typeof container.environment !== "object" ||
+        container.environment === null ||
+        Array.isArray(container.environment)
+      ) {
         issues.push({
           field: `${prefix}.environment`,
           code: "invalid-container-env",
@@ -1131,7 +1438,11 @@ export function validatePodLayout(
         });
       } else {
         for (const [key, value] of Object.entries(container.environment)) {
-          if (!envNamePattern.test(key) || typeof value !== "string" || value.includes("\0")) {
+          if (
+            !envNamePattern.test(key) ||
+            typeof value !== "string" ||
+            value.includes("\0")
+          ) {
             issues.push({
               field: `${prefix}.environment`,
               code: "invalid-container-env",
@@ -1139,8 +1450,14 @@ export function validatePodLayout(
             });
             break;
           }
-          if ((key === "BUILDKITE_AGENT_SPAWN" && value !== "" && value !== "1") ||
-              ((key === "BUILDKITE_AGENT_SPAWN_PER_CPU" || key === "BUILDKITE_AGENT_SPAWN_WITH_PRIORITY") && value !== "")) {
+          if (
+            (key === "BUILDKITE_AGENT_SPAWN" &&
+              value !== "" &&
+              value !== "1") ||
+            ((key === "BUILDKITE_AGENT_SPAWN_PER_CPU" ||
+              key === "BUILDKITE_AGENT_SPAWN_WITH_PRIORITY") &&
+              value !== "")
+          ) {
             issues.push({
               field: `${prefix}.environment`,
               code: "invalid-container-spawn",
@@ -1152,10 +1469,16 @@ export function validatePodLayout(
       }
     }
 
-    for (const keyListField of ["environmentKeys", "keepEnvironmentKeys"] as const) {
+    for (const keyListField of [
+      "environmentKeys",
+      "keepEnvironmentKeys",
+    ] as const) {
       const list = container[keyListField];
       if (list === undefined) continue;
-      if (!Array.isArray(list) || list.some((key) => typeof key !== "string" || !envNamePattern.test(key))) {
+      if (
+        !Array.isArray(list) ||
+        list.some((key) => typeof key !== "string" || !envNamePattern.test(key))
+      ) {
         issues.push({
           field: `${prefix}.${keyListField}`,
           code: "invalid-container-env",
@@ -1164,7 +1487,11 @@ export function validatePodLayout(
       }
     }
 
-    if (!Number.isSafeInteger(container.cpuMillis) || container.cpuMillis < 1 || container.cpuMillis > maxCpuMillis) {
+    if (
+      !Number.isSafeInteger(container.cpuMillis) ||
+      container.cpuMillis < 1 ||
+      container.cpuMillis > maxCpuMillis
+    ) {
       issues.push({
         field: `${prefix}.cpuMillis`,
         code: "invalid-container-cpu",
@@ -1174,7 +1501,11 @@ export function validatePodLayout(
       extraCpuMillis += container.cpuMillis;
     }
 
-    if (!Number.isSafeInteger(container.memoryMiB) || container.memoryMiB < 1 || container.memoryMiB > maxMemoryMiB) {
+    if (
+      !Number.isSafeInteger(container.memoryMiB) ||
+      container.memoryMiB < 1 ||
+      container.memoryMiB > maxMemoryMiB
+    ) {
       issues.push({
         field: `${prefix}.memoryMiB`,
         code: "invalid-container-memory",
@@ -1187,11 +1518,27 @@ export function validatePodLayout(
     if (container.readinessProbe !== undefined) {
       const probe = container.readinessProbe;
       const validType = probe.type === "tcp" || probe.type === "http";
-      const validPort = Number.isSafeInteger(probe.port) && probe.port >= 1 && probe.port <= 65_535;
-      const validPath = probe.type !== "http" || (probe.path === undefined || (typeof probe.path === "string" && probe.path.startsWith("/") && probe.path.length <= 256 && !probe.path.includes("\0")));
-      const validTimings = ([
-        probe.initialDelaySeconds, probe.periodSeconds, probe.timeoutSeconds, probe.failureThreshold,
-      ]).every((value) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= 3_600));
+      const validPort =
+        Number.isSafeInteger(probe.port) &&
+        probe.port >= 1 &&
+        probe.port <= 65_535;
+      const validPath =
+        probe.type !== "http" ||
+        probe.path === undefined ||
+        (typeof probe.path === "string" &&
+          probe.path.startsWith("/") &&
+          probe.path.length <= 256 &&
+          !probe.path.includes("\0"));
+      const validTimings = [
+        probe.initialDelaySeconds,
+        probe.periodSeconds,
+        probe.timeoutSeconds,
+        probe.failureThreshold,
+      ].every(
+        (value) =>
+          value === undefined ||
+          (Number.isSafeInteger(value) && value >= 1 && value <= 3_600),
+      );
       if (!validType || !validPort || !validPath || !validTimings) {
         issues.push({
           field: `${prefix}.readinessProbe`,
@@ -1204,7 +1551,11 @@ export function validatePodLayout(
     if (container.volumeMounts !== undefined) {
       const seenPaths = new Set<string>();
       for (const mount of container.volumeMounts) {
-        if (!volumeNames.has(mount.volumeName) || !validMountPath(mount.mountPath) || seenPaths.has(mount.mountPath)) {
+        if (
+          !volumeNames.has(mount.volumeName) ||
+          !validMountPath(mount.mountPath) ||
+          seenPaths.has(mount.mountPath)
+        ) {
           issues.push({
             field: `${prefix}.volumeMounts`,
             code: "invalid-volume-mount",
@@ -1219,7 +1570,11 @@ export function validatePodLayout(
 
   // Validate summed CPU and memory across runner + all extra containers.
   if (extraContainers.length > 0) {
-    if (runnerLimits.cpuMillis !== undefined && Number.isSafeInteger(runnerLimits.cpuMillis) && runnerLimits.cpuMillis >= 1) {
+    if (
+      runnerLimits.cpuMillis !== undefined &&
+      Number.isSafeInteger(runnerLimits.cpuMillis) &&
+      runnerLimits.cpuMillis >= 1
+    ) {
       const totalCpuMillis = runnerLimits.cpuMillis + extraCpuMillis;
       if (totalCpuMillis > maxCpuMillis) {
         issues.push({
@@ -1236,7 +1591,11 @@ export function validatePodLayout(
       });
     }
 
-    if (runnerLimits.memoryMiB !== undefined && Number.isSafeInteger(runnerLimits.memoryMiB) && runnerLimits.memoryMiB >= 1) {
+    if (
+      runnerLimits.memoryMiB !== undefined &&
+      Number.isSafeInteger(runnerLimits.memoryMiB) &&
+      runnerLimits.memoryMiB >= 1
+    ) {
       const totalMemoryMiB = runnerLimits.memoryMiB + extraMemoryMiB;
       if (totalMemoryMiB > maxMemoryMiB) {
         issues.push({
@@ -1283,8 +1642,12 @@ export function validatePoolResources(
   );
 
   const maxRunnersPerPod = input.runnerResources?.maxRunnersPerPod;
-  if (maxRunnersPerPod !== undefined &&
-      (!Number.isSafeInteger(maxRunnersPerPod) || maxRunnersPerPod < 1 || maxRunnersPerPod > maxRunnerSlot)) {
+  if (
+    maxRunnersPerPod !== undefined &&
+    (!Number.isSafeInteger(maxRunnersPerPod) ||
+      maxRunnersPerPod < 1 ||
+      maxRunnersPerPod > maxRunnerSlot)
+  ) {
     issues.push({
       field: "runnerResources.maxRunnersPerPod",
       code: "invalid-max-runners-per-pod",
@@ -1305,12 +1668,25 @@ export function validatePoolResources(
       ceiling,
     );
     for (const issue of overrideIssues) {
-      if (issue.field.startsWith("extraContainers") && issues.some((existing) => existing.code === issue.code && existing.message === issue.message)) {
+      if (
+        issue.field.startsWith("extraContainers") &&
+        issues.some(
+          (existing) =>
+            existing.code === issue.code && existing.message === issue.message,
+        )
+      ) {
         continue;
       }
-      if (issue.field === "runnerResources.limits.cpuMillis" || issue.field === "runnerResources.limits.memoryMiB" || issue.code === "pod-cpu-exceeds-maximum" || issue.code === "pod-memory-exceeds-maximum") {
+      if (
+        issue.field === "runnerResources.limits.cpuMillis" ||
+        issue.field === "runnerResources.limits.memoryMiB" ||
+        issue.code === "pod-cpu-exceeds-maximum" ||
+        issue.code === "pod-memory-exceeds-maximum"
+      ) {
         issues.push({
-          field: issue.field.includes("memory") ? "runnerResources.overrides.memoryMiB" : "runnerResources.overrides.cpuMillis",
+          field: issue.field.includes("memory")
+            ? "runnerResources.overrides.memoryMiB"
+            : "runnerResources.overrides.cpuMillis",
           code: issue.code,
           message: `Slot ${override.slot}: ${issue.message}`,
         });
@@ -1350,15 +1726,38 @@ export function computePodHeadroom(
   const maxMemoryMiB = Math.floor(ceiling.memoryBytes / bytesPerMiB);
   const extraContainers = layout.extraContainers ?? [];
   const volumes = layout.volumes ?? [];
-  const extraCpuMillis = extraContainers.reduce((sum, entry) => sum + (Number.isFinite(entry.cpuMillis) && entry.cpuMillis > 0 ? entry.cpuMillis : 0), 0);
-  const extraMemoryMiB = extraContainers.reduce((sum, entry) => sum + (Number.isFinite(entry.memoryMiB) && entry.memoryMiB > 0 ? entry.memoryMiB : 0), 0);
-  const runnerCpuMillis = layout.runnerLimits?.cpuMillis ?? Math.max(0, maxCpuMillis - extraCpuMillis);
-  const runnerMemoryMiB = layout.runnerLimits?.memoryMiB ?? Math.max(0, maxMemoryMiB - extraMemoryMiB);
+  const extraCpuMillis = extraContainers.reduce(
+    (sum, entry) =>
+      sum +
+      (Number.isFinite(entry.cpuMillis) && entry.cpuMillis > 0
+        ? entry.cpuMillis
+        : 0),
+    0,
+  );
+  const extraMemoryMiB = extraContainers.reduce(
+    (sum, entry) =>
+      sum +
+      (Number.isFinite(entry.memoryMiB) && entry.memoryMiB > 0
+        ? entry.memoryMiB
+        : 0),
+    0,
+  );
+  const runnerCpuMillis =
+    layout.runnerLimits?.cpuMillis ??
+    Math.max(0, maxCpuMillis - extraCpuMillis);
+  const runnerMemoryMiB =
+    layout.runnerLimits?.memoryMiB ??
+    Math.max(0, maxMemoryMiB - extraMemoryMiB);
   const totalCpuMillis = runnerCpuMillis + extraCpuMillis;
   const totalMemoryMiB = runnerMemoryMiB + extraMemoryMiB;
   const remainingCpuMillis = maxCpuMillis - totalCpuMillis;
   const remainingMemoryMiB = maxMemoryMiB - totalMemoryMiB;
-  const totalVolumeGb = volumes.reduce((sum, entry) => sum + (Number.isFinite(entry.sizeGb) && entry.sizeGb > 0 ? entry.sizeGb : 0), 0);
+  const totalVolumeGb = volumes.reduce(
+    (sum, entry) =>
+      sum +
+      (Number.isFinite(entry.sizeGb) && entry.sizeGb > 0 ? entry.sizeGb : 0),
+    0,
+  );
   const issues = validatePodLayout(layout, ceiling);
 
   return {
@@ -1378,7 +1777,8 @@ export function computePodHeadroom(
     maxVolumes: maxPersistentVolumesPerApp,
     totalVolumeGb,
     volumeMonthlyUsd: estimatePersistentVolumeMonthlyUsd(volumes),
-    overLimit: issues.length > 0 || remainingCpuMillis < 0 || remainingMemoryMiB < 0,
+    overLimit:
+      issues.length > 0 || remainingCpuMillis < 0 || remainingMemoryMiB < 0,
     issues,
   };
 }
@@ -1539,17 +1939,24 @@ function roundCpuCoresFromMillis(millis: number): number {
  *   split full pods across apps at the replica limit, and add at most one smaller
  *   remainder app when `runnerCount % runnersPerPod > 0`.
  */
-export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResult {
-  const limits: PodPackingLimits = input.limits ?? podPackingLimitsFromCeiling();
+export function planRunnerPacking(
+  input: RunnerPackingInput,
+): RunnerPackingResult {
+  const limits: PodPackingLimits =
+    input.limits ?? podPackingLimitsFromCeiling();
   if (
-    !Number.isFinite(limits.maxPodCpuCores) || limits.maxPodCpuCores <= 0 ||
-    !Number.isFinite(limits.maxPodMemoryMiB) || limits.maxPodMemoryMiB < 1 ||
-    !Number.isSafeInteger(limits.maxReplicasPerAppPerRegion) || limits.maxReplicasPerAppPerRegion < 1
+    !Number.isFinite(limits.maxPodCpuCores) ||
+    limits.maxPodCpuCores <= 0 ||
+    !Number.isFinite(limits.maxPodMemoryMiB) ||
+    limits.maxPodMemoryMiB < 1 ||
+    !Number.isSafeInteger(limits.maxReplicasPerAppPerRegion) ||
+    limits.maxReplicasPerAppPerRegion < 1
   ) {
     return {
       ok: false,
       code: "invalid-limits",
-      message: "Per-unit CPU, memory, and replica limits must be positive numbers.",
+      message:
+        "Per-unit CPU, memory, and replica limits must be positive numbers.",
     };
   }
 
@@ -1571,8 +1978,11 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     };
   }
 
-  if (input.maxRunnersPerPod !== undefined &&
-      (!Number.isSafeInteger(input.maxRunnersPerPod) || input.maxRunnersPerPod < 1)) {
+  if (
+    input.maxRunnersPerPod !== undefined &&
+    (!Number.isSafeInteger(input.maxRunnersPerPod) ||
+      input.maxRunnersPerPod < 1)
+  ) {
     return {
       ok: false,
       code: "invalid-max-runners-per-pod",
@@ -1584,8 +1994,12 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
   let sidecarCpuMillis = 0;
   let sidecarMemoryMiB = 0;
   for (const sidecar of extraContainers) {
-    if (!Number.isFinite(sidecar.cpuMillis) || sidecar.cpuMillis < 1 ||
-        !Number.isFinite(sidecar.memoryMiB) || sidecar.memoryMiB < 1) {
+    if (
+      !Number.isFinite(sidecar.cpuMillis) ||
+      sidecar.cpuMillis < 1 ||
+      !Number.isFinite(sidecar.memoryMiB) ||
+      sidecar.memoryMiB < 1
+    ) {
       return {
         ok: false,
         code: "invalid-sidecar",
@@ -1607,7 +2021,10 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
         message: "Reserved CPU and memory buffer must be 0 or greater.",
       };
     }
-    explicitHeadroom = { cpuMillis: Math.round(cpu), memoryMiB: Math.round(mem) };
+    explicitHeadroom = {
+      cpuMillis: Math.round(cpu),
+      memoryMiB: Math.round(mem),
+    };
   }
 
   let preset: RunnerPresetDefinition | undefined;
@@ -1622,13 +2039,18 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     }
   }
 
-  const hasExplicitCpu = input.cpuMillis !== undefined || input.cpuCores !== undefined;
+  const hasExplicitCpu =
+    input.cpuMillis !== undefined || input.cpuCores !== undefined;
   const hasExplicitMemory = input.memoryMiB !== undefined;
 
   let runnerMemoryMiB: number | undefined;
   if (input.memoryMiB !== undefined) {
     if (!Number.isFinite(input.memoryMiB) || input.memoryMiB < 1) {
-      return { ok: false, code: "invalid-runner-size", message: "Runner memory must be a positive number." };
+      return {
+        ok: false,
+        code: "invalid-runner-size",
+        message: "Runner memory must be a positive number.",
+      };
     }
     runnerMemoryMiB = Math.round(input.memoryMiB);
   } else if (preset) {
@@ -1638,30 +2060,57 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
   let runnerCpuMillis: number;
   if (input.cpuMillis !== undefined) {
     if (!Number.isFinite(input.cpuMillis) || input.cpuMillis < 1) {
-      return { ok: false, code: "invalid-runner-size", message: "Runner CPU must be a positive number." };
+      return {
+        ok: false,
+        code: "invalid-runner-size",
+        message: "Runner CPU must be a positive number.",
+      };
     }
     runnerCpuMillis = Math.round(input.cpuMillis);
   } else if (input.cpuCores !== undefined) {
-    if (!Number.isFinite(input.cpuCores) || input.cpuCores <= 0 || Math.round(input.cpuCores * 1_000) < 1) {
-      return { ok: false, code: "invalid-runner-size", message: "Runner CPU must be a positive number." };
+    if (
+      !Number.isFinite(input.cpuCores) ||
+      input.cpuCores <= 0 ||
+      Math.round(input.cpuCores * 1_000) < 1
+    ) {
+      return {
+        ok: false,
+        code: "invalid-runner-size",
+        message: "Runner CPU must be a positive number.",
+      };
     }
     runnerCpuMillis = Math.round(input.cpuCores * 1_000);
   } else if (preset) {
     runnerCpuMillis = preset.cpuMillis;
   } else if (hasExplicitMemory && runnerMemoryMiB !== undefined) {
     // Memory-only sizing: derive proportional CPU using the standard 4 GiB / vCPU ratio.
-    const derivedCores = Math.max(0.25, Math.min(limits.maxPodCpuCores, runnerMemoryMiB / 4_096));
+    const derivedCores = Math.max(
+      0.25,
+      Math.min(limits.maxPodCpuCores, runnerMemoryMiB / 4_096),
+    );
     runnerCpuMillis = Math.max(1, Math.round(derivedCores * 1_000));
   } else {
-    runnerCpuMillis = Math.max(1, maxPodCpuMillis - sidecarCpuMillis - (explicitHeadroom?.cpuMillis ?? 0));
+    runnerCpuMillis = Math.max(
+      1,
+      maxPodCpuMillis - sidecarCpuMillis - (explicitHeadroom?.cpuMillis ?? 0),
+    );
   }
 
   if (runnerMemoryMiB === undefined) {
     if (hasExplicitCpu) {
       // CPU-only sizing: derive proportional memory using the standard 4 GiB / vCPU ratio.
-      runnerMemoryMiB = Math.max(1, Math.min(maxPodMemoryMiB, Math.round((runnerCpuMillis / 1_000) * 4_096)));
+      runnerMemoryMiB = Math.max(
+        1,
+        Math.min(
+          maxPodMemoryMiB,
+          Math.round((runnerCpuMillis / 1_000) * 4_096),
+        ),
+      );
     } else {
-      runnerMemoryMiB = Math.max(1, maxPodMemoryMiB - sidecarMemoryMiB - (explicitHeadroom?.memoryMiB ?? 0));
+      runnerMemoryMiB = Math.max(
+        1,
+        maxPodMemoryMiB - sidecarMemoryMiB - (explicitHeadroom?.memoryMiB ?? 0),
+      );
     }
   }
 
@@ -1675,8 +2124,10 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     const availCpuMillis = rawAvailCpuMillis - explicitHeadroom.cpuMillis;
     const availMemoryMiB = rawAvailMemoryMiB - explicitHeadroom.memoryMiB;
     if (availCpuMillis < runnerCpuMillis || availMemoryMiB < runnerMemoryMiB) {
-      const reqCpu = runnerCpuMillis + sidecarCpuMillis + explicitHeadroom.cpuMillis;
-      const reqMem = runnerMemoryMiB + sidecarMemoryMiB + explicitHeadroom.memoryMiB;
+      const reqCpu =
+        runnerCpuMillis + sidecarCpuMillis + explicitHeadroom.cpuMillis;
+      const reqMem =
+        runnerMemoryMiB + sidecarMemoryMiB + explicitHeadroom.memoryMiB;
       return {
         ok: false,
         code: "size-exceeds-pod-limit",
@@ -1695,7 +2146,10 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
     );
     headroomUsed = explicitHeadroom;
   } else {
-    if (rawAvailCpuMillis < runnerCpuMillis || rawAvailMemoryMiB < runnerMemoryMiB) {
+    if (
+      rawAvailCpuMillis < runnerCpuMillis ||
+      rawAvailMemoryMiB < runnerMemoryMiB
+    ) {
       const reqCpu = runnerCpuMillis + sidecarCpuMillis;
       const reqMem = runnerMemoryMiB + sidecarMemoryMiB;
       return {
@@ -1718,19 +2172,30 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
       maxFitPerPod = 1;
       headroomUsed = { cpuMillis: 0, memoryMiB: 0 };
     } else {
-      const bufferMiB = maxPodMemoryMiB > defaultMultiRunnerHeadroomMiB ? defaultMultiRunnerHeadroomMiB : 0;
+      const bufferMiB =
+        maxPodMemoryMiB > defaultMultiRunnerHeadroomMiB
+          ? defaultMultiRunnerHeadroomMiB
+          : 0;
       const bufferedAvailMem = rawAvailMemoryMiB - bufferMiB;
-      const bufferedFit = bufferedAvailMem >= runnerMemoryMiB
-        ? Math.min(Math.floor(rawAvailCpuMillis / runnerCpuMillis), Math.floor(bufferedAvailMem / runnerMemoryMiB))
-        : 1;
+      const bufferedFit =
+        bufferedAvailMem >= runnerMemoryMiB
+          ? Math.min(
+              Math.floor(rawAvailCpuMillis / runnerCpuMillis),
+              Math.floor(bufferedAvailMem / runnerMemoryMiB),
+            )
+          : 1;
       maxFitPerPod = Math.max(1, bufferedFit);
-      headroomUsed = maxFitPerPod > 1 ? { cpuMillis: 0, memoryMiB: bufferMiB } : { cpuMillis: 0, memoryMiB: 0 };
+      headroomUsed =
+        maxFitPerPod > 1
+          ? { cpuMillis: 0, memoryMiB: bufferMiB }
+          : { cpuMillis: 0, memoryMiB: 0 };
     }
   }
 
-  const effectiveMaxRunnersPerPod = input.maxRunnersPerPod !== undefined
-    ? Math.min(maxFitPerPod, input.maxRunnersPerPod)
-    : maxFitPerPod;
+  const effectiveMaxRunnersPerPod =
+    input.maxRunnersPerPod !== undefined
+      ? Math.min(maxFitPerPod, input.maxRunnersPerPod)
+      : maxFitPerPod;
 
   const region = input.region?.trim() ? input.region.trim() : null;
   const limitsUsed: PodPackingLimits = {
@@ -1770,7 +2235,11 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
   const remainderRunners = input.runnerCount % runnersPerPod;
   const apps: PlannedRunnerApp[] = [];
 
-  const pushApp = (role: "primary" | "remainder", containersPerPod: number, replicas: number) => {
+  const pushApp = (
+    role: "primary" | "remainder",
+    containersPerPod: number,
+    replicas: number,
+  ) => {
     const podCpuMillis = containersPerPod * runnerCpuMillis + sidecarCpuMillis;
     const podMemoryMiB = containersPerPod * runnerMemoryMiB + sidecarMemoryMiB;
     const runners = containersPerPod * replicas;
@@ -1793,7 +2262,10 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
 
   let remainingFullPods = fullPods;
   while (remainingFullPods > 0) {
-    const replicas = Math.min(remainingFullPods, limits.maxReplicasPerAppPerRegion);
+    const replicas = Math.min(
+      remainingFullPods,
+      limits.maxReplicasPerAppPerRegion,
+    );
     pushApp("primary", runnersPerPod, replicas);
     remainingFullPods -= replicas;
   }
@@ -1804,7 +2276,10 @@ export function planRunnerPacking(input: RunnerPackingInput): RunnerPackingResul
 
   const totalPods = apps.reduce((sum, app) => sum + app.replicas, 0);
   const totalRunners = apps.reduce((sum, app) => sum + app.runners, 0);
-  const totalCpuMillis = apps.reduce((sum, app) => sum + Math.round(app.totalCpuCores * 1_000), 0);
+  const totalCpuMillis = apps.reduce(
+    (sum, app) => sum + Math.round(app.totalCpuCores * 1_000),
+    0,
+  );
   const totalMemoryMiB = apps.reduce((sum, app) => sum + app.totalMemoryMiB, 0);
 
   return {
@@ -1882,7 +2357,10 @@ export interface PodScalingDecision {
 
 /** A pod is eligible for spin-down ONLY when every runner container inside it is idle. */
 export function isPodIdle(pod: RunningPodState): boolean {
-  return pod.containers.length > 0 && pod.containers.every((container) => !container.busy);
+  return (
+    pod.containers.length > 0 &&
+    pod.containers.every((container) => !container.busy)
+  );
 }
 
 /**
@@ -1895,8 +2373,14 @@ export function selectPodsToScaleUp(
   runningPods: readonly RunningPodState[],
   desiredRunners: number,
 ): PodScaleUpAction[] {
-  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
-  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+  const clampedDesired = Math.max(
+    0,
+    Math.min(Math.floor(desiredRunners), plan.totalRunners),
+  );
+  const currentRunners = runningPods.reduce(
+    (sum, pod) => sum + pod.containers.length,
+    0,
+  );
   let deficit = clampedDesired - currentRunners;
   if (deficit <= 0 || plan.apps.length === 0) return [];
 
@@ -1906,7 +2390,10 @@ export function selectPodsToScaleUp(
   }
   const remainingByApp = new Map<number, number>();
   for (const app of plan.apps) {
-    remainingByApp.set(app.index, Math.max(0, app.replicas - (activeByApp.get(app.index) ?? 0)));
+    remainingByApp.set(
+      app.index,
+      Math.max(0, app.replicas - (activeByApp.get(app.index) ?? 0)),
+    );
   }
 
   const remainderApps = plan.apps.filter((app) => app.role === "remainder");
@@ -1936,14 +2423,20 @@ export function selectPodsToScaleUp(
   while (deficit > 0) {
     // Remainder-first-up for small queues or when the remainder pod finishes the remaining deficit.
     const fittingRemainder = remainderApps.find(
-      (app) => (remainingByApp.get(app.index) ?? 0) > 0 && app.containersPerPod >= deficit,
+      (app) =>
+        (remainingByApp.get(app.index) ?? 0) > 0 &&
+        app.containersPerPod >= deficit,
     );
     if (fittingRemainder && recordAdd(fittingRemainder)) continue;
 
-    const nextPrimary = primaryApps.find((app) => (remainingByApp.get(app.index) ?? 0) > 0);
+    const nextPrimary = primaryApps.find(
+      (app) => (remainingByApp.get(app.index) ?? 0) > 0,
+    );
     if (nextPrimary && recordAdd(nextPrimary)) continue;
 
-    const anyRemainder = remainderApps.find((app) => (remainingByApp.get(app.index) ?? 0) > 0);
+    const anyRemainder = remainderApps.find(
+      (app) => (remainingByApp.get(app.index) ?? 0) > 0,
+    );
     if (anyRemainder && recordAdd(anyRemainder)) continue;
 
     break;
@@ -1955,7 +2448,10 @@ export function selectPodsToScaleUp(
 function podIdleTimestamp(pod: RunningPodState): number {
   let latest = -Infinity;
   for (const container of pod.containers) {
-    if (typeof container.idleSince === "number" && Number.isFinite(container.idleSince)) {
+    if (
+      typeof container.idleSince === "number" &&
+      Number.isFinite(container.idleSince)
+    ) {
       if (container.idleSince > latest) latest = container.idleSince;
     } else {
       return Infinity;
@@ -1974,8 +2470,14 @@ export function selectPodsToScaleDown(
   runningPods: readonly RunningPodState[],
   desiredRunners: number,
 ): { scaleDown: PodScaleDownAction[]; blockedByBusySibling: number } {
-  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
-  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+  const clampedDesired = Math.max(
+    0,
+    Math.min(Math.floor(desiredRunners), plan.totalRunners),
+  );
+  const currentRunners = runningPods.reduce(
+    (sum, pod) => sum + pod.containers.length,
+    0,
+  );
   if (clampedDesired >= currentRunners) {
     return { scaleDown: [], blockedByBusySibling: 0 };
   }
@@ -2028,8 +2530,14 @@ export function planPodScaling(
   runningPods: readonly RunningPodState[],
   desiredRunners: number,
 ): PodScalingDecision {
-  const clampedDesired = Math.max(0, Math.min(Math.floor(desiredRunners), plan.totalRunners));
-  const currentRunners = runningPods.reduce((sum, pod) => sum + pod.containers.length, 0);
+  const clampedDesired = Math.max(
+    0,
+    Math.min(Math.floor(desiredRunners), plan.totalRunners),
+  );
+  const currentRunners = runningPods.reduce(
+    (sum, pod) => sum + pod.containers.length,
+    0,
+  );
 
   if (clampedDesired > currentRunners) {
     const scaleUp = selectPodsToScaleUp(plan, runningPods, clampedDesired);
@@ -2046,8 +2554,15 @@ export function planPodScaling(
   }
 
   if (clampedDesired < currentRunners) {
-    const { scaleDown, blockedByBusySibling } = selectPodsToScaleDown(plan, runningPods, clampedDesired);
-    const removed = scaleDown.reduce((sum, action) => sum + action.runnersRemoved, 0);
+    const { scaleDown, blockedByBusySibling } = selectPodsToScaleDown(
+      plan,
+      runningPods,
+      clampedDesired,
+    );
+    const removed = scaleDown.reduce(
+      (sum, action) => sum + action.runnersRemoved,
+      0,
+    );
     return {
       direction: removed > 0 ? "down" : "steady",
       desiredRunners: clampedDesired,

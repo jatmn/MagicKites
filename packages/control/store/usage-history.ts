@@ -1,5 +1,10 @@
 import { bunnyDefaultRateCard } from "../budget/usage.ts";
-import { idleSharesSql, metricCostSql, observedPodStopSql, unconfirmedPod } from "./analytics.ts";
+import {
+  idleSharesSql,
+  metricCostSql,
+  observedPodStopSql,
+  unconfirmedPod,
+} from "./analytics.ts";
 import type { BatchRunner } from "./batch.ts";
 import type { PoolSelection } from "./contracts.ts";
 import { tierWidths } from "./metrics.ts";
@@ -8,7 +13,8 @@ const day = 86_400_000;
 const hour = tierWidths.hourly;
 const five = tierWidths["five-minute"];
 const month = (at: string) => `strftime('%Y-%m', ${at} / 1000, 'unixepoch')`;
-const visible = (pool: string) => `($all OR ${pool} IN (SELECT value FROM json_each($pools)))`;
+const visible = (pool: string) =>
+  `($all OR ${pool} IN (SELECT value FROM json_each($pools)))`;
 
 export interface UsageHistoryTotals {
   runnerHours: number | null;
@@ -24,7 +30,10 @@ export interface UsageHistoryTotals {
 }
 
 export interface UsageHistory {
-  months: (UsageHistoryTotals & { month: string; pools: (UsageHistoryTotals & { poolId: string })[] })[];
+  months: (UsageHistoryTotals & {
+    month: string;
+    pools: (UsageHistoryTotals & { poolId: string })[];
+  })[];
   series: { at: number; count: number }[];
 }
 
@@ -93,39 +102,73 @@ const pricing = `WITH marks AS (
 
 function accumulator() {
   return {
-    runtime: 0, peak: 0, peakAt: 0, jobs: 0, jobMs: 0, minutes: 0, complete: true,
-    amounts: new Map<string, number>(), idle: 0 as number | null,
+    runtime: 0,
+    peak: 0,
+    peakAt: 0,
+    jobs: 0,
+    jobMs: 0,
+    minutes: 0,
+    complete: true,
+    amounts: new Map<string, number>(),
+    idle: 0 as number | null,
   };
 }
 
 type Accumulator = ReturnType<typeof accumulator>;
 
 function totals(row: Accumulator): UsageHistoryTotals {
-  const cost = row.amounts.size ? [...row.amounts.values()].reduce((sum, value) => sum + Math.round(value), 0) : null;
+  const cost = row.amounts.size
+    ? [...row.amounts.values()].reduce(
+        (sum, value) => sum + Math.round(value),
+        0,
+      )
+    : null;
   // Each observed pod-minute needs CPU, RAM and outbound traffic for a complete price.
-  const partial = !row.runtime || !row.complete || row.minutes * 60000 !== row.runtime * 3;
-  const idleCost = partial || row.idle === null || cost === null ? null : Math.min(cost, Math.round(row.idle));
+  const partial =
+    !row.runtime || !row.complete || row.minutes * 60000 !== row.runtime * 3;
+  const idleCost =
+    partial || row.idle === null || cost === null
+      ? null
+      : Math.min(cost, Math.round(row.idle));
   return {
-    runnerHours: row.runtime ? row.runtime / hour : null, peak: row.peak || null, peakAt: row.peak ? row.peakAt : null,
-    jobs: row.jobs, jobMinutes: row.jobMs / 60000, cost, idleCost,
-    busyCost: idleCost === null || cost === null ? null : cost - idleCost, partial,
+    runnerHours: row.runtime ? row.runtime / hour : null,
+    peak: row.peak || null,
+    peakAt: row.peak ? row.peakAt : null,
+    jobs: row.jobs,
+    jobMinutes: row.jobMs / 60000,
+    cost,
+    idleCost,
+    busyCost: idleCost === null || cost === null ? null : cost - idleCost,
+    partial,
   };
 }
 
 export async function readUsageHistory(
-  store: BatchRunner, poolIds: PoolSelection, from: number, to: number,
+  store: BatchRunner,
+  poolIds: PoolSelection,
+  from: number,
+  to: number,
 ): Promise<UsageHistory> {
-  const args = { $all: Number(poolIds === "*"), $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $from: from, $to: to };
+  const args = {
+    $all: Number(poolIds === "*"),
+    $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+    $from: from,
+    $to: to,
+  };
   const [peaks, prices, jobs, coverage] = await store.runBatch([
     { sql: concurrency, args },
     { sql: pricing, args },
-    { sql: `SELECT pool_id AS pool, ${month("finished_at")} AS period, count(*) AS jobs,
+    {
+      sql: `SELECT pool_id AS pool, ${month("finished_at")} AS period, count(*) AS jobs,
         sum(finished_at - started_at) AS jobMs FROM analytics_jobs
       WHERE finished_at >= $from AND finished_at < $to AND ${visible("pool_id")}
-      GROUP BY pool_id, period`, args },
+      GROUP BY pool_id, period`,
+      args,
+    },
     // Keep snapshots visible even if all telemetry is missing. A stalled
     // collection signals incomplete coverage, never extra observed runners.
-    { sql: `SELECT pool_id AS pool, ${month("observed_at")} AS period, NULL AS missingFrom
+    {
+      sql: `SELECT pool_id AS pool, ${month("observed_at")} AS period, NULL AS missingFrom
       FROM cost_snapshots WHERE observed_at >= $from AND observed_at < $to AND ${visible("pool_id")}
       GROUP BY pool_id, period
       UNION ALL SELECT r.pool_id, NULL, max($from, min(${observedPodStopSql}))
@@ -136,7 +179,9 @@ export async function readUsageHistory(
       FROM runners r WHERE r.deleted_at IS NULL AND r.app_id IS NOT NULL
         AND r.state IN ('starting', 'ready', 'draining') AND r.created_at < $to - 300000
         AND NOT EXISTS (SELECT 1 FROM metric_watermarks WHERE name = 'collected:' || r.app_id)
-        AND ${visible("r.pool_id")} GROUP BY r.pool_id`, args },
+        AND ${visible("r.pool_id")} GROUP BY r.pool_id`,
+      args,
+    },
   ]);
   const periods = new Map<string, Map<string | null, Accumulator>>();
   const series: UsageHistory["series"] = [];
@@ -163,10 +208,16 @@ export async function readUsageHistory(
     for (const pool of [String(row.pool), null]) {
       const value = get(row.period, pool);
       const metric = String(row.metric);
-      value.amounts.set(metric, (value.amounts.get(metric) ?? 0) + Number(row.cost));
+      value.amounts.set(
+        metric,
+        (value.amounts.get(metric) ?? 0) + Number(row.cost),
+      );
       value.minutes += Number(row.minutes);
       if (!Number(row.complete)) value.complete = false;
-      value.idle = row.idleCost === null || value.idle === null ? null : value.idle + Number(row.idleCost);
+      value.idle =
+        row.idleCost === null || value.idle === null
+          ? null
+          : value.idle + Number(row.idleCost);
     }
   }
   for (const row of jobs!) {
@@ -191,15 +242,19 @@ export async function readUsageHistory(
       at.setUTCMonth(at.getUTCMonth() + 1);
     }
   }
-  const months = [...periods].sort(([a], [b]) => b.localeCompare(a)).map(([month, rows]) => {
-    if (Date.parse(month + "-01T00:00:00Z") < from) {
-      for (const row of rows.values()) row.complete = false;
-    }
-    const pools = [...rows.keys()].filter((key): key is string => key !== null).sort()
-      .map(poolId => ({ poolId, ...totals(rows.get(poolId)!) }));
-    const aggregate = rows.get(null)!;
-    if (pools.some(pool => pool.partial)) aggregate.complete = false;
-    return { month, ...totals(aggregate), pools };
-  });
+  const months = [...periods]
+    .sort(([a], [b]) => b.localeCompare(a))
+    .map(([month, rows]) => {
+      if (Date.parse(month + "-01T00:00:00Z") < from) {
+        for (const row of rows.values()) row.complete = false;
+      }
+      const pools = [...rows.keys()]
+        .filter((key): key is string => key !== null)
+        .sort()
+        .map((poolId) => ({ poolId, ...totals(rows.get(poolId)!) }));
+      const aggregate = rows.get(null)!;
+      if (pools.some((pool) => pool.partial)) aggregate.complete = false;
+      return { month, ...totals(aggregate), pools };
+    });
   return { months, series };
 }

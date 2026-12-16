@@ -1,5 +1,12 @@
 import { Buffer } from "node:buffer";
-import { invalidWrite, ProviderError, ProviderWriteError, providerHttp, type ApiMeter, type ProviderFetch } from "./http.ts";
+import {
+  invalidWrite,
+  ProviderError,
+  ProviderWriteError,
+  providerHttp,
+  type ApiMeter,
+  type ProviderFetch,
+} from "./http.ts";
 
 const restOrigin = "https://api.buildkite.com";
 const agentOrigin = restOrigin.replace("https://api.", "https://agent.");
@@ -247,7 +254,8 @@ function uuid(value: unknown): string {
 function timestamp(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   const result = text(value);
-  if (!Number.isFinite(Date.parse(result))) throw new ProviderError("invalid-response");
+  if (!Number.isFinite(Date.parse(result)))
+    throw new ProviderError("invalid-response");
   return result;
 }
 
@@ -280,8 +288,12 @@ function safeBuildkiteUrl(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.origin === "https://buildkite.com" && !url.username && !url.password
-      ? url.href : null;
+    return url.protocol === "https:" &&
+      url.origin === "https://buildkite.com" &&
+      !url.username &&
+      !url.password
+      ? url.href
+      : null;
   } catch {
     return null;
   }
@@ -299,24 +311,38 @@ function parseRepositoryLabel(value: unknown): string | null {
     const cleaned = url.pathname.replace(/^\/+/, "").replace(/\.git$/i, "");
     return cleaned || null;
   } catch {
-    return /^[\w.-]+\/[\w.-]+$/.test(trimmed) ? trimmed.replace(/\.git$/i, "") : null;
+    return /^[\w.-]+\/[\w.-]+$/.test(trimmed)
+      ? trimmed.replace(/\.git$/i, "")
+      : null;
   }
 }
 
 function jobIdentity(node: Record<string, unknown>) {
   const build = node.build == null ? {} : object(node.build);
   const pipeline = node.pipeline == null ? {} : object(node.pipeline);
-  const repository = pipeline.repository == null ? null : object(pipeline.repository).url;
+  const repository =
+    pipeline.repository == null ? null : object(pipeline.repository).url;
   const key = node.step == null ? null : object(node.step).key;
-  const optional = (value: unknown) => typeof value === "string" && value.trim() ? value : null;
-  const status = typeof node.exitStatus === "string" && /^-?\d+$/.test(node.exitStatus) ? Number(node.exitStatus) : null;
+  const optional = (value: unknown) =>
+    typeof value === "string" && value.trim() ? value : null;
+  const status =
+    typeof node.exitStatus === "string" && /^-?\d+$/.test(node.exitStatus)
+      ? Number(node.exitStatus)
+      : null;
   return {
     source: "buildkite" as const,
-    pipelineName: optional(pipeline.name), pipelineSlug: optional(pipeline.slug),
-    repository: parseRepositoryLabel(repository), branch: optional(build.branch),
-    buildNumber: typeof build.number === "number" && Number.isSafeInteger(build.number) ? build.number : null,
-    buildId: optional(build.uuid), label: optional(node.label) ?? optional(key),
-    webUrl: safeBuildkiteUrl(node.url), exitStatus: Number.isSafeInteger(status) ? status : null,
+    pipelineName: optional(pipeline.name),
+    pipelineSlug: optional(pipeline.slug),
+    repository: parseRepositoryLabel(repository),
+    branch: optional(build.branch),
+    buildNumber:
+      typeof build.number === "number" && Number.isSafeInteger(build.number)
+        ? build.number
+        : null,
+    buildId: optional(build.uuid),
+    label: optional(node.label) ?? optional(key),
+    webUrl: safeBuildkiteUrl(node.url),
+    exitStatus: Number.isSafeInteger(status) ? status : null,
   };
 }
 
@@ -328,7 +354,10 @@ function parseOptionalTimestampMs(value: unknown): number | null {
 
 function parseQueryRules(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0);
+  return value.filter(
+    (entry): entry is string =>
+      typeof entry === "string" && entry.trim().length > 0,
+  );
 }
 
 function extractQueueFromRules(rules: readonly string[]): string | null {
@@ -367,14 +396,19 @@ function normalizeLiveJobState(raw: unknown): BuildkiteLiveJobState | null {
   }
 }
 
-function describeFailureReason(job: Record<string, unknown>, state: BuildkiteLiveJobState, exitStatus: number | null): string | null {
+function describeFailureReason(
+  job: Record<string, unknown>,
+  state: BuildkiteLiveJobState,
+  exitStatus: number | null,
+): string | null {
   if (state === "canceled") return "Canceled";
   if (state === "timed_out") return "Timed out";
   if (typeof job.failure_reason === "string" && job.failure_reason.trim()) {
     return job.failure_reason.trim().slice(0, 200);
   }
   if (exitStatus !== null) {
-    if (exitStatus === 137) return "Exited with status 137 (killed / out of memory)";
+    if (exitStatus === 137)
+      return "Exited with status 137 (killed / out of memory)";
     if (exitStatus === 143) return "Exited with status 143 (terminated)";
     return `Exited with status ${exitStatus}`;
   }
@@ -384,7 +418,8 @@ function describeFailureReason(job: Record<string, unknown>, state: BuildkiteLiv
 }
 
 function parseLiveJob(
-  rawJob: unknown, receiptOrder: number,
+  rawJob: unknown,
+  receiptOrder: number,
   build: {
     id: string;
     number: number;
@@ -394,35 +429,61 @@ function parseLiveJob(
     repository: string | null;
   },
 ): BuildkiteLiveJob | null {
-  if (typeof rawJob !== "object" || rawJob === null || Array.isArray(rawJob)) return null;
+  if (typeof rawJob !== "object" || rawJob === null || Array.isArray(rawJob))
+    return null;
   const job = rawJob as Record<string, unknown>;
   const type = typeof job.type === "string" ? job.type.toLowerCase() : "script";
   if (type !== "script" && type !== "command") return null;
   const state = normalizeLiveJobState(job.state);
   if (!state) return null;
-  const id = typeof job.id === "string" && uuidPattern.test(job.id) ? job.id : null;
+  const id =
+    typeof job.id === "string" && uuidPattern.test(job.id) ? job.id : null;
   if (!id) return null;
 
   const rules = parseQueryRules(job.agent_query_rules);
-  const agent = typeof job.agent === "object" && job.agent !== null && !Array.isArray(job.agent)
-    ? job.agent as Record<string, unknown>
-    : null;
-  const agentId = agent && typeof agent.id === "string" && uuidPattern.test(agent.id) ? agent.id : null;
-  const agentName = agent && typeof agent.name === "string" && agent.name.trim() ? agent.name.trim() : null;
-  const exitStatus = typeof job.exit_status === "number" && Number.isSafeInteger(job.exit_status) ? job.exit_status : null;
-  const priority = typeof job.priority === "number" && Number.isSafeInteger(job.priority) ? job.priority : 0;
-  const rawLabel = typeof job.name === "string" && job.name.trim()
-    ? job.name.trim()
-    : typeof job.label === "string" && job.label.trim()
-      ? job.label.trim()
-      : typeof job.step_key === "string" && job.step_key.trim()
-        ? job.step_key.trim()
-        : `Job ${id.slice(0, 8)}`;
-  const retriedInJobId = typeof job.retried_in_job_id === "string" && uuidPattern.test(job.retried_in_job_id)
-    ? job.retried_in_job_id : null;
-  const webUrl = safeBuildkiteUrl(job.web_url) ?? (build.webUrl ? `${build.webUrl}#${id}` : null);
-  const retriedInJobUrl = retriedInJobId && build.webUrl ? `${build.webUrl}#${retriedInJobId}` : null;
-  const queuedAt = parseOptionalTimestampMs(job.runnable_at) ?? parseOptionalTimestampMs(job.created_at);
+  const agent =
+    typeof job.agent === "object" &&
+    job.agent !== null &&
+    !Array.isArray(job.agent)
+      ? (job.agent as Record<string, unknown>)
+      : null;
+  const agentId =
+    agent && typeof agent.id === "string" && uuidPattern.test(agent.id)
+      ? agent.id
+      : null;
+  const agentName =
+    agent && typeof agent.name === "string" && agent.name.trim()
+      ? agent.name.trim()
+      : null;
+  const exitStatus =
+    typeof job.exit_status === "number" && Number.isSafeInteger(job.exit_status)
+      ? job.exit_status
+      : null;
+  const priority =
+    typeof job.priority === "number" && Number.isSafeInteger(job.priority)
+      ? job.priority
+      : 0;
+  const rawLabel =
+    typeof job.name === "string" && job.name.trim()
+      ? job.name.trim()
+      : typeof job.label === "string" && job.label.trim()
+        ? job.label.trim()
+        : typeof job.step_key === "string" && job.step_key.trim()
+          ? job.step_key.trim()
+          : `Job ${id.slice(0, 8)}`;
+  const retriedInJobId =
+    typeof job.retried_in_job_id === "string" &&
+    uuidPattern.test(job.retried_in_job_id)
+      ? job.retried_in_job_id
+      : null;
+  const webUrl =
+    safeBuildkiteUrl(job.web_url) ??
+    (build.webUrl ? `${build.webUrl}#${id}` : null);
+  const retriedInJobUrl =
+    retriedInJobId && build.webUrl ? `${build.webUrl}#${retriedInJobId}` : null;
+  const queuedAt =
+    parseOptionalTimestampMs(job.runnable_at) ??
+    parseOptionalTimestampMs(job.created_at);
   const startedAt = parseOptionalTimestampMs(job.started_at);
   const finishedAt =
     parseOptionalTimestampMs(job.finished_at) ??
@@ -439,7 +500,10 @@ function parseLiveJob(
 
   return {
     id,
-    graphqlId: typeof job.graphql_id === "string" && job.graphql_id.trim() ? job.graphql_id : null,
+    graphqlId:
+      typeof job.graphql_id === "string" && job.graphql_id.trim()
+        ? job.graphql_id
+        : null,
     buildId: build.id,
     buildNumber: build.number,
     pipelineSlug: build.pipelineSlug,
@@ -458,17 +522,30 @@ function parseLiveJob(
     agentId,
     agentName,
     exitStatus,
-    failureReason: state === "failed" || state === "canceled" || state === "timed_out"
-      ? describeFailureReason(job, state, exitStatus)
-      : null,
+    failureReason:
+      state === "failed" || state === "canceled" || state === "timed_out"
+        ? describeFailureReason(job, state, exitStatus)
+        : null,
     retriedInJobId,
     retriedInJobUrl,
-    stepKey: typeof job.step_key === "string" && job.step_key.trim() ? job.step_key.trim() : null,
+    stepKey:
+      typeof job.step_key === "string" && job.step_key.trim()
+        ? job.step_key.trim()
+        : null,
   };
 }
 
-const waitingJobStates = new Set<BuildkiteLiveJobState>(["scheduled", "assigned", "accepted", "waiting"]);
-const failedJobStates = new Set<BuildkiteLiveJobState>(["failed", "canceled", "timed_out"]);
+const waitingJobStates = new Set<BuildkiteLiveJobState>([
+  "scheduled",
+  "assigned",
+  "accepted",
+  "waiting",
+]);
+const failedJobStates = new Set<BuildkiteLiveJobState>([
+  "failed",
+  "canceled",
+  "timed_out",
+]);
 
 function parseRegistration(value: unknown): BuildkiteRegistration {
   const entry = object(value);
@@ -477,7 +554,10 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
     throw new ProviderError("invalid-response");
   }
   const id = uuid(entry.id);
-  const graphqlId = entry.graphql_id == null ? deriveAgentGraphqlId(id) : text(entry.graphql_id);
+  const graphqlId =
+    entry.graphql_id == null
+      ? deriveAgentGraphqlId(id)
+      : text(entry.graphql_id);
   return {
     id,
     graphqlId,
@@ -493,11 +573,17 @@ function parseRegistration(value: unknown): BuildkiteRegistration {
   };
 }
 
-function nextPage(link: string | null, request: URL, currentPage: number): number | null {
+function nextPage(
+  link: string | null,
+  request: URL,
+  currentPage: number,
+): number | null {
   if (!link) return null;
   let nextHref: string | undefined;
   // Commas in URI targets or quoted parameters are part of the same link.
-  const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+  const links = link.matchAll(
+    /(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g,
+  );
   for (const [, href, parameters] of links) {
     const attributes = (parameters ?? "").matchAll(
       /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g,
@@ -524,9 +610,12 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
   if (
     target.origin !== request.origin ||
     target.pathname !== request.pathname ||
-    target.username || target.password || target.hash ||
+    target.username ||
+    target.password ||
+    target.hash ||
     queueIds.length > 1 ||
-    (queueIds.length === 1 && queueIds[0] !== request.searchParams.get("cluster_queue_id")) ||
+    (queueIds.length === 1 &&
+      queueIds[0] !== request.searchParams.get("cluster_queue_id")) ||
     pages.length !== 1 ||
     page !== currentPage + 1 ||
     page > maxListPages
@@ -539,17 +628,26 @@ function nextPage(link: string | null, request: URL, currentPage: number): numbe
 function buildkiteRateLimitDelayMs(headers: Headers): number | undefined {
   let delayMs: number | undefined;
   for (const quota of ["RateLimit", "RateLimit-User"]) {
-    if (headers.get(quota + "-Remaining") !== "0" && !headers.has(quota + "-Warning")) continue;
+    if (
+      headers.get(quota + "-Remaining") !== "0" &&
+      !headers.has(quota + "-Warning")
+    )
+      continue;
     const reset = headers.get(quota + "-Reset");
     if (reset === null || !/^\d+$/.test(reset)) continue;
     const resetMs = Number(reset) * 1_000;
-    if (Number.isSafeInteger(resetMs)) delayMs = Math.max(delayMs ?? 0, resetMs);
+    if (Number.isSafeInteger(resetMs))
+      delayMs = Math.max(delayMs ?? 0, resetMs);
   }
   return delayMs;
 }
 
-function parseActivity(agent: Record<string, unknown>, state: ConnectionState): BuildkiteActivity {
-  if (typeof agent.isRunningJob !== "boolean") throw new ProviderError("invalid-response");
+function parseActivity(
+  agent: Record<string, unknown>,
+  state: ConnectionState,
+): BuildkiteActivity {
+  if (typeof agent.isRunningJob !== "boolean")
+    throw new ProviderError("invalid-response");
   if (agent.isRunningJob) {
     const job = agent.job == null ? null : object(agent.job);
     return { kind: "busy", jobId: job?.uuid == null ? null : uuid(job.uuid) };
@@ -608,11 +706,16 @@ type AgentTokenRejection = {
   message: string;
 };
 
-function tokenRejection(code: string, message: string, field: AgentTokenRejection["field"] = "agentToken"): AgentTokenRejection {
+function tokenRejection(
+  code: string,
+  message: string,
+  field: AgentTokenRejection["field"] = "agentToken",
+): AgentTokenRejection {
   return { status: "rejected", code, field, message };
 }
 
-const registrationWarning = "Agent token is unverified. The first runner registration is the real check. Wait for one runner to register before scaling out. A 401 can mean the queue denied access or the token is bad. A “failed to connect” error can mean the queue is missing. For IP restriction errors, check the runner container’s egress against the token’s allow list.";
+const registrationWarning =
+  "Agent token is unverified. The first runner registration is the real check. Wait for one runner to register before scaling out. A 401 can mean the queue denied access or the token is bad. A “failed to connect” error can mean the queue is missing. For IP restriction errors, check the runner container’s egress against the token’s allow list.";
 
 function identityField(value: unknown, pattern: RegExp): string | undefined {
   return typeof value === "string" && pattern.test(value) ? value : undefined;
@@ -624,8 +727,10 @@ function tokenTimestamp(value: unknown): number | null | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
-const unclusteredTokenTypes = /^(?:unclustered|legacy|organization)(?:_agent)?(?:_token)?$/;
-const clusterTokenTypes = /^(?:(?:scoped_)?cluster(?:ed)?|scoped|(?:organization_)?queue)(?:_agent)?(?:_token)?$/;
+const unclusteredTokenTypes =
+  /^(?:unclustered|legacy|organization)(?:_agent)?(?:_token)?$/;
+const clusterTokenTypes =
+  /^(?:(?:scoped_)?cluster(?:ed)?|scoped|(?:organization_)?queue)(?:_agent)?(?:_token)?$/;
 
 export interface ListAgentsOptions {
   signal?: AbortSignal;
@@ -647,119 +752,226 @@ export class BuildkiteReadClient {
   readonly #headers: Headers;
   readonly #tokenReadTimeoutMs: number;
   #analyticsBlockedUntil = 0;
-  readonly #queueIds = new Map<string, { id: string; key: string; expires: number }>();
+  readonly #queueIds = new Map<
+    string,
+    { id: string; key: string; expires: number }
+  >();
 
-  constructor({ organization, token, meter, fetch = globalThis.fetch, tokenReadTimeoutMs: timeout = tokenReadTimeoutMs }: BuildkiteReadOptions) {
+  constructor({
+    organization,
+    token,
+    meter,
+    fetch = globalThis.fetch,
+    tokenReadTimeoutMs: timeout = tokenReadTimeoutMs,
+  }: BuildkiteReadOptions) {
     if (
-      typeof organization !== "string" || !organizationPattern.test(organization) ||
-      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
+      typeof organization !== "string" ||
+      !organizationPattern.test(organization) ||
+      typeof token !== "string" ||
+      !/^[\x21-\x7e]+$/.test(token)
     ) {
       throw new ProviderError("invalid-request");
     }
     this.#organization = organization;
-    this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
+    this.#agentsUrl = new URL(
+      `/v2/organizations/${organization}/agents`,
+      restOrigin,
+    );
     this.#fetch = fetch;
     this.#http = providerHttp(meter);
-    this.#headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${token}` });
+    this.#headers = new Headers({
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    });
     this.#tokenReadTimeoutMs = timeout;
   }
 
-  async #getQueue(clusterId: string, queueId: string, signal?: AbortSignal, purpose: "setup" | "fleet" = "setup") {
-    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
-    const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`, restOrigin);
-    const queue = object(await this.#http.readJson({
-      purpose,
-      url, headers: this.#headers, fetch: this.#fetch, getRateLimitDelayMs: buildkiteRateLimitDelayMs, signal,
-    }));
-    if (text(queue.id).toLowerCase() !== queueId.toLowerCase()) throw new ProviderError("invalid-response");
+  async #getQueue(
+    clusterId: string,
+    queueId: string,
+    signal?: AbortSignal,
+    purpose: "setup" | "fleet" = "setup",
+  ) {
+    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId))
+      throw new ProviderError("invalid-request");
+    const url = new URL(
+      `/v2/organizations/${this.#organization}/clusters/${clusterId}/queues/${queueId}`,
+      restOrigin,
+    );
+    const queue = object(
+      await this.#http.readJson({
+        purpose,
+        url,
+        headers: this.#headers,
+        fetch: this.#fetch,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        signal,
+      }),
+    );
+    if (text(queue.id).toLowerCase() !== queueId.toLowerCase())
+      throw new ProviderError("invalid-response");
     return queue;
   }
 
-  async getQueueKey(clusterId: string, queueId: string, signal?: AbortSignal): Promise<string> {
+  async getQueueKey(
+    clusterId: string,
+    queueId: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     const queue = await this.#getQueue(clusterId, queueId, signal);
     return text(queue.key);
   }
 
-  async #queueNode(clusterId: string, queueId: string, demand: boolean, signal?: AbortSignal) {
+  async #queueNode(
+    clusterId: string,
+    queueId: string,
+    demand: boolean,
+    signal?: AbortSignal,
+  ) {
     const purpose = demand ? "fleet" : "setup";
     const cacheKey = clusterId + "/" + queueId;
     let identity = demand ? this.#queueIds.get(cacheKey) : undefined;
     if (!identity || identity.expires <= Date.now()) {
       const queue = await this.#getQueue(clusterId, queueId, signal, purpose);
-      identity = { id: text(queue.graphql_id), key: text(queue.key), expires: Date.now() + 300_000 };
+      identity = {
+        id: text(queue.graphql_id),
+        key: text(queue.key),
+        expires: Date.now() + 300_000,
+      };
     }
     const { id, key } = identity;
-    const envelope = object(await this.#http.readJson({
-      purpose, api: "GraphQL",
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-      body: {
-        query: demand ? `query QueueDemand($id: ID!) {
+    const envelope = object(
+      await this.#http.readJson({
+        purpose,
+        api: "GraphQL",
+        url: new URL(graphQLEndpoint),
+        headers: this.#headers,
+        fetch: this.#fetchGraphQL,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        body: {
+          query: demand
+            ? `query QueueDemand($id: ID!) {
           node(id: $id) { ... on ClusterQueue {
             id uuid key hosted dispatchPaused metrics { timestamp waitingJobsCount runningJobsCount }
           } }
-        }` : `query QueueSetup($id: ID!) {
+        }`
+            : `query QueueSetup($id: ID!) {
           node(id: $id) { ... on ClusterQueue { id uuid key hosted dispatchPaused useGithubAppToken } }
         }`,
-        variables: { id },
-      },
-    }));
-    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+          variables: { id },
+        },
+      }),
+    );
+    if (envelope.errors !== undefined)
+      throw new ProviderError("invalid-response");
     const node = object(object(envelope.data).node);
-    if (node.id !== id || uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() || node.key !== key ||
-        typeof node.hosted !== "boolean" || typeof node.dispatchPaused !== "boolean") {
+    if (
+      node.id !== id ||
+      uuid(node.uuid).toLowerCase() !== queueId.toLowerCase() ||
+      node.key !== key ||
+      typeof node.hosted !== "boolean" ||
+      typeof node.dispatchPaused !== "boolean"
+    ) {
       this.#queueIds.delete(cacheKey);
       throw new ProviderError("invalid-response");
     }
     if (demand) {
-      if (this.#queueIds.size >= 256) this.#queueIds.delete(this.#queueIds.keys().next().value!);
+      if (this.#queueIds.size >= 256)
+        this.#queueIds.delete(this.#queueIds.keys().next().value!);
       this.#queueIds.set(cacheKey, identity);
     }
-    return { metrics: node.metrics, useGithubAppToken: node.useGithubAppToken, key: text(node.key), hosted: node.hosted, dispatchPaused: node.dispatchPaused };
+    return {
+      metrics: node.metrics,
+      useGithubAppToken: node.useGithubAppToken,
+      key: text(node.key),
+      hosted: node.hosted,
+      dispatchPaused: node.dispatchPaused,
+    };
   }
 
-  async getQueueSetup(clusterId: string, queueId: string, signal?: AbortSignal) {
-    const { key, hosted, dispatchPaused, useGithubAppToken } = await this.#queueNode(clusterId, queueId, false, signal);
-    if (typeof useGithubAppToken !== "boolean") throw new ProviderError("invalid-response");
+  async getQueueSetup(
+    clusterId: string,
+    queueId: string,
+    signal?: AbortSignal,
+  ) {
+    const { key, hosted, dispatchPaused, useGithubAppToken } =
+      await this.#queueNode(clusterId, queueId, false, signal);
+    if (typeof useGithubAppToken !== "boolean")
+      throw new ProviderError("invalid-response");
     return { key, hosted, dispatchPaused, useGithubAppToken };
   }
 
-  async getQueueDemand({ clusterId, queueId, queueKey }: BuildkitePoolQueue, signal?: AbortSignal) {
+  async getQueueDemand(
+    { clusterId, queueId, queueKey }: BuildkitePoolQueue,
+    signal?: AbortSignal,
+  ) {
     const node = await this.#queueNode(clusterId, queueId, true, signal);
-    if (node.key !== queueKey || node.hosted || node.dispatchPaused) throw new ProviderError("invalid-response");
-    const { timestamp, waitingJobsCount: waiting, runningJobsCount: running } = object(node.metrics);
+    if (node.key !== queueKey || node.hosted || node.dispatchPaused)
+      throw new ProviderError("invalid-response");
+    const {
+      timestamp,
+      waitingJobsCount: waiting,
+      runningJobsCount: running,
+    } = object(node.metrics);
     const at = tokenTimestamp(timestamp);
-    if (at == null || typeof waiting !== "number" || typeof running !== "number" ||
-        !Number.isSafeInteger(waiting) || !Number.isSafeInteger(running) || waiting < 0 || running < 0 ||
-        !Number.isSafeInteger(waiting + running)) throw new ProviderError("invalid-response");
+    if (
+      at == null ||
+      typeof waiting !== "number" ||
+      typeof running !== "number" ||
+      !Number.isSafeInteger(waiting) ||
+      !Number.isSafeInteger(running) ||
+      waiting < 0 ||
+      running < 0 ||
+      !Number.isSafeInteger(waiting + running)
+    )
+      throw new ProviderError("invalid-response");
     return { at, jobs: waiting + running };
   }
 
   async getAccessTokenScopes(signal?: AbortSignal): Promise<string[]> {
-    const token = object(await this.#http.readJson({
-      purpose: "setup",
-      url: new URL("/v2/access-token", restOrigin), headers: this.#headers, fetch: this.#fetch, signal,
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    }));
-    if (!Array.isArray(token.scopes)) throw new ProviderError("invalid-response");
+    const token = object(
+      await this.#http.readJson({
+        purpose: "setup",
+        url: new URL("/v2/access-token", restOrigin),
+        headers: this.#headers,
+        fetch: this.#fetch,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      }),
+    );
+    if (!Array.isArray(token.scopes))
+      throw new ProviderError("invalid-response");
     return token.scopes.map(text);
   }
 
-  async checkGitHubCodeAccess(repository: string, signal?: AbortSignal):
-    Promise<"available" | "missing-provider" | "missing-repository" | "unverified"> {
-    if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository)) throw new ProviderError("invalid-request");
+  async checkGitHubCodeAccess(
+    repository: string,
+    signal?: AbortSignal,
+  ): Promise<
+    "available" | "missing-provider" | "missing-repository" | "unverified"
+  > {
+    if (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repository))
+      throw new ProviderError("invalid-request");
     const collection = `/v2/organizations/${this.#organization}/repository_connections`;
-    const read = (url: URL) => this.#http.readJson({
-      purpose: "setup",
-      url, headers: this.#headers, fetch: this.#fetch, signal, getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    });
+    const read = (url: URL) =>
+      this.#http.readJson({
+        purpose: "setup",
+        url,
+        headers: this.#headers,
+        fetch: this.#fetch,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      });
     const response = await read(new URL(collection, restOrigin));
     if (!Array.isArray(response)) throw new ProviderError("invalid-response");
     const connections = response.map((entry) => {
       const connection = object(entry);
       return { id: uuid(connection.id), type: text(connection.type) };
     });
-    const eligible = connections.filter(({ type }) => type === "github_code_access_app");
+    const eligible = connections.filter(
+      ({ type }) => type === "github_code_access_app",
+    );
     // The REST schema lists a legacy GitHub App type without a code-access guarantee.
     let unverified = connections.some(({ type }) => type === "github_app");
     for (const { id } of eligible) {
@@ -769,12 +981,20 @@ export class BuildkiteReadClient {
       try {
         repositories = await read(url);
       } catch (error) {
-        if (!(error instanceof ProviderError) || error.status !== 422) throw error;
+        if (!(error instanceof ProviderError) || error.status !== 422)
+          throw error;
         unverified = true;
         continue;
       }
-      if (!Array.isArray(repositories)) throw new ProviderError("invalid-response");
-      if (repositories.some((entry) => text(object(entry).full_name).toLowerCase() === repository.toLowerCase())) {
+      if (!Array.isArray(repositories))
+        throw new ProviderError("invalid-response");
+      if (
+        repositories.some(
+          (entry) =>
+            text(object(entry).full_name).toLowerCase() ===
+            repository.toLowerCase(),
+        )
+      ) {
         return "available";
       }
     }
@@ -783,23 +1003,46 @@ export class BuildkiteReadClient {
   }
 
   async listClusters(signal?: AbortSignal): Promise<BuildkiteClusterChoice[]> {
-    const url = new URL(`/v2/organizations/${this.#organization}/clusters`, restOrigin);
-    return this.#list(url, (entry) => {
-      const cluster = object(entry);
-      const id = text(cluster.id);
-      if (!uuidPattern.test(id)) throw new ProviderError("invalid-response");
-      return { id, name: text(cluster.name) };
-    }, signal);
+    const url = new URL(
+      `/v2/organizations/${this.#organization}/clusters`,
+      restOrigin,
+    );
+    return this.#list(
+      url,
+      (entry) => {
+        const cluster = object(entry);
+        const id = text(cluster.id);
+        if (!uuidPattern.test(id)) throw new ProviderError("invalid-response");
+        return { id, name: text(cluster.name) };
+      },
+      signal,
+    );
   }
 
-  async listQueues(clusterId: string, signal?: AbortSignal): Promise<BuildkiteQueueChoice[]> {
-    if (!uuidPattern.test(clusterId)) throw new ProviderError("invalid-request");
-    const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/queues`, restOrigin);
-    const queues = await this.#list(url, (entry) => {
-      const queue = object(entry);
-      return { id: uuid(queue.id), key: text(queue.key), hosted: queue.hosted === true };
-    }, signal);
-    return queues.filter(({ key, hosted }) => !hosted && queueKeyPattern.test(key))
+  async listQueues(
+    clusterId: string,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteQueueChoice[]> {
+    if (!uuidPattern.test(clusterId))
+      throw new ProviderError("invalid-request");
+    const url = new URL(
+      `/v2/organizations/${this.#organization}/clusters/${clusterId}/queues`,
+      restOrigin,
+    );
+    const queues = await this.#list(
+      url,
+      (entry) => {
+        const queue = object(entry);
+        return {
+          id: uuid(queue.id),
+          key: text(queue.key),
+          hosted: queue.hosted === true,
+        };
+      },
+      signal,
+    );
+    return queues
+      .filter(({ key, hosted }) => !hosted && queueKeyPattern.test(key))
       .map(({ id, key }) => ({ id, key }));
   }
 
@@ -809,13 +1052,29 @@ export class BuildkiteReadClient {
    * Paginates bounded pages for scheduled & running builds so >30 scheduled builds
    * still surface the true oldest waiting job.
    */
-  async listLiveJobs(options: { signal?: AbortSignal; limit?: number; maxScheduledPages?: number } = {}): Promise<BuildkiteLiveJobsSnapshot> {
+  async listLiveJobs(
+    options: {
+      signal?: AbortSignal;
+      limit?: number;
+      maxScheduledPages?: number;
+    } = {},
+  ): Promise<BuildkiteLiveJobsSnapshot> {
     const limit = Math.max(1, Math.min(options.limit ?? pageSize, pageSize));
-    const maxScheduledPages = Math.max(1, Math.min(options.maxScheduledPages ?? 5, 10));
-    const nextBuildsPage = (link: string | null, request: URL, currentPage: number, maxPages: number): number | null => {
+    const maxScheduledPages = Math.max(
+      1,
+      Math.min(options.maxScheduledPages ?? 5, 10),
+    );
+    const nextBuildsPage = (
+      link: string | null,
+      request: URL,
+      currentPage: number,
+      maxPages: number,
+    ): number | null => {
       if (!link || currentPage >= maxPages) return null;
       let nextHref: string | undefined;
-      const links = link.matchAll(/(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g);
+      const links = link.matchAll(
+        /(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g,
+      );
       for (const [, href, parameters] of links) {
         const attributes = (parameters ?? "").matchAll(
           /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g,
@@ -840,7 +1099,9 @@ export class BuildkiteReadClient {
       if (
         target.origin !== request.origin ||
         target.pathname !== request.pathname ||
-        target.username || target.password || target.hash ||
+        target.username ||
+        target.password ||
+        target.hash ||
         pages.length !== 1 ||
         page !== currentPage + 1 ||
         page > maxPages
@@ -850,8 +1111,15 @@ export class BuildkiteReadClient {
       return page;
     };
 
-    const readBuildsPaged = async (states: readonly string[], perPage: number, maxPages: number): Promise<unknown[]> => {
-      const url = new URL(`/v2/organizations/${this.#organization}/builds`, restOrigin);
+    const readBuildsPaged = async (
+      states: readonly string[],
+      perPage: number,
+      maxPages: number,
+    ): Promise<unknown[]> => {
+      const url = new URL(
+        `/v2/organizations/${this.#organization}/builds`,
+        restOrigin,
+      );
       for (const state of states) url.searchParams.append("state[]", state);
       url.searchParams.set("per_page", String(perPage));
       const all: unknown[] = [];
@@ -876,22 +1144,57 @@ export class BuildkiteReadClient {
     const [runningBuilds, scheduledBuilds, recentBuilds] = await Promise.all([
       readBuildsPaged(["running"], limit, Math.min(maxScheduledPages, 3)),
       readBuildsPaged(["scheduled"], limit, maxScheduledPages),
-      readBuildsPaged(["failed", "canceled"], Math.min(limit, 30), 1).catch(() => [] as unknown[]),
+      readBuildsPaged(["failed", "canceled"], Math.min(limit, 30), 1).catch(
+        () => [] as unknown[],
+      ),
     ]);
 
     const seen = new Map<string, BuildkiteLiveJob>();
-    for (const rawBuild of [...runningBuilds, ...scheduledBuilds, ...recentBuilds]) {
-      if (typeof rawBuild !== "object" || rawBuild === null || Array.isArray(rawBuild)) continue;
+    for (const rawBuild of [
+      ...runningBuilds,
+      ...scheduledBuilds,
+      ...recentBuilds,
+    ]) {
+      if (
+        typeof rawBuild !== "object" ||
+        rawBuild === null ||
+        Array.isArray(rawBuild)
+      )
+        continue;
       const build = rawBuild as Record<string, unknown>;
-      const buildId = typeof build.id === "string" && uuidPattern.test(build.id) ? build.id : null;
-      const buildNumber = typeof build.number === "number" && Number.isSafeInteger(build.number) && build.number > 0
-        ? build.number : null;
-      const pipeline = typeof build.pipeline === "object" && build.pipeline !== null && !Array.isArray(build.pipeline)
-        ? build.pipeline as Record<string, unknown> : null;
-      const pipelineSlug = pipeline && typeof pipeline.slug === "string" && pipelineSlugPattern.test(pipeline.slug)
-        ? pipeline.slug : null;
-      if (!buildId || !buildNumber || !pipelineSlug || !Array.isArray(build.jobs)) continue;
-      const pipelineName = typeof pipeline?.name === "string" && pipeline.name.trim() ? pipeline.name.trim() : pipelineSlug;
+      const buildId =
+        typeof build.id === "string" && uuidPattern.test(build.id)
+          ? build.id
+          : null;
+      const buildNumber =
+        typeof build.number === "number" &&
+        Number.isSafeInteger(build.number) &&
+        build.number > 0
+          ? build.number
+          : null;
+      const pipeline =
+        typeof build.pipeline === "object" &&
+        build.pipeline !== null &&
+        !Array.isArray(build.pipeline)
+          ? (build.pipeline as Record<string, unknown>)
+          : null;
+      const pipelineSlug =
+        pipeline &&
+        typeof pipeline.slug === "string" &&
+        pipelineSlugPattern.test(pipeline.slug)
+          ? pipeline.slug
+          : null;
+      if (
+        !buildId ||
+        !buildNumber ||
+        !pipelineSlug ||
+        !Array.isArray(build.jobs)
+      )
+        continue;
+      const pipelineName =
+        typeof pipeline?.name === "string" && pipeline.name.trim()
+          ? pipeline.name.trim()
+          : pipelineSlug;
       const repository = parseRepositoryLabel(pipeline?.repository);
       const buildWebUrl = safeBuildkiteUrl(build.web_url);
 
@@ -918,13 +1221,22 @@ export class BuildkiteReadClient {
       else if (failedJobStates.has(job.state)) recentFailed.push(job);
     }
 
-    running.sort((a, b) => (a.startedAt ?? Number.MAX_SAFE_INTEGER) - (b.startedAt ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id));
-    waiting.sort((a, b) =>
-      b.priority - a.priority ||
-      (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
-      a.id.localeCompare(b.id),
+    running.sort(
+      (a, b) =>
+        (a.startedAt ?? Number.MAX_SAFE_INTEGER) -
+          (b.startedAt ?? Number.MAX_SAFE_INTEGER) || a.id.localeCompare(b.id),
     );
-    recentFailed.sort((a, b) => (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || a.id.localeCompare(b.id));
+    waiting.sort(
+      (a, b) =>
+        b.priority - a.priority ||
+        (a.queuedAt ?? Number.MAX_SAFE_INTEGER) -
+          (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
+        a.id.localeCompare(b.id),
+    );
+    recentFailed.sort(
+      (a, b) =>
+        (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || a.id.localeCompare(b.id),
+    );
 
     return {
       running,
@@ -935,123 +1247,264 @@ export class BuildkiteReadClient {
 
   /** Check a pasted agent token without registering an agent or using the manager's credentials on the Agent API. */
   async preflightAgentToken(
-    agentToken: string, { clusterId, queueId, queueKey }: BuildkitePoolQueue, signal: AbortSignal, now = Date.now,
+    agentToken: string,
+    { clusterId, queueId, queueKey }: BuildkitePoolQueue,
+    signal: AbortSignal,
+    now = Date.now,
   ): Promise<AgentTokenPreflight | AgentTokenRejection> {
-    const identityRead = this.#http.readJson({
-      url: new URL("/v3/token", agentOrigin),
-      headers: { Authorization: `Token ${agentToken}` },
-      purpose: "setup",
-      fetch: this.#fetch,
-      signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
-      retry: false,
-      successStatus: 200,
-    }).then(object).catch((error: unknown) => error instanceof ProviderError ? error : null);
+    const identityRead = this.#http
+      .readJson({
+        url: new URL("/v3/token", agentOrigin),
+        headers: { Authorization: `Token ${agentToken}` },
+        purpose: "setup",
+        fetch: this.#fetch,
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(this.#tokenReadTimeoutMs),
+        ]),
+        retry: false,
+        successStatus: 200,
+      })
+      .then(object)
+      .catch((error: unknown) =>
+        error instanceof ProviderError ? error : null,
+      );
     const queueRead = this.#getQueue(clusterId, queueId, signal)
       .then((queue) => ({
-        key: text(queue.key), hosted: queue.hosted, hostedAgents: queue.hosted_agents, dispatchPaused: queue.dispatch_paused,
+        key: text(queue.key),
+        hosted: queue.hosted,
+        hostedAgents: queue.hosted_agents,
+        dispatchPaused: queue.dispatch_paused,
       }))
-      .catch((error: unknown) => error instanceof ProviderError ? error : null);
-    const [identityResult, queue] = await Promise.all([identityRead, queueRead]);
+      .catch((error: unknown) =>
+        error instanceof ProviderError ? error : null,
+      );
+    const [identityResult, queue] = await Promise.all([
+      identityRead,
+      queueRead,
+    ]);
 
-    if (identityResult instanceof ProviderError && (identityResult.status === 401 || identityResult.status === 403)) {
-      return tokenRejection(`agent-token-auth-${identityResult.status}`,
-        `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`);
+    if (
+      identityResult instanceof ProviderError &&
+      (identityResult.status === 401 || identityResult.status === 403)
+    ) {
+      return tokenRejection(
+        `agent-token-auth-${identityResult.status}`,
+        `Buildkite rejected the agent token (HTTP ${identityResult.status}). Check the token value and its IP allow list.`,
+      );
     }
-    const identity = identityResult instanceof ProviderError ? null : identityResult;
-    const tokenType = typeof identity?.token_type === "string" ? identity.token_type.toLowerCase() : "";
+    const identity =
+      identityResult instanceof ProviderError ? null : identityResult;
+    const tokenType =
+      typeof identity?.token_type === "string"
+        ? identity.token_type.toLowerCase()
+        : "";
     if (unclusteredTokenTypes.test(tokenType)) {
-      return tokenRejection("agent-token-unclustered", "Buildkite identified a legacy or unclustered agent token. Use a token for the selected cluster.");
+      return tokenRejection(
+        "agent-token-unclustered",
+        "Buildkite identified a legacy or unclustered agent token. Use a token for the selected cluster.",
+      );
     }
-    const organization = identityField(identity?.organization_slug, organizationPattern);
+    const organization = identityField(
+      identity?.organization_slug,
+      organizationPattern,
+    );
     const cluster = identityField(identity?.cluster_uuid, uuidPattern);
     const identityQueueId = identity?.organization_queue_uuid;
     const identityQueueKey = identity?.organization_queue_key;
     const tokenQueueId = identityField(identityQueueId, uuidPattern);
     const tokenQueueKey = identityField(identityQueueKey, queueKeyPattern);
-    if (organization && organization.toLowerCase() !== this.#organization.toLowerCase()) {
-      return tokenRejection("agent-token-organization-mismatch", "The agent token belongs to a different Buildkite organization.");
+    if (
+      organization &&
+      organization.toLowerCase() !== this.#organization.toLowerCase()
+    ) {
+      return tokenRejection(
+        "agent-token-organization-mismatch",
+        "The agent token belongs to a different Buildkite organization.",
+      );
     }
     if (cluster && cluster.toLowerCase() !== clusterId.toLowerCase()) {
-      return tokenRejection("agent-token-cluster-mismatch", "The agent token belongs to a different Buildkite cluster.");
+      return tokenRejection(
+        "agent-token-cluster-mismatch",
+        "The agent token belongs to a different Buildkite cluster.",
+      );
     }
-    if ((tokenQueueId && tokenQueueId.toLowerCase() !== queueId.toLowerCase()) ||
-        (tokenQueueKey && tokenQueueKey !== queueKey)) {
-      return tokenRejection("agent-token-queue-mismatch", "The agent token belongs to a different Buildkite queue.");
+    if (
+      (tokenQueueId && tokenQueueId.toLowerCase() !== queueId.toLowerCase()) ||
+      (tokenQueueKey && tokenQueueKey !== queueKey)
+    ) {
+      return tokenRejection(
+        "agent-token-queue-mismatch",
+        "The agent token belongs to a different Buildkite queue.",
+      );
     }
     if (!queue || queue instanceof ProviderError) {
       if (queue?.kind === "not-found") {
-        return tokenRejection("agent-token-queue-missing", "The selected Buildkite queue was not found in the cluster.", "queueId");
+        return tokenRejection(
+          "agent-token-queue-missing",
+          "The selected Buildkite queue was not found in the cluster.",
+          "queueId",
+        );
       }
-      return tokenRejection("agent-token-queue-unavailable", "The manager could not verify the Buildkite queue. Check the manager’s API access to the cluster and try again.", "queueId");
+      return tokenRejection(
+        "agent-token-queue-unavailable",
+        "The manager could not verify the Buildkite queue. Check the manager’s API access to the cluster and try again.",
+        "queueId",
+      );
     }
     if (queue.key !== queueKey) {
-      return tokenRejection("agent-token-queue-key-mismatch", "The selected Buildkite queue key does not match that queue.", "queueKey");
+      return tokenRejection(
+        "agent-token-queue-key-mismatch",
+        "The selected Buildkite queue key does not match that queue.",
+        "queueKey",
+      );
     }
     if (queue.hosted === true || queue.hostedAgents != null) {
-      return tokenRejection("agent-token-queue-hosted", "The selected queue is Buildkite-hosted. Choose a self-hosted queue.", "queueId");
+      return tokenRejection(
+        "agent-token-queue-hosted",
+        "The selected queue is Buildkite-hosted. Choose a self-hosted queue.",
+        "queueId",
+      );
     }
     // The REST API can omit hosted for a self-hosted queue.
     if (queue.hosted !== false && queue.hosted !== undefined) {
-      return tokenRejection("agent-token-queue-unavailable", "The manager could not verify that the selected Buildkite queue is self-hosted.", "queueId");
+      return tokenRejection(
+        "agent-token-queue-unavailable",
+        "The manager could not verify that the selected Buildkite queue is self-hosted.",
+        "queueId",
+      );
     }
 
     const warningDetails: AgentTokenWarningDetail[] = [];
     const warn = (code: AgentTokenWarningCode, message: string) => {
       warningDetails.push({ code, message });
     };
-    if (queue.dispatchPaused === true) warn("queue-dispatch-paused", "Job dispatch is paused for the selected Buildkite queue.");
+    if (queue.dispatchPaused === true)
+      warn(
+        "queue-dispatch-paused",
+        "Job dispatch is paused for the selected Buildkite queue.",
+      );
     const id = identityField(identity?.uuid, uuidPattern);
-    const identityVerified = !!(id && organization && cluster && clusterTokenTypes.test(tokenType) &&
+    const identityVerified = !!(
+      id &&
+      organization &&
+      cluster &&
+      clusterTokenTypes.test(tokenType) &&
       (identityQueueId == null || identityQueueId === "" || tokenQueueId) &&
-      (identityQueueKey == null || identityQueueKey === "" || tokenQueueKey));
-    if (!identityVerified) warn("token-unverified", "The manager could not verify the agent token’s identity with Buildkite.");
+      (identityQueueKey == null || identityQueueKey === "" || tokenQueueKey)
+    );
+    if (!identityVerified)
+      warn(
+        "token-unverified",
+        "The manager could not verify the agent token’s identity with Buildkite.",
+      );
 
     let scopeVerified = false;
     if (id) {
-      const url = new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens/${id}`, restOrigin);
+      const url = new URL(
+        `/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens/${id}`,
+        restOrigin,
+      );
       // Buildkite otherwise returns 404 for revoked tokens.
       url.searchParams.set("include_revoked", "true");
       // Buildkite can hide token details without the relevant cluster permissions.
-      const scope = await this.#http.readJson({
-        purpose: "setup",
-        url, headers: this.#headers, fetch: this.#fetch,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(this.#tokenReadTimeoutMs)]),
-        retry: false, successStatus: 200,
-      }).then(object).catch(() => null);
-      if (scope && identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()) {
+      const scope = await this.#http
+        .readJson({
+          purpose: "setup",
+          url,
+          headers: this.#headers,
+          fetch: this.#fetch,
+          signal: AbortSignal.any([
+            signal,
+            AbortSignal.timeout(this.#tokenReadTimeoutMs),
+          ]),
+          retry: false,
+          successStatus: 200,
+        })
+        .then(object)
+        .catch(() => null);
+      if (
+        scope &&
+        identityField(scope.id, uuidPattern)?.toLowerCase() === id.toLowerCase()
+      ) {
         const revokedAt = tokenTimestamp(scope.revoked_at);
         const accessRevokedAt = tokenTimestamp(scope.agent_access_revoked_at);
-        if (typeof revokedAt === "number" || typeof accessRevokedAt === "number") {
-          return tokenRejection("agent-token-revoked", "The Buildkite agent token has been revoked.");
+        if (
+          typeof revokedAt === "number" ||
+          typeof accessRevokedAt === "number"
+        ) {
+          return tokenRejection(
+            "agent-token-revoked",
+            "The Buildkite agent token has been revoked.",
+          );
         }
         const expiresAt = tokenTimestamp(scope.expires_at);
         if (typeof expiresAt === "number" && expiresAt <= now()) {
-          return tokenRejection("agent-token-expired", "The Buildkite agent token has expired.");
+          return tokenRejection(
+            "agent-token-expired",
+            "The Buildkite agent token has expired.",
+          );
         }
-        const allowedQueues = scope.allow_all_queues === false && Array.isArray(scope.allowed_queue_ids) &&
-          scope.allowed_queue_ids.every((id) => typeof id === "string" && uuidPattern.test(id))
-          ? scope.allowed_queue_ids : null;
-        if (allowedQueues && !allowedQueues.some((id) => id.toLowerCase() === queueId.toLowerCase())) {
-          return tokenRejection("agent-token-queue-denied", "The Buildkite agent token does not allow the selected queue.");
+        const allowedQueues =
+          scope.allow_all_queues === false &&
+          Array.isArray(scope.allowed_queue_ids) &&
+          scope.allowed_queue_ids.every(
+            (id) => typeof id === "string" && uuidPattern.test(id),
+          )
+            ? scope.allowed_queue_ids
+            : null;
+        if (
+          allowedQueues &&
+          !allowedQueues.some(
+            (id) => id.toLowerCase() === queueId.toLowerCase(),
+          )
+        ) {
+          return tokenRejection(
+            "agent-token-queue-denied",
+            "The Buildkite agent token does not allow the selected queue.",
+          );
         }
-        const permissions = Array.isArray(scope.permissions) && scope.permissions.every((value) => typeof value === "string")
-          ? scope.permissions : null;
+        const permissions =
+          Array.isArray(scope.permissions) &&
+          scope.permissions.every((value) => typeof value === "string")
+            ? scope.permissions
+            : null;
         if (permissions && !permissions.includes("run_jobs")) {
-          warn("token-missing-run-jobs", "The Buildkite agent token lacks the run_jobs permission.");
+          warn(
+            "token-missing-run-jobs",
+            "The Buildkite agent token lacks the run_jobs permission.",
+          );
         }
-        const ipAllowList = typeof scope.allowed_ip_addresses === "string" ? scope.allowed_ip_addresses.trim() : "";
+        const ipAllowList =
+          typeof scope.allowed_ip_addresses === "string"
+            ? scope.allowed_ip_addresses.trim()
+            : "";
         if (ipAllowList && !ipAllowList.split(/[\s,]+/).includes("0.0.0.0/0")) {
-          warn("token-ip-allow-list", "The runner container’s egress must be inside the Buildkite agent token’s IP allow list.");
+          warn(
+            "token-ip-allow-list",
+            "The runner container’s egress must be inside the Buildkite agent token’s IP allow list.",
+          );
         }
-        scopeVerified = (scope.allow_all_queues === true || allowedQueues !== null) && permissions !== null &&
-          revokedAt !== undefined && accessRevokedAt !== undefined && expiresAt !== undefined &&
-          (scope.allowed_ip_addresses == null || typeof scope.allowed_ip_addresses === "string");
+        scopeVerified =
+          (scope.allow_all_queues === true || allowedQueues !== null) &&
+          permissions !== null &&
+          revokedAt !== undefined &&
+          accessRevokedAt !== undefined &&
+          expiresAt !== undefined &&
+          (scope.allowed_ip_addresses == null ||
+            typeof scope.allowed_ip_addresses === "string");
       }
     }
-    if (!scopeVerified) warn("token-unverified", "The manager could not verify the agent token’s restrictions with Buildkite.");
+    if (!scopeVerified)
+      warn(
+        "token-unverified",
+        "The manager could not verify the agent token’s restrictions with Buildkite.",
+      );
     if (identityVerified && scopeVerified) {
       const warnings = warningDetails.map(({ message }) => message);
-      return warningDetails.length ? { status: "verified", warnings, warningDetails } : { status: "verified", warnings };
+      return warningDetails.length
+        ? { status: "verified", warnings, warningDetails }
+        : { status: "verified", warnings };
     }
     const allDetails: AgentTokenWarningDetail[] = [
       { code: "token-unverified", message: registrationWarning },
@@ -1065,13 +1518,17 @@ export class BuildkiteReadClient {
   }
 
   /** A paged observation of the queue. Use reconcileAgents to check missing known IDs. */
-  async listAgents(queueId: string, signalOrOptions?: AbortSignal | ListAgentsOptions): Promise<BuildkiteRegistration[]> {
+  async listAgents(
+    queueId: string,
+    signalOrOptions?: AbortSignal | ListAgentsOptions,
+  ): Promise<BuildkiteRegistration[]> {
     if (!uuidPattern.test(queueId)) throw new ProviderError("invalid-request");
     const url = new URL(this.#agentsUrl);
     url.searchParams.set("cluster_queue_id", queueId);
-    const options: ListAgentsOptions = signalOrOptions instanceof AbortSignal
-      ? { signal: signalOrOptions }
-      : (signalOrOptions ?? {});
+    const options: ListAgentsOptions =
+      signalOrOptions instanceof AbortSignal
+        ? { signal: signalOrOptions }
+        : (signalOrOptions ?? {});
     const callerSignal = options.signal;
     const bounded =
       options.firstPageTimeoutMs !== undefined ||
@@ -1080,11 +1537,17 @@ export class BuildkiteReadClient {
       options.onBackgroundComplete !== undefined;
     // Control-loop and engine callers opt out of tight interactive budgets so pause/resume
     // readback always receives complete queue pagination with the standard transport timeout.
-    if (!bounded) return this.#list(url, parseRegistration, callerSignal, "fleet");
+    if (!bounded)
+      return this.#list(url, parseRegistration, callerSignal, "fleet");
 
-    const firstPageTimeoutMs = options.firstPageTimeoutMs ?? defaultFirstPageTimeoutMs;
+    const firstPageTimeoutMs =
+      options.firstPageTimeoutMs ?? defaultFirstPageTimeoutMs;
     const totalBudgetMs = options.totalBudgetMs ?? defaultListTotalBudgetMs;
-    const interactiveMaxPages = options.maxPages ?? (options.onBackgroundComplete ? defaultInteractiveListPages : maxListPages);
+    const interactiveMaxPages =
+      options.maxPages ??
+      (options.onBackgroundComplete
+        ? defaultInteractiveListPages
+        : maxListPages);
     const deadline = performance.now() + totalBudgetMs;
 
     url.searchParams.set("per_page", String(pageSize));
@@ -1104,8 +1567,12 @@ export class BuildkiteReadClient {
           bgUrl.searchParams.set("page", String(next));
           const { data, headers } = await this.#http.readResponse({
             purpose: "fleet",
-            url: bgUrl, headers: this.#headers, fetch: this.#fetch, signal: bgSignal,
-            getRateLimitDelayMs: buildkiteRateLimitDelayMs, retry: false,
+            url: bgUrl,
+            headers: this.#headers,
+            fetch: this.#fetch,
+            signal: bgSignal,
+            getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+            retry: false,
           });
           if (!Array.isArray(data)) return;
           for (const entry of data) {
@@ -1125,7 +1592,8 @@ export class BuildkiteReadClient {
         continueInBackground(page);
         break;
       }
-      const pageTimeout = fetched === 0 ? Math.min(firstPageTimeoutMs, totalBudgetMs) : remaining;
+      const pageTimeout =
+        fetched === 0 ? Math.min(firstPageTimeoutMs, totalBudgetMs) : remaining;
       if (pageTimeout <= 0) {
         if (fetched > 0) {
           continueInBackground(page);
@@ -1135,18 +1603,26 @@ export class BuildkiteReadClient {
       }
       const currentPage = page;
       url.searchParams.set("page", String(currentPage));
-      const budgetSignal = AbortSignal.timeout(Math.max(1, Math.floor(pageTimeout)));
-      const pageSignal = callerSignal ? AbortSignal.any([callerSignal, budgetSignal]) : budgetSignal;
+      const budgetSignal = AbortSignal.timeout(
+        Math.max(1, Math.floor(pageTimeout)),
+      );
+      const pageSignal = callerSignal
+        ? AbortSignal.any([callerSignal, budgetSignal])
+        : budgetSignal;
       try {
         const { data, headers } = await this.#http.readResponse({
           purpose: "fleet",
-          url, headers: this.#headers, fetch: this.#fetch, signal: pageSignal,
+          url,
+          headers: this.#headers,
+          fetch: this.#fetch,
+          signal: pageSignal,
           getRateLimitDelayMs: buildkiteRateLimitDelayMs,
         });
         if (!Array.isArray(data)) throw new ProviderError("invalid-response");
         for (const entry of data) {
           const parsed = parseRegistration(entry);
-          if (entries.has(parsed.id)) throw new ProviderError("invalid-response");
+          if (entries.has(parsed.id))
+            throw new ProviderError("invalid-response");
           entries.set(parsed.id, parsed);
         }
         fetched++;
@@ -1171,7 +1647,12 @@ export class BuildkiteReadClient {
     return [...entries.values()];
   }
 
-  async #list<T extends { id: string }>(url: URL, parse: (entry: unknown) => T, signal?: AbortSignal, purpose: "setup" | "fleet" = "setup"): Promise<T[]> {
+  async #list<T extends { id: string }>(
+    url: URL,
+    parse: (entry: unknown) => T,
+    signal?: AbortSignal,
+    purpose: "setup" | "fleet" = "setup",
+  ): Promise<T[]> {
     url.searchParams.set("per_page", String(pageSize));
     const entries = new Map<string, T>();
     let page: number | null = 1;
@@ -1179,7 +1660,10 @@ export class BuildkiteReadClient {
       url.searchParams.set("page", String(page));
       const { data, headers } = await this.#http.readResponse({
         purpose,
-        url, headers: this.#headers, fetch: this.#fetch, signal,
+        url,
+        headers: this.#headers,
+        fetch: this.#fetch,
+        signal,
         getRateLimitDelayMs: buildkiteRateLimitDelayMs,
       });
       if (!Array.isArray(data)) throw new ProviderError("invalid-response");
@@ -1194,14 +1678,22 @@ export class BuildkiteReadClient {
     return [...entries.values()];
   }
 
-  async getAgent(agentId: string, signal?: AbortSignal): Promise<BuildkiteRegistration> {
+  async getAgent(
+    agentId: string,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteRegistration> {
     if (!uuidPattern.test(agentId)) throw new ProviderError("invalid-request");
     const url = new URL(`${this.#agentsUrl.href}/${agentId}`);
-    const agent = parseRegistration(await this.#http.readJson({
-      purpose: "fleet",
-      url, headers: this.#headers, fetch: this.#fetch, signal,
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    }));
+    const agent = parseRegistration(
+      await this.#http.readJson({
+        purpose: "fleet",
+        url,
+        headers: this.#headers,
+        fetch: this.#fetch,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      }),
+    );
     if (agent.id !== agentId) throw new ProviderError("invalid-response");
     return agent;
   }
@@ -1210,23 +1702,31 @@ export class BuildkiteReadClient {
    * Read missing known IDs directly. Direct reads establish registration state.
    * The lookup can return agents outside the queue, and null means HTTP 404.
    */
-  async reconcileAgents(queueId: string, knownAgentIds: readonly string[]): Promise<{
+  async reconcileAgents(
+    queueId: string,
+    knownAgentIds: readonly string[],
+  ): Promise<{
     listed: BuildkiteRegistration[];
     directlyChecked: ReadonlyMap<string, BuildkiteRegistration | null>;
   }> {
     const listed = await this.listAgents(queueId);
     const listedIds = new Set(listed.map(({ id }) => id));
-    const missing = [...new Set(knownAgentIds)].filter((id) => !listedIds.has(id));
+    const missing = [...new Set(knownAgentIds)].filter(
+      (id) => !listedIds.has(id),
+    );
     const directlyChecked = new Map<string, BuildkiteRegistration | null>();
     for (let offset = 0; offset < missing.length; offset += 6) {
-      await Promise.all(missing.slice(offset, offset + 6).map(async (id) => {
-        try {
-          directlyChecked.set(id, await this.getAgent(id));
-        } catch (error) {
-          if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
-          directlyChecked.set(id, null);
-        }
-      }));
+      await Promise.all(
+        missing.slice(offset, offset + 6).map(async (id) => {
+          try {
+            directlyChecked.set(id, await this.getAgent(id));
+          } catch (error) {
+            if (!(error instanceof ProviderError) || error.kind !== "not-found")
+              throw error;
+            directlyChecked.set(id, null);
+          }
+        }),
+      );
     }
     return { listed, directlyChecked };
   }
@@ -1234,35 +1734,78 @@ export class BuildkiteReadClient {
   // Only optional analytics waits when GraphQL reports that either quota reserve is low.
   #fetchGraphQL: ProviderFetch = async (url, init) => {
     const response = await this.#fetch(url, init);
-    let waitMs = response.status === 429 ? (buildkiteRateLimitDelayMs(response.headers) ?? 300_000) : 0;
-    for (const [scope, reserve] of [["RateLimit-User", 1_000], ["RateLimit", 4_000]] as const) {
+    let waitMs =
+      response.status === 429
+        ? (buildkiteRateLimitDelayMs(response.headers) ?? 300_000)
+        : 0;
+    for (const [scope, reserve] of [
+      ["RateLimit-User", 1_000],
+      ["RateLimit", 4_000],
+    ] as const) {
       const remaining = response.headers.get(`${scope}-Remaining`);
       const reset = response.headers.get(`${scope}-Reset`);
-      if (remaining === null || !/^\d+$/.test(remaining) || Number(remaining) > reserve + analyticsPageReserve) continue;
-      const reportedDelay = reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 : NaN;
-      waitMs = Math.max(waitMs, Number.isSafeInteger(reportedDelay) ? Math.max(1_000, reportedDelay) : 300_000);
+      if (
+        remaining === null ||
+        !/^\d+$/.test(remaining) ||
+        Number(remaining) > reserve + analyticsPageReserve
+      )
+        continue;
+      const reportedDelay =
+        reset !== null && /^\d+$/.test(reset) ? Number(reset) * 1_000 : NaN;
+      waitMs = Math.max(
+        waitMs,
+        Number.isSafeInteger(reportedDelay)
+          ? Math.max(1_000, reportedDelay)
+          : 300_000,
+      );
     }
-    if (waitMs > 0) this.#analyticsBlockedUntil = Math.max(this.#analyticsBlockedUntil, Date.now() + waitMs);
+    if (waitMs > 0)
+      this.#analyticsBlockedUntil = Math.max(
+        this.#analyticsBlockedUntil,
+        Date.now() + waitMs,
+      );
     return response;
   };
 
   /** Read a bounded page of command jobs assigned to this verified Buildkite registration. */
-  async getAgentJobs(registration: Pick<BuildkiteRegistration, "id" | "graphqlId">, signal?: AbortSignal): Promise<BuildkiteAgentJobs> {
-    if (!uuidPattern.test(registration.id) || !registration.graphqlId) throw new ProviderError("invalid-request");
-    if (Date.now() < this.#analyticsBlockedUntil) throw new ProviderError("rate-limited");
-    const envelope = object(await this.#http.readJson({
-      purpose: "analytics", api: "GraphQL",
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal, retry: false,
-      body: { query: agentJobsQuery, variables: { slug: `${this.#organization}/${registration.id}` } },
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    }));
-    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+  async getAgentJobs(
+    registration: Pick<BuildkiteRegistration, "id" | "graphqlId">,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteAgentJobs> {
+    if (!uuidPattern.test(registration.id) || !registration.graphqlId)
+      throw new ProviderError("invalid-request");
+    if (Date.now() < this.#analyticsBlockedUntil)
+      throw new ProviderError("rate-limited");
+    const envelope = object(
+      await this.#http.readJson({
+        purpose: "analytics",
+        api: "GraphQL",
+        url: new URL(graphQLEndpoint),
+        headers: this.#headers,
+        fetch: this.#fetchGraphQL,
+        signal,
+        retry: false,
+        body: {
+          query: agentJobsQuery,
+          variables: { slug: `${this.#organization}/${registration.id}` },
+        },
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      }),
+    );
+    if (envelope.errors !== undefined)
+      throw new ProviderError("invalid-response");
     const agent = object(object(envelope.data).agent);
-    if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) throw new ProviderError("invalid-response");
+    if (agent.id !== registration.graphqlId || agent.uuid !== registration.id)
+      throw new ProviderError("invalid-response");
     const connection = object(agent.jobs);
     const { edges } = connection;
     const { hasNextPage } = object(connection.pageInfo);
-    if (!Array.isArray(edges) || edges.length > 25 || typeof hasNextPage !== "boolean") throw new ProviderError("invalid-response");
+    if (
+      !Array.isArray(edges) ||
+      edges.length > 25 ||
+      typeof hasNextPage !== "boolean"
+    )
+      throw new ProviderError("invalid-response");
     const ms = (value: unknown) => {
       const date = timestamp(value);
       return date === null ? null : Date.parse(date);
@@ -1271,32 +1814,58 @@ export class BuildkiteReadClient {
     let complete = !hasNextPage;
     for (const edge of edges) {
       const node = object(object(edge).node);
-      if (node.state !== "FINISHED" && node.state !== "TIMED_OUT" && node.state !== "CANCELED") continue;
+      if (
+        node.state !== "FINISHED" &&
+        node.state !== "TIMED_OUT" &&
+        node.state !== "CANCELED"
+      )
+        continue;
       if (node.agent == null || object(node.agent).uuid !== registration.id) {
         complete = false;
         continue;
       }
       const startedAt = ms(node.startedAt);
-      const finishedAt = ms(node.finishedAt) ?? (node.state === "CANCELED" ? ms(node.canceledAt) : null);
+      const finishedAt =
+        ms(node.finishedAt) ??
+        (node.state === "CANCELED" ? ms(node.canceledAt) : null);
       if (startedAt === null || finishedAt === null || finishedAt < startedAt) {
         complete = false;
         continue;
       }
       const runnableAt = ms(node.runnableAt);
-      if (node.state === "FINISHED" && (typeof node.passed !== "boolean" || typeof node.softFailed !== "boolean")) {
+      if (
+        node.state === "FINISHED" &&
+        (typeof node.passed !== "boolean" ||
+          typeof node.softFailed !== "boolean")
+      ) {
         throw new ProviderError("invalid-response");
       }
       jobs.push({
         ...jobIdentity(node),
-        id: uuid(node.uuid), startedAt, finishedAt, runnableAt: runnableAt !== null && runnableAt <= startedAt ? runnableAt : null,
-        outcome: node.state === "TIMED_OUT" ? "timed-out" : node.state === "CANCELED" ? "canceled"
-          : node.softFailed ? "soft-failed" : node.passed ? "passed" : "failed",
+        id: uuid(node.uuid),
+        startedAt,
+        finishedAt,
+        runnableAt:
+          runnableAt !== null && runnableAt <= startedAt ? runnableAt : null,
+        outcome:
+          node.state === "TIMED_OUT"
+            ? "timed-out"
+            : node.state === "CANCELED"
+              ? "canceled"
+              : node.softFailed
+                ? "soft-failed"
+                : node.passed
+                  ? "passed"
+                  : "failed",
       });
     }
     return { connectedAt: ms(agent.connectedAt), jobs, complete };
   }
 
-  async getAgentStatus(registration: BuildkiteRegistration, signal?: AbortSignal): Promise<BuildkiteAgentStatus> {
+  async getAgentStatus(
+    registration: BuildkiteRegistration,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteAgentStatus> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId) {
       throw new ProviderError("invalid-request");
     }
@@ -1304,11 +1873,18 @@ export class BuildkiteReadClient {
       query: agentStatusQuery,
       variables: { slug: `${this.#organization}/${registration.id}` },
     };
-    const envelope = object(await this.#http.readJson({
-      purpose: "fleet", api: "GraphQL",
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, body, signal,
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    }));
+    const envelope = object(
+      await this.#http.readJson({
+        purpose: "fleet",
+        api: "GraphQL",
+        url: new URL(graphQLEndpoint),
+        headers: this.#headers,
+        fetch: this.#fetchGraphQL,
+        body,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      }),
+    );
     if (envelope.errors !== undefined) {
       // Partial data with errors can't establish an idle or paused registration.
       throw new ProviderError("invalid-response");
@@ -1317,33 +1893,67 @@ export class BuildkiteReadClient {
   }
 
   /** One GraphQL request per control-loop batch. Keep critical drain reads independent. */
-  async getAgentStatuses(registrations: BuildkiteRegistration[], signal?: AbortSignal): Promise<(BuildkiteAgentStatus | null)[]> {
-    if (!registrations.length || registrations.length > 8 ||
-        registrations.some(r => !uuidPattern.test(r.id) || !r.graphqlId)) throw new ProviderError("invalid-request");
-    const variables = Object.fromEntries(registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]));
+  async getAgentStatuses(
+    registrations: BuildkiteRegistration[],
+    signal?: AbortSignal,
+  ): Promise<(BuildkiteAgentStatus | null)[]> {
+    if (
+      !registrations.length ||
+      registrations.length > 8 ||
+      registrations.some((r) => !uuidPattern.test(r.id) || !r.graphqlId)
+    )
+      throw new ProviderError("invalid-request");
+    const variables = Object.fromEntries(
+      registrations.map((r, i) => ["s" + i, this.#organization + "/" + r.id]),
+    );
     const args = registrations.map((_, i) => "$s" + i + ": ID!").join(", ");
-    const selections = registrations.map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`).join("\n");
-    const envelope = object(await this.#http.readJson({
-      purpose: "fleet", api: "GraphQL",
-      url: new URL(graphQLEndpoint), headers: this.#headers, fetch: this.#fetchGraphQL, signal,
-      body: { query: `query AgentStatuses(${args}) { ${selections} }`, variables },
-      getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-    }));
-    if (envelope.errors !== undefined) throw new ProviderError("invalid-response");
+    const selections = registrations
+      .map((_, i) => `a${i}: agent(slug: $s${i}) ${statusFields}`)
+      .join("\n");
+    const envelope = object(
+      await this.#http.readJson({
+        purpose: "fleet",
+        api: "GraphQL",
+        url: new URL(graphQLEndpoint),
+        headers: this.#headers,
+        fetch: this.#fetchGraphQL,
+        signal,
+        body: {
+          query: `query AgentStatuses(${args}) { ${selections} }`,
+          variables,
+        },
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+      }),
+    );
+    if (envelope.errors !== undefined)
+      throw new ProviderError("invalid-response");
     const data = object(envelope.data);
     return registrations.map((r, i) => {
-      try { return this.#parseStatus(data["a" + i], r); }
-      catch { return null; }
+      try {
+        return this.#parseStatus(data["a" + i], r);
+      } catch {
+        return null;
+      }
     });
   }
 
-  #parseStatus(value: unknown, registration: BuildkiteRegistration): BuildkiteAgentStatus {
+  #parseStatus(
+    value: unknown,
+    registration: BuildkiteRegistration,
+  ): BuildkiteAgentStatus {
     const agent = object(value);
     if (agent.id !== registration.graphqlId || agent.uuid !== registration.id) {
       throw new ProviderError("invalid-response");
     }
-    const { paused, pausedNote, pausedTimeoutInMinutes, connectionState: rawState } = agent;
-    const state = connectionState(typeof rawState === "string" ? rawState.toLowerCase() : rawState);
+    const {
+      paused,
+      pausedNote,
+      pausedTimeoutInMinutes,
+      connectionState: rawState,
+    } = agent;
+    const state = connectionState(
+      typeof rawState === "string" ? rawState.toLowerCase() : rawState,
+    );
     if (
       typeof paused !== "boolean" ||
       (pausedNote !== null && typeof pausedNote !== "string")
@@ -1397,46 +2007,91 @@ export class BuildkiteWriteClient {
   readonly #http: ReturnType<typeof providerHttp>;
   readonly #headers: Headers;
 
-  constructor({ organization, token, meter, fetch = globalThis.fetch }: BuildkiteReadOptions) {
+  constructor({
+    organization,
+    token,
+    meter,
+    fetch = globalThis.fetch,
+  }: BuildkiteReadOptions) {
     if (
-      typeof organization !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
-      typeof token !== "string" || !/^[\x21-\x7e]+$/.test(token)
+      typeof organization !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]*$/i.test(organization) ||
+      typeof token !== "string" ||
+      !/^[\x21-\x7e]+$/.test(token)
     ) {
       throw new ProviderError("invalid-request");
     }
     this.#organization = organization;
-    this.#agentsUrl = new URL(`/v2/organizations/${organization}/agents`, restOrigin);
+    this.#agentsUrl = new URL(
+      `/v2/organizations/${organization}/agents`,
+      restOrigin,
+    );
     this.#fetch = fetch;
     this.#http = providerHttp(meter);
     this.#headers = new Headers({ Authorization: `Bearer ${token}` });
   }
 
   /** Create a token for exactly one queue. Its value is only returned by this request. */
-  async createQueueAgentToken(clusterId: string, queueId: string, description: string, signal: AbortSignal,
-    expiresAt?: string, purpose: "setup" | "jobs" = "setup"): Promise<string> {
-    if (!uuidPattern.test(clusterId) || !uuidPattern.test(queueId) || !/^[ -~]{1,100}$/.test(description)) throw invalidWrite();
+  async createQueueAgentToken(
+    clusterId: string,
+    queueId: string,
+    description: string,
+    signal: AbortSignal,
+    expiresAt?: string,
+    purpose: "setup" | "jobs" = "setup",
+  ): Promise<string> {
+    if (
+      !uuidPattern.test(clusterId) ||
+      !uuidPattern.test(queueId) ||
+      !/^[ -~]{1,100}$/.test(description)
+    )
+      throw invalidWrite();
     const { status, data } = await this.#http.write({
-      url: new URL(`/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`, restOrigin),
+      url: new URL(
+        `/v2/organizations/${this.#organization}/clusters/${clusterId}/tokens`,
+        restOrigin,
+      ),
       method: "POST",
       purpose,
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
-      body: { description, allow_all_queues: false, allowed_queue_ids: [queueId], ...(expiresAt ? { expires_at: expiresAt } : {}) },
+      body: {
+        description,
+        allow_all_queues: false,
+        allowed_queue_ids: [queueId],
+        ...(expiresAt ? { expires_at: expiresAt } : {}),
+      },
     });
-    const result = data && typeof data === "object" ? data as Record<string, unknown> : {};
+    const result =
+      data && typeof data === "object" ? (data as Record<string, unknown>) : {};
     const ids = result.allowed_queue_ids;
-    if ((expiresAt && Date.parse(String(result.expires_at)) !== Date.parse(expiresAt)) ||
-        status !== 201 || result.allow_all_queues !== false || !Array.isArray(ids) || ids.length !== 1 ||
-        typeof ids[0] !== "string" || ids[0].toLowerCase() !== queueId.toLowerCase() ||
-        typeof result.token !== "string" || !/^[\x21-\x7e]{1,512}$/.test(result.token)) {
-      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+    if (
+      (expiresAt &&
+        Date.parse(String(result.expires_at)) !== Date.parse(expiresAt)) ||
+      status !== 201 ||
+      result.allow_all_queues !== false ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      typeof ids[0] !== "string" ||
+      ids[0].toLowerCase() !== queueId.toLowerCase() ||
+      typeof result.token !== "string" ||
+      !/^[\x21-\x7e]{1,512}$/.test(result.token)
+    ) {
+      throw new ProviderWriteError("invalid-response", status, {
+        uncertain: true,
+      });
     }
     return result.token;
   }
 
-  async #send(agentId: string, action: "pause" | "resume", body?: unknown): Promise<void> {
-    if (typeof agentId !== "string" || !uuidPattern.test(agentId)) throw invalidWrite();
+  async #send(
+    agentId: string,
+    action: "pause" | "resume",
+    body?: unknown,
+  ): Promise<void> {
+    if (typeof agentId !== "string" || !uuidPattern.test(agentId))
+      throw invalidWrite();
     await this.#http.write({
       url: new URL(`${this.#agentsUrl.href}/${agentId}/${action}`),
       method: "PUT",
@@ -1444,18 +2099,30 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       body,
-      classify: (status) => status === 422 ? "conflict" : undefined,
+      classify: (status) => (status === 422 ? "conflict" : undefined),
     });
   }
 
-  async pauseAgent(agentId: string, { note, timeoutInMinutes }: PauseRequest): Promise<void> {
+  async pauseAgent(
+    agentId: string,
+    { note, timeoutInMinutes }: PauseRequest,
+  ): Promise<void> {
     if (
-      typeof note !== "string" || !note.trim() || note.length > 255 || /[\x00-\x1f\x7f]/.test(note) ||
-      (timeoutInMinutes !== undefined && (!Number.isSafeInteger(timeoutInMinutes) || timeoutInMinutes < 1 || timeoutInMinutes > MAX_PAUSE_TIMEOUT_MINUTES))
+      typeof note !== "string" ||
+      !note.trim() ||
+      note.length > 255 ||
+      /[\x00-\x1f\x7f]/.test(note) ||
+      (timeoutInMinutes !== undefined &&
+        (!Number.isSafeInteger(timeoutInMinutes) ||
+          timeoutInMinutes < 1 ||
+          timeoutInMinutes > MAX_PAUSE_TIMEOUT_MINUTES))
     ) {
       throw invalidWrite();
     }
-    const body = timeoutInMinutes === undefined ? { note } : { note, timeout_in_minutes: timeoutInMinutes };
+    const body =
+      timeoutInMinutes === undefined
+        ? { note }
+        : { note, timeout_in_minutes: timeoutInMinutes };
     await this.#send(agentId, "pause", body);
   }
 
@@ -1465,9 +2132,13 @@ export class BuildkiteWriteClient {
 
   #validateJobRef(ref: BuildkiteJobRef): void {
     if (
-      typeof ref.pipelineSlug !== "string" || !pipelineSlugPattern.test(ref.pipelineSlug) ||
-      typeof ref.buildNumber !== "number" || !Number.isSafeInteger(ref.buildNumber) || ref.buildNumber < 1 ||
-      typeof ref.jobId !== "string" || !uuidPattern.test(ref.jobId)
+      typeof ref.pipelineSlug !== "string" ||
+      !pipelineSlugPattern.test(ref.pipelineSlug) ||
+      typeof ref.buildNumber !== "number" ||
+      !Number.isSafeInteger(ref.buildNumber) ||
+      ref.buildNumber < 1 ||
+      typeof ref.jobId !== "string" ||
+      !uuidPattern.test(ref.jobId)
     ) {
       throw invalidWrite();
     }
@@ -1491,7 +2162,7 @@ export class BuildkiteWriteClient {
         fetch: this.#fetch,
         headers: this.#headers,
         signal,
-        classify: (status) => status === 422 ? "conflict" : undefined,
+        classify: (status) => (status === 422 ? "conflict" : undefined),
       });
     } catch (error) {
       if (
@@ -1503,7 +2174,8 @@ export class BuildkiteWriteClient {
         const { status, data } = await this.#http.write({
           url: new URL(graphQLEndpoint),
           method: "POST",
-          purpose: "jobs", api: "GraphQL",
+          purpose: "jobs",
+          api: "GraphQL",
           fetch: this.#fetch,
           headers: this.#headers,
           signal,
@@ -1516,9 +2188,14 @@ export class BuildkiteWriteClient {
             variables: { id: ref.graphqlId },
           },
         });
-        const envelope = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+        const envelope =
+          data && typeof data === "object" && !Array.isArray(data)
+            ? (data as Record<string, unknown>)
+            : null;
         if (status !== 200 || !envelope || envelope.errors !== undefined) {
-          throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+          throw new ProviderWriteError("invalid-response", status, {
+            uncertain: true,
+          });
         }
         return;
       }
@@ -1527,11 +2204,19 @@ export class BuildkiteWriteClient {
   }
 
   /** Retry a failed or canceled job at normal or high priority, returning the new job ID & link. */
-  async retryJob(request: BuildkiteRetryRequest, signal?: AbortSignal): Promise<BuildkiteRetryResult> {
+  async retryJob(
+    request: BuildkiteRetryRequest,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteRetryResult> {
     this.#validateJobRef(request);
     const highPriority = Boolean(request.highPriority);
-    const priority = request.priority ?? (highPriority ? defaultHighPriority : 0);
-    if (!Number.isSafeInteger(priority) || priority < minJobPriority || priority > maxJobPriority) {
+    const priority =
+      request.priority ?? (highPriority ? defaultHighPriority : 0);
+    if (
+      !Number.isSafeInteger(priority) ||
+      priority < minJobPriority ||
+      priority > maxJobPriority
+    ) {
       throw invalidWrite();
     }
     const { status, data } = await this.#http.write({
@@ -1541,13 +2226,24 @@ export class BuildkiteWriteClient {
       fetch: this.#fetch,
       headers: this.#headers,
       signal,
-      body: request.priority !== undefined || highPriority ? { priority } : undefined,
-      classify: (httpStatus) => httpStatus === 422 ? "conflict" : undefined,
+      body:
+        request.priority !== undefined || highPriority
+          ? { priority }
+          : undefined,
+      classify: (httpStatus) => (httpStatus === 422 ? "conflict" : undefined),
     });
-    const result = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
-    const newJobId = result && typeof result.id === "string" && uuidPattern.test(result.id) ? result.id : null;
+    const result =
+      data && typeof data === "object" && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : null;
+    const newJobId =
+      result && typeof result.id === "string" && uuidPattern.test(result.id)
+        ? result.id
+        : null;
     if (!newJobId) {
-      throw new ProviderWriteError("invalid-response", status, { uncertain: true });
+      throw new ProviderWriteError("invalid-response", status, {
+        uncertain: true,
+      });
     }
     return {
       jobId: newJobId,
@@ -1566,9 +2262,16 @@ export class BuildkiteWriteClient {
    * `unsupported-in-place` unless `allowFallback: true`, in which case it cancels
    * and requeues the job at the requested priority.
    */
-  async reprioritizeJob(request: BuildkiteReprioritizeRequest, signal?: AbortSignal): Promise<BuildkiteReprioritizeResult> {
+  async reprioritizeJob(
+    request: BuildkiteReprioritizeRequest,
+    signal?: AbortSignal,
+  ): Promise<BuildkiteReprioritizeResult> {
     this.#validateJobRef(request);
-    if (!Number.isSafeInteger(request.priority) || request.priority < minJobPriority || request.priority > maxJobPriority) {
+    if (
+      !Number.isSafeInteger(request.priority) ||
+      request.priority < minJobPriority ||
+      request.priority > maxJobPriority
+    ) {
       throw invalidWrite();
     }
     try {
@@ -1580,7 +2283,10 @@ export class BuildkiteWriteClient {
         headers: this.#headers,
         signal,
         body: { priority: request.priority },
-        classify: (status) => (status === 404 || status === 405 || status === 422 || status === 501) ? "conflict" : undefined,
+        classify: (status) =>
+          status === 404 || status === 405 || status === 422 || status === 501
+            ? "conflict"
+            : undefined,
       });
       return {
         status: "reprioritized",
@@ -1590,25 +2296,32 @@ export class BuildkiteWriteClient {
     } catch (error) {
       if (
         error instanceof ProviderWriteError &&
-        (error.status === 404 || error.status === 405 || error.status === 422 || error.status === 501)
+        (error.status === 404 ||
+          error.status === 405 ||
+          error.status === 422 ||
+          error.status === 501)
       ) {
         if (!request.allowFallback) {
           return {
             status: "unsupported-in-place",
             priority: request.priority,
             fallbackUsed: false,
-            reason: "Buildkite does not support changing priority of an already-queued job in place.",
+            reason:
+              "Buildkite does not support changing priority of an already-queued job in place.",
           };
         }
         await this.cancelJob(request, signal);
         try {
-          const requeued = await this.retryJob({
-            pipelineSlug: request.pipelineSlug,
-            buildNumber: request.buildNumber,
-            jobId: request.jobId,
-            priority: request.priority,
-            highPriority: request.priority > 0,
-          }, signal);
+          const requeued = await this.retryJob(
+            {
+              pipelineSlug: request.pipelineSlug,
+              buildNumber: request.buildNumber,
+              jobId: request.jobId,
+              priority: request.priority,
+              highPriority: request.priority > 0,
+            },
+            signal,
+          );
           return {
             status: "reprioritized",
             priority: request.priority,
@@ -1622,7 +2335,10 @@ export class BuildkiteWriteClient {
             priority: request.priority,
             fallbackUsed: true,
             canceled: true,
-            reason: requeueError instanceof ProviderWriteError ? requeueError.kind : "requeue-failed",
+            reason:
+              requeueError instanceof ProviderWriteError
+                ? requeueError.kind
+                : "requeue-failed",
           };
         }
       }
@@ -1642,10 +2358,17 @@ export class BuildkiteWriteClient {
     signal?: AbortSignal,
   ): Promise<BuildkiteRetryBuildResult> {
     if (
-      typeof request.pipelineSlug !== "string" || !pipelineSlugPattern.test(request.pipelineSlug) ||
-      typeof request.buildNumber !== "number" || !Number.isSafeInteger(request.buildNumber) || request.buildNumber < 1 ||
-      !Array.isArray(request.jobIds) || request.jobIds.length === 0 || request.jobIds.length > 50 ||
-      request.jobIds.some((id) => typeof id !== "string" || !uuidPattern.test(id))
+      typeof request.pipelineSlug !== "string" ||
+      !pipelineSlugPattern.test(request.pipelineSlug) ||
+      typeof request.buildNumber !== "number" ||
+      !Number.isSafeInteger(request.buildNumber) ||
+      request.buildNumber < 1 ||
+      !Array.isArray(request.jobIds) ||
+      request.jobIds.length === 0 ||
+      request.jobIds.length > 50 ||
+      request.jobIds.some(
+        (id) => typeof id !== "string" || !uuidPattern.test(id),
+      )
     ) {
       throw invalidWrite();
     }
@@ -1672,7 +2395,8 @@ export class BuildkiteWriteClient {
       } catch (error) {
         failed.push({
           jobId,
-          error: error instanceof ProviderWriteError ? error.kind : "retry-failed",
+          error:
+            error instanceof ProviderWriteError ? error.kind : "retry-failed",
         });
       }
     }

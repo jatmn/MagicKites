@@ -1,4 +1,10 @@
-import { guard, GuardFailedError, leaseGuard, type BatchRunner, type BatchStatement } from "./batch";
+import {
+  guard,
+  GuardFailedError,
+  leaseGuard,
+  type BatchRunner,
+  type BatchStatement,
+} from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import { confirmAfterMs } from "./metrics";
 
@@ -35,26 +41,37 @@ export interface BuiltinRateCardSnapshot {
 }
 
 export async function readRateCards(store: BatchRunner): Promise<RateCard[]> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
         egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
       FROM rate_cards ORDER BY effective_from`,
-  }]);
+    },
+  ]);
   return rows!.map((row) => ({
-    effectiveFrom: Number(row.effectiveFrom), cpuCoreHour: Number(row.cpuCoreHour), ramBlockHour: Number(row.ramBlockHour),
-    egressGb: Number(row.egressGb), actorId: String(row.actorId), changedAt: Number(row.changedAt),
+    effectiveFrom: Number(row.effectiveFrom),
+    cpuCoreHour: Number(row.cpuCoreHour),
+    ramBlockHour: Number(row.ramBlockHour),
+    egressGb: Number(row.egressGb),
+    actorId: String(row.actorId),
+    changedAt: Number(row.changedAt),
   }));
 }
 
 /** Read replaced and retired custom rate cards, newest first, for auditability. */
-export async function readRateCardHistory(store: BatchRunner, limit = 50): Promise<RateCardHistoryEntry[]> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT id, effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
+export async function readRateCardHistory(
+  store: BatchRunner,
+  limit = 50,
+): Promise<RateCardHistoryEntry[]> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT id, effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
         egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt,
         status, retired_at AS retiredAt, retired_by AS retiredBy
       FROM rate_card_history ORDER BY retired_at DESC, id DESC LIMIT $limit`,
-    args: { $limit: limit },
-  }]);
+      args: { $limit: limit },
+    },
+  ]);
   return rows!.map((row) => ({
     id: Number(row.id),
     effectiveFrom: Number(row.effectiveFrom),
@@ -73,14 +90,21 @@ export async function readRateCardHistory(store: BatchRunner, limit = 50): Promi
  * Add a rate card without replacing an existing one at the same timestamp.
  * Returns false if a card already exists at `card.effectiveFrom`.
  */
-export async function addRateCard(store: BatchRunner, card: RateCard): Promise<boolean> {
+export async function addRateCard(
+  store: BatchRunner,
+  card: RateCard,
+): Promise<boolean> {
   const [, changed] = await store.runBatch([
     {
       sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
         VALUES ($from, $cpu, $ram, $egress, $actor, $at) ON CONFLICT (effective_from) DO NOTHING`,
       args: {
-        $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-        $actor: card.actorId, $at: card.changedAt,
+        $from: card.effectiveFrom,
+        $cpu: card.cpuCoreHour,
+        $ram: card.ramBlockHour,
+        $egress: card.egressGb,
+        $actor: card.actorId,
+        $at: card.changedAt,
       },
     },
     { sql: "SELECT changes() AS n" },
@@ -98,7 +122,10 @@ export async function saveRateCard(
   store: BatchRunner,
   card: RateCard,
   options?: { replaceEffectiveFrom?: number },
-): Promise<{ action: "added" | "replaced" | "conflict"; replaced: RateCard[] }> {
+): Promise<{
+  action: "added" | "replaced" | "conflict";
+  replaced: RateCard[];
+}> {
   const replaceFrom = options?.replaceEffectiveFrom ?? null;
   if (replaceFrom === null) {
     try {
@@ -119,21 +146,30 @@ export async function saveRateCard(
                 'replacedEffectiveFroms', json('[]')
               ))`,
           args: {
-            $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour,
-            $egress: card.egressGb, $actor: card.actorId, $at: card.changedAt,
+            $from: card.effectiveFrom,
+            $cpu: card.cpuCoreHour,
+            $ram: card.ramBlockHour,
+            $egress: card.egressGb,
+            $actor: card.actorId,
+            $at: card.changedAt,
           },
         },
         {
           sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
             VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
           args: {
-            $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour,
-            $egress: card.egressGb, $actor: card.actorId, $at: card.changedAt,
+            $from: card.effectiveFrom,
+            $cpu: card.cpuCoreHour,
+            $ram: card.ramBlockHour,
+            $egress: card.egressGb,
+            $actor: card.actorId,
+            $at: card.changedAt,
           },
         },
       ]);
     } catch (error) {
-      if (error instanceof GuardFailedError) return { action: "conflict", replaced: [] };
+      if (error instanceof GuardFailedError)
+        return { action: "conflict", replaced: [] };
       throw error;
     }
     return { action: "added", replaced: [] };
@@ -145,13 +181,15 @@ export async function saveRateCard(
       "EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $replaceFrom)",
       { $replaceFrom: replaceFrom },
     ),
-    ...(replaceFrom === card.effectiveFrom ? [] : [
-      guard(
-        "rate-card-exists",
-        "NOT EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $from)",
-        { $from: card.effectiveFrom },
-      ),
-    ]),
+    ...(replaceFrom === card.effectiveFrom
+      ? []
+      : [
+          guard(
+            "rate-card-exists",
+            "NOT EXISTS (SELECT 1 FROM rate_cards WHERE effective_from = $from)",
+            { $from: card.effectiveFrom },
+          ),
+        ]),
   ];
 
   let results: Array<Array<Record<string, unknown>>>;
@@ -175,9 +213,13 @@ export async function saveRateCard(
               'replacedEffectiveFroms', json_array($replaceFrom)
             )`,
         args: {
-          $from: card.effectiveFrom, $replaceFrom: replaceFrom,
-          $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-          $actor: card.actorId, $at: card.changedAt,
+          $from: card.effectiveFrom,
+          $replaceFrom: replaceFrom,
+          $cpu: card.cpuCoreHour,
+          $ram: card.ramBlockHour,
+          $egress: card.egressGb,
+          $actor: card.actorId,
+          $at: card.changedAt,
         },
       },
       {
@@ -188,7 +230,11 @@ export async function saveRateCard(
           SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
             'replaced', $at, $actor
           FROM rate_cards WHERE effective_from = $replaceFrom`,
-        args: { $replaceFrom: replaceFrom, $at: card.changedAt, $actor: card.actorId },
+        args: {
+          $replaceFrom: replaceFrom,
+          $at: card.changedAt,
+          $actor: card.actorId,
+        },
       },
       {
         sql: "DELETE FROM rate_cards WHERE effective_from = $replaceFrom",
@@ -198,13 +244,18 @@ export async function saveRateCard(
         sql: `INSERT INTO rate_cards (effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at)
           VALUES ($from, $cpu, $ram, $egress, $actor, $at)`,
         args: {
-          $from: card.effectiveFrom, $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-          $actor: card.actorId, $at: card.changedAt,
+          $from: card.effectiveFrom,
+          $cpu: card.cpuCoreHour,
+          $ram: card.ramBlockHour,
+          $egress: card.egressGb,
+          $actor: card.actorId,
+          $at: card.changedAt,
         },
       },
     ]);
   } catch (error) {
-    if (error instanceof GuardFailedError) return { action: "conflict", replaced: [] };
+    if (error instanceof GuardFailedError)
+      return { action: "conflict", replaced: [] };
     throw error;
   }
 
@@ -244,7 +295,11 @@ export async function retireRateCard(
         SELECT effective_from, cpu_core_hour, ram_block_hour, egress_gb, actor_id, changed_at,
           'retired', $now, $actor
         FROM rate_cards WHERE effective_from = $from`,
-      args: { $from: input.effectiveFrom, $now: input.now, $actor: input.actorId },
+      args: {
+        $from: input.effectiveFrom,
+        $now: input.now,
+        $actor: input.actorId,
+      },
     },
     {
       sql: `INSERT INTO rate_card_events (occurred_at, actor_type, actor_id, kind, detail_json)
@@ -256,7 +311,11 @@ export async function retireRateCard(
             'egressGb', egress_gb
           )
         FROM rate_cards WHERE effective_from = $from`,
-      args: { $from: input.effectiveFrom, $now: input.now, $actor: input.actorId },
+      args: {
+        $from: input.effectiveFrom,
+        $now: input.now,
+        $actor: input.actorId,
+      },
     },
     {
       sql: "DELETE FROM rate_cards WHERE effective_from = $from",
@@ -286,23 +345,34 @@ export async function syncBuiltinRateCard(
   store: BatchRunner,
   card: BuiltinRateCardSnapshot,
   now: number,
-): Promise<{ status: "initialized" | "unchanged" | "updated"; previous?: BuiltinRateCardSnapshot }> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour, egress_gb AS egressGb,
+): Promise<{
+  status: "initialized" | "unchanged" | "updated";
+  previous?: BuiltinRateCardSnapshot;
+}> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour, egress_gb AS egressGb,
         updated_at AS updatedAt, source
       FROM builtin_rate_card_state WHERE id = 'bunny-default'`,
-  }]);
+    },
+  ]);
   const current = rows![0];
   if (!current) {
-    await store.runBatch([{
-      sql: `INSERT INTO builtin_rate_card_state (id, cpu_core_hour, ram_block_hour, egress_gb, updated_at, source, synced_at)
+    await store.runBatch([
+      {
+        sql: `INSERT INTO builtin_rate_card_state (id, cpu_core_hour, ram_block_hour, egress_gb, updated_at, source, synced_at)
         VALUES ('bunny-default', $cpu, $ram, $egress, $updatedAt, $source, $now)
         ON CONFLICT (id) DO NOTHING`,
-      args: {
-        $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-        $updatedAt: card.updatedAt, $source: card.source, $now: now,
+        args: {
+          $cpu: card.cpuCoreHour,
+          $ram: card.ramBlockHour,
+          $egress: card.egressGb,
+          $updatedAt: card.updatedAt,
+          $source: card.source,
+          $now: now,
+        },
       },
-    }]);
+    ]);
     return { status: "initialized" };
   }
   const previous: BuiltinRateCardSnapshot = {
@@ -358,8 +428,12 @@ export async function syncBuiltinRateCard(
               updated_at = $updatedAt, source = $source, synced_at = $now
           WHERE id = 'bunny-default'`,
         args: {
-          $cpu: card.cpuCoreHour, $ram: card.ramBlockHour, $egress: card.egressGb,
-          $updatedAt: card.updatedAt, $source: card.source, $now: now,
+          $cpu: card.cpuCoreHour,
+          $ram: card.ramBlockHour,
+          $egress: card.egressGb,
+          $updatedAt: card.updatedAt,
+          $source: card.source,
+          $now: now,
         },
       },
       {
@@ -395,16 +469,22 @@ export async function recordCostSnapshots(
   now: number,
 ): Promise<void> {
   const inserts: BatchStatement[] = [];
-  for (let offset = 0; offset < snapshots.length; offset += snapshotInsertChunk) {
+  for (
+    let offset = 0;
+    offset < snapshots.length;
+    offset += snapshotInsertChunk
+  ) {
     const chunk = snapshots.slice(offset, offset + snapshotInsertChunk);
     const args: Record<string, unknown> = {};
-    const values = chunk.map((snapshot, index) => {
-      args[`$app${index}`] = snapshot.appId;
-      args[`$pool${index}`] = snapshot.poolId;
-      args[`$at${index}`] = snapshot.observedAt;
-      args[`$cost${index}`] = snapshot.monthlyCost;
-      return `($app${index}, $pool${index}, $at${index}, $cost${index})`;
-    }).join(", ");
+    const values = chunk
+      .map((snapshot, index) => {
+        args[`$app${index}`] = snapshot.appId;
+        args[`$pool${index}`] = snapshot.poolId;
+        args[`$at${index}`] = snapshot.observedAt;
+        args[`$cost${index}`] = snapshot.monthlyCost;
+        return `($app${index}, $pool${index}, $at${index}, $cost${index})`;
+      })
+      .join(", ");
     inserts.push({
       sql: `INSERT INTO cost_snapshots (app_id, pool_id, observed_at, monthly_cost) VALUES ${values}
         ON CONFLICT (app_id, observed_at) DO UPDATE SET monthly_cost = excluded.monthly_cost`,
@@ -419,13 +499,22 @@ export async function recordCostSnapshots(
       args: { $now: now },
     },
     ...inserts,
-    { sql: "DELETE FROM cost_snapshots WHERE observed_at < $cutoff", args: { $cutoff: now - 400 * day } },
+    {
+      sql: "DELETE FROM cost_snapshots WHERE observed_at < $cutoff",
+      args: { $cutoff: now - 400 * day },
+    },
   ]);
 }
 
 /** When cost sampling was last attempted, whether or not any read succeeded. */
-export async function lastCostSnapshotAttempt(store: BatchRunner): Promise<number | null> {
-  const [rows] = await store.runBatch([{ sql: "SELECT position AS at FROM metric_watermarks WHERE name = 'cost-snapshots:attempted'" }]);
+export async function lastCostSnapshotAttempt(
+  store: BatchRunner,
+): Promise<number | null> {
+  const [rows] = await store.runBatch([
+    {
+      sql: "SELECT position AS at FROM metric_watermarks WHERE name = 'cost-snapshots:attempted'",
+    },
+  ]);
   const at = rows![0]?.at;
   return at === null || at === undefined ? null : Number(at);
 }
@@ -435,20 +524,27 @@ export async function latestCostSnapshots(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; from: number; to: number },
 ): Promise<CostSnapshot[]> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT app_id AS appId, pool_id AS poolId, max(observed_at) AS observedAt, monthly_cost AS monthlyCost
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT app_id AS appId, pool_id AS poolId, max(observed_at) AS observedAt, monthly_cost AS monthlyCost
       FROM cost_snapshots
       WHERE observed_at >= $from AND observed_at < $to
         AND ($all OR pool_id IN (SELECT value FROM json_each($pools)))
       GROUP BY app_id
       ORDER BY pool_id, app_id`,
-    args: {
-      $from: query.from, $to: query.to, $all: query.poolIds === "*" ? 1 : 0,
-      $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+      args: {
+        $from: query.from,
+        $to: query.to,
+        $all: query.poolIds === "*" ? 1 : 0,
+        $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+      },
     },
-  }]);
+  ]);
   return rows!.map((row) => ({
-    appId: String(row.appId), poolId: String(row.poolId), observedAt: Number(row.observedAt), monthlyCost: Number(row.monthlyCost),
+    appId: String(row.appId),
+    poolId: String(row.poolId),
+    observedAt: Number(row.observedAt),
+    monthlyCost: Number(row.monthlyCost),
   }));
 }
 
@@ -462,9 +558,22 @@ export async function latestCostSnapshots(
 export async function readUsagePods(
   store: BatchRunner,
   query: { poolIds: "*" | readonly string[]; from: number; to: number },
-): Promise<{ pods: Array<{ podId: string; poolId: string; region: string; size: string; activeFrom: number; activeUntil: number }>; lastCollectedAt: number | null }> {
+): Promise<{
+  pods: Array<{
+    podId: string;
+    poolId: string;
+    region: string;
+    size: string;
+    activeFrom: number;
+    activeUntil: number;
+  }>;
+  lastCollectedAt: number | null;
+}> {
   // Each statement gets only the parameters it uses, as Bunny Database requires.
-  const pools = { $all: query.poolIds === "*" ? 1 : 0, $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds) };
+  const pools = {
+    $all: query.poolIds === "*" ? 1 : 0,
+    $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+  };
   const unconfirmed = `(r.state IN ('starting', 'ready', 'draining') AND coalesce((
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + $confirm)`;
   const [pods, collected] = await store.runBatch([
@@ -474,7 +583,12 @@ export async function readUsagePods(
         FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
         WHERE (p.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND p.first_seen_at < $to
           AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
-      args: { ...pools, $from: query.from, $to: query.to, $confirm: confirmAfterMs },
+      args: {
+        ...pools,
+        $from: query.from,
+        $to: query.to,
+        $confirm: confirmAfterMs,
+      },
     },
     {
       sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w
@@ -487,9 +601,15 @@ export async function readUsagePods(
   const at = collected![0]?.at;
   return {
     pods: pods!.map((row) => ({
-      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
+      podId: String(row.podId),
+      poolId: String(row.poolId),
+      region: String(row.region),
+      size: String(row.size),
       activeFrom: Math.floor(Number(row.firstSeenAt) / minute) * minute,
-      activeUntil: Number(row.unconfirmed) === 1 ? query.to : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
+      activeUntil:
+        Number(row.unconfirmed) === 1
+          ? query.to
+          : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
     })),
     lastCollectedAt: at === null || at === undefined ? null : Number(at),
   };
@@ -499,17 +619,27 @@ export async function readUsagePods(
  * Per pool, how many runners with an app have never had a successful collection: their usage is unknown,
  * so it can't count as zero.
  */
-export async function unmeasuredApps(store: BatchRunner, poolIds: "*" | readonly string[], now: number): Promise<Map<string, number>> {
-  const [rows] = await store.runBatch([{
-    sql: `SELECT r.pool_id AS poolId, count(*) AS apps FROM runners AS r
+export async function unmeasuredApps(
+  store: BatchRunner,
+  poolIds: "*" | readonly string[],
+  now: number,
+): Promise<Map<string, number>> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT r.pool_id AS poolId, count(*) AS apps FROM runners AS r
       WHERE r.deleted_at IS NULL AND r.app_id IS NOT NULL AND r.state IN ('starting', 'ready', 'draining')
         AND NOT EXISTS (SELECT 1 FROM metric_watermarks WHERE name = 'collected:' || r.app_id)
         -- A runner created in the last few minutes simply hasn't had its first collection yet.
         AND r.created_at < $settled
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))
       GROUP BY r.pool_id`,
-    args: { $all: poolIds === "*" ? 1 : 0, $pools: JSON.stringify(poolIds === "*" ? [] : poolIds), $settled: now - 5 * 60_000 },
-  }]);
+      args: {
+        $all: poolIds === "*" ? 1 : 0,
+        $pools: JSON.stringify(poolIds === "*" ? [] : poolIds),
+        $settled: now - 5 * 60_000,
+      },
+    },
+  ]);
   return new Map(rows!.map((row) => [String(row.poolId), Number(row.apps)]));
 }
 
@@ -536,11 +666,17 @@ export interface PodUsageRow {
  */
 export async function readPodUsage(
   store: BatchRunner,
-  query: { tier: PodUsageRow["tier"]; poolIds: "*" | readonly string[]; from: number; to: number },
+  query: {
+    tier: PodUsageRow["tier"];
+    poolIds: "*" | readonly string[];
+    from: number;
+    to: number;
+  },
 ): Promise<PodUsageRow[]> {
   if (query.from >= query.to) return [];
-  const [rows] = await store.runBatch([{
-    sql: `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Unknown') AS size,
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Unknown') AS size,
         b.metric AS metric, b.tier AS tier,
         b.bucket_start AS bucketStart, b.average AS average, b.total AS total, b.expected_minutes AS expectedMinutes,
         b.complete_minutes AS completeMinutes, b.fetched_at AS fetchedAt
@@ -552,17 +688,28 @@ export async function readPodUsage(
         AND b.bucket_start >= $from AND b.bucket_start < $to
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))
       ORDER BY b.bucket_start, b.scope_id, b.metric`,
-    args: {
-      $tier: query.tier, $from: query.from, $to: query.to, $all: query.poolIds === "*" ? 1 : 0,
-      $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+      args: {
+        $tier: query.tier,
+        $from: query.from,
+        $to: query.to,
+        $all: query.poolIds === "*" ? 1 : 0,
+        $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+      },
     },
-  }]);
+  ]);
   return rows!.map((row) => ({
-    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
-    metric: row.metric as PodUsageRow["metric"], tier: row.tier as PodUsageRow["tier"],
-    bucketStart: Number(row.bucketStart), average: row.average === null ? null : Number(row.average),
+    podId: String(row.podId),
+    poolId: String(row.poolId),
+    region: String(row.region),
+    size: String(row.size),
+    metric: row.metric as PodUsageRow["metric"],
+    tier: row.tier as PodUsageRow["tier"],
+    bucketStart: Number(row.bucketStart),
+    average: row.average === null ? null : Number(row.average),
     total: row.total === null ? null : Number(row.total),
-    expectedMinutes: Number(row.expectedMinutes), completeMinutes: Number(row.completeMinutes), fetchedAt: Number(row.fetchedAt),
+    expectedMinutes: Number(row.expectedMinutes),
+    completeMinutes: Number(row.completeMinutes),
+    fetchedAt: Number(row.fetchedAt),
   }));
 }
 
@@ -573,20 +720,37 @@ export async function readPodUsage(
  */
 export async function readUsagePeriodInputs(
   store: BatchRunner,
-  query: { poolIds: "*" | readonly string[]; from: number; end: number; now: number },
+  query: {
+    poolIds: "*" | readonly string[];
+    from: number;
+    end: number;
+    now: number;
+  },
 ): Promise<{
   fiveMinuteMark: number | null;
   through: number;
   buckets: PodUsageRow[];
-  pods: Array<{ podId: string; poolId: string; region: string; size: string; activeFrom: number; activeUntil: number }>;
+  pods: Array<{
+    podId: string;
+    poolId: string;
+    region: string;
+    size: string;
+    activeFrom: number;
+    activeUntil: number;
+  }>;
   jobs: Array<{ poolId: string; size: string; jobs: number }>;
   lastCollectedAt: number | null;
   rateCards: RateCard[];
   unmeasured: Map<string, number>;
 }> {
-  const poolArgs = { $all: query.poolIds === "*" ? 1 : 0, $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds) };
+  const poolArgs = {
+    $all: query.poolIds === "*" ? 1 : 0,
+    $pools: JSON.stringify(query.poolIds === "*" ? [] : query.poolIds),
+  };
   const [watermarks, rateRows, unmeasuredRows] = await store.runBatch([
-    { sql: "SELECT name, position FROM metric_watermarks WHERE name IN ('rollup:five-minute', 'rollup:hourly')" },
+    {
+      sql: "SELECT name, position FROM metric_watermarks WHERE name IN ('rollup:five-minute', 'rollup:hourly')",
+    },
     {
       sql: `SELECT effective_from AS effectiveFrom, cpu_core_hour AS cpuCoreHour, ram_block_hour AS ramBlockHour,
           egress_gb AS egressGb, actor_id AS actorId, changed_at AS changedAt
@@ -602,11 +766,19 @@ export async function readUsagePeriodInputs(
       args: { ...poolArgs, $settled: query.now - 5 * 60_000 },
     },
   ]);
-  const marks = new Map(watermarks!.map((row) => [String(row.name), Number(row.position)]));
+  const marks = new Map(
+    watermarks!.map((row) => [String(row.name), Number(row.position)]),
+  );
   const fiveMinuteMark = marks.get("rollup:five-minute") ?? null;
   const hourlyMark = marks.get("rollup:hourly") ?? query.from;
-  const through = Math.max(query.from, Math.min(fiveMinuteMark ?? query.from, query.end, query.now));
-  const split = Math.max(query.from, Math.min(hourlyMark, Math.floor(through / hour) * hour));
+  const through = Math.max(
+    query.from,
+    Math.min(fiveMinuteMark ?? query.from, query.end, query.now),
+  );
+  const split = Math.max(
+    query.from,
+    Math.min(hourlyMark, Math.floor(through / hour) * hour),
+  );
 
   const bucketSql = `SELECT b.scope_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Unknown') AS size,
       b.metric AS metric, b.tier AS tier,
@@ -623,41 +795,75 @@ export async function readUsagePeriodInputs(
     SELECT position FROM metric_watermarks WHERE name = 'collected:' || p.app_id), 0) <= p.last_seen_at + $confirm)`;
 
   const statements: BatchStatement[] = [];
-  const hourlyIdx = query.from < split
-    ? statements.push({ sql: bucketSql, args: { ...poolArgs, $tier: "hourly", $from: query.from, $to: split } }) - 1 : -1;
-  const fiveIdx = split < through
-    ? statements.push({ sql: bucketSql, args: { ...poolArgs, $tier: "five-minute", $from: split, $to: through } }) - 1 : -1;
-  const podsIdx = statements.push({
-    sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Unknown') AS size,
+  const hourlyIdx =
+    query.from < split
+      ? statements.push({
+          sql: bucketSql,
+          args: { ...poolArgs, $tier: "hourly", $from: query.from, $to: split },
+        }) - 1
+      : -1;
+  const fiveIdx =
+    split < through
+      ? statements.push({
+          sql: bucketSql,
+          args: {
+            ...poolArgs,
+            $tier: "five-minute",
+            $from: split,
+            $to: through,
+          },
+        }) - 1
+      : -1;
+  const podsIdx =
+    statements.push({
+      sql: `SELECT p.pod_id AS podId, r.pool_id AS poolId, p.region AS region, coalesce(r.size_label, 'Unknown') AS size,
         p.first_seen_at AS firstSeenAt, p.last_seen_at AS lastSeenAt, ${unconfirmed} AS unconfirmed
       FROM pods AS p JOIN runners AS r ON r.runner_id = p.runner_id
       WHERE (p.last_seen_at >= $from - 60000 OR ${unconfirmed}) AND p.first_seen_at < $to
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
-    args: { ...poolArgs, $from: query.from, $to: through, $confirm: confirmAfterMs },
-  }) - 1;
-  const collectedIdx = statements.push({
-    sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w
+      args: {
+        ...poolArgs,
+        $from: query.from,
+        $to: through,
+        $confirm: confirmAfterMs,
+      },
+    }) - 1;
+  const collectedIdx =
+    statements.push({
+      sql: `SELECT max(w.position) AS at FROM metric_watermarks AS w
       JOIN runners AS r ON r.app_id = substr(w.name, 11)
       WHERE w.name >= 'collected:' AND w.name < 'collected;'
         AND ($all OR r.pool_id IN (SELECT value FROM json_each($pools)))`,
-    args: poolArgs,
-  }) - 1;
-  const jobsIdx = statements.push({
-    sql: `SELECT a.pool_id AS poolId, coalesce(a.size_label, r.size_label, 'Unknown') AS size, count(*) AS jobs
+      args: poolArgs,
+    }) - 1;
+  const jobsIdx =
+    statements.push({
+      sql: `SELECT a.pool_id AS poolId, coalesce(a.size_label, r.size_label, 'Unknown') AS size, count(*) AS jobs
       FROM analytics_jobs AS a LEFT JOIN runners AS r ON r.runner_id = a.runner_id
       WHERE a.finished_at >= $from AND a.finished_at < $to
         AND ($all OR a.pool_id IN (SELECT value FROM json_each($pools)))
       GROUP BY a.pool_id, coalesce(a.size_label, r.size_label, 'Unknown')`,
-    args: { ...poolArgs, $from: query.from, $to: Math.min(query.end, query.now) },
-  }) - 1;
+      args: {
+        ...poolArgs,
+        $from: query.from,
+        $to: Math.min(query.end, query.now),
+      },
+    }) - 1;
 
   const results = await store.runBatch(statements);
   const mapBucket = (row: Record<string, unknown>): PodUsageRow => ({
-    podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
-    metric: row.metric as PodUsageRow["metric"], tier: row.tier as PodUsageRow["tier"],
-    bucketStart: Number(row.bucketStart), average: row.average === null ? null : Number(row.average),
+    podId: String(row.podId),
+    poolId: String(row.poolId),
+    region: String(row.region),
+    size: String(row.size),
+    metric: row.metric as PodUsageRow["metric"],
+    tier: row.tier as PodUsageRow["tier"],
+    bucketStart: Number(row.bucketStart),
+    average: row.average === null ? null : Number(row.average),
     total: row.total === null ? null : Number(row.total),
-    expectedMinutes: Number(row.expectedMinutes), completeMinutes: Number(row.completeMinutes), fetchedAt: Number(row.fetchedAt),
+    expectedMinutes: Number(row.expectedMinutes),
+    completeMinutes: Number(row.completeMinutes),
+    fetchedAt: Number(row.fetchedAt),
   });
   const buckets: PodUsageRow[] = [
     ...(hourlyIdx >= 0 ? results[hourlyIdx]!.map(mapBucket) : []),
@@ -669,9 +875,15 @@ export async function readUsagePeriodInputs(
     through,
     buckets,
     pods: results[podsIdx]!.map((row) => ({
-      podId: String(row.podId), poolId: String(row.poolId), region: String(row.region), size: String(row.size),
+      podId: String(row.podId),
+      poolId: String(row.poolId),
+      region: String(row.region),
+      size: String(row.size),
       activeFrom: Math.floor(Number(row.firstSeenAt) / minute) * minute,
-      activeUntil: Number(row.unconfirmed) === 1 ? through : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
+      activeUntil:
+        Number(row.unconfirmed) === 1
+          ? through
+          : Math.floor(Number(row.lastSeenAt) / minute) * minute + minute,
     })),
     jobs: results[jobsIdx]!.map((row) => ({
       poolId: String(row.poolId),
@@ -680,9 +892,15 @@ export async function readUsagePeriodInputs(
     })),
     lastCollectedAt: at === null || at === undefined ? null : Number(at),
     rateCards: rateRows!.map((row) => ({
-      effectiveFrom: Number(row.effectiveFrom), cpuCoreHour: Number(row.cpuCoreHour), ramBlockHour: Number(row.ramBlockHour),
-      egressGb: Number(row.egressGb), actorId: String(row.actorId), changedAt: Number(row.changedAt),
+      effectiveFrom: Number(row.effectiveFrom),
+      cpuCoreHour: Number(row.cpuCoreHour),
+      ramBlockHour: Number(row.ramBlockHour),
+      egressGb: Number(row.egressGb),
+      actorId: String(row.actorId),
+      changedAt: Number(row.changedAt),
     })),
-    unmeasured: new Map(unmeasuredRows!.map((row) => [String(row.poolId), Number(row.apps)])),
+    unmeasured: new Map(
+      unmeasuredRows!.map((row) => [String(row.poolId), Number(row.apps)]),
+    ),
   };
 }

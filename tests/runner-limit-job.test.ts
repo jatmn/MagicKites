@@ -1,5 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -7,7 +14,8 @@ const limitJob = new URL("../runner/limit-job.py", import.meta.url).pathname;
 const cleanup: string[] = [];
 
 afterEach(() => {
-  for (const dir of cleanup.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of cleanup.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
 
 function tempDir(prefix: string): string {
@@ -101,7 +109,9 @@ for idx, p in enumerate(smalls):
 
   expect(existsSync(annotateLog)).toBe(true);
   const annotated = readFileSync(annotateLog, "utf8");
-  expect(annotated).toContain("args=annotate --style warning --context magickites-oom");
+  expect(annotated).toContain(
+    "args=annotate --style warning --context magickites-oom",
+  );
   expect(annotated).toContain("128 MiB");
 }, 15_000);
 
@@ -391,7 +401,18 @@ print(json.dumps(data))
 
   // 3. CPU-only leaves memory hints unset.
   const cpuOnly = Bun.spawnSync(
-    ["python3", "-I", limitJob, "--cpu-millis", "2000", "--", "python3", "-I", "-c", probe],
+    [
+      "python3",
+      "-I",
+      limitJob,
+      "--cpu-millis",
+      "2000",
+      "--",
+      "python3",
+      "-I",
+      "-c",
+      probe,
+    ],
     { env: { PATH: process.env.PATH } },
   );
   expect(cpuOnly.exitCode).toBe(0);
@@ -407,7 +428,18 @@ print(json.dumps(data))
 
   // 4. Memory-only leaves CPU hints unset.
   const memOnly = Bun.spawnSync(
-    ["python3", "-I", limitJob, "--memory-mib", "512", "--", "python3", "-I", "-c", probe],
+    [
+      "python3",
+      "-I",
+      limitJob,
+      "--memory-mib",
+      "512",
+      "--",
+      "python3",
+      "-I",
+      "-c",
+      probe,
+    ],
     { env: { PATH: process.env.PATH } },
   );
   expect(memOnly.exitCode).toBe(0);

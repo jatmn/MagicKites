@@ -48,7 +48,11 @@ When editing a pool in **Runner setup**, the dashboard sends `keepCredentialKeys
   "revision": 2,
   "remoteBuilder": {
     "buildkitHost": "tcp://builder-v2.example.internal:1234",
-    "keepCredentialKeys": ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_CERT", "BUILDKIT_TLS_KEY"]
+    "keepCredentialKeys": [
+      "BUILDKIT_TLS_CA",
+      "BUILDKIT_TLS_CERT",
+      "BUILDKIT_TLS_KEY"
+    ]
   }
 }
 ```
@@ -138,15 +142,15 @@ crane append \
 
 Route Buildkite queues based on what Bunny Magic Containers supports today:
 
-| Capability / workload | Bunny Magic Containers (MagicKites) | Existing non-Bunny runners |
-| --- | --- | --- |
-| **OS & architecture** | **Linux `x86_64` (`linux/amd64`)** | **Windows**, **macOS**, **`arm64`** |
-| **Compute size** | Up to **8 vCPU / 32 GiB RAM** per pod (1 vCPU / 4 GiB on trial accounts) | **Larger sizes (> 8 vCPU or > 32 GiB RAM)** |
-| **Accelerators** | CPU only | **GPU** workloads |
-| **Local Docker daemon** | **No local Docker daemon** (gVisor sandbox) | Local `dockerd`, Docker-in-Docker, Compose, Testcontainers |
-| **Container image builds** | Supported via **remote BuildKit builder** (`BUILDKIT_HOST` / `docker buildx --driver remote`) or native build + `crane` (no `RUN` steps) | Local `docker build` / `docker buildx` |
-| **Database / cache services** | Static sidecars on `localhost` ([sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance)) | Dynamic per-job Compose / Testcontainers |
-| **Temporary disk** | Fixed **10 GiB** per container (+ 64 GiB RAM-backed `/tmp`, optional 1–100 GB persistent volumes at 10 MB/s) | Larger local NVMe / EBS scratch disks |
+| Capability / workload         | Bunny Magic Containers (MagicKites)                                                                                                      | Existing non-Bunny runners                                 |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| **OS & architecture**         | **Linux `x86_64` (`linux/amd64`)**                                                                                                       | **Windows**, **macOS**, **`arm64`**                        |
+| **Compute size**              | Up to **8 vCPU / 32 GiB RAM** per pod (1 vCPU / 4 GiB on trial accounts)                                                                 | **Larger sizes (> 8 vCPU or > 32 GiB RAM)**                |
+| **Accelerators**              | CPU only                                                                                                                                 | **GPU** workloads                                          |
+| **Local Docker daemon**       | **No local Docker daemon** (gVisor sandbox)                                                                                              | Local `dockerd`, Docker-in-Docker, Compose, Testcontainers |
+| **Container image builds**    | Supported via **remote BuildKit builder** (`BUILDKIT_HOST` / `docker buildx --driver remote`) or native build + `crane` (no `RUN` steps) | Local `docker build` / `docker buildx`                     |
+| **Database / cache services** | Static sidecars on `localhost` ([sidecar guide](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance))      | Dynamic per-job Compose / Testcontainers                   |
+| **Temporary disk**            | Fixed **10 GiB** per container (+ 64 GiB RAM-backed `/tmp`, optional 1–100 GB persistent volumes at 10 MB/s)                             | Larger local NVMe / EBS scratch disks                      |
 
 Keep **Windows**, **macOS**, **`arm64`**, **GPU**, **> 8 vCPU / > 32 GiB**, and local Docker/Testcontainers jobs on your existing non-Bunny queues.
 

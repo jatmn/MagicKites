@@ -37,7 +37,12 @@ import {
   type SessionStore,
   type SubmissionState,
 } from "./contracts";
-import { GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
+import {
+  GuardFailedError,
+  type BatchRow,
+  type BatchRunner,
+  type BatchStatement,
+} from "./batch";
 
 export {
   ControlStoreBusyError,
@@ -70,14 +75,18 @@ function deferred<Result>(database: Database, work: () => Result): Result {
   }
 }
 
-const writeSqlPattern = /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|VACUUM|REINDEX|ATTACH|DETACH)\b/i;
+const writeSqlPattern =
+  /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|PRAGMA|VACUUM|REINDEX|ATTACH|DETACH)\b/i;
 
 function isReadOnlyBatch(statements: readonly BatchStatement[]): boolean {
-  return statements.every((statement) => !statement.guard && !writeSqlPattern.test(statement.sql));
+  return statements.every(
+    (statement) => !statement.guard && !writeSqlPattern.test(statement.sql),
+  );
 }
 
 function validateHolder(holderId: string): void {
-  if (!holderId.trim()) throw new RangeError("The lease holder ID must be nonempty");
+  if (!holderId.trim())
+    throw new RangeError("The lease holder ID must be nonempty");
 }
 
 function validateIdentity(lease: LeaseIdentity): void {
@@ -89,7 +98,11 @@ function validateIdentity(lease: LeaseIdentity): void {
 
 function expiry(now: number, ttlMs: number): number {
   const until = now + ttlMs;
-  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || !Number.isSafeInteger(until)) {
+  if (
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs < 1 ||
+    !Number.isSafeInteger(until)
+  ) {
     throw new RangeError("The lease TTL must produce a valid future timestamp");
   }
   return until;
@@ -105,8 +118,13 @@ const parameterNamesCache = new Map<string, Set<string>>();
 export function parameterNames(sql: string): Set<string> {
   let cached = parameterNamesCache.get(sql);
   if (cached) return cached;
-  const code = sql.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
-  cached = new Set(code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? []);
+  const code = sql.replace(
+    /'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|\/\*[\s\S]*?\*\//g,
+    " ",
+  );
+  cached = new Set(
+    code.match(/[$:@][A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*(?:\([^)]*\))?/g) ?? [],
+  );
   if (parameterNamesCache.size >= 512) {
     const first = parameterNamesCache.keys().next().value;
     if (first !== undefined) parameterNamesCache.delete(first);
@@ -127,15 +145,23 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   readonly #db: Database;
   readonly #clock: () => number;
 
-  constructor(filename: string, clock: () => number = Date.now, options: SqliteControlStoreOptions = {}) {
+  constructor(
+    filename: string,
+    clock: () => number = Date.now,
+    options: SqliteControlStoreOptions = {},
+  ) {
     this.#clock = clock;
     this.#db = new Database(filename);
     const busyTimeoutMs = options.busyTimeoutMs ?? 250;
     try {
       this.#db.run("PRAGMA foreign_keys = ON");
-      this.#db.run(`PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`);
-      if (options.journalMode) this.#db.run(`PRAGMA journal_mode = ${options.journalMode}`);
-      if (options.synchronous) this.#db.run(`PRAGMA synchronous = ${options.synchronous}`);
+      this.#db.run(
+        `PRAGMA busy_timeout = ${Math.max(0, Math.trunc(busyTimeoutMs))}`,
+      );
+      if (options.journalMode)
+        this.#db.run(`PRAGMA journal_mode = ${options.journalMode}`);
+      if (options.synchronous)
+        this.#db.run(`PRAGMA synchronous = ${options.synchronous}`);
       this.#db.run("PRAGMA temp_store = MEMORY");
       immediate(this.#db, () => this.#db.exec(bootstrap));
     } catch (error) {
@@ -160,12 +186,16 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
     validateHolder(holderId);
     return immediate(this.#db, () => {
       const now = this.#now();
-      return this.#db.query<ManagerLease, [string, number, number]>(`
+      return this.#db
+        .query<ManagerLease, [string, number, number]>(
+          `
         UPDATE manager_lease
         SET holder_id = ?, lease_until = ?, fence = fence + 1, last_heartbeat_at = NULL
         WHERE id = 1 AND (lease_until IS NULL OR lease_until <= ?)
         RETURNING holder_id AS holderId, fence, lease_until AS leaseUntil
-      `).get(holderId, expiry(now, ttlMs), now);
+      `,
+        )
+        .get(holderId, expiry(now, ttlMs), now);
     });
   }
 
@@ -173,29 +203,47 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
     validateIdentity(lease);
     return immediate(this.#db, () => {
       const now = this.#now();
-      return this.#db.query<ManagerLease, [number, string, number, number]>(`
+      return this.#db
+        .query<ManagerLease, [number, string, number, number]>(
+          `
         UPDATE manager_lease
         SET lease_until = max(lease_until, ?)
         WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
         RETURNING holder_id AS holderId, fence, lease_until AS leaseUntil
-      `).get(expiry(now, ttlMs), lease.holderId, lease.fence, now);
+      `,
+        )
+        .get(expiry(now, ttlMs), lease.holderId, lease.fence, now);
     });
   }
 
   releaseLease(lease: LeaseIdentity): boolean {
     validateIdentity(lease);
-    return immediate(this.#db, () => this.#db.query<unknown, [string, number, number]>(`
+    return immediate(
+      this.#db,
+      () =>
+        this.#db
+          .query<unknown, [string, number, number]>(
+            `
       UPDATE manager_lease
       SET holder_id = NULL, lease_until = NULL
       WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
-    `).run(lease.holderId, lease.fence, this.#now()).changes === 1);
+    `,
+          )
+          .run(lease.holderId, lease.fence, this.#now()).changes === 1,
+    );
   }
 
   #hasLeaseAt(lease: LeaseIdentity, now: number): boolean {
-    return this.#db.query<unknown, [string, number, number]>(`
+    return (
+      this.#db
+        .query<unknown, [string, number, number]>(
+          `
       SELECT id FROM manager_lease
       WHERE id = 1 AND holder_id = ? AND fence = ? AND lease_until > ?
-    `).get(lease.holderId, lease.fence, now) !== null;
+    `,
+        )
+        .get(lease.holderId, lease.fence, now) !== null
+    );
   }
 
   applyMigrations(lease: LeaseIdentity): boolean {
@@ -204,12 +252,21 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
       const now = this.#now();
       if (!this.#hasLeaseAt(lease, now)) return false;
 
-      const applied = this.#db.query<{ version: number }, []>(`
+      const applied = this.#db
+        .query<{ version: number }, []>(
+          `
         SELECT version FROM schema_migrations ORDER BY version
-      `).all();
+      `,
+        )
+        .all();
       // Versions past this binary's list come from a newer manager. Migrations
       // are additive, so an older image can roll back onto that schema.
-      if (applied.some(({ version }, index) => index < migrations.length && migrations[index]!.version !== version)) {
+      if (
+        applied.some(
+          ({ version }, index) =>
+            index < migrations.length && migrations[index]!.version !== version,
+        )
+      ) {
         throw new IncompatibleMigrationHistoryError();
       }
 
@@ -233,7 +290,9 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
   }
 
   async find(tokenHash: string): Promise<SessionRecord | null> {
-    const row = this.#db.query<SessionRow, [Uint8Array]>(findSessionSql).get(sessionDigest(tokenHash));
+    const row = this.#db
+      .query<SessionRow, [Uint8Array]>(findSessionSql)
+      .get(sessionDigest(tokenHash));
     return readSession(row);
   }
 
@@ -253,11 +312,15 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
       const now = this.#now();
       return statements.map((statement) => {
         const sql = statement.sql.replaceAll("{{now}}", "$__now");
-        const args = { ...statement.args, ...(sql.includes("$__now") ? { $__now: now } : {}) };
+        const args = {
+          ...statement.args,
+          ...(sql.includes("$__now") ? { $__now: now } : {}),
+        };
         // Bunny Database refuses a parameter its statement doesn't use, so refuse it here too.
         const bound = parameterNames(sql);
         const unused = Object.keys(args).find((name) => !bound.has(name));
-        if (unused) throw new RangeError(`Statement has no parameter ${unused}`);
+        if (unused)
+          throw new RangeError(`Statement has no parameter ${unused}`);
         try {
           return this.#db.query<BatchRow, [typeof args]>(sql).all(args);
         } catch (error) {
@@ -270,34 +333,43 @@ export class SqliteControlStore implements SessionStore, BatchRunner {
 
   listPools(selection: PoolSelection): PoolRecord[] {
     const args = listPoolsArgs(selection);
-    return deferred(this.#db, () => assemblePools(
-      this.#db.query<PoolRecordRow, [typeof args]>(listPoolsSql).all(args),
-      this.#db.query<RunnerRecordRow, [typeof args]>(listRunnersSql).all(args),
-    ));
+    return deferred(this.#db, () =>
+      assemblePools(
+        this.#db.query<PoolRecordRow, [typeof args]>(listPoolsSql).all(args),
+        this.#db
+          .query<RunnerRecordRow, [typeof args]>(listRunnersSql)
+          .all(args),
+      ),
+    );
   }
 
   // The caller authorizes every request, including replays, and hashes the validated action.
   submitOperation(command: OperationSubmission): OperationSubmissionResult {
     return immediate(this.#db, () => {
       // A fenced submission commits only while its lease is held, in the same transaction.
-      if (command.fence && !this.#hasLeaseAt(command.fence, this.#now())) return { status: "lease_lost" };
-      const state = this.#db.query<SubmissionState, [ReturnType<typeof submissionStateArgs>]>(
-        submissionStateSql,
-      ).get(submissionStateArgs(command));
+      if (command.fence && !this.#hasLeaseAt(command.fence, this.#now()))
+        return { status: "lease_lost" };
+      const state = this.#db
+        .query<SubmissionState, [ReturnType<typeof submissionStateArgs>]>(
+          submissionStateSql,
+        )
+        .get(submissionStateArgs(command));
       const existing = alreadyDecided(command, state ?? undefined);
       if (existing) return existing;
 
       const operationId = crypto.randomUUID();
-      const insert = this.#db.query(insertOperationSql).run(
-        insertOperationArgs(command, operationId, this.#now()),
-      );
-      if (insert.changes !== 1) throw new Error("The operation was not inserted");
+      const insert = this.#db
+        .query(insertOperationSql)
+        .run(insertOperationArgs(command, operationId, this.#now()));
+      if (insert.changes !== 1)
+        throw new Error("The operation was not inserted");
 
       const advance = this.#db.query(advanceRevisionSql).run({
         $poolId: command.poolId,
         $expectedRevision: command.expectedRevision,
       });
-      if (advance.changes !== 1) throw new Error("The pool revision did not advance");
+      if (advance.changes !== 1)
+        throw new Error("The pool revision did not advance");
       return { status: "accepted", operationId, replayed: false };
     });
   }

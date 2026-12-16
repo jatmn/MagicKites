@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -86,8 +94,12 @@ test("post-job cleanup wipes build checkout (including read-only files), job tmp
   expect(existsSync(join(dotCache, "bun.bin"))).toBe(false);
 
   // Preinstalled layer and opted-in git mirror stay intact.
-  expect(readFileSync(join(box.toolchain, "bun"), "utf8")).toBe("preinstalled-binary");
-  expect(readFileSync(join(gitMirrors, "repo.git"), "utf8")).toBe("mirror-data");
+  expect(readFileSync(join(box.toolchain, "bun"), "utf8")).toBe(
+    "preinstalled-binary",
+  );
+  expect(readFileSync(join(gitMirrors, "repo.git"), "utf8")).toBe(
+    "mirror-data",
+  );
 
   // Cleanup state records ok outcome and post-cleanup byte count.
   const stateText = readFileSync(join(box.state, "cleanup.state"), "utf8");
@@ -128,8 +140,12 @@ test("pre-job ephemeral usage guard cleans recoverable leftovers and refuses job
     BK_BUNNY_EPHEMERAL_LIMIT_BYTES: String(100 * 1024),
   });
   expect(refused.exitCode).toBe(1);
-  expect(refused.stderr.toString()).toContain("refusing job to avoid pod eviction");
-  expect(readFileSync(join(box.state, "cleanup.state"), "utf8")).toContain("disk_guard=exceeded");
+  expect(refused.stderr.toString()).toContain(
+    "refusing job to avoid pod eviction",
+  );
+  expect(readFileSync(join(box.state, "cleanup.state"), "utf8")).toContain(
+    "disk_guard=exceeded",
+  );
 });
 
 test("telemetry reporter includes cleanupOutcome, postCleanupBytes, and ephemeralUsedBytes after post-job cleanup", async () => {
@@ -172,7 +188,11 @@ test("telemetry reporter includes cleanupOutcome, postCleanupBytes, and ephemera
     expect(await proc.exited).toBe(0);
     expect(reports).toHaveLength(1);
     const report = reports[0] as {
-      sample: { cleanupOutcome?: string; postCleanupBytes?: number; ephemeralUsedBytes?: number };
+      sample: {
+        cleanupOutcome?: string;
+        postCleanupBytes?: number;
+        ephemeralUsedBytes?: number;
+      };
     };
     expect(report.sample.cleanupOutcome).toBe("ok");
     expect(typeof report.sample.postCleanupBytes).toBe("number");
@@ -183,8 +203,12 @@ test("telemetry reporter includes cleanupOutcome, postCleanupBytes, and ephemera
 });
 
 test("global pre-exit and environment hooks wire bunny-cleanup-job cleanly", () => {
-  expect(readFileSync(preExitHook, "utf8")).toContain("/usr/local/bin/bunny-cleanup-job --post-job");
-  expect(readFileSync(environmentHook, "utf8")).toContain("/usr/local/bin/bunny-cleanup-job --pre-job");
+  expect(readFileSync(preExitHook, "utf8")).toContain(
+    "/usr/local/bin/bunny-cleanup-job --post-job",
+  );
+  expect(readFileSync(environmentHook, "utf8")).toContain(
+    "/usr/local/bin/bunny-cleanup-job --pre-job",
+  );
 });
 
 test("measure_ephemeral_bytes counts /tmp by default even when BK_BUNNY_SYSTEM_TMP_DIR is unset", () => {

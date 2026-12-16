@@ -1,6 +1,6 @@
 name: MagicKites CodeQL Config
 paths-ignore:
-  - '**/*.test.ts'
-  - '**/*.test.tsx'
-  - '**/*.test.mjs'
-  - 'tests/**'
+  - "**/*.test.ts"
+  - "**/*.test.tsx"
+  - "**/*.test.mjs"
+  - "tests/**"

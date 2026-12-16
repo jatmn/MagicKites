@@ -1,4 +1,7 @@
-import { analyticsMetrics, type AnalyticsMetric } from "../../packages/metrics/analytics.ts";
+import {
+  analyticsMetrics,
+  type AnalyticsMetric,
+} from "../../packages/metrics/analytics.ts";
 
 export interface LabelSpec {
   label: string;
@@ -28,7 +31,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   draining: {
     label: analyticsMetrics.draining.label,
-    tooltip: "Runners finishing their current job before shutting down (draining).",
+    tooltip:
+      "Runners finishing their current job before shutting down (draining).",
   },
   busy: {
     label: analyticsMetrics.busy.label,
@@ -48,7 +52,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   registration: {
     label: analyticsMetrics.registration.label,
-    tooltip: "Time from creating a runner until its first verified Buildkite connection (registration time).",
+    tooltip:
+      "Time from creating a runner until its first verified Buildkite connection (registration time).",
   },
   jobs: {
     label: analyticsMetrics.jobs.label,
@@ -68,7 +73,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   successRate: {
     label: analyticsMetrics.successRate.label,
-    tooltip: "Share of non-canceled completed jobs that passed, from Buildkite.",
+    tooltip:
+      "Share of non-canceled completed jobs that passed, from Buildkite.",
   },
   timedOutJobs: {
     label: analyticsMetrics.timedOutJobs.label,
@@ -96,7 +102,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   ephemeralStorageBytes: {
     label: analyticsMetrics.ephemeralStorageBytes.label,
-    tooltip: "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
+    tooltip:
+      "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
   },
   outboundBytes: {
     label: analyticsMetrics.outboundBytes.label,
@@ -112,7 +119,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   deferred: {
     label: analyticsMetrics.deferred.label,
-    tooltip: "Actions postponed by a pool or fleet limit, budget, or wait timer.",
+    tooltip:
+      "Actions postponed by a pool or fleet limit, budget, or wait timer.",
   },
   errors: {
     label: analyticsMetrics.errors.label,
@@ -132,7 +140,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   runnerHours: {
     label: analyticsMetrics.runnerHours.label,
-    tooltip: "Total hours runners were running during the selected range, from Bunny.",
+    tooltip:
+      "Total hours runners were running during the selected range, from Bunny.",
   },
   lifetime: {
     label: analyticsMetrics.lifetime.label,
@@ -144,7 +153,8 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   cumulativeCost: {
     label: analyticsMetrics.cumulativeCost.label,
-    tooltip: "Running total of estimated cost across measured periods. Gaps are not filled.",
+    tooltip:
+      "Running total of estimated cost across measured periods. Gaps are not filled.",
   },
   busyCost: {
     label: analyticsMetrics.busyCost.label,
@@ -160,23 +170,28 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   perBuildMinute: {
     label: analyticsMetrics.perBuildMinute.label,
-    tooltip: "Estimated cost divided by completed build minutes in each period.",
+    tooltip:
+      "Estimated cost divided by completed build minutes in each period.",
   },
   oomKills: {
     label: analyticsMetrics.oomKills.label,
-    tooltip: "Jobs stopped by the Linux out-of-memory (OOM) killer, as reported by the runner. For diagnosis only; never used for billing or scaling.",
+    tooltip:
+      "Jobs stopped by the Linux out-of-memory (OOM) killer, as reported by the runner. For diagnosis only; never used for billing or scaling.",
   },
   cpuThrottled: {
     label: analyticsMetrics.cpuThrottled.label,
-    tooltip: "Time jobs spent CPU-throttled by the CPU limit, as reported by the runner. For diagnosis only.",
+    tooltip:
+      "Time jobs spent CPU-throttled by the CPU limit, as reported by the runner. For diagnosis only.",
   },
   checkoutSeconds: {
     label: analyticsMetrics.checkoutSeconds.label,
-    tooltip: "Time spent downloading repository code (git checkout), as reported by the runner.",
+    tooltip:
+      "Time spent downloading repository code (git checkout), as reported by the runner.",
   },
   artifactSeconds: {
     label: analyticsMetrics.artifactSeconds.label,
-    tooltip: "Time spent uploading and downloading Buildkite artifacts, as reported by the runner.",
+    tooltip:
+      "Time spent uploading and downloading Buildkite artifacts, as reported by the runner.",
   },
   jobPeakMemory: {
     label: analyticsMetrics.jobPeakMemory.label,
@@ -184,11 +199,15 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   jobDiskGrowth: {
     label: analyticsMetrics.jobDiskGrowth.label,
-    tooltip: "Temporary disk space added while a job ran, as reported by the runner.",
+    tooltip:
+      "Temporary disk space added while a job ran, as reported by the runner.",
   },
 };
 
-export const metricGroupLabels: Record<typeof analyticsMetrics[AnalyticsMetric]["type"], string> = {
+export const metricGroupLabels: Record<
+  (typeof analyticsMetrics)[AnalyticsMetric]["type"],
+  string
+> = {
   utilization: "Runners",
   registration: "Startup time",
   jobs: "Jobs",
@@ -249,7 +268,8 @@ export const analyticsKpiLabels = {
   },
   queueDepth: {
     label: "Jobs waiting",
-    tooltip: "Waiting jobs across queues, alongside typical (p50) and slowest 5% (p95) wait for a runner.",
+    tooltip:
+      "Waiting jobs across queues, alongside typical (p50) and slowest 5% (p95) wait for a runner.",
   },
   jobs: {
     label: "Jobs in this period",
@@ -265,31 +285,38 @@ export const analyticsKpiLabels = {
   },
   cost: {
     label: "Cost",
-    tooltip: "Estimated Bunny usage priced by your active prices for the current UTC month and today.",
+    tooltip:
+      "Estimated Bunny usage priced by your active prices for the current UTC month and today.",
   },
   costToday: {
     label: "Cost today (UTC)",
-    tooltip: "Estimated Bunny usage priced by your active prices since 00:00 UTC.",
+    tooltip:
+      "Estimated Bunny usage priced by your active prices since 00:00 UTC.",
   },
   costMonth: {
     label: "Cost this month so far",
-    tooltip: "Estimated Bunny usage priced by your active prices for the current UTC month.",
+    tooltip:
+      "Estimated Bunny usage priced by your active prices for the current UTC month.",
   },
   successRate: {
     label: "Success rate",
-    tooltip: "Share of non-canceled completed jobs that passed, from Buildkite.",
+    tooltip:
+      "Share of non-canceled completed jobs that passed, from Buildkite.",
   },
   jobDuration: {
     label: "Job duration (typical / slowest 5%)",
-    tooltip: "p50 = typical (median); p95 = the slowest 5% of completed jobs in this period.",
+    tooltip:
+      "p50 = typical (median); p95 = the slowest 5% of completed jobs in this period.",
   },
   queueWait: {
     label: "Wait for a runner (typical / slowest 5%)",
-    tooltip: "p50 = typical (median); p95 = the slowest 5% of time jobs waited in Buildkite.",
+    tooltip:
+      "p50 = typical (median); p95 = the slowest 5% of time jobs waited in Buildkite.",
   },
   timeUntilReady: {
     label: "Time until a runner is ready (typical / slowest 5%)",
-    tooltip: "p50 = typical (median); p95 = the slowest 5% of registration time from runner creation to Buildkite connection.",
+    tooltip:
+      "p50 = typical (median); p95 = the slowest 5% of registration time from runner creation to Buildkite connection.",
   },
   timeSpentIdle: {
     label: "Time spent idle",
@@ -297,7 +324,8 @@ export const analyticsKpiLabels = {
   },
   limitHits: {
     label: "Memory and CPU limit hits",
-    tooltip: "Out-of-memory (OOM) kills and CPU-throttled time reported by runners. For diagnosis only; never used for billing or scaling.",
+    tooltip:
+      "Out-of-memory (OOM) kills and CPU-throttled time reported by runners. For diagnosis only; never used for billing or scaling.",
   },
   runningContainers: {
     label: "Runners now",
@@ -305,11 +333,13 @@ export const analyticsKpiLabels = {
   },
   runnerHours: {
     label: "Runner hours in this period",
-    tooltip: "Total hours runners were running in the selected range, from Bunny.",
+    tooltip:
+      "Total hours runners were running in the selected range, from Bunny.",
   },
   cpuAverage: {
     label: "CPU average",
-    tooltip: "Latest average CPU cores used across running runners, from Bunny.",
+    tooltip:
+      "Latest average CPU cores used across running runners, from Bunny.",
   },
   memoryAverage: {
     label: "Memory average",
@@ -317,15 +347,18 @@ export const analyticsKpiLabels = {
   },
   runnerDisk: {
     label: "Runner disk (temporary)",
-    tooltip: "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
+    tooltip:
+      "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
   },
   activeRegions: {
     label: "Active regions",
-    tooltip: "Distinct Bunny regions with runner activity in the selected range.",
+    tooltip:
+      "Distinct Bunny regions with runner activity in the selected range.",
   },
   dataSentOut: {
     label: "Data sent out",
-    tooltip: "Total network traffic leaving the runners (egress) in the selected range, from Bunny.",
+    tooltip:
+      "Total network traffic leaving the runners (egress) in the selected range, from Bunny.",
   },
   scalingChanges: {
     label: "Scale-up and scale-down actions",
@@ -333,11 +366,13 @@ export const analyticsKpiLabels = {
   },
   completedActions: {
     label: "Completed actions",
-    tooltip: "Scaling and runner actions that finished without error in the selected range.",
+    tooltip:
+      "Scaling and runner actions that finished without error in the selected range.",
   },
   delayedActions: {
     label: "Postponed actions",
-    tooltip: "Actions postponed by pool or fleet limits, budgets, or wait timers.",
+    tooltip:
+      "Actions postponed by pool or fleet limits, budgets, or wait timers.",
   },
   failedActions: {
     label: "Failed and timed-out actions",
@@ -347,14 +382,17 @@ export const analyticsKpiLabels = {
 
 export const analyticsMetaLabels = {
   runnerReportedBadge: "Reported by the runner",
-  runnerReportedTooltip: "Measured inside the job, for diagnosis only; never used for billing or scaling.",
+  runnerReportedTooltip:
+    "Measured inside the job, for diagnosis only; never used for billing or scaling.",
   gapsNote: "Gaps mean no data was collected",
   pointInterval: (bucket: string) => `Each point = ${bucket}`,
   noMeasurements: "No measurements for this range",
   fullRangeToggle: "Full range",
   someUsageNotPriced: "some usage not priced",
-  partialCostTooltip: "Some usage in this period didn't have a price set or measurements yet.",
-  missingCostTooltip: "Cost isn't available yet: missing usage measurements or Bunny prices.",
+  partialCostTooltip:
+    "Some usage in this period didn't have a price set or measurements yet.",
+  missingCostTooltip:
+    "Cost isn't available yet: missing usage measurements or Bunny prices.",
   eventMarkersLabel: "Show activity markers",
   eventMarkersTooltip: "Dots for scaling, setting and version changes.",
   recentDataPoints: "Recent data points",
@@ -362,7 +400,8 @@ export const analyticsMetaLabels = {
   savedHistory: "Saved history",
   singleChart: "Single chart",
   previousPeriodSuffix: " (previous period)",
-  separatePeriodsNote: "Current and previous periods are shown separately because they cover different lengths of time.",
+  separatePeriodsNote:
+    "Current and previous periods are shown separately because they cover different lengths of time.",
   addPricesLink: "Add your Bunny prices in Costs to see costs",
 } as const;
 
@@ -392,9 +431,11 @@ export const commandStripLabels = {
   runners: "Runners working",
   runnersTooltip: "Busy / idle / connected, as Buildkite reports them.",
   fleetCpu: "CPU in use",
-  fleetCpuTooltip: "CPU used across running runners compared to their configured limit, from Bunny.",
+  fleetCpuTooltip:
+    "CPU used across running runners compared to their configured limit, from Bunny.",
   fleetRam: "Memory in use",
-  fleetRamTooltip: "Memory used across running runners compared to their configured limit, from Bunny.",
+  fleetRamTooltip:
+    "Memory used across running runners compared to their configured limit, from Bunny.",
   shuttingDown: "Shutting down",
   shuttingDownTooltip: "Finishing current jobs, then stopping (draining).",
   poolsNeedingAttention: "Pools needing attention",
@@ -413,13 +454,20 @@ export const runnerCsvDiskLabels = {
 /** Plain-language display unit for chart axes and tooltips. */
 export function displayUnit(unit: string): string {
   switch (unit) {
-    case "pods": return "runners";
-    case "kills": return "jobs";
-    case "operations": return "actions";
-    case "provider value": return "USD";
-    case "GiB": return "GB";
-    case "MiB": return "MB";
-    default: return unit;
+    case "pods":
+      return "runners";
+    case "kills":
+      return "jobs";
+    case "operations":
+      return "actions";
+    case "provider value":
+      return "USD";
+    case "GiB":
+      return "GB";
+    case "MiB":
+      return "MB";
+    default:
+      return unit;
   }
 }
 

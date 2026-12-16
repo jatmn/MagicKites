@@ -1,19 +1,28 @@
 /** Hash sorted IDs so the confirmation binds to the runner set regardless of order. */
-export async function runnerSetDigest(runnerIds: readonly string[]): Promise<string> {
-  const encoded = new TextEncoder().encode(JSON.stringify([...runnerIds].sort()));
+export async function runnerSetDigest(
+  runnerIds: readonly string[],
+): Promise<string> {
+  const encoded = new TextEncoder().encode(
+    JSON.stringify([...runnerIds].sort()),
+  );
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 export interface MaintenancePreviewPool {
   readonly id: string;
-  readonly runners: readonly { readonly id: string; readonly state: string }[] | null;
+  readonly runners:
+    readonly { readonly id: string; readonly state: string }[] | null;
 }
 
 export interface MaintenancePreviewRow {
   readonly runner: { readonly id: string; readonly state: string };
   readonly state: string;
-  readonly agent: { readonly job: { readonly id: string; readonly label: string } | null } | null;
+  readonly agent: {
+    readonly job: { readonly id: string; readonly label: string } | null;
+  } | null;
 }
 
 export interface MaintenanceImpactSummary {
@@ -64,8 +73,15 @@ export function summarizeMaintenanceImpact(
           runnerHasJobId = true;
         }
       }
-      const isDraining = runner.state === "draining" || runnerRows.some((row) => row.state === "Draining");
-      const isBusy = runnerRows.some((row) => row.state === "Busy" || row.state === "Running job" || Boolean(row.agent?.job));
+      const isDraining =
+        runner.state === "draining" ||
+        runnerRows.some((row) => row.state === "Draining");
+      const isBusy = runnerRows.some(
+        (row) =>
+          row.state === "Busy" ||
+          row.state === "Running job" ||
+          Boolean(row.agent?.job),
+      );
       if (isDraining) {
         drainingRunners++;
         if (isBusy && !runnerHasJobId) unattributedBusyRunners++;
@@ -74,7 +90,11 @@ export function summarizeMaintenanceImpact(
         if (!runnerHasJobId) unattributedBusyRunners++;
       } else if (runnerRows.some((row) => row.state === "Paused")) {
         pausedRunners++;
-      } else if (runnerRows.some((row) => row.state === "Idle" || row.state === "Connected")) {
+      } else if (
+        runnerRows.some(
+          (row) => row.state === "Idle" || row.state === "Connected",
+        )
+      ) {
         idleRunners++;
       } else {
         otherRunners++;

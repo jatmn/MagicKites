@@ -2,15 +2,43 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { describeActivity, safeAlertLink } from "./activity-model.ts";
-import { dashboardHref, parseDashboardRoute, resolveGoShortcut } from "./dashboard-navigation.ts";
+import {
+  dashboardHref,
+  parseDashboardRoute,
+  resolveGoShortcut,
+} from "./dashboard-navigation.ts";
 import { PoolDirectory } from "./dashboard-pages.tsx";
 import { createFleetRoutes } from "../manager/fleet/routes.ts";
-import { containerRows, matchesQuickStatus, type ContainerRow, type FleetResponse, type Pool, type PoolState } from "./fleet-model.ts";
-import { PoolOverview, poolOverviewPath, runnerSegments } from "./pool-overview.tsx";
+import {
+  containerRows,
+  matchesQuickStatus,
+  type ContainerRow,
+  type FleetResponse,
+  type Pool,
+  type PoolState,
+} from "./fleet-model.ts";
+import {
+  PoolOverview,
+  poolOverviewPath,
+  runnerSegments,
+} from "./pool-overview.tsx";
 import { queries } from "./queries.ts";
-import { initialRunnerTableState, PoolsPanel, RunnerTable } from "./fleet-view.tsx";
-import { DrilldownKpis, OverviewStatusHeader, summarizeLiveQueue } from "./history.tsx";
-import type { JobsResponse, JobsSession, PoolQueueSummaryView, RunningJobView } from "./jobs-model.ts";
+import {
+  initialRunnerTableState,
+  PoolsPanel,
+  RunnerTable,
+} from "./fleet-view.tsx";
+import {
+  DrilldownKpis,
+  OverviewStatusHeader,
+  summarizeLiveQueue,
+} from "./history.tsx";
+import type {
+  JobsResponse,
+  JobsSession,
+  PoolQueueSummaryView,
+  RunningJobView,
+} from "./jobs-model.ts";
 import { createJobs, JobsPanel, readReorderResponse } from "./jobs.tsx";
 import { RunnerDetail } from "./runner-detail.tsx";
 import { IconButton } from "./ui/icon-button.tsx";
@@ -20,7 +48,13 @@ const managerSession: JobsSession = {
   pools: "*",
   csrfToken: "csrf-token",
   capabilities: {
-    pool: ["view-status", "pause-agent", "resume-agent", "scale", "replace-runner"],
+    pool: [
+      "view-status",
+      "pause-agent",
+      "resume-agent",
+      "scale",
+      "replace-runner",
+    ],
     installation: ["pause-fleet"],
   },
 };
@@ -34,7 +68,8 @@ const sampleRunning: RunningJobView = {
   pipelineName: "App CI",
   repository: "acme/app",
   label: "Unit tests",
-  webUrl: "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000101",
+  webUrl:
+    "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000101",
   poolId: "pool-a",
   poolName: "Linux CI",
   queue: "ci-linux",
@@ -68,15 +103,17 @@ const samplePoolSummary: PoolQueueSummaryView = {
   canStartRunner: true,
   inFlight: 1,
   effectiveOperatingMaximum: 4,
-  currentJobs: [{
-    id: sampleRunning.id,
-    label: sampleRunning.label,
-    webUrl: sampleRunning.webUrl,
-    startedAt: sampleRunning.startedAt,
-    runnerId: sampleRunning.runnerId,
-    runnerName: sampleRunning.runnerName,
-    pipelineName: sampleRunning.pipelineName,
-  }],
+  currentJobs: [
+    {
+      id: sampleRunning.id,
+      label: sampleRunning.label,
+      webUrl: sampleRunning.webUrl,
+      startedAt: sampleRunning.startedAt,
+      runnerId: sampleRunning.runnerId,
+      runnerName: sampleRunning.runnerName,
+      pipelineName: sampleRunning.pipelineName,
+    },
+  ],
 };
 
 const sampleJobsResponse: JobsResponse = {
@@ -92,7 +129,8 @@ const sampleJobsResponse: JobsResponse = {
       pipelineName: "App CI",
       repository: "acme/app",
       label: "Lint",
-      webUrl: "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000102",
+      webUrl:
+        "https://buildkite.com/acme/app/builds/42#00000000-0000-4000-8000-000000000102",
       poolId: "pool-a",
       poolName: "Linux CI",
       queue: "ci-linux",
@@ -112,7 +150,8 @@ const sampleJobsResponse: JobsResponse = {
       pipelineName: "App CI",
       repository: "acme/app",
       label: "Package",
-      webUrl: "https://buildkite.com/acme/app/builds/43#00000000-0000-4000-8000-000000000103",
+      webUrl:
+        "https://buildkite.com/acme/app/builds/43#00000000-0000-4000-8000-000000000103",
       poolId: "pool-a",
       poolName: "Linux CI",
       queue: "ci-linux",
@@ -134,7 +173,8 @@ const sampleJobsResponse: JobsResponse = {
       repository: "acme/app",
       label: "Integration",
       state: "failed",
-      webUrl: "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000104",
+      webUrl:
+        "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000104",
       poolId: "pool-a",
       poolName: "Linux CI",
       queue: "ci-linux",
@@ -153,7 +193,8 @@ const sampleJobsResponse: JobsResponse = {
       repository: "acme/app",
       label: "E2E",
       state: "canceled",
-      webUrl: "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000105",
+      webUrl:
+        "https://buildkite.com/acme/app/builds/41#00000000-0000-4000-8000-000000000105",
       poolId: "pool-a",
       poolName: "Linux CI",
       queue: "ci-linux",
@@ -171,8 +212,14 @@ const sampleJobsResponse: JobsResponse = {
 };
 
 test("JobsPanel renders running jobs, waiting queue, recent failed retries, and ensures every icon button has aria-label and title", () => {
-  const html = renderToStaticMarkup(<JobsPanel data={sampleJobsResponse} session={managerSession} />);
-  expect(html).toContain('href="#/jobs/build?source=buildkite&amp;build=' + sampleRunning.buildId + '"');
+  const html = renderToStaticMarkup(
+    <JobsPanel data={sampleJobsResponse} session={managerSession} />,
+  );
+  expect(html).toContain(
+    'href="#/jobs/build?source=buildkite&amp;build=' +
+      sampleRunning.buildId +
+      '"',
+  );
 
   // Running job content
   expect(html).toContain("Running jobs");
@@ -199,7 +246,11 @@ test("JobsPanel renders running jobs, waiting queue, recent failed retries, and 
   expect(html.toLowerCase()).not.toContain("ceiling");
 
   // Every rendered icon button (button or anchor) MUST carry non-empty aria-label and title, plus aria-hidden SVG.
-  const iconControls = [...html.matchAll(/<(?:button|a)\b[^>]*class="[^"]*\bicon-button\b[^"]*"[^>]*>/g)];
+  const iconControls = [
+    ...html.matchAll(
+      /<(?:button|a)\b[^>]*class="[^"]*\bicon-button\b[^"]*"[^>]*>/g,
+    ),
+  ];
   expect(iconControls.length).toBeGreaterThanOrEqual(15);
   for (const match of iconControls) {
     const tag = match[0];
@@ -209,17 +260,27 @@ test("JobsPanel renders running jobs, waiting queue, recent failed retries, and 
   // Destructive cancel & replace controls use danger styling.
   expect(html).toContain("icon-button-danger");
   // Per-pool oldest-wait threshold selector is rendered and accessible.
-  expect(html).toContain('aria-label="Oldest wait alert threshold for Linux CI"');
+  expect(html).toContain(
+    'aria-label="Oldest wait alert threshold for Linux CI"',
+  );
 });
 
 test("IconButton renders accessible anchor for external links and accessible button for actions", () => {
-  const linkHtml = renderToStaticMarkup(<IconButton icon="external" label="Open build" href="https://buildkite.com/org/p/builds/1" />);
+  const linkHtml = renderToStaticMarkup(
+    <IconButton
+      icon="external"
+      label="Open build"
+      href="https://buildkite.com/org/p/builds/1"
+    />,
+  );
   expect(linkHtml).toContain('aria-label="Open build"');
   expect(linkHtml).toContain('title="Open build"');
   expect(linkHtml).toContain('rel="noopener noreferrer"');
   expect(linkHtml).toContain('aria-hidden="true"');
 
-  const dangerHtml = renderToStaticMarkup(<IconButton icon="cancel" label="Cancel job" tone="danger" />);
+  const dangerHtml = renderToStaticMarkup(
+    <IconButton icon="cancel" label="Cancel job" tone="danger" />,
+  );
   expect(dangerHtml).toContain('aria-label="Cancel job"');
   expect(dangerHtml).toContain('title="Cancel job"');
   expect(dangerHtml).toContain("icon-button-danger");
@@ -240,61 +301,100 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
     podCeiling: defaultPodResourceCeiling,
     agentsReadable: true,
     queueAgents: [],
-    runners: [{
-      id: "runner-1",
-      name: "ci-01",
-      state: "ready",
-      release: "0.2.0",
-      digest: null,
-      pods: [{
-        id: "pod-1",
-        region: "DE",
-        firstSeenAt: null,
-        status: "running",
-        agent: busy ? {
-          id: "agent-1",
-          name: "ci-01",
-          connection: "connected",
-          activity: "busy",
-          paused: false,
-          job: { id: sampleRunning.id, label: "Unit tests", startedAt: sampleRunning.startedAt, webUrl: sampleRunning.webUrl },
-        } : {
-          id: "agent-1",
-          name: "ci-01",
-          connection: "connected",
-          activity: "idle",
-          paused: false,
-          job: null,
-        },
-        reported: null,
-        cpuCores: 0.5,
-        cpuLimitCores: 4,
-        ramBytes: 1024 ** 3,
-        ramLimitBytes: 8 * 1024 ** 3,
-        ephemeralBytes: null,
-        ephemeralLimitBytes: null,
-        egressBytesPerSecond: null,
-        containers: [{ id: "c-1", name: "runner", ready: true, restarts: 0, exitCode: null }],
-      }],
-    }],
+    runners: [
+      {
+        id: "runner-1",
+        name: "ci-01",
+        state: "ready",
+        release: "0.2.0",
+        digest: null,
+        pods: [
+          {
+            id: "pod-1",
+            region: "DE",
+            firstSeenAt: null,
+            status: "running",
+            agent: busy
+              ? {
+                  id: "agent-1",
+                  name: "ci-01",
+                  connection: "connected",
+                  activity: "busy",
+                  paused: false,
+                  job: {
+                    id: sampleRunning.id,
+                    label: "Unit tests",
+                    startedAt: sampleRunning.startedAt,
+                    webUrl: sampleRunning.webUrl,
+                  },
+                }
+              : {
+                  id: "agent-1",
+                  name: "ci-01",
+                  connection: "connected",
+                  activity: "idle",
+                  paused: false,
+                  job: null,
+                },
+            reported: null,
+            cpuCores: 0.5,
+            cpuLimitCores: 4,
+            ramBytes: 1024 ** 3,
+            ramLimitBytes: 8 * 1024 ** 3,
+            ephemeralBytes: null,
+            ephemeralLimitBytes: null,
+            egressBytesPerSecond: null,
+            containers: [
+              {
+                id: "c-1",
+                name: "runner",
+                ready: true,
+                restarts: 0,
+                exitCode: null,
+              },
+            ],
+          },
+        ],
+      },
+    ],
   });
 
   const busyPool = makePool(true);
   const idlePool = makePool(false);
-  const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
+  const actions = {
+    deleting: new Set<string>(),
+    power: {
+      changes: new Map(),
+      gates: undefined,
+      allowed: () => false,
+      change: () => {},
+    },
+  };
 
-  const busyPoolHtml = renderToStaticMarkup(<PoolsPanel pool={busyPool} status="" actions={actions} queueSummary={samplePoolSummary} />);
+  const busyPoolHtml = renderToStaticMarkup(
+    <PoolsPanel
+      pool={busyPool}
+      status=""
+      actions={actions}
+      queueSummary={samplePoolSummary}
+    />,
+  );
   expect(busyPoolHtml).toContain("Current job:");
   expect(busyPoolHtml).toContain("Unit tests");
   expect(busyPoolHtml).toContain("Queue: 2");
   expect(busyPoolHtml).toContain("Oldest wait 7 min");
 
-  const idlePoolHtml = renderToStaticMarkup(<PoolsPanel pool={idlePool} status="" actions={actions} />);
+  const idlePoolHtml = renderToStaticMarkup(
+    <PoolsPanel pool={idlePool} status="" actions={actions} />,
+  );
   expect(idlePoolHtml).toContain("Current job:");
   expect(idlePoolHtml).toContain(">Idle<");
 
   const directoryHtml = renderToStaticMarkup(
-    <PoolDirectory pools={[busyPool]} queueSummaries={new Map([["pool-a", samplePoolSummary]])} />,
+    <PoolDirectory
+      pools={[busyPool]}
+      queueSummaries={new Map([["pool-a", samplePoolSummary]])}
+    />,
   );
   expect(directoryHtml).toContain("Running: Unit tests");
   expect(directoryHtml).toContain("2 waiting · oldest 7 min");
@@ -307,14 +407,26 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
     runner: pool.runners![0]!,
     pod: pool.runners![0]!.pods[0]!,
     container: pool.runners![0]!.pods[0]!.containers[0]!,
-    agent: pool.runners![0]!.pods[0]!.agent && pool.runners![0]!.pods[0]!.agent !== "unknown" ? pool.runners![0]!.pods[0]!.agent : null,
+    agent:
+      pool.runners![0]!.pods[0]!.agent &&
+      pool.runners![0]!.pods[0]!.agent !== "unknown"
+        ? pool.runners![0]!.pods[0]!.agent
+        : null,
   });
 
-  const busyDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(busyPool)} viewLogs={false} liveJob={sampleRunning} />);
+  const busyDetailHtml = renderToStaticMarkup(
+    <RunnerDetail
+      row={makeRow(busyPool)}
+      viewLogs={false}
+      liveJob={sampleRunning}
+    />,
+  );
   expect(busyDetailHtml).toContain("Unit tests");
   expect(busyDetailHtml).toContain("App CI #42");
 
-  const idleDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(idlePool)} viewLogs={false} />);
+  const idleDetailHtml = renderToStaticMarkup(
+    <RunnerDetail row={makeRow(idlePool)} viewLogs={false} />,
+  );
   expect(idleDetailHtml).toContain("No current job");
   expect(idleDetailHtml.match(/>Idle</g)).toHaveLength(1);
 });
@@ -324,7 +436,11 @@ test("jobs redraw only when the parsed build source or ID changes", () => {
   queries.setQueryData(queryKey, sampleJobsResponse);
   let draws = 0;
   const jobs = createJobs({ hidden: true } as HTMLElement, {
-    createContainerRoot: () => ({ render() { draws++; } }),
+    createContainerRoot: () => ({
+      render() {
+        draws++;
+      },
+    }),
   });
   function navigate(hash: string) {
     const route = parseDashboardRoute(hash);
@@ -352,55 +468,88 @@ test("jobs redraw only when the parsed build source or ID changes", () => {
 
 test("navigation routes and activity formatting support #/jobs, pool query params, shortcuts, and job audit entries", () => {
   expect(parseDashboardRoute("#/jobs")).toEqual({ section: "jobs" });
-  expect(parseDashboardRoute("#/jobs?pool=pool-a")).toEqual({ section: "jobs", poolId: "pool-a" });
-  expect(dashboardHref({ section: "jobs", poolId: "pool-a" })).toBe("#/jobs?pool=pool-a");
+  expect(parseDashboardRoute("#/jobs?pool=pool-a")).toEqual({
+    section: "jobs",
+    poolId: "pool-a",
+  });
+  expect(dashboardHref({ section: "jobs", poolId: "pool-a" })).toBe(
+    "#/jobs?pool=pool-a",
+  );
   expect(resolveGoShortcut("j")).toBe("jobs");
 
-  expect(safeAlertLink({ kind: "queue-wait-high", severity: "warning", message: "High wait", link: "#/jobs?pool=pool-a" }))
-    .toEqual({ href: "#/jobs?pool=pool-a", label: "View jobs →" });
+  expect(
+    safeAlertLink({
+      kind: "queue-wait-high",
+      severity: "warning",
+      message: "High wait",
+      link: "#/jobs?pool=pool-a",
+    }),
+  ).toEqual({ href: "#/jobs?pool=pool-a", label: "View jobs →" });
 
-  expect(describeActivity({
-    at: 1,
-    kind: "operation",
-    poolId: "pool-a",
-    actor: "github:100",
-    action: "reorder-job",
-    operation: {
-      id: "op-1",
-      phase: "done",
-      reason: "api",
-      target: { label: "Deploy", oldPosition: 3, newPosition: 1, fallbackUsed: true },
-      errorCode: null,
-      finished: true,
-      uncertain: false,
-      lastOutcome: "ok",
-    },
-  })).toBe("Moved job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.");
+  expect(
+    describeActivity({
+      at: 1,
+      kind: "operation",
+      poolId: "pool-a",
+      actor: "github:100",
+      action: "reorder-job",
+      operation: {
+        id: "op-1",
+        phase: "done",
+        reason: "api",
+        target: {
+          label: "Deploy",
+          oldPosition: 3,
+          newPosition: 1,
+          fallbackUsed: true,
+        },
+        errorCode: null,
+        finished: true,
+        uncertain: false,
+        lastOutcome: "ok",
+      },
+    }),
+  ).toBe(
+    "Moved job Deploy from #3 to #1 (cancel and requeue) on pool pool-a, started by GitHub user 100.",
+  );
 
-  expect(describeActivity({
-    at: 2,
-    kind: "operation",
-    poolId: "pool-a",
-    actor: "github:100",
-    action: "set-wait-threshold",
-    operation: {
-      id: "op-2",
-      phase: "done",
-      reason: "api",
-      target: { poolId: "pool-a", thresholdSeconds: 600 },
-      errorCode: null,
-      finished: true,
-      uncertain: false,
-      lastOutcome: "ok",
-    },
-  })).toBe("Set queue wait alert to 10 min on pool pool-a, started by GitHub user 100.");
+  expect(
+    describeActivity({
+      at: 2,
+      kind: "operation",
+      poolId: "pool-a",
+      actor: "github:100",
+      action: "set-wait-threshold",
+      operation: {
+        id: "op-2",
+        phase: "done",
+        reason: "api",
+        target: { poolId: "pool-a", thresholdSeconds: 600 },
+        errorCode: null,
+        finished: true,
+        uncertain: false,
+        lastOutcome: "ok",
+      },
+    }),
+  ).toBe(
+    "Set queue wait alert to 10 min on pool pool-a, started by GitHub user 100.",
+  );
 });
 
 test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue depth and oldest wait scoped by pool", () => {
   const liveQueue = summarizeLiveQueue([samplePoolSummary], "pool-a");
-  expect(liveQueue).toEqual({ queueDepth: 2, oldestWaitSeconds: 420, waitThresholdExceeded: true });
+  expect(liveQueue).toEqual({
+    queueDepth: 2,
+    oldestWaitSeconds: 420,
+    waitThresholdExceeded: true,
+  });
   const overviewHtml = renderToStaticMarkup(
-    <OverviewStatusHeader summary={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
+    <OverviewStatusHeader
+      summary={undefined}
+      canSeeCost={false}
+      compare={false}
+      liveQueue={liveQueue}
+    />,
   );
   expect(overviewHtml).toContain("Jobs waiting");
   expect(overviewHtml).toContain(">2<");
@@ -410,7 +559,15 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
   expect(overviewHtml.toLowerCase()).not.toContain("ceiling");
 
   const jobsTabHtml = renderToStaticMarkup(
-    <DrilldownKpis tab="jobs" summary={undefined} reports={{}} containers={undefined} canSeeCost={false} compare={false} liveQueue={liveQueue} />,
+    <DrilldownKpis
+      tab="jobs"
+      summary={undefined}
+      reports={{}}
+      containers={undefined}
+      canSeeCost={false}
+      compare={false}
+      liveQueue={liveQueue}
+    />,
   );
   expect(jobsTabHtml).toContain("2 waiting · oldest 7 min");
   expect(jobsTabHtml).toContain("Over threshold");
@@ -419,26 +576,41 @@ test("Analytics OverviewStatusHeader and Jobs DrilldownKpis render live queue de
 
 test("readReorderResponse reads the response body once and maps known server error codes to plain language", async () => {
   // Error response with code but no message maps to plain language (without double-reading body).
-  const notFound = await readReorderResponse(Response.json({ error: "job-not-found" }, { status: 404 }));
+  const notFound = await readReorderResponse(
+    Response.json({ error: "job-not-found" }, { status: 404 }),
+  );
   expect(notFound).toEqual({
     kind: "error",
-    message: "The change couldn't be saved. That job could not be found. It may have already finished.",
+    message:
+      "The change couldn't be saved. That job could not be found. It may have already finished.",
     canceled: false,
   });
 
   // Partial cancel-and-requeue failure without message surfaces plain message and canceled flag.
   const partialFailure = await readReorderResponse(
-    Response.json({ error: "reorder-requeue-failed", canceled: true }, { status: 502 }),
+    Response.json(
+      { error: "reorder-requeue-failed", canceled: true },
+      { status: 502 },
+    ),
   );
   expect(partialFailure).toEqual({
     kind: "error",
-    message: "The change couldn't be saved. The job was canceled, but Buildkite couldn't put it back in the queue.",
+    message:
+      "The change couldn't be saved. The job was canceled, but Buildkite couldn't put it back in the queue.",
     canceled: true,
   });
 
   // 409 requiring cancel-and-requeue fallback returns confirmation details in a single read.
   const fallback = await readReorderResponse(
-    Response.json({ requiresFallback: true, message: "Needs requeue", oldPosition: 3, newPosition: 1 }, { status: 409 }),
+    Response.json(
+      {
+        requiresFallback: true,
+        message: "Needs requeue",
+        oldPosition: 3,
+        newPosition: 1,
+      },
+      { status: 409 },
+    ),
   );
   expect(fallback).toEqual({
     kind: "requires-fallback",
@@ -448,7 +620,9 @@ test("readReorderResponse reads the response body once and maps known server err
   });
 
   // Non-fallback 409 still formats conflict cleanly in a single read.
-  const conflict = await readReorderResponse(Response.json({ error: "conflict-revision" }, { status: 409 }));
+  const conflict = await readReorderResponse(
+    Response.json({ error: "conflict-revision" }, { status: 409 }),
+  );
   expect(conflict).toEqual({
     kind: "error",
     message: "Someone else changed these settings. They have been reloaded.",
@@ -456,7 +630,9 @@ test("readReorderResponse reads the response body once and maps known server err
   });
 
   // 200 success preserves position and fallbackUsed in a single read.
-  const ok = await readReorderResponse(Response.json({ oldPosition: 3, newPosition: 1, fallbackUsed: true }));
+  const ok = await readReorderResponse(
+    Response.json({ oldPosition: 3, newPosition: 1, fallbackUsed: true }),
+  );
   expect(ok).toEqual({
     kind: "ok",
     oldPosition: 3,
@@ -467,49 +643,147 @@ test("readReorderResponse reads the response body once and maps known server err
 
 test("pool detail matches live Jobs, Fleet counts and filters, including paused runners finishing work", async () => {
   const agents = ["busy", "idle", "paused", "offline"].map((name, i) => ({
-    name, id: name, podId: name, region: "DE", managed: true, job: null,
-    activity: i === 0 ? "busy" as const : "idle" as const, paused: i === 0 || i === 2,
-    connection: i === 3 ? "offline" as const : "connected" as const,
+    name,
+    id: name,
+    podId: name,
+    region: "DE",
+    managed: true,
+    job: null,
+    activity: i === 0 ? ("busy" as const) : ("idle" as const),
+    paused: i === 0 || i === 2,
+    connection: i === 3 ? ("offline" as const) : ("connected" as const),
   }));
   const route = createFleetRoutes({
     authorize: async () => ({ githubUserId: 100, pools: ["pool-a"] }),
     readTargetLimit: async () => null,
-    readPools: async () => [{
-      id: "pool-a", name: "Linux", revision: 1, queue: "ci-linux", region: "DE", lastObservedAt: null,
-      inFlight: 5, queueAgents: agents, current: { agentsReadable: true, runners: [
-        ...agents.slice(0, 3).map(agent => ({
-          id: agent.id, name: agent.name, state: "ready" as const, release: "", digest: null,
-          pods: [{
-            id: agent.id, region: "DE", firstSeenAt: null, status: "running", agent, containers: [],
-            cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
-            ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
-          }],
-        })),
-        { id: "start", name: "start", state: "creating", release: "", digest: null, pods: [] },
-        { id: "stop", name: "stop", state: "deleting", release: "", digest: null, pods: [] },
-      ] },
-    }],
+    readPools: async () => [
+      {
+        id: "pool-a",
+        name: "Linux",
+        revision: 1,
+        queue: "ci-linux",
+        region: "DE",
+        lastObservedAt: null,
+        inFlight: 5,
+        queueAgents: agents,
+        current: {
+          agentsReadable: true,
+          runners: [
+            ...agents.slice(0, 3).map((agent) => ({
+              id: agent.id,
+              name: agent.name,
+              state: "ready" as const,
+              release: "",
+              digest: null,
+              pods: [
+                {
+                  id: agent.id,
+                  region: "DE",
+                  firstSeenAt: null,
+                  status: "running",
+                  agent,
+                  containers: [],
+                  cpuCores: null,
+                  cpuLimitCores: null,
+                  ramBytes: null,
+                  ramLimitBytes: null,
+                  ephemeralBytes: null,
+                  ephemeralLimitBytes: null,
+                  egressBytesPerSecond: null,
+                },
+              ],
+            })),
+            {
+              id: "start",
+              name: "start",
+              state: "creating",
+              release: "",
+              digest: null,
+              pods: [],
+            },
+            {
+              id: "stop",
+              name: "stop",
+              state: "deleting",
+              release: "",
+              digest: null,
+              pods: [],
+            },
+          ],
+        },
+      },
+    ],
   });
-  const pool = ((await (await route(new Request("https://example.invalid/v1/fleet"))).json()) as FleetResponse).pools[0]!;
-  const jobs = { ...sampleJobsResponse, waiting: [
-    ...sampleJobsResponse.waiting, { ...sampleJobsResponse.waiting[0]!, poolId: "other" },
-  ] };
+  const pool = (
+    (await (
+      await route(new Request("https://example.invalid/v1/fleet"))
+    ).json()) as FleetResponse
+  ).pools[0]!;
+  const jobs = {
+    ...sampleJobsResponse,
+    waiting: [
+      ...sampleJobsResponse.waiting,
+      { ...sampleJobsResponse.waiting[0]!, poolId: "other" },
+    ],
+  };
   const key = ["pool-overview", poolOverviewPath(pool.id, "7d")];
-  queries.setQueryData(key, { current: [], events: [], queueWaitP50Seconds: 0, queueWaitP95Seconds: 65 });
+  queries.setQueryData(key, {
+    current: [],
+    events: [],
+    queueWaitP50Seconds: 0,
+    queueWaitP95Seconds: 65,
+  });
   try {
-    const html = renderToStaticMarkup(<PoolOverview pool={pool} jobs={jobs} period="7d" />);
-    const counts = { connected: 3, busy: 1, idle: 1, paused: 2, starting: 1, draining: 1 };
+    const html = renderToStaticMarkup(
+      <PoolOverview pool={pool} jobs={jobs} period="7d" />,
+    );
+    const counts = {
+      connected: 3,
+      busy: 1,
+      idle: 1,
+      paused: 2,
+      starting: 1,
+      draining: 1,
+    };
     for (const state of Object.keys(counts) as PoolState[]) {
-      expect(html).toMatch(new RegExp(`data-state="${state}"[^>]*><span>[^<]+</span><strong>${counts[state]}</strong>`));
-      expect(containerRows([pool]).filter(row => matchesQuickStatus(row, `pool-${state}`))).toHaveLength(counts[state]);
+      expect(html).toMatch(
+        new RegExp(
+          `data-state="${state}"[^>]*><span>[^<]+</span><strong>${counts[state]}</strong>`,
+        ),
+      );
+      expect(
+        containerRows([pool]).filter((row) =>
+          matchesQuickStatus(row, `pool-${state}`),
+        ),
+      ).toHaveLength(counts[state]);
     }
-    const unavailable = { ...pool, runners: null, lastKnownRunners: pool.runners ?? [], lastObservedAt: Date.now() };
+    const unavailable = {
+      ...pool,
+      runners: null,
+      lastKnownRunners: pool.runners ?? [],
+      lastObservedAt: Date.now(),
+    };
     // Queue registrations can outlive the latest managed-runner snapshot.
-    const actions = { deleting: new Set<string>(), power: { changes: new Map(), gates: undefined, allowed: () => false, change: () => {} } };
-    const queueOnly = { ...unavailable, counts: null, queueAgents: [
-      ...pool.queueAgents!, { ...pool.queueAgents![1]!, id: "external", managed: false },
-    ] };
-    const queueHtml = renderToStaticMarkup(<PoolsPanel pool={queueOnly} status="" actions={actions} />);
+    const actions = {
+      deleting: new Set<string>(),
+      power: {
+        changes: new Map(),
+        gates: undefined,
+        allowed: () => false,
+        change: () => {},
+      },
+    };
+    const queueOnly = {
+      ...unavailable,
+      counts: null,
+      queueAgents: [
+        ...pool.queueAgents!,
+        { ...pool.queueAgents![1]!, id: "external", managed: false },
+      ],
+    };
+    const queueHtml = renderToStaticMarkup(
+      <PoolsPanel pool={queueOnly} status="" actions={actions} />,
+    );
     expect(queueHtml).toContain("1 / 4");
     expect(queueHtml).toContain("Connected</span><strong>4");
     expect(queueHtml).toContain("Busy</span><strong>1");
@@ -517,51 +791,123 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     expect(queueHtml).toContain("Idle</span><strong>2");
     expect(queueHtml).toContain("Starting</span><small>Pool not reporting");
     expect(queueHtml).toContain("including unmanaged agents");
-    const partial = { ...queueOnly, queueAgents: queueOnly.queueAgents.map(agent =>
-      agent.id === "external" ? { ...agent, activity: "unknown" as const } : agent) };
-    const partialHtml = renderToStaticMarkup(<PoolsPanel pool={partial} status="" actions={actions} />);
+    const partial = {
+      ...queueOnly,
+      queueAgents: queueOnly.queueAgents.map((agent) =>
+        agent.id === "external"
+          ? { ...agent, activity: "unknown" as const }
+          : agent,
+      ),
+    };
+    const partialHtml = renderToStaticMarkup(
+      <PoolsPanel pool={partial} status="" actions={actions} />,
+    );
     expect(partialHtml).toContain("Busy</span><small>Agent status unavailable");
     expect(partialHtml).not.toContain("1 / 4");
     expect(partialHtml).toContain("Paused</span><strong>2");
     const staleRows = containerRows([unavailable]);
     expect(staleRows).toHaveLength(5);
-    expect(staleRows.some(row => matchesQuickStatus(row, "pool-busy"))).toBe(false);
-    const filtered = renderToStaticMarkup(<RunnerTable pools={[unavailable]} rows={staleRows} completeCoverage={false}
-      open={() => {}} onChange={() => {}} state={{ ...initialRunnerTableState,
-        filter: { ...initialRunnerTableState.filter, quickStatus: "pool-paused" } }} />);
+    expect(staleRows.some((row) => matchesQuickStatus(row, "pool-busy"))).toBe(
+      false,
+    );
+    const filtered = renderToStaticMarkup(
+      <RunnerTable
+        pools={[unavailable]}
+        rows={staleRows}
+        completeCoverage={false}
+        open={() => {}}
+        onChange={() => {}}
+        state={{
+          ...initialRunnerTableState,
+          filter: {
+            ...initialRunnerTableState.filter,
+            quickStatus: "pool-paused",
+          },
+        }}
+      />,
+    );
     expect(filtered).toContain("Matching agents without a runner row");
     expect(filtered).toContain("<strong>paused</strong>");
     expect(filtered).not.toContain("<strong>idle</strong>");
-    expect(runnerSegments(pool)).toEqual({ busy: 1, idle: 1, paused: 1, starting: 1, draining: 1, unknown: 0 });
+    expect(runnerSegments(pool)).toEqual({
+      busy: 1,
+      idle: 1,
+      paused: 1,
+      starting: 1,
+      draining: 1,
+      unknown: 0,
+    });
     const uncertain = structuredClone(pool);
-    const idle = uncertain.runners!.find(runner => runner.id === "idle")!;
+    const idle = uncertain.runners!.find((runner) => runner.id === "idle")!;
     Object.assign(idle.pods[0]!.agent!, { paused: null });
     expect(runnerSegments(uncertain)).toMatchObject({ idle: 0, unknown: 1 });
-    expect(containerRows([uncertain]).some(row => matchesQuickStatus(row, "pool-idle"))).toBe(false);
-    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Running</span><strong>1');
-    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Waiting</span><strong>2');
-    expect(html).toContain('href="#/jobs?pool=pool-a"><span>Starting</span><strong>1');
-    expect(html).toContain('data-alert="true"><span>Oldest now</span><strong>7 min</strong><small>Alert at 5 min');
-    expect(html).toContain('href="#/analytics/jobs?pool=pool-a&amp;period=7d"><span>Median</span><strong>0 s');
-    expect(html).toContain('95th percentile</span><strong>1 min 5 s');
+    expect(
+      containerRows([uncertain]).some((row) =>
+        matchesQuickStatus(row, "pool-idle"),
+      ),
+    ).toBe(false);
+    expect(html).toContain(
+      'href="#/jobs?pool=pool-a"><span>Running</span><strong>1',
+    );
+    expect(html).toContain(
+      'href="#/jobs?pool=pool-a"><span>Waiting</span><strong>2',
+    );
+    expect(html).toContain(
+      'href="#/jobs?pool=pool-a"><span>Starting</span><strong>1',
+    );
+    expect(html).toContain(
+      'data-alert="true"><span>Oldest now</span><strong>7 min</strong><small>Alert at 5 min',
+    );
+    expect(html).toContain(
+      'href="#/analytics/jobs?pool=pool-a&amp;period=7d"><span>Median</span><strong>0 s',
+    );
+    expect(html).toContain("95th percentile</span><strong>1 min 5 s");
     expect(html).toContain("No complete runner observations");
     expect(html).not.toContain("—");
-    const missing = renderToStaticMarkup(<PoolOverview pool={{ ...pool, runners: null, queueAgents: null, counts: null }}
-      jobs={{ ...jobs, queueReadable: false }} period="24h" />);
+    const missing = renderToStaticMarkup(
+      <PoolOverview
+        pool={{ ...pool, runners: null, queueAgents: null, counts: null }}
+        jobs={{ ...jobs, queueReadable: false }}
+        period="24h"
+      />,
+    );
     expect(missing).toContain("Pool not reporting");
     expect(missing).toContain("Queue unavailable");
     expect(missing).toContain("Loading analytics");
     expect(missing).not.toContain("1 min 5 s");
     expect(missing).not.toContain("—");
-    const empty = renderToStaticMarkup(<PoolOverview pool={pool} jobs={{ ...jobs, waiting: [],
-      pools: [{ ...samplePoolSummary, queueDepth: 0, oldestWaitSeconds: null, waitThresholdExceeded: false }] }} period="7d" />);
+    const empty = renderToStaticMarkup(
+      <PoolOverview
+        pool={pool}
+        jobs={{
+          ...jobs,
+          waiting: [],
+          pools: [
+            {
+              ...samplePoolSummary,
+              queueDepth: 0,
+              oldestWaitSeconds: null,
+              waitThresholdExceeded: false,
+            },
+          ],
+        }}
+        period="7d"
+      />,
+    );
     expect(empty).toContain("No jobs waiting");
     expect(empty).toContain("Waiting</span><strong>0");
     expect(empty).not.toContain("Alert at");
     for (const period of ["1h", "24h", "7d", "30d"] as const) {
-      const link = { section: "history", tab: "jobs", poolId: "a&b", period } as const;
+      const link = {
+        section: "history",
+        tab: "jobs",
+        poolId: "a&b",
+        period,
+      } as const;
       expect(parseDashboardRoute(dashboardHref(link))).toEqual(link);
-      expect(poolOverviewPath(link.poolId, period)).toBe(`/v1/analytics?poolOverview=1&pool=a%26b&range=${period}`);
+      expect(poolOverviewPath(link.poolId, period)).toBe(
+        `/v1/analytics?poolOverview=1&pool=a%26b&range=${period}`,
+      );
     }
   } finally {
     queries.removeQueries({ queryKey: key });
@@ -569,12 +915,29 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
 });
 
 test("Jobs shows GitHub priority, provider links and pool-specific reorder availability", () => {
-  const panel = (priorityEnabled: boolean) => renderToStaticMarkup(<JobsPanel session={managerSession} data={{
-    ...sampleJobsResponse, waiting: [sampleJobsResponse.waiting[0]!, {
-      ...sampleJobsResponse.waiting[1]!, source: "github", receiptId: 12, policyState: "allowed", priorityEnabled, prioritySource: "manual",
-      webUrl: "https://github.com/acme/app/actions/runs/45/job/5", buildId: "45", priority: 2,
-    }],
-  }} />);
+  const panel = (priorityEnabled: boolean) =>
+    renderToStaticMarkup(
+      <JobsPanel
+        session={managerSession}
+        data={{
+          ...sampleJobsResponse,
+          waiting: [
+            sampleJobsResponse.waiting[0]!,
+            {
+              ...sampleJobsResponse.waiting[1]!,
+              source: "github",
+              receiptId: 12,
+              policyState: "allowed",
+              priorityEnabled,
+              prioritySource: "manual",
+              webUrl: "https://github.com/acme/app/actions/runs/45/job/5",
+              buildId: "45",
+              priority: 2,
+            },
+          ],
+        }}
+      />,
+    );
   const html = panel(true);
   expect(html).toContain(">Allowed<");
   expect(html).toContain("GitHub run #45 · Priority 2 (manual)");
@@ -586,80 +949,233 @@ test("Jobs shows GitHub priority, provider links and pool-specific reorder avail
 });
 
 test("Jobs keeps provider-only shared work visible without offering local reorder", () => {
-  const html = renderToStaticMarkup(<JobsPanel session={managerSession} data={{
-    ...sampleJobsResponse, waiting: [sampleJobsResponse.waiting[0]!, {
-      ...sampleJobsResponse.waiting[1]!, source: "buildkite", providerOnly: true, waitingReason: "Waiting in Buildkite",
-    }],
-  }} />);
+  const html = renderToStaticMarkup(
+    <JobsPanel
+      session={managerSession}
+      data={{
+        ...sampleJobsResponse,
+        waiting: [
+          sampleJobsResponse.waiting[0]!,
+          {
+            ...sampleJobsResponse.waiting[1]!,
+            source: "buildkite",
+            providerOnly: true,
+            waitingReason: "Waiting in Buildkite",
+          },
+        ],
+      }}
+    />,
+  );
   expect(html).toContain("Waiting in Buildkite");
   expect(html).toContain("Cancel waiting job Package");
-  expect(html.match(/<button[^>]*aria-label="Move Package to top of queue"[^>]*>/)?.[0]).toContain("disabled");
+  expect(
+    html.match(
+      /<button[^>]*aria-label="Move Package to top of queue"[^>]*>/,
+    )?.[0],
+  ).toContain("disabled");
 });
 
 test("shared pool overview uses the selected Jobs rows and keeps GitHub evidence during a Buildkite outage", () => {
   const pool: Pool = {
-    id: "pool-a", revision: 1, name: "Mixed", queue: "ci-linux", routingBackend: "shared", region: "DE",
-    status: "observed", desired: 0, inFlight: 0, observed: 0, lastObservedAt: null,
-    podCeiling: defaultPodResourceCeiling, agentsReadable: true, queueAgents: [], runners: [],
+    id: "pool-a",
+    revision: 1,
+    name: "Mixed",
+    queue: "ci-linux",
+    routingBackend: "shared",
+    region: "DE",
+    status: "observed",
+    desired: 0,
+    inFlight: 0,
+    observed: 0,
+    lastObservedAt: null,
+    podCeiling: defaultPodResourceCeiling,
+    agentsReadable: true,
+    queueAgents: [],
+    runners: [],
   };
-  const running = { ...sampleRunning, source: "github" as const, id: "12", buildId: "34", label: "Actions",
-    webUrl: "https://github.com/acme/app/actions/runs/34/job/12" };
-  const summary = { ...samplePoolSummary, currentJobs: [running], awaitingApproval: 5 };
-  const jobs: JobsResponse = { ...sampleJobsResponse, pools: [summary], running: [running], waiting: [
-    { ...sampleJobsResponse.waiting[0]!, source: "github", policyState: "approved", agentQueryRules: ["linux", "x64"] },
-    { ...sampleJobsResponse.waiting[1]!, source: "buildkite", receiptId: 12 },
-    { ...sampleJobsResponse.waiting[0]!, source: "github", poolId: "other" },
-  ] };
-  const panel = renderToStaticMarkup(<JobsPanel data={jobs} session={managerSession} selectedPoolId={pool.id} />);
-  for (const label of [">Buildkite<", ">GitHub<", "Labels · linux, x64", "Tags · queue=ci-linux", ">Approved<",
-    "5 awaiting approval", "Open Actions in GitHub", running.webUrl]) expect(panel).toContain(label);
-  const buildkite = panel.split("</tr>").find(row => row.includes("Tags · queue=ci-linux"));
+  const running = {
+    ...sampleRunning,
+    source: "github" as const,
+    id: "12",
+    buildId: "34",
+    label: "Actions",
+    webUrl: "https://github.com/acme/app/actions/runs/34/job/12",
+  };
+  const summary = {
+    ...samplePoolSummary,
+    currentJobs: [running],
+    awaitingApproval: 5,
+  };
+  const jobs: JobsResponse = {
+    ...sampleJobsResponse,
+    pools: [summary],
+    running: [running],
+    waiting: [
+      {
+        ...sampleJobsResponse.waiting[0]!,
+        source: "github",
+        policyState: "approved",
+        agentQueryRules: ["linux", "x64"],
+      },
+      { ...sampleJobsResponse.waiting[1]!, source: "buildkite", receiptId: 12 },
+      { ...sampleJobsResponse.waiting[0]!, source: "github", poolId: "other" },
+    ],
+  };
+  const panel = renderToStaticMarkup(
+    <JobsPanel data={jobs} session={managerSession} selectedPoolId={pool.id} />,
+  );
+  for (const label of [
+    ">Buildkite<",
+    ">GitHub<",
+    "Labels · linux, x64",
+    "Tags · queue=ci-linux",
+    ">Approved<",
+    "5 awaiting approval",
+    "Open Actions in GitHub",
+    running.webUrl,
+  ])
+    expect(panel).toContain(label);
+  const buildkite = panel
+    .split("</tr>")
+    .find((row) => row.includes("Tags · queue=ci-linux"));
   expect(buildkite).toContain(">Buildkite<");
   expect(buildkite).not.toMatch(/>(Allowed|Approved)</);
   expect(panel).not.toContain("Cancel running job Actions");
-  const view = renderToStaticMarkup(<PoolOverview pool={pool} jobs={jobs} period="1h" />);
-  expect(view).toContain("Running</span><strong>1</strong><small>Buildkite 0 · GitHub 1");
-  expect(view).toContain("Waiting</span><strong>2</strong><small>Buildkite 1 · GitHub 1");
-  expect(view).toContain("Starting</span><strong>1</strong><small>Buildkite 0 · GitHub 1");
+  const view = renderToStaticMarkup(
+    <PoolOverview pool={pool} jobs={jobs} period="1h" />,
+  );
+  expect(view).toContain(
+    "Running</span><strong>1</strong><small>Buildkite 0 · GitHub 1",
+  );
+  expect(view).toContain(
+    "Waiting</span><strong>2</strong><small>Buildkite 1 · GitHub 1",
+  );
+  expect(view).toContain(
+    "Starting</span><strong>1</strong><small>Buildkite 0 · GitHub 1",
+  );
   expect(view).toContain("Awaiting approval</span><strong>5");
-  const offline = { ...jobs, queueReadable: false, waiting: [jobs.waiting[0]!], pools: [{ ...summary, queueDepth: 1 }] };
-  const missing = renderToStaticMarkup(<PoolOverview pool={pool} jobs={offline} period="1h" />);
-  expect(missing).toContain("Queue unavailable</small><small>Buildkite unavailable · GitHub 1");
+  const offline = {
+    ...jobs,
+    queueReadable: false,
+    waiting: [jobs.waiting[0]!],
+    pools: [{ ...summary, queueDepth: 1 }],
+  };
+  const missing = renderToStaticMarkup(
+    <PoolOverview pool={pool} jobs={offline} period="1h" />,
+  );
+  expect(missing).toContain(
+    "Queue unavailable</small><small>Buildkite unavailable · GitHub 1",
+  );
   expect(missing).toContain("Awaiting approval</span><strong>5");
-  const github = renderToStaticMarkup(<PoolOverview pool={{ ...pool, routingBackend: "github" }} jobs={offline} period="1h" />);
+  const github = renderToStaticMarkup(
+    <PoolOverview
+      pool={{ ...pool, routingBackend: "github" }}
+      jobs={offline}
+      period="1h"
+    />,
+  );
   expect(github).toContain("Waiting</span><strong>1");
   expect(github).not.toContain("Buildkite unavailable");
-  const unavailable = renderToStaticMarkup(<PoolOverview pool={pool} period="1h" />);
+  const unavailable = renderToStaticMarkup(
+    <PoolOverview pool={pool} period="1h" />,
+  );
   expect(unavailable).toContain("Approvals unavailable");
 });
 
 test("Fleet and pools distinguish supervisor check-in, active work, drain and an unconfirmed registration", async () => {
   const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }), readTargetLimit: async () => null,
-    readPools: async () => [{
-      id: "actions", name: "Actions", queue: "actions", routingBackend: "github", region: "DE",
-      inFlight: 5, lastObservedAt: null, queueAgents: [],
-      current: { agentsReadable: true, runners: ["idle", "busy", "drain", "unknown", "reserved"].map(id => ({
-        id, name: id, state: id === "drain" ? "draining" as const : "ready" as const, release: "", digest: null,
-        pods: [{
-          id, region: "DE", firstSeenAt: null, status: "running", containers: [{ id, name: id, ready: true, restarts: 0, exitCode: null }],
-          agent: id === "unknown" ? "unknown" as const : {
-            id, name: id, connection: "connected" as const, paused: false, job: null,
-            supervisor: id === "idle" ? "checked-in" as const : id === "reserved" ? "reserved" as const : "running" as const,
-            activity: id === "idle" ? "idle" as const : "busy" as const,
-          },
-          cpuCores: null, cpuLimitCores: null, ramBytes: null, ramLimitBytes: null,
-          ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
-        }],
-      })) },
-    }],
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [
+      {
+        id: "actions",
+        name: "Actions",
+        queue: "actions",
+        routingBackend: "github",
+        region: "DE",
+        inFlight: 5,
+        lastObservedAt: null,
+        queueAgents: [],
+        current: {
+          agentsReadable: true,
+          runners: ["idle", "busy", "drain", "unknown", "reserved"].map(
+            (id) => ({
+              id,
+              name: id,
+              state:
+                id === "drain" ? ("draining" as const) : ("ready" as const),
+              release: "",
+              digest: null,
+              pods: [
+                {
+                  id,
+                  region: "DE",
+                  firstSeenAt: null,
+                  status: "running",
+                  containers: [
+                    { id, name: id, ready: true, restarts: 0, exitCode: null },
+                  ],
+                  agent:
+                    id === "unknown"
+                      ? ("unknown" as const)
+                      : {
+                          id,
+                          name: id,
+                          connection: "connected" as const,
+                          paused: false,
+                          job: null,
+                          supervisor:
+                            id === "idle"
+                              ? ("checked-in" as const)
+                              : id === "reserved"
+                                ? ("reserved" as const)
+                                : ("running" as const),
+                          activity:
+                            id === "idle"
+                              ? ("idle" as const)
+                              : ("busy" as const),
+                        },
+                  cpuCores: null,
+                  cpuLimitCores: null,
+                  ramBytes: null,
+                  ramLimitBytes: null,
+                  ephemeralBytes: null,
+                  ephemeralLimitBytes: null,
+                  egressBytesPerSecond: null,
+                },
+              ],
+            }),
+          ),
+        },
+      },
+    ],
   });
-  const { pools } = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
-  const html = renderToStaticMarkup(<RunnerTable rows={containerRows(pools)} pools={pools} completeCoverage
-    open={() => {}} state={initialRunnerTableState} onChange={() => {}} />);
-  for (const state of ["GitHub", "Checked in", "Reserved", "Running job", "Draining", "Waiting for check-in"]) expect(html).toContain(">" + state + "<");
+  const { pools } = (await (
+    await route(new Request("https://example.invalid/v1/fleet"))
+  ).json()) as FleetResponse;
+  const html = renderToStaticMarkup(
+    <RunnerTable
+      rows={containerRows(pools)}
+      pools={pools}
+      completeCoverage
+      open={() => {}}
+      state={initialRunnerTableState}
+      onChange={() => {}}
+    />,
+  );
+  for (const state of [
+    "GitHub",
+    "Checked in",
+    "Reserved",
+    "Running job",
+    "Draining",
+    "Waiting for check-in",
+  ])
+    expect(html).toContain(">" + state + "<");
   expect(html).not.toContain("Connecting to Buildkite");
-  const directory = renderToStaticMarkup(<PoolDirectory pools={[{ ...pools[0]!, routingBackend: "shared" }]} />);
+  const directory = renderToStaticMarkup(
+    <PoolDirectory pools={[{ ...pools[0]!, routingBackend: "shared" }]} />,
+  );
   expect(directory).toContain("Shared · Buildkite and GitHub");
 });
 
@@ -668,10 +1184,18 @@ test("unrouted GitHub jobs are available only to installation admins in the all-
   queries.setQueryData(queryKey, { ...sampleJobsResponse, githubPolicy: true });
   let html = "";
   const jobs = createJobs({ hidden: true } as HTMLElement, {
-    createContainerRoot: () => ({ render(node) { html = renderToStaticMarkup(node); } }),
+    createContainerRoot: () => ({
+      render(node) {
+        html = renderToStaticMarkup(node);
+      },
+    }),
   });
   try {
-    const admin = { ...managerSession, ...sampleJobsResponse.access, role: "admin" as const };
+    const admin = {
+      ...managerSession,
+      ...sampleJobsResponse.access,
+      role: "admin" as const,
+    };
     jobs.setSession({ ...admin, pools: ["pool-a"] });
     jobs.setVisible(true);
     expect(html).not.toContain("Unrouted GitHub jobs");

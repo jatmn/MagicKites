@@ -1,5 +1,10 @@
 export const analyticsDimensions = {
-  fleet: "Fleet", pool: "Pool", runner: "Runner", size: "Size", region: "Region", release: "Version",
+  fleet: "Fleet",
+  pool: "Pool",
+  runner: "Runner",
+  size: "Size",
+  region: "Region",
+  release: "Version",
 } as const;
 
 export type AnalyticsDimension = keyof typeof analyticsDimensions;
@@ -7,49 +12,252 @@ export type AnalyticsFilter = Exclude<AnalyticsDimension, "fleet">;
 export type AnalyticsFilters = Partial<Record<AnalyticsFilter, string>>;
 
 export const analyticsMetrics = {
-  runners: { label: "Runner count", unit: "runners", type: "utilization", field: "runners" },
-  running: { label: "Running", unit: "runners", type: "utilization", field: "running" },
-  starting: { label: "Starting", unit: "runners", type: "utilization", field: "starting" },
-  draining: { label: "Shutting down", unit: "runners", type: "utilization", field: "draining" },
-  busy: { label: "Busy runners", unit: "runners", type: "utilization", field: "busy" },
-  idle: { label: "Idle runners", unit: "runners", type: "utilization", field: "idle" },
-  paused: { label: "Paused runners", unit: "runners", type: "utilization", field: "paused" },
-  queueWait: { label: "Wait for a runner", unit: "s", type: "jobs", field: "wait" },
-  registration: { label: "Time until a runner is ready", unit: "s", type: "registration", field: "duration" },
+  runners: {
+    label: "Runner count",
+    unit: "runners",
+    type: "utilization",
+    field: "runners",
+  },
+  running: {
+    label: "Running",
+    unit: "runners",
+    type: "utilization",
+    field: "running",
+  },
+  starting: {
+    label: "Starting",
+    unit: "runners",
+    type: "utilization",
+    field: "starting",
+  },
+  draining: {
+    label: "Shutting down",
+    unit: "runners",
+    type: "utilization",
+    field: "draining",
+  },
+  busy: {
+    label: "Busy runners",
+    unit: "runners",
+    type: "utilization",
+    field: "busy",
+  },
+  idle: {
+    label: "Idle runners",
+    unit: "runners",
+    type: "utilization",
+    field: "idle",
+  },
+  paused: {
+    label: "Paused runners",
+    unit: "runners",
+    type: "utilization",
+    field: "paused",
+  },
+  queueWait: {
+    label: "Wait for a runner",
+    unit: "s",
+    type: "jobs",
+    field: "wait",
+  },
+  registration: {
+    label: "Time until a runner is ready",
+    unit: "s",
+    type: "registration",
+    field: "duration",
+  },
   jobs: { label: "Completed jobs", unit: "jobs", type: "jobs", field: "jobs" },
-  duration: { label: "Job duration", unit: "s", type: "jobs", field: "duration" },
-  passed: { label: "Successful jobs", unit: "jobs", type: "jobs", field: "passed" },
+  duration: {
+    label: "Job duration",
+    unit: "s",
+    type: "jobs",
+    field: "duration",
+  },
+  passed: {
+    label: "Successful jobs",
+    unit: "jobs",
+    type: "jobs",
+    field: "passed",
+  },
   failed: { label: "Failed jobs", unit: "jobs", type: "jobs", field: "failed" },
-  successRate: { label: "Job success rate", unit: "%", type: "jobs", field: "successRate" },
-  timedOutJobs: { label: "Timed-out jobs", unit: "jobs", type: "jobs", field: "timedOut" },
-  canceled: { label: "Canceled jobs", unit: "jobs", type: "jobs", field: "canceled" },
-  cpuCores: { label: "CPU average", unit: "cores", type: "resources", field: "cpuCores" },
-  cpuPeak: { label: "CPU peak", unit: "cores", type: "resources", field: "cpuCores", peak: true },
-  ramBytes: { label: "Memory average", unit: "GB", type: "resources", field: "ramBytes" },
-  ramPeak: { label: "Memory peak", unit: "GB", type: "resources", field: "ramBytes", peak: true },
-  ephemeralStorageBytes: { label: "Runner disk (temporary)", unit: "GB", type: "resources", field: "ephemeralStorageBytes" },
-  outboundBytes: { label: "Data sent out", unit: "GB", type: "resources", field: "outboundBytes" },
-  scale: { label: "Scale-up and scale-down actions", unit: "actions", type: "operations", field: "scale" },
-  succeeded: { label: "Completed actions", unit: "actions", type: "operations", field: "succeeded" },
-  deferred: { label: "Postponed actions", unit: "actions", type: "operations", field: "deferred" },
-  errors: { label: "Failed actions", unit: "actions", type: "operations", field: "errors" },
-  timeouts: { label: "Timed-out actions", unit: "actions", type: "operations", field: "timeouts" },
-  providerCost: { label: "Bunny bill so far this month", unit: "USD", type: "cost", field: "providerCost" },
-  activePods: { label: "Running runners", unit: "runners", type: "lifetime", field: "active" },
-  runnerHours: { label: "Runner hours", unit: "h", type: "lifetime", field: "hours" },
-  lifetime: { label: "How long runners lasted", unit: "h", type: "lifetime", field: "lifetime" },
+  successRate: {
+    label: "Job success rate",
+    unit: "%",
+    type: "jobs",
+    field: "successRate",
+  },
+  timedOutJobs: {
+    label: "Timed-out jobs",
+    unit: "jobs",
+    type: "jobs",
+    field: "timedOut",
+  },
+  canceled: {
+    label: "Canceled jobs",
+    unit: "jobs",
+    type: "jobs",
+    field: "canceled",
+  },
+  cpuCores: {
+    label: "CPU average",
+    unit: "cores",
+    type: "resources",
+    field: "cpuCores",
+  },
+  cpuPeak: {
+    label: "CPU peak",
+    unit: "cores",
+    type: "resources",
+    field: "cpuCores",
+    peak: true,
+  },
+  ramBytes: {
+    label: "Memory average",
+    unit: "GB",
+    type: "resources",
+    field: "ramBytes",
+  },
+  ramPeak: {
+    label: "Memory peak",
+    unit: "GB",
+    type: "resources",
+    field: "ramBytes",
+    peak: true,
+  },
+  ephemeralStorageBytes: {
+    label: "Runner disk (temporary)",
+    unit: "GB",
+    type: "resources",
+    field: "ephemeralStorageBytes",
+  },
+  outboundBytes: {
+    label: "Data sent out",
+    unit: "GB",
+    type: "resources",
+    field: "outboundBytes",
+  },
+  scale: {
+    label: "Scale-up and scale-down actions",
+    unit: "actions",
+    type: "operations",
+    field: "scale",
+  },
+  succeeded: {
+    label: "Completed actions",
+    unit: "actions",
+    type: "operations",
+    field: "succeeded",
+  },
+  deferred: {
+    label: "Postponed actions",
+    unit: "actions",
+    type: "operations",
+    field: "deferred",
+  },
+  errors: {
+    label: "Failed actions",
+    unit: "actions",
+    type: "operations",
+    field: "errors",
+  },
+  timeouts: {
+    label: "Timed-out actions",
+    unit: "actions",
+    type: "operations",
+    field: "timeouts",
+  },
+  providerCost: {
+    label: "Bunny bill so far this month",
+    unit: "USD",
+    type: "cost",
+    field: "providerCost",
+  },
+  activePods: {
+    label: "Running runners",
+    unit: "runners",
+    type: "lifetime",
+    field: "active",
+  },
+  runnerHours: {
+    label: "Runner hours",
+    unit: "h",
+    type: "lifetime",
+    field: "hours",
+  },
+  lifetime: {
+    label: "How long runners lasted",
+    unit: "h",
+    type: "lifetime",
+    field: "lifetime",
+  },
   cost: { label: "Cost", unit: "USD", type: "cost", field: "cost" },
-  cumulativeCost: { label: "Total cost so far", unit: "USD", type: "cost", field: "cumulativeCost" },
-  busyCost: { label: "Cost while busy", unit: "USD", type: "cost", field: "busyCost" },
-  idleCost: { label: "Cost while idle", unit: "USD", type: "cost", field: "idleCost" },
+  cumulativeCost: {
+    label: "Total cost so far",
+    unit: "USD",
+    type: "cost",
+    field: "cumulativeCost",
+  },
+  busyCost: {
+    label: "Cost while busy",
+    unit: "USD",
+    type: "cost",
+    field: "busyCost",
+  },
+  idleCost: {
+    label: "Cost while idle",
+    unit: "USD",
+    type: "cost",
+    field: "idleCost",
+  },
   perJob: { label: "Cost per job", unit: "USD", type: "cost", field: "perJob" },
-  perBuildMinute: { label: "Cost per build minute", unit: "USD", type: "cost", field: "perBuildMinute" },
-  oomKills: { label: "Jobs stopped for running out of memory", unit: "jobs", type: "jobTelemetry", field: "oomKills", runnerReported: true },
-  cpuThrottled: { label: "Time slowed by the CPU limit", unit: "s", type: "jobTelemetry", field: "cpuThrottled", runnerReported: true },
-  checkoutSeconds: { label: "Code download time", unit: "s", type: "jobTelemetry", field: "checkoutSeconds", runnerReported: true },
-  artifactSeconds: { label: "File upload and download time", unit: "s", type: "jobTelemetry", field: "artifactSeconds", runnerReported: true },
-  jobPeakMemory: { label: "Most memory a job used", unit: "GB", type: "jobTelemetry", field: "jobPeakMemory", runnerReported: true },
-  jobDiskGrowth: { label: "Disk a job added", unit: "GB", type: "jobTelemetry", field: "jobDiskGrowth", runnerReported: true },
+  perBuildMinute: {
+    label: "Cost per build minute",
+    unit: "USD",
+    type: "cost",
+    field: "perBuildMinute",
+  },
+  oomKills: {
+    label: "Jobs stopped for running out of memory",
+    unit: "jobs",
+    type: "jobTelemetry",
+    field: "oomKills",
+    runnerReported: true,
+  },
+  cpuThrottled: {
+    label: "Time slowed by the CPU limit",
+    unit: "s",
+    type: "jobTelemetry",
+    field: "cpuThrottled",
+    runnerReported: true,
+  },
+  checkoutSeconds: {
+    label: "Code download time",
+    unit: "s",
+    type: "jobTelemetry",
+    field: "checkoutSeconds",
+    runnerReported: true,
+  },
+  artifactSeconds: {
+    label: "File upload and download time",
+    unit: "s",
+    type: "jobTelemetry",
+    field: "artifactSeconds",
+    runnerReported: true,
+  },
+  jobPeakMemory: {
+    label: "Most memory a job used",
+    unit: "GB",
+    type: "jobTelemetry",
+    field: "jobPeakMemory",
+    runnerReported: true,
+  },
+  jobDiskGrowth: {
+    label: "Disk a job added",
+    unit: "GB",
+    type: "jobTelemetry",
+    field: "jobDiskGrowth",
+    runnerReported: true,
+  },
 } as const;
 
 export type AnalyticsMetric = keyof typeof analyticsMetrics;
@@ -75,13 +283,28 @@ export function computeTrendDelta(
   previous: number | null | undefined,
   polarity: TrendPolarity = "neutral",
 ): TrendDelta | null {
-  if (current == null || previous == null || !Number.isFinite(current) || !Number.isFinite(previous)) return null;
+  if (
+    current == null ||
+    previous == null ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(previous)
+  )
+    return null;
   const absolute = current - previous;
-  const percent = previous === 0 ? (current === 0 ? 0 : null) : (absolute / Math.abs(previous)) * 100;
-  const direction: TrendDelta["direction"] = Math.abs(absolute) < 1e-9 ? "flat" : absolute > 0 ? "up" : "down";
+  const percent =
+    previous === 0
+      ? current === 0
+        ? 0
+        : null
+      : (absolute / Math.abs(previous)) * 100;
+  const direction: TrendDelta["direction"] =
+    Math.abs(absolute) < 1e-9 ? "flat" : absolute > 0 ? "up" : "down";
   const sentiment: TrendDelta["sentiment"] =
-    direction === "flat" || polarity === "neutral" ? "neutral"
-      : (direction === "up") === (polarity === "higher-is-better") ? "good" : "bad";
+    direction === "flat" || polarity === "neutral"
+      ? "neutral"
+      : (direction === "up") === (polarity === "higher-is-better")
+        ? "good"
+        : "bad";
   return { current, previous, absolute, percent, direction, sentiment };
 }
 
@@ -111,7 +334,10 @@ export interface AnalyticsEvent {
   outcome: string | null;
 }
 
-export type AnalyticsChoices = Record<AnalyticsFilter, Array<{ id: string; label: string }>>;
+export type AnalyticsChoices = Record<
+  AnalyticsFilter,
+  Array<{ id: string; label: string }>
+>;
 
 export interface AnalyticsResponse {
   from: number;
@@ -183,11 +409,24 @@ export interface PoolAnalyticsOverview extends AnalyticsResponse {
 }
 
 /** Only buckets with recorded completions are present. A null wait means no runnable times. */
-export interface PoolHealth extends Pick<AnalyticsSummaryKpis, "totalJobs" | "successRate" |
-  "durationP50Seconds" | "durationP95Seconds" | "queueWaitP50Seconds" | "queueWaitP95Seconds"> {
+export interface PoolHealth extends Pick<
+  AnalyticsSummaryKpis,
+  | "totalJobs"
+  | "successRate"
+  | "durationP50Seconds"
+  | "durationP95Seconds"
+  | "queueWaitP50Seconds"
+  | "queueWaitP95Seconds"
+> {
   poolId: string;
   previousSuccessRate: number | null;
-  buckets: { index: number; passed: number; failed: number; canceled: number; waitSeconds: number | null }[];
+  buckets: {
+    index: number;
+    passed: number;
+    failed: number;
+    canceled: number;
+    waitSeconds: number | null;
+  }[];
 }
 
 export interface PoolHealthResponse {

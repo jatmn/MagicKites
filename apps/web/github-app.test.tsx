@@ -2,21 +2,42 @@ import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HeldJobs } from "./github-holds.tsx";
 import { queries } from "./queries.ts";
-import { NewPoolRoute, Repositories, RouteEditor, routeValues, UnroutedList } from "./github-app.tsx";
+import {
+  NewPoolRoute,
+  Repositories,
+  RouteEditor,
+  routeValues,
+  UnroutedList,
+} from "./github-app.tsx";
 
 test("GitHub App settings separate personal repositories from suspended organizations", () => {
   const data = {
-    configured: true, revision: 1,
+    configured: true,
+    revision: 1,
     installations: [
       { id: 1, type: "User" as const, login: "octo", suspendedAt: null },
       { id: 2, type: "Organization" as const, login: "team", suspendedAt: 123 },
     ],
     repositories: [
-      { id: 3, installationId: 1, fullName: "octo/app", enabled: 1, private: 0 },
-      { id: 4, installationId: 2, fullName: "team/lib", enabled: 0, private: 1 },
+      {
+        id: 3,
+        installationId: 1,
+        fullName: "octo/app",
+        enabled: 1,
+        private: 0,
+      },
+      {
+        id: 4,
+        installationId: 2,
+        fullName: "team/lib",
+        enabled: 0,
+        private: 1,
+      },
     ],
   };
-  const html = renderToStaticMarkup(<Repositories data={data} busy={false} toggle={() => {}} />);
+  const html = renderToStaticMarkup(
+    <Repositories data={data} busy={false} toggle={() => {}} />,
+  );
   expect(html).toContain("octo · Personal · 1 of 1 enabled");
   expect(html).toContain("octo/app · Public");
   expect(html).toContain("Use pool policy");
@@ -27,21 +48,57 @@ test("GitHub App settings separate personal repositories from suspended organiza
 });
 
 test("GitHub App routing shows ordered sets, retained restrictions and actionable unrouted job details", () => {
-  const route = { poolId: "light", poolRevision: 4, position: 11, labelSets: [["self-hosted", "light"], ["small"]], repositories: [9] };
-  const form = renderToStaticMarkup(<RouteEditor route={route} repositories={[]} busy={false} save={() => {}} />);
+  const route = {
+    poolId: "light",
+    poolRevision: 4,
+    position: 11,
+    labelSets: [["self-hosted", "light"], ["small"]],
+    repositories: [9],
+  };
+  const form = renderToStaticMarkup(
+    <RouteEditor
+      route={route}
+      repositories={[]}
+      busy={false}
+      save={() => {}}
+    />,
+  );
   expect(form).toContain("self-hosted, light\nsmall");
   expect(form).toContain('value="11"');
   expect(form).toContain("Unavailable repository #9");
   expect(form).toContain("Strict FIFO");
-  for (const policy of ["block-forks", "contributors-only", "require-approval", "allow-all"]) {
+  for (const policy of [
+    "block-forks",
+    "contributors-only",
+    "require-approval",
+    "allow-all",
+  ]) {
     expect(form).toContain('value="' + policy + '"');
   }
   expect(form).toContain("Best-effort pools hold jobs");
   expect(form).toContain("pull_request");
-  const strict = renderToStaticMarkup(<RouteEditor route={{ ...route, strictFifo: true }} repositories={[]} busy={false} save={() => {}} />);
+  const strict = renderToStaticMarkup(
+    <RouteEditor
+      route={{ ...route, strictFifo: true }}
+      repositories={[]}
+      busy={false}
+      save={() => {}}
+    />,
+  );
   expect(strict.match(/checked=/g)).toHaveLength(2);
   expect(form.match(/checked=/g)).toHaveLength(1);
-  const html = renderToStaticMarkup(<UnroutedList jobs={[{ id: 42, runId: 9, repository: "org/app", labels: ["self-hosted", "other"] }]} />);
+  const html = renderToStaticMarkup(
+    <UnroutedList
+      jobs={[
+        {
+          id: 42,
+          runId: 9,
+          repository: "org/app",
+          labels: ["self-hosted", "other"],
+        },
+      ]}
+    />,
+  );
   expect(html).toContain("https://github.com/org/app/actions/runs/9/job/42");
   expect(html).toContain("self-hosted, other");
   expect(html).not.toContain("Cancel");
@@ -57,29 +114,77 @@ test("new pool routing uses the current App revision and never saves an empty re
     expect(html).not.toContain("<form");
     const values = new FormData();
     for (const [key, value] of Object.entries({
-      sets: "self-hosted, linux\nfast", position: "10", forkPolicy: "require-approval", strictFifo: "on",
-      priorityEnabled: "on", honorBuildkitePriority: "on", age: "30",
-    })) values.set(key, value);
+      sets: "self-hosted, linux\nfast",
+      position: "10",
+      forkPolicy: "require-approval",
+      strictFifo: "on",
+      priorityEnabled: "on",
+      honorBuildkitePriority: "on",
+      age: "30",
+    }))
+      values.set(key, value);
     expect(routeValues(values)).toBeNull();
     values.set("allowedRepository", "7");
-    expect(routeValues(values)).toEqual({ labelSets: [["self-hosted", "linux"], ["fast"]], position: 10,
-      repositories: [7], forkPolicy: "require-approval", strictFifo: true, priorityEnabled: true,
-      honorBuildkitePriority: true, priorityAgingMinutes: 30 });
+    expect(routeValues(values)).toEqual({
+      labelSets: [["self-hosted", "linux"], ["fast"]],
+      position: 10,
+      repositories: [7],
+      forkPolicy: "require-approval",
+      strictFifo: true,
+      priorityEnabled: true,
+      honorBuildkitePriority: true,
+      priorityAgingMinutes: 30,
+    });
   } finally {
     queries.removeQueries({ queryKey });
   }
 });
 
 test("held jobs explain the trigger and hide approval actions outside the granted pool", () => {
-  const job = { id: 42, receipt: 7, revision: 9, runId: 100, poolId: "linux", repository: "team/app",
-    policy: "require-approval", event: "issue_comment", actor: "octo", association: null, fork: 1, reason: "needs-approval" };
-  const render = (pool: string) => renderToStaticMarkup(<HeldJobs jobs={[job, { ...job, id: 43, reason: "github-waiting" },
-    { ...job, id: 44, reason: "rejected", rejectedAt: 1, rejectedBy: 123 }]}
-    session={{ role: "manager", pools: "*", scopes: { "approve-github-job": [pool] }, csrfToken: "",
-      capabilities: { pool: ["approve-github-job"], installation: [] } }}
-    busy={false} writesEnabled={true} decide={() => {}} />);
+  const job = {
+    id: 42,
+    receipt: 7,
+    revision: 9,
+    runId: 100,
+    poolId: "linux",
+    repository: "team/app",
+    policy: "require-approval",
+    event: "issue_comment",
+    actor: "octo",
+    association: null,
+    fork: 1,
+    reason: "needs-approval",
+  };
+  const render = (pool: string) =>
+    renderToStaticMarkup(
+      <HeldJobs
+        jobs={[
+          job,
+          { ...job, id: 43, reason: "github-waiting" },
+          {
+            ...job,
+            id: 44,
+            reason: "rejected",
+            rejectedAt: 1,
+            rejectedBy: 123,
+          },
+        ]}
+        session={{
+          role: "manager",
+          pools: "*",
+          scopes: { "approve-github-job": [pool] },
+          csrfToken: "",
+          capabilities: { pool: ["approve-github-job"], installation: [] },
+        }}
+        busy={false}
+        writesEnabled={true}
+        decide={() => {}}
+      />,
+    );
   const admin = render("linux");
-  expect(admin).toContain("https://github.com/team/app/actions/runs/100/job/42");
+  expect(admin).toContain(
+    "https://github.com/team/app/actions/runs/100/job/42",
+  );
   expect(admin).toContain("issue_comment · octo · Unknown association · Fork");
   expect(admin).toContain("Waiting for GitHub");
   expect(admin).toContain("Rejected by #123");

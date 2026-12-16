@@ -76,7 +76,14 @@ the pool and save. Include the ordinary configured labels plus a unique
 label in each workflow. For a single test job, use this pattern.
 
 ```yaml
-runs-on: [self-hosted, linux, x64, magickites, "magickites-job-${{ github.run_id }}-${{ github.run_attempt }}-test"]
+runs-on:
+  [
+    self-hosted,
+    linux,
+    x64,
+    magickites,
+    "magickites-job-${{ github.run_id }}-${{ github.run_attempt }}-test",
+  ]
 ```
 
 Use a distinct suffix for every job and matrix entry. Leave room for this
@@ -95,12 +102,12 @@ policy** to choose a policy for a GitHub or shared pool. A repository override
 takes precedence over the pool setting. With both unset, private repositories
 use **Contributors only** and public repositories use **Block forks**.
 
-| Policy | Who can run |
-| --- | --- |
-| Block forks | Only jobs with a known base-repository head. An unknown PR head stays blocked. |
-| Contributors only | A verified owner, member or collaborator, including a qualifying comment author on a fork PR. |
-| Require approval | A verified contributor on a known base-repository job runs directly. Other jobs need a decision. |
-| Allow all | Any job with complete run metadata, subject to the ordinary queue and GitHub checks. |
+| Policy            | Who can run                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------ |
+| Block forks       | Only jobs with a known base-repository head. An unknown PR head stays blocked.                   |
+| Contributors only | A verified owner, member or collaborator, including a qualifying comment author on a fork PR.    |
+| Require approval  | A verified contributor on a known base-repository job runs directly. Other jobs need a decision. |
+| Allow all         | Any job with complete run metadata, subject to the ordinary queue and GitHub checks.             |
 
 Self-hosted runners can execute untrusted code. Read GitHub’s [secure use
 guidance](https://docs.github.com/en/actions/reference/security/secure-use)
@@ -198,18 +205,24 @@ scopes. Bind each claim to the authenticated runner and pool. Keep claim
 ownership, expiry, provider reconciliation and the decision to reuse a
 container in the manager.
 
-| Endpoint | Request | Response |
-| --- | --- | --- |
-| `/v1/runner/claim` | `{"waitSeconds":20}` | HTTP 204 when idle, or HTTP 200 with a run order or `{"action":"drain"}` |
+| Endpoint            | Request                                                                                              | Response                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `/v1/runner/claim`  | `{"waitSeconds":20}`                                                                                 | HTTP 204 when idle, or HTTP 200 with a run order or `{"action":"drain"}`                                      |
 | `/v1/runner/report` | `{"claimId":"c1","event":"started"}` or the same with `"heartbeat"` every five seconds while running | HTTP 204 to continue, or HTTP 200 with `{"action":"continue"}`, `{"action":"cancel"}` or `{"action":"drain"}` |
-| `/v1/runner/report` | `{"claimId":"c1","event":"finished","exitStatus":0,"cancelled":false,"cleanupOk":true}` | HTTP 204 to allow another claim or HTTP 200 with `{"action":"drain"}` to exit |
+| `/v1/runner/report` | `{"claimId":"c1","event":"finished","exitStatus":0,"cancelled":false,"cleanupOk":true}`              | HTTP 204 to allow another claim or HTTP 200 with `{"action":"drain"}` to exit                                 |
 
 Use a unique claim ID of up to 128 ASCII letters, digits, dots, underscores
 or hyphens. Orders have exactly the fields shown. Limit the JSON response
 to 96 KiB. The following examples use placeholders.
 
 ```json
-{"action":"run","claimId":"c1","source":"buildkite","jobId":"0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f","agentToken":"short-lived-order-token"}
+{
+  "action": "run",
+  "claimId": "c1",
+  "source": "buildkite",
+  "jobId": "0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f",
+  "agentToken": "short-lived-order-token"
+}
 ```
 
 The manager verifies queue eligibility and supplies a short-lived agent
@@ -219,7 +232,13 @@ uses `--acquire-job <uuid> --reflect-exit-status`. Direct acquisition ignores
 job tags, so the manager must enforce eligibility before claiming.
 
 ```json
-{"action":"run","claimId":"c2","source":"github","runnerName":"mk-c2","jitConfig":"ZW5jb2RlZA=="}
+{
+  "action": "run",
+  "claimId": "c2",
+  "source": "github",
+  "runnerName": "mk-c2",
+  "jitConfig": "ZW5jb2RlZA=="
+}
 ```
 
 Mint a [one-job JIT registration](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)

@@ -2,31 +2,53 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export type ProviderFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
-export type ApiPurpose = "fleet" | "logs" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
+export type ApiPurpose =
+  "fleet" | "logs" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
 export type ApiKind = "REST" | "GraphQL";
 export type ApiOutcome = "success" | "rate-limited" | "error";
-export type ApiMeter = (purpose: ApiPurpose, api?: ApiKind) => (outcome: ApiOutcome, headers?: Headers) => void;
+export type ApiMeter = (
+  purpose: ApiPurpose,
+  api?: ApiKind,
+) => (outcome: ApiOutcome, headers?: Headers) => void;
 
 type Metered<T> = Omit<T, "meter"> & { purpose: ApiPurpose; api?: ApiKind };
 
 /** Bind the manager meter once. Every Buildkite and Bunny call must name its purpose. */
 export function providerHttp(meter?: ApiMeter) {
-  const observe = ({ purpose, api }: { purpose: ApiPurpose; api?: ApiKind }) => meter?.(purpose, api);
+  const observe = ({ purpose, api }: { purpose: ApiPurpose; api?: ApiKind }) =>
+    meter?.(purpose, api);
   return {
-    readJson: (options: Metered<ReadOptions>) => readProviderJson({ ...options, meter: observe(options) }),
-    readResponse: (options: Metered<ReadOptions>) => readProviderResponse({ ...options, meter: observe(options) }),
-    write: (options: Metered<WriteOptions>) => sendProviderWrite({ ...options, meter: observe(options) }),
+    readJson: (options: Metered<ReadOptions>) =>
+      readProviderJson({ ...options, meter: observe(options) }),
+    readResponse: (options: Metered<ReadOptions>) =>
+      readProviderResponse({ ...options, meter: observe(options) }),
+    write: (options: Metered<WriteOptions>) =>
+      sendProviderWrite({ ...options, meter: observe(options) }),
   };
 }
 
 // Report one HTTP attempt, including retries and transport failures. Never
 // pass a URL, request headers or a provider payload to the meter.
-function report(meter: ReturnType<ApiMeter> | undefined, response?: Response, parsed = false, data?: unknown) {
+function report(
+  meter: ReturnType<ApiMeter> | undefined,
+  response?: Response,
+  parsed = false,
+  data?: unknown,
+) {
   if (!meter) return;
-  const errors = data && typeof data === "object" && "errors" in data ? data.errors : null;
-  const outcome = response?.status === 429 ? "rate-limited"
-    : parsed && response?.ok && !(Array.isArray(errors) && errors.length) ? "success" : "error";
-  try { meter(outcome, response?.headers); } catch { /* Metrics cannot change a provider result. */ }
+  const errors =
+    data && typeof data === "object" && "errors" in data ? data.errors : null;
+  const outcome =
+    response?.status === 429
+      ? "rate-limited"
+      : parsed && response?.ok && !(Array.isArray(errors) && errors.length)
+        ? "success"
+        : "error";
+  try {
+    meter(outcome, response?.headers);
+  } catch {
+    /* Metrics cannot change a provider result. */
+  }
 }
 
 export type ProviderErrorKind =
@@ -68,12 +90,16 @@ export function providerFailure(error: unknown): ProviderFailure {
   return {
     kind: error.kind,
     ...(error.status === undefined ? {} : { status: error.status }),
-    ...(error.providerCode === undefined ? {} : { providerCode: error.providerCode }),
+    ...(error.providerCode === undefined
+      ? {}
+      : { providerCode: error.providerCode }),
   };
 }
 
 /** Classify provider failures without exposing messages, request details, or bodies. */
-export function providerErrorKind(error: unknown): ProviderErrorKind | "unexpected" {
+export function providerErrorKind(
+  error: unknown,
+): ProviderErrorKind | "unexpected" {
   return error instanceof ProviderError ? error.kind : "unexpected";
 }
 
@@ -113,7 +139,9 @@ function statusKind(status: number): ProviderErrorKind {
     case 429:
       return "rate-limited";
     default:
-      return status >= 500 || status === 408 ? "unavailable" : "invalid-request";
+      return status >= 500 || status === 408
+        ? "unavailable"
+        : "invalid-request";
   }
 }
 
@@ -141,7 +169,10 @@ async function drainBody(
   const body = response.body;
   if (!body || response.bodyUsed) return;
   const contentLength = response.headers.get("Content-Length");
-  if (signal?.aborted || (contentLength !== null && Number(contentLength) > limit)) {
+  if (
+    signal?.aborted ||
+    (contentLength !== null && Number(contentLength) > limit)
+  ) {
     await body.cancel().catch(() => {});
     return;
   }
@@ -184,11 +215,14 @@ async function drainBody(
   }
 }
 
-export async function readProviderResponse(options: ReadOptions): Promise<{ data: unknown; headers: Headers }> {
+export async function readProviderResponse(
+  options: ReadOptions,
+): Promise<{ data: unknown; headers: Headers }> {
   const end = performance.now() + totalTimeoutMs;
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
-  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const body =
+    options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers.set("Content-Type", "application/json");
   const method = body === undefined ? "GET" : "POST";
 
@@ -196,8 +230,12 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
   for (let attempt = 0; attempt < attempts; attempt++) {
     const timeLeft = Math.floor(end - performance.now());
     if (timeLeft <= 0 || options.signal?.aborted) break;
-    const attemptSignal = AbortSignal.timeout(Math.min(attemptTimeoutMs, timeLeft));
-    const signal = options.signal ? AbortSignal.any([options.signal, attemptSignal]) : attemptSignal;
+    const attemptSignal = AbortSignal.timeout(
+      Math.min(attemptTimeoutMs, timeLeft),
+    );
+    const signal = options.signal
+      ? AbortSignal.any([options.signal, attemptSignal])
+      : attemptSignal;
 
     let response: Response | undefined;
     try {
@@ -208,7 +246,11 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
         ...(body !== undefined ? { body } : {}),
         signal,
       });
-      if (options.successStatus === undefined ? response.ok : response.status === options.successStatus) {
+      if (
+        options.successStatus === undefined
+          ? response.ok
+          : response.status === options.successStatus
+      ) {
         const data: unknown = options.discardBody
           ? await drainBody(response, maxErrorBodyBytes, signal)
           : await response.json();
@@ -239,17 +281,26 @@ export async function readProviderResponse(options: ReadOptions): Promise<{ data
       let providerCode: string | undefined;
       if (options.errorCode?.status === response.status) {
         const checked = await readErrorBody(response, signal);
-        if (checked !== "unreadable") providerCode = options.errorCode.read(checked.body);
+        if (checked !== "unreadable")
+          providerCode = options.errorCode.read(checked.body);
       } else {
         // Some provider responses contain credentials. Drain without decoding or retaining bytes.
         await drainBody(response, maxErrorBodyBytes, signal);
       }
-      failure = new ProviderError(kind, response.status, kind === "rate-limited" ? retryAfterMs : undefined, providerCode);
+      failure = new ProviderError(
+        kind,
+        response.status,
+        kind === "rate-limited" ? retryAfterMs : undefined,
+        providerCode,
+      );
     }
 
-    const retryable = failure === undefined || failure.kind === "unavailable" || failure.kind === "rate-limited";
+    const retryable =
+      failure === undefined ||
+      failure.kind === "unavailable" ||
+      failure.kind === "rate-limited";
     if (options.retry === false || options.signal?.aborted || !retryable) break;
-    const delay = retryAfterMs ?? (250 * 2 ** attempt + Math.random() * 100);
+    const delay = retryAfterMs ?? 250 * 2 ** attempt + Math.random() * 100;
     if (attempt === attempts - 1 || delay >= end - performance.now()) break;
     try {
       await sleep(delay, undefined, { signal: options.signal });
@@ -312,7 +363,10 @@ const maxErrorBodyBytes = 16 * 1024;
 const maxSuccessBodyBytes = 64 * 1024;
 
 /** Parse a JSON body no larger than the limit. An empty body is undefined. */
-async function readBoundedJson(response: Response, limit: number): Promise<unknown> {
+async function readBoundedJson(
+  response: Response,
+  limit: number,
+): Promise<unknown> {
   if (!response.body) return undefined;
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -348,27 +402,40 @@ async function readErrorBody(
     else await response.body?.cancel().catch(() => {});
     return { body: undefined };
   }
-  return readBoundedJson(response, maxErrorBodyBytes).then((body) => ({ body }), () => "unreadable" as const);
+  return readBoundedJson(response, maxErrorBodyBytes).then(
+    (body) => ({ body }),
+    () => "unreadable" as const,
+  );
 }
 
 /** A write refused locally before anything was sent. */
 export function invalidWrite(): ProviderWriteError {
-  return new ProviderWriteError("invalid-request", undefined, { uncertain: false });
+  return new ProviderWriteError("invalid-request", undefined, {
+    uncertain: false,
+  });
 }
 
 /**
  * Send one provider mutation. Writes are never retried here: the caller must
  * read back the resource and decide whether the effect already happened.
  */
-export async function sendProviderWrite(options: WriteOptions): Promise<{ status: number; data: unknown }> {
+export async function sendProviderWrite(
+  options: WriteOptions,
+): Promise<{ status: number; data: unknown }> {
   const headers = new Headers(options.headers);
   headers.set("Accept", "application/json");
-  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const body =
+    options.body === undefined ? undefined : JSON.stringify(options.body);
   if (body !== undefined) headers.set("Content-Type", "application/json");
 
-  if (options.signal?.aborted) throw new ProviderWriteError("unavailable", undefined, { uncertain: false });
+  if (options.signal?.aborted)
+    throw new ProviderWriteError("unavailable", undefined, {
+      uncertain: false,
+    });
   const timeout = AbortSignal.timeout(options.timeoutMs ?? writeTimeoutMs);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout;
   let response: Response;
   try {
     response = await options.fetch(options.url, {
@@ -387,7 +454,10 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
   }
 
   if (response.ok) {
-    if (response.status === 204 || response.headers.get("Content-Length") === "0") {
+    if (
+      response.status === 204 ||
+      response.headers.get("Content-Length") === "0"
+    ) {
       report(options.meter, response, true);
       await response.body?.cancel().catch(() => {});
       return { status: response.status, data: undefined };
@@ -399,20 +469,38 @@ export async function sendProviderWrite(options: WriteOptions): Promise<{ status
     } catch {
       report(options.meter, response);
       // The provider accepted the write, but its answer can't be read.
-      throw new ProviderWriteError("invalid-response", response.status, { uncertain: true });
+      throw new ProviderWriteError("invalid-response", response.status, {
+        uncertain: true,
+      });
     }
   }
 
   report(options.meter, response);
-  const kind = options.classify?.(response.status) ?? statusKind(response.status);
-  const retryAfterMs = kind === "rate-limited" ? retryAfterDelayMs(response.headers.get("Retry-After")) : undefined;
-  const error = options.inspectError ? await readErrorBody(response, signal, false) : { body: undefined };
+  const kind =
+    options.classify?.(response.status) ?? statusKind(response.status);
+  const retryAfterMs =
+    kind === "rate-limited"
+      ? retryAfterDelayMs(response.headers.get("Retry-After"))
+      : undefined;
+  const error = options.inspectError
+    ? await readErrorBody(response, signal, false)
+    : { body: undefined };
   if (!options.inspectError) await response.body?.cancel().catch(() => {});
   const { uncertain: providerUncertain, ...details } =
-    options.inspectError && error !== "unreadable" ? options.inspectError(error.body) : {};
+    options.inspectError && error !== "unreadable"
+      ? options.inspectError(error.body)
+      : {};
   // A server error or request timeout says nothing about whether the write
   // applied. An unreadable error body can hide evidence that it did.
-  const uncertain = response.status >= 500 || response.status === 408 || providerUncertain === true ||
+  const uncertain =
+    response.status >= 500 ||
+    response.status === 408 ||
+    providerUncertain === true ||
     error === "unreadable";
-  throw new ProviderWriteError(kind, response.status, { uncertain, ...details }, retryAfterMs);
+  throw new ProviderWriteError(
+    kind,
+    response.status,
+    { uncertain, ...details },
+    retryAfterMs,
+  );
 }

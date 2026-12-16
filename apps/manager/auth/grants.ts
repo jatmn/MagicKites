@@ -7,8 +7,7 @@ const roleRank: Record<Role, number> = {
 };
 
 export type AuthorizationScope =
-  | { kind: "pool"; poolId: string }
-  | { kind: "installation" };
+  { kind: "pool"; poolId: string } | { kind: "installation" };
 
 type CapabilityScope = AuthorizationScope["kind"] | "either";
 
@@ -75,21 +74,42 @@ interface Grant {
   poolIds: Set<string>;
 }
 
-function fitsRoleAndScope(role: Role, capability: Capability, kind: AuthorizationScope["kind"]): boolean {
+function fitsRoleAndScope(
+  role: Role,
+  capability: Capability,
+  kind: AuthorizationScope["kind"],
+): boolean {
   const [minimumRole, scope] = capabilityPolicy[capability];
-  return roleRank[role] >= roleRank[minimumRole] && (scope === "either" || scope === kind);
+  return (
+    roleRank[role] >= roleRank[minimumRole] &&
+    (scope === "either" || scope === kind)
+  );
 }
 
 const emptyCapabilities: readonly Capability[] = Object.freeze([]);
 const poolCapabilitiesByRole: Record<Role, readonly Capability[]> = {
-  "read-only": Object.freeze(capabilities.filter((c) => fitsRoleAndScope("read-only", c, "pool"))),
-  manager: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("manager", c, "pool"))),
-  admin: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("admin", c, "pool"))),
+  "read-only": Object.freeze(
+    capabilities.filter((c) => fitsRoleAndScope("read-only", c, "pool")),
+  ),
+  manager: Object.freeze(
+    capabilities.filter((c) => fitsRoleAndScope("manager", c, "pool")),
+  ),
+  admin: Object.freeze(
+    capabilities.filter((c) => fitsRoleAndScope("admin", c, "pool")),
+  ),
 };
 const installationCapabilitiesByRole: Record<Role, readonly Capability[]> = {
-  "read-only": Object.freeze(capabilities.filter((c) => fitsRoleAndScope("read-only", c, "installation"))),
-  manager: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("manager", c, "installation"))),
-  admin: Object.freeze(capabilities.filter((c) => fitsRoleAndScope("admin", c, "installation"))),
+  "read-only": Object.freeze(
+    capabilities.filter((c) =>
+      fitsRoleAndScope("read-only", c, "installation"),
+    ),
+  ),
+  manager: Object.freeze(
+    capabilities.filter((c) => fitsRoleAndScope("manager", c, "installation")),
+  ),
+  admin: Object.freeze(
+    capabilities.filter((c) => fitsRoleAndScope("admin", c, "installation")),
+  ),
 };
 
 export function isRole(value: string | undefined): value is Role {
@@ -135,7 +155,9 @@ export class GitHubGrants {
 
       let grant = this.#accounts.get(id);
       if (grant && grant.role !== role) {
-        throw new Error(`Conflicting role in BK_BUNNY_GRANTS entry ${index + 1}`);
+        throw new Error(
+          `Conflicting role in BK_BUNNY_GRANTS entry ${index + 1}`,
+        );
       }
       if (!grant) {
         grant = { role, allPools: false, poolIds: new Set() };
@@ -149,16 +171,23 @@ export class GitHubGrants {
     let hasAdmin = false;
     for (const [id, grant] of this.#accounts) {
       if (grant.role === "admin" && grant.allPools) hasAdmin = true;
-      const pools: "*" | readonly string[] = grant.allPools ? "*" : Object.freeze([...grant.poolIds]);
+      const pools: "*" | readonly string[] = grant.allPools
+        ? "*"
+        : Object.freeze([...grant.poolIds]);
       const summaryCapabilities = Object.freeze({
         pool: poolCapabilitiesByRole[grant.role],
-        installation: grant.allPools ? installationCapabilitiesByRole[grant.role] : emptyCapabilities,
+        installation: grant.allPools
+          ? installationCapabilitiesByRole[grant.role]
+          : emptyCapabilities,
       });
-      this.#summaries.set(id, Object.freeze({
-        role: grant.role,
-        pools,
-        capabilities: summaryCapabilities,
-      }));
+      this.#summaries.set(
+        id,
+        Object.freeze({
+          role: grant.role,
+          pools,
+          capabilities: summaryCapabilities,
+        }),
+      );
     }
     this.#hasInstallationAdmin = hasAdmin;
   }
@@ -175,17 +204,23 @@ export class GitHubGrants {
     return this.#summaries.entries();
   }
 
-  allows(subject: GrantSubject, capability: Capability, scope: AuthorizationScope): boolean {
+  allows(
+    subject: GrantSubject,
+    capability: Capability,
+    scope: AuthorizationScope,
+  ): boolean {
     const grant = this.summarize(subject);
     if (!grant || !Object.hasOwn(capabilityPolicy, capability)) return false;
-    if (scope.kind === "installation") return grant.capabilities.installation.includes(capability);
+    if (scope.kind === "installation")
+      return grant.capabilities.installation.includes(capability);
     if (scope.kind !== "pool" || !isPoolId(scope.poolId)) return false;
     const pools = allowedPools(grant, capability);
     return pools === "*" || pools.includes(scope.poolId);
   }
 
   summarize(subject: GrantSubject): GrantSummary | null {
-    if (typeof subject === "number") return this.#summaries.get(subject) ?? null;
+    if (typeof subject === "number")
+      return this.#summaries.get(subject) ?? null;
     return subject.grant ?? this.#summaries.get(subject.githubUserId) ?? null;
   }
 
@@ -194,9 +229,12 @@ export class GitHubGrants {
     if (!grant) return [];
     switch (scope.kind) {
       case "installation":
-        return grant.allPools ? [...installationCapabilitiesByRole[grant.role]] : [];
+        return grant.allPools
+          ? [...installationCapabilitiesByRole[grant.role]]
+          : [];
       case "pool":
-        return isPoolId(scope.poolId) && (grant.allPools || grant.poolIds.has(scope.poolId))
+        return isPoolId(scope.poolId) &&
+          (grant.allPools || grant.poolIds.has(scope.poolId))
           ? [...poolCapabilitiesByRole[grant.role]]
           : [];
       default:
@@ -208,15 +246,26 @@ export class GitHubGrants {
 type GrantSubject = number | { githubUserId: number; grant?: GrantSummary };
 
 export function allowedPools(grant: GrantSummary, capability: Capability) {
-  return grant.scopes?.[capability] ?? (grant.capabilities.pool.includes(capability) ? grant.pools : []);
+  return (
+    grant.scopes?.[capability] ??
+    (grant.capabilities.pool.includes(capability) ? grant.pools : [])
+  );
 }
 
-export interface Binding { role: string; pool: string }
-export interface PermissionSet { name: string; capabilities: Capability[] }
+export interface Binding {
+  role: string;
+  pool: string;
+}
+export interface PermissionSet {
+  name: string;
+  capabilities: Capability[];
+}
 
 /** Build a request-local summary. Never apply the highest role to the union of pool IDs. */
 export function combineGrants(
-  base: GrantSummary | null, bindings: Binding[], permissions: PermissionSet[],
+  base: GrantSummary | null,
+  bindings: Binding[],
+  permissions: PermissionSet[],
 ): GrantSummary | null {
   if (!bindings.length) return base;
   const installation = new Set(base?.capabilities.installation);
@@ -229,7 +278,9 @@ export function combineGrants(
     const named = binding.role;
     const builtin = isRole(named);
     if (builtin && roleRank[named] > roleRank[role]) role = named;
-    const chosen = builtin ? capabilities : permissions.find(p => p.name === named)?.capabilities ?? [];
+    const chosen = builtin
+      ? capabilities
+      : (permissions.find((p) => p.name === named)?.capabilities ?? []);
     for (const action of chosen) {
       const [minimum, scope] = capabilityPolicy[action];
       if (builtin && roleRank[named] < roleRank[minimum]) continue;
@@ -237,26 +288,40 @@ export function combineGrants(
       if (scope === "installation") continue;
       const current = scopes.get(action);
       if (binding.pool === "*") scopes.set(action, "*");
-      else if (current !== "*") scopes.set(action, (current ?? new Set()).add(binding.pool));
+      else if (current !== "*")
+        scopes.set(action, (current ?? new Set()).add(binding.pool));
     }
   }
   if (!scopes.size && !installation.size) return null;
   // Only use a built-in label when every action covers exactly the role's pools.
   const status = scopes.get("view-status");
   const pool = poolCapabilitiesByRole[role];
-  const global = status === "*" ? installationCapabilitiesByRole[role] : emptyCapabilities;
-  if (status && scopes.size === pool.length && installation.size === global.length &&
-      global.every(action => installation.has(action)) && pool.every(action => {
-        const ids = scopes.get(action);
-        if (ids === "*" || status === "*") return ids === status;
-        return ids?.size === status.size && status.isSubsetOf(ids);
-      })) {
-    return { role, pools: status === "*" ? "*" : [...status], capabilities: { pool, installation: global } };
+  const global =
+    status === "*" ? installationCapabilitiesByRole[role] : emptyCapabilities;
+  if (
+    status &&
+    scopes.size === pool.length &&
+    installation.size === global.length &&
+    global.every((action) => installation.has(action)) &&
+    pool.every((action) => {
+      const ids = scopes.get(action);
+      if (ids === "*" || status === "*") return ids === status;
+      return ids?.size === status.size && status.isSubsetOf(ids);
+    })
+  ) {
+    return {
+      role,
+      pools: status === "*" ? "*" : [...status],
+      capabilities: { pool, installation: global },
+    };
   }
   const resolved: GrantSummary["scopes"] = {};
-  for (const [key, value] of scopes) resolved[key] = value === "*" ? "*" : [...value];
+  for (const [key, value] of scopes)
+    resolved[key] = value === "*" ? "*" : [...value];
   return {
-    role, pools: resolved["view-status"] ?? [], scopes: resolved,
+    role,
+    pools: resolved["view-status"] ?? [],
+    scopes: resolved,
     capabilities: { pool: [...scopes.keys()], installation: [...installation] },
   };
 }

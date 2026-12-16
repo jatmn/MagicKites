@@ -48,7 +48,8 @@ const basePayload: AlertsPayload = {
       kind: "scaling-paused",
       severity: "info",
       status: "open",
-      message: "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
+      message:
+        "Automatic scaling for Stopped Pool is paused because no scaling policy is saved.",
       count: 1,
       firstSeenAt: 1_800_000_000_000,
       lastSeenAt: 1_800_000_000_000,
@@ -119,10 +120,16 @@ const viewer: AlertSession = {
 };
 
 test("AlertsPanel renders status filter counts, occurrence badges, pool/runner pills, links, and admin actions", () => {
-  const html = renderToStaticMarkup(<AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} />);
-  expect(html).toContain("Open <span class=\"pill-count\">2</span>");
-  expect(html).toContain("Acknowledged <span class=\"pill-count\">1</span>");
-  expect(html).toContain("Resolved <span class=\"pill-count\">1</span>");
+  const html = renderToStaticMarkup(
+    <AlertsPanel
+      data={basePayload}
+      session={fleetAdmin}
+      onUpdated={() => {}}
+    />,
+  );
+  expect(html).toContain('Open <span class="pill-count">2</span>');
+  expect(html).toContain('Acknowledged <span class="pill-count">1</span>');
+  expect(html).toContain('Resolved <span class="pill-count">1</span>');
   expect(html).toContain("×3");
   expect(html).toContain("First seen");
   expect(html).toContain("Last seen");
@@ -134,29 +141,50 @@ test("AlertsPanel renders status filter counts, occurrence badges, pool/runner p
   expect(html).toContain("Stopped Pool");
   expect(html).toContain("Acknowledge all");
   expect(html).toContain("Dismiss all");
-  expect(html).toContain("Acknowledge alert: ci-01&#x27;s container has restarted 4 times.");
-  expect(html).toContain("Dismiss alert: The control loop last ran 5 minutes ago.");
+  expect(html).toContain(
+    "Acknowledge alert: ci-01&#x27;s container has restarted 4 times.",
+  );
+  expect(html).toContain(
+    "Dismiss alert: The control loop last ran 5 minutes ago.",
+  );
   // Info alert offers Dismiss, not Acknowledge.
-  expect(html).not.toContain("Acknowledge alert: Automatic scaling for Stopped Pool");
+  expect(html).not.toContain(
+    "Acknowledge alert: Automatic scaling for Stopped Pool",
+  );
   expect(html).toContain("Dismiss alert: Automatic scaling for Stopped Pool");
 });
 
 test("AlertsPanel hides mutation buttons for read-only viewers and scopes them for pool admins", () => {
-  const viewerHtml = renderToStaticMarkup(<AlertsPanel data={basePayload} session={viewer} onUpdated={() => {}} />);
+  const viewerHtml = renderToStaticMarkup(
+    <AlertsPanel data={basePayload} session={viewer} onUpdated={() => {}} />,
+  );
   expect(viewerHtml).not.toContain("Acknowledge all");
   expect(viewerHtml).not.toContain("Dismiss all");
   expect(viewerHtml).not.toContain("alert-actions");
   expect(viewerHtml).toContain("View ci-01 in pool →");
 
-  const poolAdminHtml = renderToStaticMarkup(<AlertsPanel data={basePayload} session={poolAdmin} onUpdated={() => {}} />);
-  expect(poolAdminHtml).toContain("Acknowledge alert: ci-01&#x27;s container has restarted 4 times.");
-  expect(poolAdminHtml).not.toContain("Acknowledge alert: The control loop last ran 5 minutes ago.");
-  expect(poolAdminHtml).not.toContain("Dismiss alert: Automatic scaling for Stopped Pool");
+  const poolAdminHtml = renderToStaticMarkup(
+    <AlertsPanel data={basePayload} session={poolAdmin} onUpdated={() => {}} />,
+  );
+  expect(poolAdminHtml).toContain(
+    "Acknowledge alert: ci-01&#x27;s container has restarted 4 times.",
+  );
+  expect(poolAdminHtml).not.toContain(
+    "Acknowledge alert: The control loop last ran 5 minutes ago.",
+  );
+  expect(poolAdminHtml).not.toContain(
+    "Dismiss alert: Automatic scaling for Stopped Pool",
+  );
 });
 
 test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps, and contextual links", () => {
   const ackHtml = renderToStaticMarkup(
-    <AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} initialFilter="acknowledged" />,
+    <AlertsPanel
+      data={basePayload}
+      session={fleetAdmin}
+      onUpdated={() => {}}
+      initialFilter="acknowledged"
+    />,
   );
   expect(ackHtml).toContain("The fleet budget has passed its warning level.");
   expect(ackHtml).toContain("Acknowledged by alice");
@@ -166,9 +194,16 @@ test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps
   expect(ackHtml).not.toContain("Acknowledge all");
 
   const resolvedHtml = renderToStaticMarkup(
-    <AlertsPanel data={basePayload} session={fleetAdmin} onUpdated={() => {}} initialFilter="resolved" />,
+    <AlertsPanel
+      data={basePayload}
+      session={fleetAdmin}
+      onUpdated={() => {}}
+      initialFilter="resolved"
+    />,
   );
-  expect(resolvedHtml).toContain("Pool ARM64&#x27;s observations are out of date.");
+  expect(resolvedHtml).toContain(
+    "Pool ARM64&#x27;s observations are out of date.",
+  );
   expect(resolvedHtml).toContain("Resolved");
   expect(resolvedHtml).toContain("×2");
   expect(resolvedHtml).toContain('href="#/pools/pool-b"');
@@ -176,16 +211,38 @@ test("AlertsPanel renders Acknowledged and Resolved views with actor, timestamps
 });
 
 test("sendAlertMutation sends CSRF-protected POST requests for single and bulk actions and surfaces failures", async () => {
-  const requests: Array<{ url: string; method: string; csrf: string | null; body: unknown }> = [];
-  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const requests: Array<{
+    url: string;
+    method: string;
+    csrf: string | null;
+    body: unknown;
+  }> = [];
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
     const headers = new Headers(init?.headers);
-    requests.push({ url, method: init?.method ?? "GET", csrf: headers.get("X-CSRF-Token"), body: JSON.parse(String(init?.body)) });
-    if (url === "/v1/alerts/dismiss") return Response.json({ error: "forbidden" }, { status: 403 });
+    requests.push({
+      url,
+      method: init?.method ?? "GET",
+      csrf: headers.get("X-CSRF-Token"),
+      body: JSON.parse(String(init?.body)),
+    });
+    if (url === "/v1/alerts/dismiss")
+      return Response.json({ error: "forbidden" }, { status: 403 });
     return Response.json({ ...basePayload, openCount: 0 });
   }) as unknown as typeof fetch;
 
-  const ok = await sendAlertMutation("acknowledge", fleetAdmin, ["container-restarts:pool-a:pod-1", "heartbeat-late"]);
+  const ok = await sendAlertMutation("acknowledge", fleetAdmin, [
+    "container-restarts:pool-a:pod-1",
+    "heartbeat-late",
+  ]);
   expect(ok).toEqual({ ok: true, data: { ...basePayload, openCount: 0 } });
   expect(requests[0]).toEqual({
     url: "/v1/alerts/acknowledge",
@@ -195,24 +252,38 @@ test("sendAlertMutation sends CSRF-protected POST requests for single and bulk a
   });
 
   const denied = await sendAlertMutation("dismiss", viewer, ["heartbeat-late"]);
-  expect(denied).toEqual({ ok: false, message: "Your role doesn't allow this change." });
+  expect(denied).toEqual({
+    ok: false,
+    message: "Your role doesn't allow this change.",
+  });
 });
 
 test("AlertsPanel renders collapsed technical details disclosure when technicalDetail is provided", () => {
-  const html = renderToStaticMarkup(<AlertsPanel data={{
-    alerts: [{
-      key: "inventory-startup-failed",
-      kind: "inventory-startup-failed",
-      severity: "warning",
-      status: "open",
-      message: "MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps.",
-      technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
-      link: "#/settings",
-    }],
-    openCount: 1,
-    criticalOpenCount: 0,
-    counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
-  }} session={fleetAdmin} onUpdated={() => {}} />);
-  expect(html).toContain('<details class="technical-details"><summary>Technical details</summary>');
+  const html = renderToStaticMarkup(
+    <AlertsPanel
+      data={{
+        alerts: [
+          {
+            key: "inventory-startup-failed",
+            kind: "inventory-startup-failed",
+            severity: "warning",
+            status: "open",
+            message:
+              "MagicKites couldn't list your Bunny apps: Bunny rejected the API key. Check that its Bunny key has Read access for all apps.",
+            technicalDetail: "forbidden · HTTP 403 · scopedApiKey.forbidden",
+            link: "#/settings",
+          },
+        ],
+        openCount: 1,
+        criticalOpenCount: 0,
+        counts: { open: 1, acknowledged: 0, resolved: 0, info: 0 },
+      }}
+      session={fleetAdmin}
+      onUpdated={() => {}}
+    />,
+  );
+  expect(html).toContain(
+    '<details class="technical-details"><summary>Technical details</summary>',
+  );
   expect(html).toContain("forbidden · HTTP 403 · scopedApiKey.forbidden");
 });

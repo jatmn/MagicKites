@@ -1,40 +1,131 @@
 import {
-  BarChart, LineChart, PieChart, ScatterChart,
-  type BarSeriesOption, type LineSeriesOption, type PieSeriesOption, type ScatterSeriesOption,
+  BarChart,
+  LineChart,
+  PieChart,
+  ScatterChart,
+  type BarSeriesOption,
+  type LineSeriesOption,
+  type PieSeriesOption,
+  type ScatterSeriesOption,
 } from "echarts/charts";
 import {
-  DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent,
-  type DataZoomComponentOption, type GridComponentOption, type LegendComponentOption, type ToolboxComponentOption, type TooltipComponentOption,
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  ToolboxComponent,
+  TooltipComponent,
+  type DataZoomComponentOption,
+  type GridComponentOption,
+  type LegendComponentOption,
+  type ToolboxComponentOption,
+  type TooltipComponentOption,
 } from "echarts/components";
-import { connect, disconnect, init, use, type ComposeOption, type EChartsType } from "echarts/core";
+import {
+  connect,
+  disconnect,
+  init,
+  use,
+  type ComposeOption,
+  type EChartsType,
+} from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
 import { useEffect, useRef, useState } from "react";
-import type { AnalyticsEvent, AnalyticsResponse } from "../../packages/metrics/analytics.ts";
-import { describeEventKind, describeOperationAction } from "./activity-model.ts";
+import type {
+  AnalyticsEvent,
+  AnalyticsResponse,
+} from "../../packages/metrics/analytics.ts";
+import {
+  describeEventKind,
+  describeOperationAction,
+} from "./activity-model.ts";
 import { analyticsMetaLabels, displayUnit } from "./analytics-labels.ts";
 import { analyticsEventHref } from "./dashboard-navigation.ts";
-import { analyticsDate, analyticsNumber, hasMeasurements } from "./analytics-model.ts";
+import {
+  analyticsDate,
+  analyticsNumber,
+  hasMeasurements,
+} from "./analytics-model.ts";
 import { IconButton } from "./ui/icon-button.tsx";
 
 export { analyticsDate, analyticsNumber };
 
-use([BarChart, LineChart, PieChart, ScatterChart, DataZoomComponent, GridComponent, LegendComponent, ToolboxComponent, TooltipComponent, CanvasRenderer]);
+use([
+  BarChart,
+  LineChart,
+  PieChart,
+  ScatterChart,
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  ToolboxComponent,
+  TooltipComponent,
+  CanvasRenderer,
+]);
 type Options = ComposeOption<
-  BarSeriesOption | LineSeriesOption | ScatterSeriesOption | DataZoomComponentOption | GridComponentOption |
-  LegendComponentOption | ToolboxComponentOption | TooltipComponentOption
+  | BarSeriesOption
+  | LineSeriesOption
+  | ScatterSeriesOption
+  | DataZoomComponentOption
+  | GridComponentOption
+  | LegendComponentOption
+  | ToolboxComponentOption
+  | TooltipComponentOption
 >;
 type DonutOptions = ComposeOption<PieSeriesOption | TooltipComponentOption>;
 
-const preciseDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-const timeOnlyTick = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const dayTimeTick = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-const dateOnlyTick = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
-const compactAxisNum = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const dollarCompact = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
-const dollarFine = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 3 });
+const preciseDate = new Intl.DateTimeFormat(undefined, {
+  dateStyle: "medium",
+  timeStyle: "medium",
+});
+const timeOnlyTick = new Intl.DateTimeFormat(undefined, {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const dayTimeTick = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const dateOnlyTick = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
+const compactAxisNum = new Intl.NumberFormat(undefined, {
+  maximumFractionDigits: 2,
+});
+const dollarCompact = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 2,
+});
+const dollarFine = new Intl.NumberFormat(undefined, {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 3,
+});
 
-const lightSeriesFallback = ["#0a6e4c", "#1d58c4", "#a84c08", "#a32d6b", "#6f5c08", "#5e3ec2", "#0d6b85", "#b8293d"];
-const darkSeriesFallback = ["#5ee3b3", "#8cb8ff", "#ffb366", "#ff99cc", "#ebd367", "#c4a6ff", "#6bd1ee", "#ff8f9e"];
+const lightSeriesFallback = [
+  "#0a6e4c",
+  "#1d58c4",
+  "#a84c08",
+  "#a32d6b",
+  "#6f5c08",
+  "#5e3ec2",
+  "#0d6b85",
+  "#b8293d",
+];
+const darkSeriesFallback = [
+  "#5ee3b3",
+  "#8cb8ff",
+  "#ffb366",
+  "#ff99cc",
+  "#ebd367",
+  "#c4a6ff",
+  "#6bd1ee",
+  "#ff8f9e",
+];
 
 export type AnalyticsChartVariant = "full" | "spark";
 
@@ -61,7 +152,10 @@ const notifyTheme = () => {
 function subscribeTheme(listener: () => void): () => void {
   if (themeListeners.size === 0 && typeof document !== "undefined") {
     themeObserver = new MutationObserver(notifyTheme);
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
     if (typeof matchMedia === "function") {
       colorSchemeQuery = matchMedia("(prefers-color-scheme: dark)");
       colorSchemeQuery.addEventListener("change", notifyTheme);
@@ -101,7 +195,10 @@ function isDarkTheme(): boolean {
   const explicit = document.documentElement.getAttribute("data-theme");
   if (explicit === "dark") return true;
   if (explicit === "light") return false;
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches;
+  return (
+    typeof matchMedia === "function" &&
+    matchMedia("(prefers-color-scheme: dark)").matches
+  );
 }
 
 function resolveCssColor(raw: string, dark: boolean, fallback: string): string {
@@ -117,9 +214,15 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
   const style = getComputedStyle(host);
   const rootStyle = getComputedStyle(document.documentElement);
   const readVar = (name: string, fallback: string) =>
-    resolveCssColor(style.getPropertyValue(name) || rootStyle.getPropertyValue(name), dark, fallback);
+    resolveCssColor(
+      style.getPropertyValue(name) || rootStyle.getPropertyValue(name),
+      dark,
+      fallback,
+    );
   const fallbackSeries = dark ? darkSeriesFallback : lightSeriesFallback;
-  const series = fallbackSeries.map((fallback, index) => readVar(`--analytics-series-${index + 1}`, fallback));
+  const series = fallbackSeries.map((fallback, index) =>
+    readVar(`--analytics-series-${index + 1}`, fallback),
+  );
   const muted = readVar("--muted", dark ? "#b9c0ca" : "#43536a");
   return {
     text: resolveCssColor(style.color, dark, muted),
@@ -145,8 +248,12 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
  * timestamp (with a small leading margin) clamped to [data.from, data.to], unless
  * `fullRange` is explicitly requested.
  */
-export function computeChartXRange(data: AnalyticsResponse, fullRange: boolean): { min: number; max: number } {
-  if (fullRange || data.to <= data.from) return { min: data.from, max: data.to };
+export function computeChartXRange(
+  data: AnalyticsResponse,
+  fullRange: boolean,
+): { min: number; max: number } {
+  if (fullRange || data.to <= data.from)
+    return { min: data.from, max: data.to };
   let earliest = Number.POSITIVE_INFINITY;
   const shift = data.previous ? data.from - data.previous.from : 0;
   for (const series of data.current) {
@@ -169,21 +276,32 @@ export function computeChartXRange(data: AnalyticsResponse, fullRange: boolean):
   }
   if (!Number.isFinite(earliest)) {
     for (const event of data.events) {
-      if (event.at >= data.from && event.at <= data.to && event.at < earliest) earliest = event.at;
+      if (event.at >= data.from && event.at <= data.to && event.at < earliest)
+        earliest = event.at;
     }
   }
-  if (!Number.isFinite(earliest) || earliest <= data.from) return { min: data.from, max: data.to };
+  if (!Number.isFinite(earliest) || earliest <= data.from)
+    return { min: data.from, max: data.to };
   const clamped = Math.min(earliest, data.to);
   const span = Math.max(data.width, data.to - clamped);
   const pad = Math.max(data.width, Math.round(span * 0.05));
-  const min = Math.max(data.from, Math.min(clamped - pad, data.to - Math.max(data.width, 1)));
+  const min = Math.max(
+    data.from,
+    Math.min(clamped - pad, data.to - Math.max(data.width, 1)),
+  );
   return { min, max: data.to };
 }
 
-export function formatAdaptiveYAxisTick(value: number, unit: string, maxValue: number): string {
+export function formatAdaptiveYAxisTick(
+  value: number,
+  unit: string,
+  maxValue: number,
+): string {
   const shown = displayUnit(unit);
   if (shown === "USD") {
-    return maxValue < 1 && maxValue > 0 ? dollarFine.format(value) : dollarCompact.format(value);
+    return maxValue < 1 && maxValue > 0
+      ? dollarFine.format(value)
+      : dollarCompact.format(value);
   }
   if (shown === "%") return `${compactAxisNum.format(value)}%`;
   if (shown === "s") {
@@ -192,7 +310,8 @@ export function formatAdaptiveYAxisTick(value: number, unit: string, maxValue: n
     return `${compactAxisNum.format(value)} s`;
   }
   if (shown === "GB") {
-    if (maxValue > 0 && maxValue < 1) return `${compactAxisNum.format(value * 1000)} MB`;
+    if (maxValue > 0 && maxValue < 1)
+      return `${compactAxisNum.format(value * 1000)} MB`;
     return `${compactAxisNum.format(value)} GB`;
   }
   return compactAxisNum.format(value);
@@ -210,7 +329,14 @@ function yAxisEmbeddedUnit(unit: string): boolean {
 }
 
 export function buildAnalyticsChartOptions({
-  data, unit, stacked, overlay, palette, isNarrow, fullRange = false, variant = "full",
+  data,
+  unit,
+  stacked,
+  overlay,
+  palette,
+  isNarrow,
+  fullRange = false,
+  variant = "full",
 }: {
   data: AnalyticsResponse;
   unit: string;
@@ -238,14 +364,22 @@ export function buildAnalyticsChartOptions({
   const all = [
     { from: data.from, lines: data.current, shift: 0, prior: false },
     ...(data.previous && !isSpark
-      ? [{ from: data.previous.from, lines: data.previous.series, shift: data.from - data.previous.from, prior: true }]
+      ? [
+          {
+            from: data.previous.from,
+            lines: data.previous.series,
+            shift: data.from - data.previous.from,
+            prior: true,
+          },
+        ]
       : []),
   ];
   const duplicate = new Map<string, Set<string>>();
-  for (const { lines } of all) for (const { id, label: seriesLabel } of lines) {
-    if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
-    duplicate.get(seriesLabel)!.add(id);
-  }
+  for (const { lines } of all)
+    for (const { id, label: seriesLabel } of lines) {
+      if (!duplicate.has(seriesLabel)) duplicate.set(seriesLabel, new Set());
+      duplicate.get(seriesLabel)!.add(id);
+    }
 
   let maxValue = 0;
   let hasNegative = false;
@@ -264,60 +398,106 @@ export function buildAnalyticsChartOptions({
   > = hasData
     ? all.flatMap(({ from, lines, shift, prior }) =>
         lines.map(({ id, label: seriesLabel, points }) => {
-    const name = (duplicate.get(seriesLabel)!.size > 1 ? `${seriesLabel} (${id})` : seriesLabel) + (prior ? " (previous period)" : "");
-    const samples = points.map(({ at, to, value, sourceFrom, sourceTo }) => {
-      const start = Math.max(at, from);
-      return [start + shift, value, start, to ?? start + data.width, sourceFrom ?? null, sourceTo ?? null];
-    });
-    const nonNullCount = points.filter(({ value }) => value !== null).length;
-    const color = palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
-    const item = { id: JSON.stringify([prior, id]), name, data: samples, encode: { x: 0, y: 1 }, color };
-    if (stacked && id !== overlay && !isSpark) {
-      return {
-        ...item, type: "bar" as const, stack: prior ? "prior" : "current",
-        ...(prior
-          ? {
-              itemStyle: {
-                color: "transparent",
-                borderColor: color,
-                borderWidth: 2,
-              },
-            }
-          : {}),
-      };
-    }
-    if (nonNullCount <= 2 && id !== overlay) {
-      return {
-        ...item,
-        type: "scatter" as const,
-        symbol: "circle",
-        symbolSize: isSpark ? 5 : 8,
-      };
-    }
-    return {
-      ...item,
-      type: "line" as const,
-      connectNulls: false,
-      symbol: "circle",
-      symbolSize: isSpark ? 0 : 5,
-      showSymbol: !isSpark && (id === overlay || nonNullCount < 40),
-      ...(id === overlay ? { z: 4, itemStyle: { borderWidth: 1, borderColor: palette.paper } } : {}),
-      lineStyle: { type: prior ? "dashed" as const : "solid" as const, width: isSpark ? 1.75 : (prior ? 1.5 : 2) },
-      ...(isSpark ? { areaStyle: { opacity: 0.14 } } : {}),
-    };
-  })) : [];
+          const name =
+            (duplicate.get(seriesLabel)!.size > 1
+              ? `${seriesLabel} (${id})`
+              : seriesLabel) + (prior ? " (previous period)" : "");
+          const samples = points.map(
+            ({ at, to, value, sourceFrom, sourceTo }) => {
+              const start = Math.max(at, from);
+              return [
+                start + shift,
+                value,
+                start,
+                to ?? start + data.width,
+                sourceFrom ?? null,
+                sourceTo ?? null,
+              ];
+            },
+          );
+          const nonNullCount = points.filter(
+            ({ value }) => value !== null,
+          ).length;
+          const color =
+            palette.series[(groupIndex.get(id) ?? 0) % palette.series.length]!;
+          const item = {
+            id: JSON.stringify([prior, id]),
+            name,
+            data: samples,
+            encode: { x: 0, y: 1 },
+            color,
+          };
+          if (stacked && id !== overlay && !isSpark) {
+            return {
+              ...item,
+              type: "bar" as const,
+              stack: prior ? "prior" : "current",
+              ...(prior
+                ? {
+                    itemStyle: {
+                      color: "transparent",
+                      borderColor: color,
+                      borderWidth: 2,
+                    },
+                  }
+                : {}),
+            };
+          }
+          if (nonNullCount <= 2 && id !== overlay) {
+            return {
+              ...item,
+              type: "scatter" as const,
+              symbol: "circle",
+              symbolSize: isSpark ? 5 : 8,
+            };
+          }
+          return {
+            ...item,
+            type: "line" as const,
+            connectNulls: false,
+            symbol: "circle",
+            symbolSize: isSpark ? 0 : 5,
+            showSymbol: !isSpark && (id === overlay || nonNullCount < 40),
+            ...(id === overlay
+              ? {
+                  z: 4,
+                  itemStyle: { borderWidth: 1, borderColor: palette.paper },
+                }
+              : {}),
+            lineStyle: {
+              type: prior ? ("dashed" as const) : ("solid" as const),
+              width: isSpark ? 1.75 : prior ? 1.5 : 2,
+            },
+            ...(isSpark ? { areaStyle: { opacity: 0.14 } } : {}),
+          };
+        }),
+      )
+    : [];
 
-  if (hasEvents) series.push({
-    id: "events", name: "Activity", type: "scatter", symbol: "triangle", symbolSize: 10, z: 5,
-    tooltip: {
-      trigger: "item",
-      formatter: (item) => {
-        const { event } = item.data as unknown as { event: AnalyticsEvent };
-        return `${analyticsDate.format(event.at)} · ${describeEventKind(event.kind)}\n${describeOperationAction(event.action)} · ${event.poolId}`.replace(/[{}]/g, "");
+  if (hasEvents)
+    series.push({
+      id: "events",
+      name: "Activity",
+      type: "scatter",
+      symbol: "triangle",
+      symbolSize: 10,
+      z: 5,
+      tooltip: {
+        trigger: "item",
+        formatter: (item) => {
+          const { event } = item.data as unknown as { event: AnalyticsEvent };
+          return `${analyticsDate.format(event.at)} · ${describeEventKind(event.kind)}\n${describeOperationAction(event.action)} · ${event.poolId}`.replace(
+            /[{}]/g,
+            "",
+          );
+        },
       },
-    },
-    data: data.events.map((event) => ({ event, value: [event.at, 0], itemStyle: { color: palette.events[event.kind] } })),
-  });
+      data: data.events.map((event) => ({
+        event,
+        value: [event.at, 0],
+        itemStyle: { color: palette.events[event.kind] },
+      })),
+    });
 
   // ECharts merges yAxis options on reused instances, so clearing `min: 0` requires
   // an explicit `min: undefined` own-property rather than omitting `min`.
@@ -360,20 +540,48 @@ export function buildAnalyticsChartOptions({
     },
     tooltip: {
       show: interactive,
-      trigger: "axis", renderMode: "richText", confine: true,
-      backgroundColor: palette.paper, borderColor: palette.fieldBorder,
+      trigger: "axis",
+      renderMode: "richText",
+      confine: true,
+      backgroundColor: palette.paper,
+      borderColor: palette.fieldBorder,
       textStyle: { color: palette.ink },
       formatter: (input) => {
-        const points = (Array.isArray(input) ? input : [input]).filter(({ seriesId, value }) => seriesId !== "events" && Array.isArray(value) && typeof value[1] === "number");
-        return points.map(({ value, seriesName }) => {
-          const [, metric, at, to, sourceFrom, sourceTo] = value as [number, number, number, number, number | null, number | null];
-          const bounds = sourceFrom !== null && sourceTo !== null && (sourceFrom !== at || sourceTo !== to)
-            ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}` : "";
-          const formatted = yAxisEmbeddedUnit(unit)
-            ? formatAdaptiveYAxisTick(metric, unit, Math.max(maxValue, Math.abs(metric)))
-            : `${analyticsNumber.format(metric)} ${shownUnit}`;
-          return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${formatted}${bounds}`.replace(/[{}]/g, "");
-        }).join("\n");
+        const points = (Array.isArray(input) ? input : [input]).filter(
+          ({ seriesId, value }) =>
+            seriesId !== "events" &&
+            Array.isArray(value) &&
+            typeof value[1] === "number",
+        );
+        return points
+          .map(({ value, seriesName }) => {
+            const [, metric, at, to, sourceFrom, sourceTo] = value as [
+              number,
+              number,
+              number,
+              number,
+              number | null,
+              number | null,
+            ];
+            const bounds =
+              sourceFrom !== null &&
+              sourceTo !== null &&
+              (sourceFrom !== at || sourceTo !== to)
+                ? ` · source ${clock.format(sourceFrom)} to ${clock.format(sourceTo)}`
+                : "";
+            const formatted = yAxisEmbeddedUnit(unit)
+              ? formatAdaptiveYAxisTick(
+                  metric,
+                  unit,
+                  Math.max(maxValue, Math.abs(metric)),
+                )
+              : `${analyticsNumber.format(metric)} ${shownUnit}`;
+            return `${seriesName} · ${clock.format(at)} to ${clock.format(to)} · ${formatted}${bounds}`.replace(
+              /[{}]/g,
+              "",
+            );
+          })
+          .join("\n");
       },
     },
     xAxis: {
@@ -400,23 +608,40 @@ export function buildAnalyticsChartOptions({
       axisLabel: {
         color: textColor,
         hideOverlap: true,
-        formatter: (value: number) => formatAdaptiveYAxisTick(value, unit, maxValue),
+        formatter: (value: number) =>
+          formatAdaptiveYAxisTick(value, unit, maxValue),
       },
       splitLine: { lineStyle: { color: palette.border, type: "dashed" } },
     },
-    dataZoom: interactive ? [
-      { id: "analytics-inside", type: "inside", filterMode: "none" },
-    ] : [],
+    dataZoom: interactive
+      ? [{ id: "analytics-inside", type: "inside", filterMode: "none" }]
+      : [],
     toolbox: {
       show: interactive,
       itemSize: 0,
-      feature: { dataZoom: { yAxisIndex: false, filterMode: "none", type: [], brushStyle: { color: palette.brush } } },
+      feature: {
+        dataZoom: {
+          yAxisIndex: false,
+          filterMode: "none",
+          type: [],
+          brushStyle: { color: palette.brush },
+        },
+      },
     },
     series,
   };
 }
 
-export function AnalyticsChart({ data, label, unit, stacked, overlay, link, fullRange = false, variant = "full" }: {
+export function AnalyticsChart({
+  data,
+  label,
+  unit,
+  stacked,
+  overlay,
+  link,
+  fullRange = false,
+  variant = "full",
+}: {
   data: AnalyticsResponse;
   label: string;
   unit: string;
@@ -463,7 +688,7 @@ export function AnalyticsChart({ data, label, unit, stacked, overlay, link, full
       const width = entries[0]?.contentRect.width ?? -1;
       if (width >= 0) {
         const narrow = width < 560;
-        if (lastWidth < 0 || (lastWidth < 560) !== narrow) setIsNarrow(narrow);
+        if (lastWidth < 0 || lastWidth < 560 !== narrow) setIsNarrow(narrow);
         lastWidth = width;
       }
       if (rafId) return;
@@ -496,7 +721,8 @@ export function AnalyticsChart({ data, label, unit, stacked, overlay, link, full
     const instance = chart.current;
     const host = element.current;
     if (!instance || !host) return;
-    const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
+    const palette =
+      paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
     const options = buildAnalyticsChartOptions({
       data,
       unit,
@@ -508,7 +734,17 @@ export function AnalyticsChart({ data, label, unit, stacked, overlay, link, full
       variant,
     });
     instance.setOption(options, { replaceMerge: ["series", "dataZoom"] });
-  }, [data, unit, stacked, overlay, themeRevision, isNarrow, fullRange, variant, collapsedEmpty]);
+  }, [
+    data,
+    unit,
+    stacked,
+    overlay,
+    themeRevision,
+    isNarrow,
+    fullRange,
+    variant,
+    collapsedEmpty,
+  ]);
 
   useEffect(() => {
     if (!interactive && brush) setBrush(false);
@@ -516,45 +752,92 @@ export function AnalyticsChart({ data, label, unit, stacked, overlay, link, full
 
   if (collapsedEmpty) {
     if (isSpark) {
-      return <div className="analytics-chart-spark analytics-chart-spark-empty" role="img"
-        aria-label={`${label}: no data in range`}>
-        <span className="muted">No data in range</span>
-      </div>;
+      return (
+        <div
+          className="analytics-chart-spark analytics-chart-spark-empty"
+          role="img"
+          aria-label={`${label}: no data in range`}
+        >
+          <span className="muted">No data in range</span>
+        </div>
+      );
     }
-    return <p className="analytics-chart-empty-row" role="status">{analyticsMetaLabels.noMeasurements}</p>;
+    return (
+      <p className="analytics-chart-empty-row" role="status">
+        {analyticsMetaLabels.noMeasurements}
+      </p>
+    );
   }
 
   if (isSpark) {
-    return <div className="analytics-chart-frame analytics-chart-frame-spark">
-      <div className="analytics-chart analytics-chart-spark" ref={element} role="img"
-        aria-label={`${label} trend`} />
-    </div>;
+    return (
+      <div className="analytics-chart-frame analytics-chart-frame-spark">
+        <div
+          className="analytics-chart analytics-chart-spark"
+          ref={element}
+          role="img"
+          aria-label={`${label} trend`}
+        />
+      </div>
+    );
   }
 
   const applyBrush = (active: boolean) => {
     setBrush(active);
-    chart.current?.dispatchAction({ type: "takeGlobalCursor", key: "dataZoomSelect", dataZoomSelectActive: active });
+    chart.current?.dispatchAction({
+      type: "takeGlobalCursor",
+      key: "dataZoomSelect",
+      dataZoomSelectActive: active,
+    });
   };
 
-  return <div className="analytics-chart-wrap">
-    {interactive && <div className="analytics-chart-toolbar icon-group icon-group-row">
-      {brush && <span className="muted analytics-brush-hint">Drag across the chart to zoom</span>}
-      <IconButton icon="zoom" size="row" className="analytics-tool-button" pressed={brush}
-        label="Brush zoom" tooltip="Brush to zoom"
-        onClick={() => applyBrush(!brush)} />
-      <IconButton icon="reset" size="row" className="analytics-tool-button"
-        label="Reset chart zoom" tooltip="Reset zoom"
-        onClick={() => {
-          applyBrush(false);
-          chart.current?.dispatchAction({ type: "hideTip" });
-          chart.current?.dispatchAction({ type: "dataZoom", dataZoomId: "analytics-inside", start: 0, end: 100 });
-        }} />
-    </div>}
-    <div className="analytics-chart-frame">
-      <div className="history-chart analytics-chart" ref={element} role="img"
-        aria-label={`${label} by time`} />
+  return (
+    <div className="analytics-chart-wrap">
+      {interactive && (
+        <div className="analytics-chart-toolbar icon-group icon-group-row">
+          {brush && (
+            <span className="muted analytics-brush-hint">
+              Drag across the chart to zoom
+            </span>
+          )}
+          <IconButton
+            icon="zoom"
+            size="row"
+            className="analytics-tool-button"
+            pressed={brush}
+            label="Brush zoom"
+            tooltip="Brush to zoom"
+            onClick={() => applyBrush(!brush)}
+          />
+          <IconButton
+            icon="reset"
+            size="row"
+            className="analytics-tool-button"
+            label="Reset chart zoom"
+            tooltip="Reset zoom"
+            onClick={() => {
+              applyBrush(false);
+              chart.current?.dispatchAction({ type: "hideTip" });
+              chart.current?.dispatchAction({
+                type: "dataZoom",
+                dataZoomId: "analytics-inside",
+                start: 0,
+                end: 100,
+              });
+            }}
+          />
+        </div>
+      )}
+      <div className="analytics-chart-frame">
+        <div
+          className="history-chart analytics-chart"
+          ref={element}
+          role="img"
+          aria-label={`${label} by time`}
+        />
+      </div>
     </div>
-  </div>;
+  );
 }
 
 export interface TransferDonutSlice {
@@ -585,39 +868,46 @@ export function buildTransferDonutOptions({
       textStyle: { color: palette.ink },
       formatter: (input) => {
         const item = Array.isArray(input) ? input[0] : input;
-        const slice = (item?.data as { slice?: TransferDonutSlice } | undefined)?.slice;
+        const slice = (item?.data as { slice?: TransferDonutSlice } | undefined)
+          ?.slice;
         if (!slice) return "";
-        const codes = slice.regions.length > 0 ? ` (${slice.regions.join(", ")})` : "";
-        return `${slice.zone}${codes}\n${slice.formattedVolume} · ${slice.shareLabel}`.replace(/[{}]/g, "");
+        const codes =
+          slice.regions.length > 0 ? ` (${slice.regions.join(", ")})` : "";
+        return `${slice.zone}${codes}\n${slice.formattedVolume} · ${slice.shareLabel}`.replace(
+          /[{}]/g,
+          "",
+        );
       },
     },
-    series: [{
-      name: "Data sent out",
-      type: "pie",
-      radius: ["58%", "86%"],
-      center: ["50%", "50%"],
-      avoidLabelOverlap: true,
-      padAngle: slices.length > 1 ? 2 : 0,
-      itemStyle: {
-        borderColor: gapBorderColor,
-        borderWidth: slices.length > 1 ? 2 : 0,
-        borderRadius: 4,
-      },
-      label: { show: false },
-      labelLine: { show: false },
-      emphasis: {
-        scale: true,
-        scaleSize: 4,
-      },
-      data: slices.map((slice) => ({
-        name: slice.zone,
-        value: slice.egressGb,
-        slice,
+    series: [
+      {
+        name: "Data sent out",
+        type: "pie",
+        radius: ["58%", "86%"],
+        center: ["50%", "50%"],
+        avoidLabelOverlap: true,
+        padAngle: slices.length > 1 ? 2 : 0,
         itemStyle: {
-          color: palette.series[slice.seriesIndex % palette.series.length]!,
+          borderColor: gapBorderColor,
+          borderWidth: slices.length > 1 ? 2 : 0,
+          borderRadius: 4,
         },
-      })),
-    }],
+        label: { show: false },
+        labelLine: { show: false },
+        emphasis: {
+          scale: true,
+          scaleSize: 4,
+        },
+        data: slices.map((slice) => ({
+          name: slice.zone,
+          value: slice.egressGb,
+          slice,
+          itemStyle: {
+            color: palette.series[slice.seriesIndex % palette.series.length]!,
+          },
+        })),
+      },
+    ],
   };
 }
 
@@ -668,21 +958,30 @@ export function RegionalTransferDonut({
     const instance = chart.current;
     const host = element.current;
     if (!instance || !host) return;
-    const palette = paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
-    instance.setOption(buildTransferDonutOptions({ slices, palette }), { replaceMerge: ["series"] });
+    const palette =
+      paletteRef.current ?? (paletteRef.current = resolveChartPalette(host));
+    instance.setOption(buildTransferDonutOptions({ slices, palette }), {
+      replaceMerge: ["series"],
+    });
   }, [slices, themeRevision]);
 
-  const ariaSummary = slices.map((slice) => `${slice.zone} ${slice.formattedVolume} (${slice.shareLabel})`).join(", ");
-  return <div className="transfer-donut-frame">
-    <div
-      className="transfer-donut-chart"
-      ref={element}
-      role="img"
-      aria-label={`Data sent out by pricing region: ${totalLabel} total. ${ariaSummary}`}
-    />
-    <div className="transfer-donut-center" aria-hidden="true">
-      <strong>{totalLabel}</strong>
-      <span>sent out</span>
+  const ariaSummary = slices
+    .map(
+      (slice) => `${slice.zone} ${slice.formattedVolume} (${slice.shareLabel})`,
+    )
+    .join(", ");
+  return (
+    <div className="transfer-donut-frame">
+      <div
+        className="transfer-donut-chart"
+        ref={element}
+        role="img"
+        aria-label={`Data sent out by pricing region: ${totalLabel} total. ${ariaSummary}`}
+      />
+      <div className="transfer-donut-center" aria-hidden="true">
+        <strong>{totalLabel}</strong>
+        <span>sent out</span>
+      </div>
     </div>
-  </div>;
+  );
 }

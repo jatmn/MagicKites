@@ -102,10 +102,14 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
 
   for (const [key, value] of Object.entries(versions)) {
     if (key.endsWith("_SHA256")) {
-      expect(value, `${key} must be a 64-character hex SHA256`).toMatch(/^[0-9a-f]{64}$/);
+      expect(value, `${key} must be a 64-character hex SHA256`).toMatch(
+        /^[0-9a-f]{64}$/,
+      );
     }
     if (key.endsWith("_IMAGE")) {
-      expect(value, `${key} must be digest-pinned`).toMatch(/@sha256:[0-9a-f]{64}$/);
+      expect(value, `${key} must be digest-pinned`).toMatch(
+        /@sha256:[0-9a-f]{64}$/,
+      );
     }
   }
 });
@@ -139,9 +143,15 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
   expect(stages[stages.length - 1]?.name).toBe("runner");
 
   // base must explicitly set non-root USER and keep ENTRYPOINT intact.
-  const baseUsers = byName.get("base")!.lines.filter((l) => /^USER\s+/i.test(l));
-  expect(baseUsers[baseUsers.length - 1]).toBe("USER buildkite-agent:buildkite-agent");
-  expect(byName.get("base")!.lines).toContain('ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]');
+  const baseUsers = byName
+    .get("base")!
+    .lines.filter((l) => /^USER\s+/i.test(l));
+  expect(baseUsers[baseUsers.length - 1]).toBe(
+    "USER buildkite-agent:buildkite-agent",
+  );
+  expect(byName.get("base")!.lines).toContain(
+    'ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]',
+  );
 
   // Every downstream variant stage either inherits buildkite-agent without switching
   // USER or switches back to buildkite-agent:buildkite-agent as its final USER.
@@ -162,8 +172,15 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
 });
 
 test("smoke script, verify script, and CI workflow wire runner-variants cleanly", () => {
-  const ghaEntrypointPath = resolve(repoRoot, "runner/github-actions-entrypoint.sh");
-  for (const scriptPath of [smokeScriptPath, verifyScriptPath, ghaEntrypointPath]) {
+  const ghaEntrypointPath = resolve(
+    repoRoot,
+    "runner/github-actions-entrypoint.sh",
+  );
+  for (const scriptPath of [
+    smokeScriptPath,
+    verifyScriptPath,
+    ghaEntrypointPath,
+  ]) {
     const syntax = Bun.spawnSync(["bash", "-n", scriptPath]);
     expect(syntax.exitCode, syntax.stderr.toString()).toBe(0);
   }
@@ -179,13 +196,19 @@ test("smoke script, verify script, and CI workflow wire runner-variants cleanly"
     };
   };
 
-  expect(workflow.jobs.verify?.outputs?.runner).toBe("${{ steps.changes.outputs.runner }}");
+  expect(workflow.jobs.verify?.outputs?.runner).toBe(
+    "${{ steps.changes.outputs.runner }}",
+  );
   const variantJob = workflow.jobs["runner-variants"];
   expect(variantJob).toBeDefined();
   expect(variantJob?.permissions).toEqual({ contents: "read" });
-  const usesCheckout = variantJob?.steps?.find((s) => s.uses?.startsWith("actions/checkout@"));
+  const usesCheckout = variantJob?.steps?.find((s) =>
+    s.uses?.startsWith("actions/checkout@"),
+  );
   expect(usesCheckout?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
-  const runSmoke = variantJob?.steps?.find((s) => s.run?.includes("scripts/verify.sh runner-variants"));
+  const runSmoke = variantJob?.steps?.find((s) =>
+    s.run?.includes("scripts/verify.sh runner-variants"),
+  );
   expect(runSmoke).toBeDefined();
 });
 
@@ -219,9 +242,14 @@ test("docs/runner-variants.md reflects every pinned version from runner/versions
   ];
 
   for (const ver of documentedVersions) {
-    expect(docs, `docs/runner-variants.md should document pinned version ${ver}`).toContain(ver);
+    expect(
+      docs,
+      `docs/runner-variants.md should document pinned version ${ver}`,
+    ).toContain(ver);
   }
 
-  const proseOnly = docs.replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ");
+  const proseOnly = docs
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`[^`]*`/g, " ");
   expect(proseOnly.toLowerCase()).not.toContain("ceiling");
 });

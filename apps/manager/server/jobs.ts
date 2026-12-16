@@ -1,13 +1,36 @@
 import type { AuthenticatedPrincipal } from "../auth/github.ts";
 import type { Capability, GitHubGrants, GrantSummary } from "../auth/grants.ts";
 import type { PoolSnapshot, ReportedSnapshot } from "../fleet/routes.ts";
-import { missingPilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
-import { decideJob, heldJobs } from "../../../packages/control/store/github-approvals.ts";
-import { GuardFailedError, type BatchRow, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
-import { dashboardOrders, moveWaitingOrder } from "../../../packages/control/store/work-orders.ts";
-import { readBudgets, type StoredBudget } from "../../../packages/control/store/budget.ts";
-import type { OperationSubmission, OperationSubmissionResult } from "../../../packages/control/store/contracts.ts";
-import { readJobHistory, type JobHistoryFilters } from "../../../packages/control/store/job-history.ts";
+import {
+  missingPilotGates,
+  type PilotGate,
+} from "../../../packages/control/engine/engine.ts";
+import {
+  decideJob,
+  heldJobs,
+} from "../../../packages/control/store/github-approvals.ts";
+import {
+  GuardFailedError,
+  type BatchRow,
+  type BatchRunner,
+  type BatchStatement,
+} from "../../../packages/control/store/batch.ts";
+import {
+  dashboardOrders,
+  moveWaitingOrder,
+} from "../../../packages/control/store/work-orders.ts";
+import {
+  readBudgets,
+  type StoredBudget,
+} from "../../../packages/control/store/budget.ts";
+import type {
+  OperationSubmission,
+  OperationSubmissionResult,
+} from "../../../packages/control/store/contracts.ts";
+import {
+  readJobHistory,
+  type JobHistoryFilters,
+} from "../../../packages/control/store/job-history.ts";
 import { readPoolCapacity } from "../../../packages/control/store/operations.ts";
 import { readPoolPolicy } from "../../../packages/control/store/policy.ts";
 import { bytesPerMiB } from "../../../packages/control/store/runner-resources.ts";
@@ -167,16 +190,27 @@ export interface JobsRoutesOptions {
   readPrincipal(request: Request): Promise<AuthenticatedPrincipal | null>;
   grants: GitHubGrants;
   store: BatchRunner & {
-    submitOperation(command: OperationSubmission): OperationSubmissionResult | Promise<OperationSubmissionResult>;
+    submitOperation(
+      command: OperationSubmission,
+    ): OperationSubmissionResult | Promise<OperationSubmissionResult>;
   };
-  readPools(scope: { allPools: true } | { poolIds: readonly string[] }): Promise<readonly PoolSnapshot[]>;
+  readPools(
+    scope: { allPools: true } | { poolIds: readonly string[] },
+  ): Promise<readonly PoolSnapshot[]>;
   refreshSharedJobs?(live: BuildkiteLiveJobsSnapshot): Promise<void>;
   reported?(podId: string): ReportedSnapshot | null;
   buildkite: Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
-  buildkiteWrite: Partial<Pick<
-    BuildkiteWriteClient,
-    "pauseAgent" | "resumeAgent" | "cancelJob" | "reprioritizeJob" | "retryJob" | "retryFailedJobsInBuild"
-  >>;
+  buildkiteWrite: Partial<
+    Pick<
+      BuildkiteWriteClient,
+      | "pauseAgent"
+      | "resumeAgent"
+      | "cancelJob"
+      | "reprioritizeJob"
+      | "retryJob"
+      | "retryFailedJobsInBuild"
+    >
+  >;
   writesEnabled: boolean;
   verified: ReadonlySet<PilotGate>;
   oldestWaitAlertThresholdSeconds?: number;
@@ -200,23 +234,43 @@ const pipelineSlugPattern = /^[a-z0-9][a-z0-9_-]{0,100}$/i;
 const runnerIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
 
 class RequestError extends Error {
-  constructor(readonly status: number, readonly code: string, readonly field?: string, readonly detail?: string) {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    readonly field?: string,
+    readonly detail?: string,
+  ) {
     super(code);
   }
 }
 
 function reply(data: unknown, status = 200): Response {
-  return Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+  return Response.json(data, {
+    status,
+    headers: { "Cache-Control": "private, no-store" },
+  });
 }
 
 function parseHistoryFilters(params: URLSearchParams): JobHistoryFilters {
   const filters: JobHistoryFilters = {};
-  const invalid = (field: string) => new RequestError(400, "invalid-field", field);
+  const invalid = (field: string) =>
+    new RequestError(400, "invalid-field", field);
   for (const [key, value] of params) {
-    if (params.getAll(key).length > 1 || value.length > 1024 || value.includes("\0")) throw invalid(key);
+    if (
+      params.getAll(key).length > 1 ||
+      value.length > 1024 ||
+      value.includes("\0")
+    )
+      throw invalid(key);
     if (!value || key === "pool") continue;
     switch (key) {
-      case "pipeline": case "repository": case "branch": case "runner": case "size": case "q": case "build":
+      case "pipeline":
+      case "repository":
+      case "branch":
+      case "runner":
+      case "size":
+      case "q":
+      case "build":
         filters[key] = value;
         break;
       case "source":
@@ -224,27 +278,48 @@ function parseHistoryFilters(params: URLSearchParams): JobHistoryFilters {
         filters.source = value;
         break;
       case "state":
-        if (!["passed", "failed", "soft-failed", "timed-out", "canceled"].includes(value)) throw invalid(key);
+        if (
+          ![
+            "passed",
+            "failed",
+            "soft-failed",
+            "timed-out",
+            "canceled",
+          ].includes(value)
+        )
+          throw invalid(key);
         filters.state = value;
         break;
-      case "from": case "to": {
+      case "from":
+      case "to": {
         const day = Date.parse(value);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(day) ||
-          new Date(day).toISOString().slice(0, 10) !== value) throw invalid(key);
+        if (
+          !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+          !Number.isFinite(day) ||
+          new Date(day).toISOString().slice(0, 10) !== value
+        )
+          throw invalid(key);
         if (key === "from") filters.from = day;
         else filters.until = day + 86_400_000;
         break;
       }
       case "before": {
         const match = /^(\d+):(.+)$/.exec(value);
-        if (!match || !Number.isSafeInteger(Number(match[1]))) throw invalid(key);
+        if (!match || !Number.isSafeInteger(Number(match[1])))
+          throw invalid(key);
         filters.before = { finishedAt: Number(match[1]), id: match[2]! };
         break;
       }
-      default: throw invalid(key);
+      default:
+        throw invalid(key);
     }
   }
-  if (filters.from !== undefined && filters.until !== undefined && filters.from >= filters.until) throw invalid("to");
+  if (
+    filters.from !== undefined &&
+    filters.until !== undefined &&
+    filters.from >= filters.until
+  )
+    throw invalid("to");
   return filters;
 }
 
@@ -260,7 +335,12 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) {
+  if (
+    !request.headers
+      .get("Content-Type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  ) {
     throw new RequestError(415, "json-required");
   }
   try {
@@ -271,7 +351,12 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-function textField(body: Record<string, unknown>, field: string, pattern: RegExp, max = 128): string {
+function textField(
+  body: Record<string, unknown>,
+  field: string,
+  pattern: RegExp,
+  max = 128,
+): string {
   const value = body[field];
   if (typeof value !== "string" || value.length > max || !pattern.test(value)) {
     throw new RequestError(400, "invalid-field", field);
@@ -282,7 +367,12 @@ function textField(body: Record<string, unknown>, field: string, pattern: RegExp
 function optionalPoolId(body: Record<string, unknown>): string | null {
   const value = body.poolId;
   if (value === undefined || value === null || value === "") return null;
-  if (typeof value !== "string" || !poolIdPattern.test(value) || value === "." || value === "..") {
+  if (
+    typeof value !== "string" ||
+    !poolIdPattern.test(value) ||
+    value === "." ||
+    value === ".."
+  ) {
     throw new RequestError(400, "invalid-field", "poolId");
   }
   return value;
@@ -321,14 +411,19 @@ export interface ReorderCalculation {
 
 /** Compute the target priority and 1-based positions for a move-up, move-down, or move-to-top reorder. */
 export function computeReorderTarget(
-  waitingJobs: readonly Pick<BuildkiteLiveJob, "id" | "priority" | "queuedAt">[],
+  waitingJobs: readonly Pick<
+    BuildkiteLiveJob,
+    "id" | "priority" | "queuedAt"
+  >[],
   jobId: string,
   direction: "up" | "down" | "top",
 ): ReorderCalculation | null {
-  const ordered = [...waitingJobs].sort((a, b) =>
-    b.priority - a.priority ||
-    (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
-    a.id.localeCompare(b.id),
+  const ordered = [...waitingJobs].sort(
+    (a, b) =>
+      b.priority - a.priority ||
+      (a.queuedAt ?? Number.MAX_SAFE_INTEGER) -
+        (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
+      a.id.localeCompare(b.id),
   );
   const index = ordered.findIndex((job) => job.id === jobId);
   if (index === -1) return null;
@@ -337,7 +432,12 @@ export function computeReorderTarget(
 
   if (direction === "top") {
     if (index === 0) {
-      return { oldPosition: 1, newPosition: 1, targetPriority: current.priority, moved: false };
+      return {
+        oldPosition: 1,
+        newPosition: 1,
+        targetPriority: current.priority,
+        moved: false,
+      };
     }
     const first = ordered[0]!;
     return {
@@ -350,7 +450,12 @@ export function computeReorderTarget(
 
   if (direction === "up") {
     if (index === 0) {
-      return { oldPosition: 1, newPosition: 1, targetPriority: current.priority, moved: false };
+      return {
+        oldPosition: 1,
+        newPosition: 1,
+        targetPriority: current.priority,
+        moved: false,
+      };
     }
     const above = ordered[index - 1]!;
     return {
@@ -363,7 +468,12 @@ export function computeReorderTarget(
 
   // direction === "down"
   if (index === ordered.length - 1) {
-    return { oldPosition, newPosition: oldPosition, targetPriority: current.priority, moved: false };
+    return {
+      oldPosition,
+      newPosition: oldPosition,
+      targetPriority: current.priority,
+      moved: false,
+    };
   }
   const below = ordered[index + 1]!;
   return {
@@ -378,29 +488,50 @@ function matchPoolForJob(
   job: Pick<BuildkiteLiveJob, "queue" | "agentQueryRules">,
   pools: readonly PoolSnapshot[],
 ): PoolSnapshot | null {
-  const targetQueue = job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
+  const targetQueue =
+    job.queue ?? (job.agentQueryRules.length === 0 ? "default" : null);
   if (!targetQueue) return null;
-  return pools.find((pool) => pool.routingBackend !== "github" && pool.queue === targetQueue) ?? null;
+  return (
+    pools.find(
+      (pool) => pool.routingBackend !== "github" && pool.queue === targetQueue,
+    ) ?? null
+  );
 }
 
 function poolHasStartingRunner(pool: PoolSnapshot): boolean {
   const runners = pool.current?.runners ?? [];
-  if (runners.some((runner) => runner.state === "creating" || runner.state === "starting")) return true;
-  if (pool.desired !== undefined && pool.desired !== null && pool.desired > runners.length) return true;
+  if (
+    runners.some(
+      (runner) => runner.state === "creating" || runner.state === "starting",
+    )
+  )
+    return true;
+  if (
+    pool.desired !== undefined &&
+    pool.desired !== null &&
+    pool.desired > runners.length
+  )
+    return true;
   return false;
 }
 
 function poolIsAtMaximum(pool: PoolSnapshot): boolean {
   if (pool.capped) return true;
   if (pool.effectiveOperatingMaximum !== undefined) {
-    return pool.effectiveOperatingMaximum <= 0 || pool.inFlight >= pool.effectiveOperatingMaximum;
+    return (
+      pool.effectiveOperatingMaximum <= 0 ||
+      pool.inFlight >= pool.effectiveOperatingMaximum
+    );
   }
   return false;
 }
 
 function poolIsOverBudget(
   poolId: string,
-  budgets: { fleet: StoredBudget; pools: ReadonlyMap<string, StoredBudget> } | null,
+  budgets: {
+    fleet: StoredBudget;
+    pools: ReadonlyMap<string, StoredBudget>;
+  } | null,
 ): boolean {
   if (!budgets) return false;
   if (budgets.fleet.hold !== null) return true;
@@ -412,7 +543,9 @@ function poolAllAgentsPaused(pool: PoolSnapshot): boolean {
   const agents = pool.queueAgents;
   if (!agents || agents.length === 0) return false;
   const connected = agents.filter((agent) => agent.connection === "connected");
-  return connected.length > 0 && connected.every((agent) => agent.paused === true);
+  return (
+    connected.length > 0 && connected.every((agent) => agent.paused === true)
+  );
 }
 
 function findRunnerForJob(
@@ -430,14 +563,17 @@ function findRunnerForJob(
       for (const pod of runner.pods) {
         const agent = pod.agent && pod.agent !== "unknown" ? pod.agent : null;
         if (!agent) continue;
-        const matchesAgent = (job.agentId && agent.id === job.agentId) || (agent.job && agent.job.id === job.id);
+        const matchesAgent =
+          (job.agentId && agent.id === job.agentId) ||
+          (agent.job && agent.job.id === job.id);
         if (!matchesAgent) continue;
         const telemetry = reported?.(pod.id) ?? null;
-        const configuredMemoryBytes = runner.resourceLimits?.memoryMiB !== undefined
-          ? runner.resourceLimits.memoryMiB * bytesPerMiB
-          : pool.resourceLimits?.memoryMiB !== undefined
-            ? pool.resourceLimits.memoryMiB * bytesPerMiB
-            : null;
+        const configuredMemoryBytes =
+          runner.resourceLimits?.memoryMiB !== undefined
+            ? runner.resourceLimits.memoryMiB * bytesPerMiB
+            : pool.resourceLimits?.memoryMiB !== undefined
+              ? pool.resourceLimits.memoryMiB * bytesPerMiB
+              : null;
         const podMemoryLimitBytes = pod.ramLimitBytes;
         const memoryLimitBytes = configuredMemoryBytes ?? podMemoryLimitBytes;
         const memoryBytes = pod.ramBytes ?? telemetry?.memoryBytes ?? null;
@@ -484,11 +620,12 @@ function synthesizeRunningFromFleet(
         if (!agent?.job || seen.has(agent.job.id)) continue;
         seen.add(agent.job.id);
         const telemetry = reported?.(pod.id) ?? null;
-        const configuredMemoryBytes = runner.resourceLimits?.memoryMiB !== undefined
-          ? runner.resourceLimits.memoryMiB * bytesPerMiB
-          : pool.resourceLimits?.memoryMiB !== undefined
-            ? pool.resourceLimits.memoryMiB * bytesPerMiB
-            : null;
+        const configuredMemoryBytes =
+          runner.resourceLimits?.memoryMiB !== undefined
+            ? runner.resourceLimits.memoryMiB * bytesPerMiB
+            : pool.resourceLimits?.memoryMiB !== undefined
+              ? pool.resourceLimits.memoryMiB * bytesPerMiB
+              : null;
         items.push({
           id: agent.job.id,
           graphqlId: null,
@@ -531,14 +668,19 @@ function synthesizeRunningFromFleet(
  */
 export function createJobsRoutes(options: JobsRoutesOptions) {
   const now = options.now ?? Date.now;
-  const defaultThresholdSeconds = options.oldestWaitAlertThresholdSeconds ?? defaultOldestWaitAlertThresholdSeconds;
+  const defaultThresholdSeconds =
+    options.oldestWaitAlertThresholdSeconds ??
+    defaultOldestWaitAlertThresholdSeconds;
   const intakePaused = new Map<string, boolean>();
   const waitThresholds = new Map<string, number>();
   const pausingAgents = new Set<string>();
   const lastPauseRenewedAt = new Map<string, number>();
   const pausedPoolAgents = new Map<string, Set<string>>();
   let settingsLoaded = false;
-  let cachedLiveJobs: { value: BuildkiteLiveJobsSnapshot; expiresAt: number } | null = null;
+  let cachedLiveJobs: {
+    value: BuildkiteLiveJobsSnapshot;
+    expiresAt: number;
+  } | null = null;
   let liveJobsInFlight: Promise<BuildkiteLiveJobsSnapshot> | null = null;
 
   function invalidateCache() {
@@ -577,11 +719,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         },
       ]);
       for (const row of intakeRows ?? []) {
-        intakePaused.set(String(row.poolId), String(row.kind) === "pause-intake");
+        intakePaused.set(
+          String(row.poolId),
+          String(row.kind) === "pause-intake",
+        );
       }
       for (const row of thresholdRows ?? []) {
         const value = Number(row.thresholdSeconds);
-        if (Number.isSafeInteger(value) && value >= minOldestWaitAlertThresholdSeconds && value <= maxOldestWaitAlertThresholdSeconds) {
+        if (
+          Number.isSafeInteger(value) &&
+          value >= minOldestWaitAlertThresholdSeconds &&
+          value <= maxOldestWaitAlertThresholdSeconds
+        ) {
           waitThresholds.set(String(row.poolId), value);
         }
       }
@@ -591,7 +740,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     }
   }
 
-  function collectConnectedAgents(pool: PoolSnapshot): Array<{ id: string; paused: boolean | null }> {
+  function collectConnectedAgents(
+    pool: PoolSnapshot,
+  ): Array<{ id: string; paused: boolean | null }> {
     const byId = new Map<string, boolean | null>();
     for (const agent of pool.queueAgents ?? []) {
       if (agent.connection === "connected") byId.set(agent.id, agent.paused);
@@ -612,14 +763,20 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
    * 7-day maximum timeout, and renew already-paused agents every 24h so pauses never lapse while
    * steady-state passes emit zero redundant Buildkite writes.
    */
-  async function syncPausedIntake(poolsOverride?: readonly PoolSnapshot[]): Promise<string[]> {
+  async function syncPausedIntake(
+    poolsOverride?: readonly PoolSnapshot[],
+  ): Promise<string[]> {
     await ensureSettingsLoaded();
     if (!options.writesEnabled || !options.buildkiteWrite.pauseAgent) return [];
-    const pausedPoolIds = [...intakePaused.entries()].filter(([, paused]) => paused).map(([poolId]) => poolId);
+    const pausedPoolIds = [...intakePaused.entries()]
+      .filter(([, paused]) => paused)
+      .map(([poolId]) => poolId);
     if (pausedPoolIds.length === 0) return [];
     const pools = poolsOverride
       ? poolsOverride.filter((pool) => intakePaused.get(pool.id) === true)
-      : await options.readPools({ poolIds: pausedPoolIds }).catch(() => [] as readonly PoolSnapshot[]);
+      : await options
+          .readPools({ poolIds: pausedPoolIds })
+          .catch(() => [] as readonly PoolSnapshot[]);
     const time = now();
     const pausedNow: string[] = [];
     for (const pool of pools) {
@@ -638,9 +795,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         if (pausingAgents.has(agent.id)) continue;
         const lastRenewed = lastPauseRenewedAt.get(agent.id);
         const needsPause = agent.paused !== true;
-        const needsRenew = agent.paused === true && (
-          lastRenewed === undefined || time - lastRenewed >= intakePauseRenewIntervalMs
-        );
+        const needsRenew =
+          agent.paused === true &&
+          (lastRenewed === undefined ||
+            time - lastRenewed >= intakePauseRenewIntervalMs);
         if (!needsPause && !needsRenew) {
           tracked.add(agent.id);
           continue;
@@ -657,13 +815,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           }
           pausedNow.push(agent.id);
         } catch (error) {
-          if (error instanceof ProviderWriteError && error.kind === "conflict") {
+          if (
+            error instanceof ProviderWriteError &&
+            error.kind === "conflict"
+          ) {
             if (agent.paused === true && intakePaused.get(pool.id) === true) {
               lastPauseRenewedAt.set(agent.id, time);
               tracked.add(agent.id);
             }
           } else {
-            options.log?.("jobs-intake-sync-error", { poolId: pool.id, error: error instanceof Error ? error.name : "unknown" });
+            options.log?.("jobs-intake-sync-error", {
+              poolId: pool.id,
+              error: error instanceof Error ? error.name : "unknown",
+            });
           }
         } finally {
           pausingAgents.delete(agent.id);
@@ -688,7 +852,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const id = crypto.randomUUID();
     const requestKey = `audit:${kind}:${id}`;
     const targetJson = JSON.stringify(target);
-    const requestHash = sha256(`${kind}:${poolId}:${user.githubUserId}:${targetJson}`);
+    const requestHash = sha256(
+      `${kind}:${poolId}:${user.githubUserId}:${targetJson}`,
+    );
     await options.store.runBatch([
       {
         sql: `INSERT INTO operations (
@@ -715,12 +881,20 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         sql: `INSERT INTO operation_events (
             operation_id, sequence, occurred_at, initiator_type, initiator_id, from_phase, to_phase, outcome_code
           ) VALUES ($id, 0, $at, 'github', $actorId, NULL, 'done', $outcome)`,
-        args: { $id: id, $at: at, $actorId: String(user.githubUserId), $outcome: outcomeCode },
+        args: {
+          $id: id,
+          $at: at,
+          $actorId: String(user.githubUserId),
+          $outcome: outcomeCode,
+        },
       },
     ]);
   }
 
-  function raceCallerSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  function raceCallerSignal<T>(
+    promise: Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     if (!signal) return promise;
     if (signal.aborted) {
       promise.catch(() => undefined);
@@ -742,7 +916,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
-  async function readLiveJobs(callerSignal?: AbortSignal, force = false): Promise<BuildkiteLiveJobsSnapshot | null> {
+  async function readLiveJobs(
+    callerSignal?: AbortSignal,
+    force = false,
+  ): Promise<BuildkiteLiveJobsSnapshot | null> {
     if (!options.buildkite.listLiveJobs) return null;
     if (callerSignal?.aborted) throw new RequestError(503, "jobs-unavailable");
     const time = now();
@@ -754,12 +931,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       // Detach the shared provider fetch from any individual caller's AbortSignal so one disconnect
       // never aborts concurrent viewers sharing the same in-flight read.
       const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
-      const promise = options.buildkite.listLiveJobs({ signal: internalSignal }).then((snapshot) => {
-        cachedLiveJobs = { value: snapshot, expiresAt: now() + liveCacheTtlMs };
-        return snapshot;
-      }).finally(() => {
-        if (liveJobsInFlight === promise) liveJobsInFlight = null;
-      });
+      const promise = options.buildkite
+        .listLiveJobs({ signal: internalSignal })
+        .then((snapshot) => {
+          cachedLiveJobs = {
+            value: snapshot,
+            expiresAt: now() + liveCacheTtlMs,
+          };
+          return snapshot;
+        })
+        .finally(() => {
+          if (liveJobsInFlight === promise) liveJobsInFlight = null;
+        });
       // Always attach a rejection handler so caller disconnects can never trigger unhandledRejection.
       promise.catch(() => undefined);
       if (!force) liveJobsInFlight = promise;
@@ -774,7 +957,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     optionsFilter?: { poolId?: string; signal?: AbortSignal; force?: boolean },
   ): Promise<JobsSnapshot> {
     await ensureSettingsLoaded();
-    const poolScope = "allPools" in scope ? "*" as const : scope.poolIds;
+    const poolScope = "allPools" in scope ? ("*" as const) : scope.poolIds;
     const [pools, budgets, live] = await Promise.all([
       options.readPools(scope),
       readBudgets(options.store, poolScope).catch(() => null),
@@ -793,7 +976,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const matched = findRunnerForJob(job, pools, options.reported);
         const poolId = matched.pool?.id ?? null;
         if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
-        if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
+        if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
+          continue;
         running.push({
           id: job.id,
           graphqlId: job.graphqlId,
@@ -818,38 +1002,60 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }
     } else {
       for (const item of synthesizeRunningFromFleet(pools, options.reported)) {
-        if (optionsFilter?.poolId && item.poolId !== optionsFilter.poolId) continue;
+        if (optionsFilter?.poolId && item.poolId !== optionsFilter.poolId)
+          continue;
         running.push(item);
       }
     }
 
-    type Waiting = Omit<WaitingJobItem, "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds">;
+    type Waiting = Omit<
+      WaitingJobItem,
+      "position" | "poolId" | "poolName" | "waitingReason" | "waitSeconds"
+    >;
     const waitingByBucket = new Map<string, Waiting[]>();
-    const supervised = pools.filter(pool => pool.routingBackend === "shared" || pool.routingBackend === "github");
-    const provider = live && supervised.some(pool => pool.routingBackend === "shared")
-      ? new Map(live.waiting.map(job => [job.id, job])) : null;
+    const supervised = pools.filter(
+      (pool) =>
+        pool.routingBackend === "shared" || pool.routingBackend === "github",
+    );
+    const provider =
+      live && supervised.some((pool) => pool.routingBackend === "shared")
+        ? new Map(live.waiting.map((job) => [job.id, job]))
+        : null;
     let approvals: Map<string, number> | undefined;
     if (supervised.length) {
       if (live && provider) await options.refreshSharedJobs?.(live);
-      const byId = new Map(supervised.map(pool => [pool.id, pool]));
+      const byId = new Map(supervised.map((pool) => [pool.id, pool]));
       const orders = await dashboardOrders(options.store, [...byId.keys()]);
       approvals = orders.approvals;
       for (const job of running) {
         if (job.poolId && byId.has(job.poolId)) job.source = "buildkite";
       }
       const githubJob = (row: BatchRow, id: string) => ({
-        id, graphqlId: null, buildId: String(row.run_id), buildNumber: Number(row.run_id), pipelineSlug: "",
-        pipelineName: String(row.workflow ?? "GitHub Actions"), repository: String(row.full_name),
-        label: String(row.label ?? `GitHub job #${id}`), queue: null,
+        id,
+        graphqlId: null,
+        buildId: String(row.run_id),
+        buildNumber: Number(row.run_id),
+        pipelineSlug: "",
+        pipelineName: String(row.workflow ?? "GitHub Actions"),
+        repository: String(row.full_name),
+        label: String(row.label ?? `GitHub job #${id}`),
+        queue: null,
         webUrl: `https://github.com/${row.full_name}/actions/runs/${row.run_id}/job/${id}`,
       });
       for (const row of orders.running) {
         const pool = byId.get(String(row.pool_id))!;
         running.push({
-          ...githubJob(row, String(row.job_id)), source: "github", poolId: pool.id, poolName: pool.name,
-          runnerId: String(row.runner_id), runnerName: String(row.planned_name), agentId: null, agentName: null,
+          ...githubJob(row, String(row.job_id)),
+          source: "github",
+          poolId: pool.id,
+          poolName: pool.name,
+          runnerId: String(row.runner_id),
+          runnerName: String(row.planned_name),
+          agentId: null,
+          agentName: null,
           queuedAt: row.created_at == null ? null : Number(row.created_at),
-          startedAt: row.started_at == null ? null : Number(row.started_at), runnerUsage: null,
+          startedAt: row.started_at == null ? null : Number(row.started_at),
+          runnerUsage: null,
         });
       }
       for (const row of orders.waiting) {
@@ -862,11 +1068,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         const list = waitingByBucket.get(poolId) ?? [];
         list.push({
           ...(job ?? {
-            ...githubJob(row, id), agentQueryRules: JSON.parse(String(row.labels)),
+            ...githubJob(row, id),
+            agentQueryRules: JSON.parse(String(row.labels)),
             policyState: row.approved_at == null ? "allowed" : "approved",
           }),
-          receiptId: Number(row.id), source: github ? "github" : "buildkite", queuedAt: Number(row.arrived_at),
-          priority: Number(row.priority), priorityEnabled: !!row.priority_enabled, prioritySource: String(row.priority_source),
+          receiptId: Number(row.id),
+          source: github ? "github" : "buildkite",
+          queuedAt: Number(row.arrived_at),
+          priority: Number(row.priority),
+          priorityEnabled: !!row.priority_enabled,
+          prioritySource: String(row.priority_source),
         });
         waitingByBucket.set(poolId, list);
       }
@@ -876,25 +1087,38 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const pool = matchPoolForJob(job, pools);
       const poolId = pool?.id ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
-      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
+      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
+        continue;
       const bucket = poolId ?? "__unmatched__";
       const list = waitingByBucket.get(bucket) ?? [];
       // Keep live Buildkite rows without a waiting receipt (e.g. extra tag
       // constraints) visible after the local queue, outside its move controls.
-      list.push(pool?.routingBackend === "shared" ? { ...job, source: "buildkite", providerOnly: true } : job);
+      list.push(
+        pool?.routingBackend === "shared"
+          ? { ...job, source: "buildkite", providerOnly: true }
+          : job,
+      );
       waitingByBucket.set(bucket, list);
     }
 
     const poolById = new Map(pools.map((pool) => [pool.id, pool]));
     const waiting: WaitingJobItem[] = [];
     for (const [bucket, jobs] of waitingByBucket) {
-      if (!jobs[0]?.receiptId) jobs.sort((a, b) =>
-        b.priority - a.priority ||
-        (a.queuedAt ?? Number.MAX_SAFE_INTEGER) - (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
-        a.id.localeCompare(b.id),
-      );
-      const pool = bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
-      const paused = pool ? (intakePaused.get(pool.id) === true || pool.power?.off === true || poolAllAgentsPaused(pool)) : false;
+      if (!jobs[0]?.receiptId)
+        jobs.sort(
+          (a, b) =>
+            b.priority - a.priority ||
+            (a.queuedAt ?? Number.MAX_SAFE_INTEGER) -
+              (b.queuedAt ?? Number.MAX_SAFE_INTEGER) ||
+            a.id.localeCompare(b.id),
+        );
+      const pool =
+        bucket === "__unmatched__" ? null : (poolById.get(bucket) ?? null);
+      const paused = pool
+        ? intakePaused.get(pool.id) === true ||
+          pool.power?.off === true ||
+          poolAllAgentsPaused(pool)
+        : false;
       const overBudget = pool ? poolIsOverBudget(pool.id, budgets) : false;
       const startingRunner = pool ? poolHasStartingRunner(pool) : false;
       const atMaximum = pool ? poolIsAtMaximum(pool) : false;
@@ -907,7 +1131,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       });
 
       jobs.forEach((job, index) => {
-        const waitSeconds = job.queuedAt !== null ? Math.max(0, Math.floor((time - job.queuedAt) / 1_000)) : null;
+        const waitSeconds =
+          job.queuedAt !== null
+            ? Math.max(0, Math.floor((time - job.queuedAt) / 1_000))
+            : null;
         waiting.push({
           id: job.id,
           graphqlId: job.graphqlId,
@@ -940,7 +1167,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           position: index + 1,
           queuedAt: job.queuedAt,
           waitSeconds,
-          waitingReason: job.providerOnly ? "Waiting in Buildkite" : waitingReason,
+          waitingReason: job.providerOnly
+            ? "Waiting in Buildkite"
+            : waitingReason,
         });
       });
     }
@@ -950,7 +1179,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const matched = findRunnerForJob(job, pools, options.reported);
       const poolId = matched.pool?.id ?? null;
       if (optionsFilter?.poolId && poolId !== optionsFilter.poolId) continue;
-      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched) continue;
+      if (poolId !== null ? !allowedPools.has(poolId) : !canSeeUnmatched)
+        continue;
       recentFailed.push({
         id: job.id,
         buildId: job.buildId,
@@ -959,7 +1189,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         pipelineName: job.pipelineName,
         repository: job.repository,
         label: job.label,
-        state: job.state === "canceled" ? "canceled" : job.state === "timed_out" ? "timed_out" : "failed",
+        state:
+          job.state === "canceled"
+            ? "canceled"
+            : job.state === "timed_out"
+              ? "timed_out"
+              : "failed",
         webUrl: job.webUrl,
         poolId,
         poolName: matched.pool?.name ?? null,
@@ -982,13 +1217,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       let oldestWaitSeconds: number | null = null;
       for (const job of poolWaiting) {
         if (job.waitSeconds !== null) {
-          oldestWaitSeconds = oldestWaitSeconds === null ? job.waitSeconds : Math.max(oldestWaitSeconds, job.waitSeconds);
+          oldestWaitSeconds =
+            oldestWaitSeconds === null
+              ? job.waitSeconds
+              : Math.max(oldestWaitSeconds, job.waitSeconds);
         }
       }
-      const paused = intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool);
+      const paused =
+        intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool);
       const poolThreshold = thresholdForPool(pool.id);
       const effectiveMax = pool.effectiveOperatingMaximum ?? null;
-      const canStartRunner = options.writesEnabled &&
+      const canStartRunner =
+        options.writesEnabled &&
         pool.power?.off !== true &&
         effectiveMax !== null &&
         effectiveMax > 0 &&
@@ -998,14 +1238,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         poolName: pool.name,
         queue: pool.queue,
         ...(pool.routingBackend === "shared" || pool.routingBackend === "github"
-          ? { awaitingApproval: approvals?.get(pool.id) ?? 0 } : {}),
-        ...(pool.routingBackend === "shared" && !live ? { sharedQueueIncomplete: true } : {}),
+          ? { awaitingApproval: approvals?.get(pool.id) ?? 0 }
+          : {}),
+        ...(pool.routingBackend === "shared" && !live
+          ? { sharedQueueIncomplete: true }
+          : {}),
         runningCount: poolRunning.length,
         queueDepth: poolWaiting.length,
         oldestWaitSeconds,
         intakePaused: paused,
         oldestWaitAlertThresholdSeconds: poolThreshold,
-        waitThresholdExceeded: oldestWaitSeconds !== null && oldestWaitSeconds >= poolThreshold,
+        waitThresholdExceeded:
+          oldestWaitSeconds !== null && oldestWaitSeconds >= poolThreshold,
         canStartRunner,
         inFlight: pool.inFlight,
         effectiveOperatingMaximum: effectiveMax,
@@ -1036,7 +1280,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     return {
       access,
-      ...(pools.some(pool => pool.routingBackend === "github" || pool.routingBackend === "shared") ? { githubPolicy: true } : {}),
+      ...(pools.some(
+        (pool) =>
+          pool.routingBackend === "github" || pool.routingBackend === "shared",
+      )
+        ? { githubPolicy: true }
+        : {}),
       queueReadable: live !== null,
       running,
       waiting,
@@ -1068,7 +1317,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         queue: pool.queue,
         queueDepth: 0,
         oldestWaitSeconds: null,
-        intakePaused: intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool),
+        intakePaused:
+          intakePaused.get(pool.id) === true || poolAllAgentsPaused(pool),
         oldestWaitAlertThresholdSeconds: thresholdForPool(pool.id),
       });
     }
@@ -1080,7 +1330,10 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       summary.queueDepth += 1;
       if (job.queuedAt !== null) {
         const wait = Math.max(0, Math.floor((time - job.queuedAt) / 1_000));
-        summary.oldestWaitSeconds = summary.oldestWaitSeconds === null ? wait : Math.max(summary.oldestWaitSeconds, wait);
+        summary.oldestWaitSeconds =
+          summary.oldestWaitSeconds === null
+            ? wait
+            : Math.max(summary.oldestWaitSeconds, wait);
       }
     }
     return map;
@@ -1093,7 +1346,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     capability: Capability,
   ): string {
     if (poolId !== null) {
-      if (!options.grants.allows(user, "view-status", { kind: "pool", poolId })) {
+      if (
+        !options.grants.allows(user, "view-status", { kind: "pool", poolId })
+      ) {
         throw new RequestError(404, "not-found");
       }
       if (!options.grants.allows(user, capability, { kind: "pool", poolId })) {
@@ -1107,23 +1362,26 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!options.grants.allows(user, "pause-fleet", { kind: "installation" })) {
       throw new RequestError(403, "forbidden");
     }
-    throw new RequestError(422, "unmatched-job", undefined, "This job does not match any MagicKites-managed pool. Manage it directly in Buildkite.");
+    throw new RequestError(
+      422,
+      "unmatched-job",
+      undefined,
+      "This job does not match any MagicKites-managed pool. Manage it directly in Buildkite.",
+    );
   }
 
   /**
    * Always derive the real owning pool from live Buildkite state. Never trust a caller-supplied
    * poolId for authorization; if supplied, it must match the derived pool or the request fails 404.
    */
-  async function resolveAuthoritativeJob(
-    request: {
-      jobId: string;
-      pipelineSlug: string;
-      buildNumber: number;
-      explicitPoolId: string | null;
-      buckets: readonly ("running" | "waiting" | "recentFailed")[];
-      signal?: AbortSignal;
-    },
-  ): Promise<{
+  async function resolveAuthoritativeJob(request: {
+    jobId: string;
+    pipelineSlug: string;
+    buildNumber: number;
+    explicitPoolId: string | null;
+    buckets: readonly ("running" | "waiting" | "recentFailed")[];
+    signal?: AbortSignal;
+  }): Promise<{
     job: BuildkiteLiveJob;
     poolId: string | null;
     runnerId: string | null;
@@ -1137,19 +1395,34 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!live) throw new RequestError(503, "jobs-unavailable");
     const candidates: BuildkiteLiveJob[] = [];
     for (const bucket of request.buckets) candidates.push(...live[bucket]);
-    const found = candidates.find((item) =>
-      item.id === request.jobId &&
-      item.pipelineSlug === request.pipelineSlug &&
-      item.buildNumber === request.buildNumber,
+    const found = candidates.find(
+      (item) =>
+        item.id === request.jobId &&
+        item.pipelineSlug === request.pipelineSlug &&
+        item.buildNumber === request.buildNumber,
     );
     if (!found) {
-      throw new RequestError(404, "job-not-found", undefined, "The requested job was not found in live Buildkite state.");
+      throw new RequestError(
+        404,
+        "job-not-found",
+        undefined,
+        "The requested job was not found in live Buildkite state.",
+      );
     }
-    const matched = found.state === "running"
-      ? findRunnerForJob(found, allPools, options.reported)
-      : { pool: matchPoolForJob(found, allPools) ?? findRunnerForJob(found, allPools, options.reported).pool, runnerId: null };
+    const matched =
+      found.state === "running"
+        ? findRunnerForJob(found, allPools, options.reported)
+        : {
+            pool:
+              matchPoolForJob(found, allPools) ??
+              findRunnerForJob(found, allPools, options.reported).pool,
+            runnerId: null,
+          };
     const derivedPoolId = matched.pool?.id ?? null;
-    if (request.explicitPoolId !== null && request.explicitPoolId !== derivedPoolId) {
+    if (
+      request.explicitPoolId !== null &&
+      request.explicitPoolId !== derivedPoolId
+    ) {
       throw new RequestError(404, "not-found");
     }
     return {
@@ -1161,72 +1434,144 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     };
   }
 
-  async function handleCancel(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleCancel(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const jobId = textField(body, "jobId", uuidPattern);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const pipelineSlug = textField(
+      body,
+      "pipelineSlug",
+      pipelineSlugPattern,
+      100,
+    );
     const buildNumber = positiveInt(body, "buildNumber");
     const explicitPoolId = optionalPoolId(body);
     const resolved = await resolveAuthoritativeJob({
-      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["running", "waiting"], signal: request.signal,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      explicitPoolId,
+      buckets: ["running", "waiting"],
+      signal: request.signal,
     });
-    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
+    const poolId = authorizePoolAction(
+      user,
+      grant,
+      resolved.poolId,
+      "pause-agent",
+    );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (!options.buildkiteWrite.cancelJob) throw new RequestError(503, "jobs-write-unavailable");
+    if (!options.buildkiteWrite.cancelJob)
+      throw new RequestError(503, "jobs-write-unavailable");
 
-    const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
-      ? body.graphqlId.trim()
-      : resolved.job.graphqlId;
+    const graphqlId =
+      typeof body.graphqlId === "string" && body.graphqlId.trim()
+        ? body.graphqlId.trim()
+        : resolved.job.graphqlId;
     try {
-      await options.buildkiteWrite.cancelJob({ pipelineSlug, buildNumber, jobId, graphqlId }, request.signal);
+      await options.buildkiteWrite.cancelJob(
+        { pipelineSlug, buildNumber, jobId, graphqlId },
+        request.signal,
+      );
     } catch (error) {
       if (error instanceof ProviderWriteError && error.kind === "conflict") {
-        return reply({ error: "job-already-finished", message: "The job is no longer running or waiting." }, 409);
+        return reply(
+          {
+            error: "job-already-finished",
+            message: "The job is no longer running or waiting.",
+          },
+          409,
+        );
       }
-      return reply({ error: "job-cancel-failed", message: "Buildkite refused to cancel the job." }, 502);
+      return reply(
+        {
+          error: "job-cancel-failed",
+          message: "Buildkite refused to cancel the job.",
+        },
+        502,
+      );
     }
 
-    const label = typeof body.label === "string" && body.label.trim()
-      ? body.label.trim().slice(0, 200)
-      : resolved.job.label;
+    const label =
+      typeof body.label === "string" && body.label.trim()
+        ? body.label.trim().slice(0, 200)
+        : resolved.job.label;
     await recordAudit(user, poolId, "cancel-job", {
-      jobId, pipelineSlug, buildNumber, label, replaceRunner: false,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      label,
+      replaceRunner: false,
     });
     invalidateCache();
     options.onChanged?.();
     return reply({ canceled: true, jobId, poolId });
   }
 
-  async function handleCancelAndReplace(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleCancelAndReplace(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const jobId = textField(body, "jobId", uuidPattern);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const pipelineSlug = textField(
+      body,
+      "pipelineSlug",
+      pipelineSlugPattern,
+      100,
+    );
     const buildNumber = positiveInt(body, "buildNumber");
     const requestedPoolId = textField(body, "poolId", poolIdPattern);
     const runnerId = textField(body, "runnerId", runnerIdPattern);
     const resolved = await resolveAuthoritativeJob({
-      jobId, pipelineSlug, buildNumber, explicitPoolId: requestedPoolId, buckets: ["running"], signal: request.signal,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      explicitPoolId: requestedPoolId,
+      buckets: ["running"],
+      signal: request.signal,
     });
     if (resolved.runnerId !== null && resolved.runnerId !== runnerId) {
       throw new RequestError(404, "not-found");
     }
-    const poolId = authorizePoolAction(user, grant, resolved.poolId, "replace-runner");
+    const poolId = authorizePoolAction(
+      user,
+      grant,
+      resolved.poolId,
+      "replace-runner",
+    );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
     const missing = missingPilotGates(options.verified);
-    if (missing.length) return reply({ error: "retirement-not-verified", missing }, 409);
-    if (!options.buildkiteWrite.cancelJob) throw new RequestError(503, "jobs-write-unavailable");
+    if (missing.length)
+      return reply({ error: "retirement-not-verified", missing }, 409);
+    if (!options.buildkiteWrite.cancelJob)
+      throw new RequestError(503, "jobs-write-unavailable");
 
     const policy = await readPoolPolicy(options.store, poolId);
     if (!policy) return reply({ error: "not-found" }, 404);
 
-    const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
-      ? body.graphqlId.trim()
-      : resolved.job.graphqlId;
+    const graphqlId =
+      typeof body.graphqlId === "string" && body.graphqlId.trim()
+        ? body.graphqlId.trim()
+        : resolved.job.graphqlId;
     try {
-      await options.buildkiteWrite.cancelJob({ pipelineSlug, buildNumber, jobId, graphqlId }, request.signal);
+      await options.buildkiteWrite.cancelJob(
+        { pipelineSlug, buildNumber, jobId, graphqlId },
+        request.signal,
+      );
     } catch (error) {
       if (!(error instanceof ProviderWriteError && error.kind === "conflict")) {
-        return reply({ error: "job-cancel-failed", message: "Buildkite refused to cancel the job." }, 502);
+        return reply(
+          {
+            error: "job-cancel-failed",
+            message: "Buildkite refused to cancel the job.",
+          },
+          502,
+        );
       }
     }
 
@@ -1237,7 +1582,9 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       poolId,
       runnerId,
       requestKey,
-      requestHash: sha256(JSON.stringify(["replace-runner", target, user.githubUserId])),
+      requestHash: sha256(
+        JSON.stringify(["replace-runner", target, user.githubUserId]),
+      ),
       expectedRevision: policy.revision,
       kind: "replace-runner",
       affectsCapacity: true,
@@ -1249,24 +1596,52 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       deadline: time + 6 * hour,
     });
     if (submission.status !== "accepted") {
-      return reply({
-        error: submission.status === "conflict" ? `conflict-${submission.reason}` : "not-found",
-        canceled: true,
-        jobId,
-      }, submission.status === "not_found" ? 404 : 409);
+      return reply(
+        {
+          error:
+            submission.status === "conflict"
+              ? `conflict-${submission.reason}`
+              : "not-found",
+          canceled: true,
+          jobId,
+        },
+        submission.status === "not_found" ? 404 : 409,
+      );
     }
 
-    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : resolved.job.label;
+    const label =
+      typeof body.label === "string" && body.label.trim()
+        ? body.label.trim().slice(0, 200)
+        : resolved.job.label;
     await recordAudit(user, poolId, "cancel-job", {
-      jobId, pipelineSlug, buildNumber, label, replaceRunner: true, runnerId, operationId: submission.operationId,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      label,
+      replaceRunner: true,
+      runnerId,
+      operationId: submission.operationId,
     });
     invalidateCache();
     options.onSubmitted?.();
     options.onChanged?.();
-    return reply({ canceled: true, jobId, poolId, runnerId, operationId: submission.operationId }, 202);
+    return reply(
+      {
+        canceled: true,
+        jobId,
+        poolId,
+        runnerId,
+        operationId: submission.operationId,
+      },
+      202,
+    );
   }
 
-  async function handleStartRunner(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleStartRunner(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const poolId = textField(body, "poolId", poolIdPattern);
     authorizePoolAction(user, grant, poolId, "scale");
@@ -1275,16 +1650,28 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const policy = await readPoolPolicy(options.store, poolId);
     if (!policy) return reply({ error: "not-found" }, 404);
     if (policy.powerOff) {
-      return reply({ error: "pool-power-off", message: "Turn the pool on before starting a runner." }, 409);
+      return reply(
+        {
+          error: "pool-power-off",
+          message: "Turn the pool on before starting a runner.",
+        },
+        409,
+      );
     }
     const capacity = await readPoolCapacity(options.store, poolId);
-    const maximum = Math.min(capacity.ceiling ?? 0, capacity.operatingMaximum ?? capacity.ceiling ?? 0);
+    const maximum = Math.min(
+      capacity.ceiling ?? 0,
+      capacity.operatingMaximum ?? capacity.ceiling ?? 0,
+    );
     const targetRunners = capacity.occupied + 1;
     if (maximum <= 0 || targetRunners > maximum) {
-      return reply({
-        error: "exceeds-operating-maximum",
-        message: "Pool is already at its maximum runners.",
-      }, 422);
+      return reply(
+        {
+          error: "exceeds-operating-maximum",
+          message: "Pool is already at its maximum runners.",
+        },
+        422,
+      );
     }
 
     const time = now();
@@ -1304,35 +1691,58 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       deadline: time + 6 * hour,
     });
     if (submission.status !== "accepted") {
-      return reply({
-        error: submission.status === "conflict" ? `conflict-${submission.reason}` : "operations-unavailable",
-      }, submission.status === "conflict" ? 409 : 503);
+      return reply(
+        {
+          error:
+            submission.status === "conflict"
+              ? `conflict-${submission.reason}`
+              : "operations-unavailable",
+        },
+        submission.status === "conflict" ? 409 : 503,
+      );
     }
 
     invalidateCache();
     options.onSubmitted?.();
     options.onChanged?.();
-    return reply({ operationId: submission.operationId, poolId, targetRunners }, 202);
+    return reply(
+      { operationId: submission.operationId, poolId, targetRunners },
+      202,
+    );
   }
 
-  async function handleIntake(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleIntake(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const poolId = textField(body, "poolId", poolIdPattern);
-    if (typeof body.paused !== "boolean") throw new RequestError(400, "invalid-field", "paused");
+    if (typeof body.paused !== "boolean")
+      throw new RequestError(400, "invalid-field", "paused");
     const paused = body.paused;
-    authorizePoolAction(user, grant, poolId, paused ? "pause-agent" : "resume-agent");
+    authorizePoolAction(
+      user,
+      grant,
+      poolId,
+      paused ? "pause-agent" : "resume-agent",
+    );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
 
     const policy = await readPoolPolicy(options.store, poolId);
     if (!policy) return reply({ error: "not-found" }, 404);
 
     // Best-effort pause or resume connected agents in this pool so live intake reflects the operator's choice.
-    const pools = await options.readPools({ poolIds: [poolId] }).catch(() => [] as readonly PoolSnapshot[]);
+    const pools = await options
+      .readPools({ poolIds: [poolId] })
+      .catch(() => [] as readonly PoolSnapshot[]);
     const pool = pools.find((entry) => entry.id === poolId);
     const connectedAgents = pool ? collectConnectedAgents(pool) : [];
     const affectedAgents: string[] = [];
     const time = now();
-    const tracked = paused ? (pausedPoolAgents.get(poolId) ?? new Set<string>()) : pausedPoolAgents.get(poolId);
+    const tracked = paused
+      ? (pausedPoolAgents.get(poolId) ?? new Set<string>())
+      : pausedPoolAgents.get(poolId);
     if (paused && tracked) pausedPoolAgents.set(poolId, tracked);
     if (!paused) {
       if (tracked) {
@@ -1357,8 +1767,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
           affectedAgents.push(agent.id);
         }
       } catch (error) {
-        if (!(error instanceof ProviderWriteError && error.kind === "conflict")) {
-          options.log?.("jobs-intake-agent-error", { poolId, error: error instanceof Error ? error.name : "unknown" });
+        if (!(
+          error instanceof ProviderWriteError && error.kind === "conflict"
+        )) {
+          options.log?.("jobs-intake-agent-error", {
+            poolId,
+            error: error instanceof Error ? error.name : "unknown",
+          });
         }
       }
     }
@@ -1375,7 +1790,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return reply({ poolId, intakePaused: paused, affectedAgents });
   }
 
-  async function handleWaitThreshold(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleWaitThreshold(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const poolId = textField(body, "poolId", poolIdPattern);
     const rawThreshold = body.thresholdSeconds;
@@ -1403,7 +1822,11 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return reply({ poolId, oldestWaitAlertThresholdSeconds: rawThreshold });
   }
 
-  async function handleReorder(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleReorder(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const direction = body.direction;
     if (direction !== "up" && direction !== "down" && direction !== "top") {
@@ -1412,30 +1835,77 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (body.receiptId !== undefined) {
       const receiptId = positiveInt(body, "receiptId");
       if (grant.role === "read-only") throw new RequestError(403, "forbidden");
-      const poolId = authorizePoolAction(user, grant, optionalPoolId(body), "pause-agent");
-      if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-      const move = await moveWaitingOrder(options.store, poolId, receiptId, direction, user.githubUserId);
-      if (!move) throw new RequestError(409, "queue-changed", undefined, "Check that priority is enabled and refresh the queue.");
+      const poolId = authorizePoolAction(
+        user,
+        grant,
+        optionalPoolId(body),
+        "pause-agent",
+      );
+      if (!options.writesEnabled)
+        throw new RequestError(403, "writes-disabled");
+      const move = await moveWaitingOrder(
+        options.store,
+        poolId,
+        receiptId,
+        direction,
+        user.githubUserId,
+      );
+      if (!move)
+        throw new RequestError(
+          409,
+          "queue-changed",
+          undefined,
+          "Check that priority is enabled and refresh the queue.",
+        );
       if (move.moved) {
-        await recordAudit(user, poolId, "reorder-job", { receiptId, direction, ...move });
+        await recordAudit(user, poolId, "reorder-job", {
+          receiptId,
+          direction,
+          ...move,
+        });
         options.onChanged?.();
       }
       return reply({ ...move, fallbackUsed: false });
     }
     const jobId = textField(body, "jobId", uuidPattern);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const pipelineSlug = textField(
+      body,
+      "pipelineSlug",
+      pipelineSlugPattern,
+      100,
+    );
     const buildNumber = positiveInt(body, "buildNumber");
     const allowFallback = body.allowFallback === true;
     const explicitPoolId = optionalPoolId(body);
     const resolved = await resolveAuthoritativeJob({
-      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["waiting"], signal: request.signal,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      explicitPoolId,
+      buckets: ["waiting"],
+      signal: request.signal,
     });
-    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
+    const poolId = authorizePoolAction(
+      user,
+      grant,
+      resolved.poolId,
+      "pause-agent",
+    );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (resolved.allPools.some(pool => pool.id === poolId && pool.routingBackend === "shared")) {
-      throw new RequestError(409, "queue-changed", undefined, "Refresh Jobs to reorder the shared pool queue.");
+    if (
+      resolved.allPools.some(
+        (pool) => pool.id === poolId && pool.routingBackend === "shared",
+      )
+    ) {
+      throw new RequestError(
+        409,
+        "queue-changed",
+        undefined,
+        "Refresh Jobs to reorder the shared pool queue.",
+      );
     }
-    if (!options.buildkiteWrite.reprioritizeJob) throw new RequestError(503, "jobs-write-unavailable");
+    if (!options.buildkiteWrite.reprioritizeJob)
+      throw new RequestError(503, "jobs-write-unavailable");
 
     const sameQueueJobs = resolved.live.waiting.filter((item) => {
       const itemPool = matchPoolForJob(item, resolved.allPools);
@@ -1453,56 +1923,78 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       });
     }
 
-    const graphqlId = typeof body.graphqlId === "string" && body.graphqlId.trim()
-      ? body.graphqlId.trim()
-      : resolved.job.graphqlId;
-    const result = await options.buildkiteWrite.reprioritizeJob({
-      pipelineSlug,
-      buildNumber,
-      jobId,
-      graphqlId,
-      priority: calc.targetPriority,
-      allowFallback,
-    }, request.signal);
-
-    if (result.status === "unsupported-in-place") {
-      return reply({
-        error: "reprioritize-requires-requeue",
-        message: result.reason ?? "Buildkite cannot change the priority of an already-queued job in place. Confirm to cancel and requeue this job with the new priority.",
-        requiresFallback: true,
-        oldPosition: calc.oldPosition,
-        newPosition: calc.newPosition,
-        targetPriority: calc.targetPriority,
-      }, 409);
-    }
-
-    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 200) : resolved.job.label;
-    if (result.status === "requeue-failed") {
-      await recordAudit(user, poolId, "reorder-job", {
-        jobId,
-        newJobId: null,
+    const graphqlId =
+      typeof body.graphqlId === "string" && body.graphqlId.trim()
+        ? body.graphqlId.trim()
+        : resolved.job.graphqlId;
+    const result = await options.buildkiteWrite.reprioritizeJob(
+      {
         pipelineSlug,
         buildNumber,
-        label,
-        direction,
-        oldPosition: calc.oldPosition,
-        newPosition: calc.newPosition,
-        priority: result.priority,
-        fallbackUsed: true,
-        canceled: true,
-        requeueFailed: true,
-        reason: result.reason ?? "requeue-failed",
-      }, "requeue-failed");
+        jobId,
+        graphqlId,
+        priority: calc.targetPriority,
+        allowFallback,
+      },
+      request.signal,
+    );
+
+    if (result.status === "unsupported-in-place") {
+      return reply(
+        {
+          error: "reprioritize-requires-requeue",
+          message:
+            result.reason ??
+            "Buildkite cannot change the priority of an already-queued job in place. Confirm to cancel and requeue this job with the new priority.",
+          requiresFallback: true,
+          oldPosition: calc.oldPosition,
+          newPosition: calc.newPosition,
+          targetPriority: calc.targetPriority,
+        },
+        409,
+      );
+    }
+
+    const label =
+      typeof body.label === "string" && body.label.trim()
+        ? body.label.trim().slice(0, 200)
+        : resolved.job.label;
+    if (result.status === "requeue-failed") {
+      await recordAudit(
+        user,
+        poolId,
+        "reorder-job",
+        {
+          jobId,
+          newJobId: null,
+          pipelineSlug,
+          buildNumber,
+          label,
+          direction,
+          oldPosition: calc.oldPosition,
+          newPosition: calc.newPosition,
+          priority: result.priority,
+          fallbackUsed: true,
+          canceled: true,
+          requeueFailed: true,
+          reason: result.reason ?? "requeue-failed",
+        },
+        "requeue-failed",
+      );
       invalidateCache();
       options.onChanged?.();
-      return reply({
-        error: "reorder-requeue-failed",
-        canceled: true,
-        message: "The waiting job was canceled, but Buildkite refused to requeue it at the new priority. Retry the canceled job from Recent failed & canceled jobs.",
-        oldPosition: calc.oldPosition,
-        newPosition: calc.newPosition,
-        targetPriority: calc.targetPriority,
-      }, 502);
+      return reply(
+        {
+          error: "reorder-requeue-failed",
+          canceled: true,
+          message:
+            "The waiting job was canceled, but Buildkite refused to requeue it at the new priority. Retry the canceled job from Recent failed & canceled jobs.",
+          oldPosition: calc.oldPosition,
+          newPosition: calc.newPosition,
+          targetPriority: calc.targetPriority,
+        },
+        502,
+      );
     }
 
     await recordAudit(user, poolId, "reorder-job", {
@@ -1530,23 +2022,46 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
-  async function handleRetry(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleRetry(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
     const jobId = textField(body, "jobId", uuidPattern);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const pipelineSlug = textField(
+      body,
+      "pipelineSlug",
+      pipelineSlugPattern,
+      100,
+    );
     const buildNumber = positiveInt(body, "buildNumber");
     const highPriority = body.highPriority === true;
     const explicitPoolId = optionalPoolId(body);
     const resolved = await resolveAuthoritativeJob({
-      jobId, pipelineSlug, buildNumber, explicitPoolId, buckets: ["recentFailed"], signal: request.signal,
+      jobId,
+      pipelineSlug,
+      buildNumber,
+      explicitPoolId,
+      buckets: ["recentFailed"],
+      signal: request.signal,
     });
-    const poolId = authorizePoolAction(user, grant, resolved.poolId, "pause-agent");
+    const poolId = authorizePoolAction(
+      user,
+      grant,
+      resolved.poolId,
+      "pause-agent",
+    );
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (!options.buildkiteWrite.retryJob) throw new RequestError(503, "jobs-write-unavailable");
+    if (!options.buildkiteWrite.retryJob)
+      throw new RequestError(503, "jobs-write-unavailable");
 
     let priority = 0;
     if (highPriority) {
-      const highestWaiting = resolved.live.waiting.reduce((max, item) => Math.max(max, item.priority), 0);
+      const highestWaiting = resolved.live.waiting.reduce(
+        (max, item) => Math.max(max, item.priority),
+        0,
+      );
       priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
     }
 
@@ -1585,9 +2100,18 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     return reply({ retried });
   }
 
-  async function handleRetryBuild(request: Request, user: AuthenticatedPrincipal, grant: GrantSummary): Promise<Response> {
+  async function handleRetryBuild(
+    request: Request,
+    user: AuthenticatedPrincipal,
+    grant: GrantSummary,
+  ): Promise<Response> {
     const body = await readJson(request);
-    const pipelineSlug = textField(body, "pipelineSlug", pipelineSlugPattern, 100);
+    const pipelineSlug = textField(
+      body,
+      "pipelineSlug",
+      pipelineSlugPattern,
+      100,
+    );
     const buildNumber = positiveInt(body, "buildNumber");
     const highPriority = body.highPriority === true;
     const explicitPoolId = optionalPoolId(body);
@@ -1595,7 +2119,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       authorizePoolAction(user, grant, explicitPoolId, "pause-agent");
     }
     if (!options.writesEnabled) throw new RequestError(403, "writes-disabled");
-    if (!options.buildkiteWrite.retryFailedJobsInBuild) throw new RequestError(503, "jobs-write-unavailable");
+    if (!options.buildkiteWrite.retryFailedJobsInBuild)
+      throw new RequestError(503, "jobs-write-unavailable");
 
     const [allPools, live] = await Promise.all([
       options.readPools({ allPools: true }),
@@ -1604,33 +2129,63 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!live) throw new RequestError(503, "jobs-unavailable");
 
     const requestedIds = Array.isArray(body.jobIds)
-      ? new Set(body.jobIds.filter((id): id is string => typeof id === "string" && uuidPattern.test(id)))
+      ? new Set(
+          body.jobIds.filter(
+            (id): id is string =>
+              typeof id === "string" && uuidPattern.test(id),
+          ),
+        )
       : null;
 
-    const matching = live.recentFailed.filter((job) =>
-      job.pipelineSlug === pipelineSlug &&
-      job.buildNumber === buildNumber &&
-      (requestedIds === null || requestedIds.has(job.id)),
+    const matching = live.recentFailed.filter(
+      (job) =>
+        job.pipelineSlug === pipelineSlug &&
+        job.buildNumber === buildNumber &&
+        (requestedIds === null || requestedIds.has(job.id)),
     );
 
     const authorizedJobs: Array<{ job: BuildkiteLiveJob; poolId: string }> = [];
     for (const job of matching) {
       // Derive each job's real owning pool independently; never substitute explicitPoolId.
-      const derivedPool = matchPoolForJob(job, allPools) ?? findRunnerForJob(job, allPools, options.reported).pool;
+      const derivedPool =
+        matchPoolForJob(job, allPools) ??
+        findRunnerForJob(job, allPools, options.reported).pool;
       const derivedPoolId = derivedPool?.id ?? null;
       if (derivedPoolId === null) continue;
       if (explicitPoolId !== null && derivedPoolId !== explicitPoolId) continue;
-      if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: derivedPoolId })) continue;
-      if (!options.grants.allows(user, "pause-agent", { kind: "pool", poolId: derivedPoolId })) continue;
+      if (
+        !options.grants.allows(user, "view-status", {
+          kind: "pool",
+          poolId: derivedPoolId,
+        })
+      )
+        continue;
+      if (
+        !options.grants.allows(user, "pause-agent", {
+          kind: "pool",
+          poolId: derivedPoolId,
+        })
+      )
+        continue;
       authorizedJobs.push({ job, poolId: derivedPoolId });
     }
     if (authorizedJobs.length === 0) {
-      return reply({ error: "no-retryable-jobs", message: "No authorized failed or canceled jobs found for this build." }, 404);
+      return reply(
+        {
+          error: "no-retryable-jobs",
+          message:
+            "No authorized failed or canceled jobs found for this build.",
+        },
+        404,
+      );
     }
 
     let priority: number | undefined;
     if (highPriority) {
-      const highestWaiting = live.waiting.reduce((max, item) => Math.max(max, item.priority), 0);
+      const highestWaiting = live.waiting.reduce(
+        (max, item) => Math.max(max, item.priority),
+        0,
+      );
       priority = Math.min(10_000, Math.max(100, highestWaiting + 10));
     }
 
@@ -1647,15 +2202,23 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
 
     const auditedPools = new Set(authorizedJobs.map(({ poolId }) => poolId));
     for (const poolId of auditedPools) {
-      const poolJobIds = new Set(authorizedJobs.filter((entry) => entry.poolId === poolId).map((entry) => entry.job.id));
-      const poolRetried = result.retried.filter((entry) => poolJobIds.has(entry.originalJobId));
+      const poolJobIds = new Set(
+        authorizedJobs
+          .filter((entry) => entry.poolId === poolId)
+          .map((entry) => entry.job.id),
+      );
+      const poolRetried = result.retried.filter((entry) =>
+        poolJobIds.has(entry.originalJobId),
+      );
       await recordAudit(user, poolId, "retry-build", {
         pipelineSlug,
         buildNumber,
         highPriority,
         originalJobIds: [...poolJobIds],
         retriedJobIds: poolRetried.map((entry) => entry.jobId),
-        failedCount: result.failed.filter((entry) => poolJobIds.has(entry.jobId)).length,
+        failedCount: result.failed.filter((entry) =>
+          poolJobIds.has(entry.jobId),
+        ).length,
       });
     }
     invalidateCache();
@@ -1675,57 +2238,117 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (path === "/v1/jobs/github-policy") {
         if (request.method === "GET") {
           const pool = url.searchParams.get("pool");
-          if (pool && !options.grants.allows(user, "view-status", { kind: "pool", poolId: pool })) {
+          if (
+            pool &&
+            !options.grants.allows(user, "view-status", {
+              kind: "pool",
+              poolId: pool,
+            })
+          ) {
             return reply({ error: "forbidden" }, 403);
           }
-          const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : null;
-          if (before !== null && (!Number.isSafeInteger(before) || before <= 0)) return reply({ error: "invalid-cursor" }, 400);
-          return reply({ ...await heldJobs(options.store, pool ? [pool] : grant.pools, before), writesEnabled: options.writesEnabled });
+          const before = url.searchParams.has("before")
+            ? Number(url.searchParams.get("before"))
+            : null;
+          if (before !== null && (!Number.isSafeInteger(before) || before <= 0))
+            return reply({ error: "invalid-cursor" }, 400);
+          return reply({
+            ...(await heldJobs(
+              options.store,
+              pool ? [pool] : grant.pools,
+              before,
+            )),
+            writesEnabled: options.writesEnabled,
+          });
         }
-        if (request.method !== "POST") return reply({ error: "method-not-allowed" }, 405);
-        if (!options.writesEnabled) return reply({ error: "writes-disabled" }, 403);
-        const { poolId, id, receipt, action, revision } = await readJson(request);
-        if (typeof poolId !== "string" || !poolIdPattern.test(poolId) || (action !== "approve" && action !== "reject")
-          || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0
-          || typeof receipt !== "number" || !Number.isSafeInteger(receipt) || receipt <= 0
-          || typeof revision !== "number" || !Number.isSafeInteger(revision)) return reply({ error: "invalid-field" }, 400);
+        if (request.method !== "POST")
+          return reply({ error: "method-not-allowed" }, 405);
+        if (!options.writesEnabled)
+          return reply({ error: "writes-disabled" }, 403);
+        const { poolId, id, receipt, action, revision } =
+          await readJson(request);
+        if (
+          typeof poolId !== "string" ||
+          !poolIdPattern.test(poolId) ||
+          (action !== "approve" && action !== "reject") ||
+          typeof id !== "number" ||
+          !Number.isSafeInteger(id) ||
+          id <= 0 ||
+          typeof receipt !== "number" ||
+          !Number.isSafeInteger(receipt) ||
+          receipt <= 0 ||
+          typeof revision !== "number" ||
+          !Number.isSafeInteger(revision)
+        )
+          return reply({ error: "invalid-field" }, 400);
         const access = await options.approvalGuard?.(user.githubUserId, poolId);
         if (!access) return reply({ error: "forbidden" }, 403);
         try {
-          await decideJob(options.store, access, user.githubUserId, { poolId, id, receipt, action, revision });
+          await decideJob(options.store, access, user.githubUserId, {
+            poolId,
+            id,
+            receipt,
+            action,
+            revision,
+          });
           options.onJobDecision?.();
           return reply({ ok: true });
         } catch (error) {
-          if (error instanceof GuardFailedError) return reply({ error: "job-changed" }, 409);
+          if (error instanceof GuardFailedError)
+            return reply({ error: "job-changed" }, 409);
           throw error;
         }
       }
 
       const buildDetail = path === "/v1/jobs/build";
       if (path === "/v1/jobs" || path === "/v1/jobs/history" || buildDetail) {
-        if (request.method !== "GET") return reply({ error: "method-not-allowed" }, 405);
+        if (request.method !== "GET")
+          return reply({ error: "method-not-allowed" }, 405);
         const requestedPool = url.searchParams.get("pool");
         if (requestedPool !== null && requestedPool !== "") {
-          if (!poolIdPattern.test(requestedPool) || requestedPool === "." || requestedPool === "..") {
+          if (
+            !poolIdPattern.test(requestedPool) ||
+            requestedPool === "." ||
+            requestedPool === ".."
+          ) {
             return reply({ error: "invalid-field", field: "pool" }, 400);
           }
-          if (!options.grants.allows(user, "view-status", { kind: "pool", poolId: requestedPool })) {
+          if (
+            !options.grants.allows(user, "view-status", {
+              kind: "pool",
+              poolId: requestedPool,
+            })
+          ) {
             return reply({ error: "not-found" }, 404);
           }
         }
         if (path === "/v1/jobs/history" || buildDetail) {
           const filters = parseHistoryFilters(url.searchParams);
           if (buildDetail) {
-            if (!filters.source || !filters.build) throw new RequestError(400, "invalid-field", !filters.source ? "source" : "build");
+            if (!filters.source || !filters.build)
+              throw new RequestError(
+                400,
+                "invalid-field",
+                !filters.source ? "source" : "build",
+              );
             for (const field of url.searchParams.keys()) {
-              if (!["source", "build", "before"].includes(field)) throw new RequestError(400, "invalid-field", field);
+              if (!["source", "build", "before"].includes(field))
+                throw new RequestError(400, "invalid-field", field);
             }
           }
           const pools = requestedPool ? [requestedPool] : grant.pools;
-          const page = await readJobHistory(options.store, pools, filters, buildDetail);
-          return reply({ ...page, access: { githubUserId: user.githubUserId, pools: grant.pools } });
+          const page = await readJobHistory(
+            options.store,
+            pools,
+            filters,
+            buildDetail,
+          );
+          return reply({
+            ...page,
+            access: { githubUserId: user.githubUserId, pools: grant.pools },
+          });
         }
-        const poolIds = grant.pools === "*" ? "*" as const : [...grant.pools];
+        const poolIds = grant.pools === "*" ? ("*" as const) : [...grant.pools];
         const scope = requestedPool
           ? { poolIds: [requestedPool] }
           : grant.pools === "*"
@@ -1742,7 +2365,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         return reply(snapshot);
       }
 
-      if (request.method !== "POST") return reply({ error: "method-not-allowed" }, 405);
+      if (request.method !== "POST")
+        return reply({ error: "method-not-allowed" }, 405);
       switch (path) {
         case "/v1/jobs/cancel":
           return await handleCancel(request, user, grant);
@@ -1765,11 +2389,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       }
     } catch (error) {
       if (error instanceof RequestError) {
-        return reply({ error: error.code, field: error.field, message: error.detail }, error.status);
+        return reply(
+          { error: error.code, field: error.field, message: error.detail },
+          error.status,
+        );
       }
       return reply({ error: "jobs-unavailable" }, 503);
     }
   }
 
-  return Object.assign(route, { readLiveJobs, readQueueSummaries, invalidateCache, syncPausedIntake });
+  return Object.assign(route, {
+    readLiveJobs,
+    readQueueSummaries,
+    invalidateCache,
+    syncPausedIntake,
+  });
 }

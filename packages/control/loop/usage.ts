@@ -2,12 +2,24 @@ import type { BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
 import { listActiveRunnerApps } from "../store/loop.ts";
 import {
-  lastCostSnapshotAttempt, readUsagePeriodInputs, recordCostSnapshots, type CostSnapshot, type RateCard,
+  lastCostSnapshotAttempt,
+  readUsagePeriodInputs,
+  recordCostSnapshots,
+  type CostSnapshot,
+  type RateCard,
 } from "../store/usage.ts";
-import { estimateUsage, withDefaultRateCard, type UsageEstimate } from "../budget/usage.ts";
+import {
+  estimateUsage,
+  withDefaultRateCard,
+  type UsageEstimate,
+} from "../budget/usage.ts";
 import type { BudgetPeriod } from "../budget/budget.ts";
 import { reconcileMissingApp } from "./missing-app.ts";
-import { providerErrorKind, providerFailure, type ProviderFailure } from "../../providers/http.ts";
+import {
+  providerErrorKind,
+  providerFailure,
+  type ProviderFailure,
+} from "../../providers/http.ts";
 import type { BunnyClient } from "../../providers/bunny.ts";
 
 const snapshotIntervalMs = 5 * 60_000;
@@ -20,23 +32,41 @@ const snapshotConcurrency = 6;
  */
 export async function measurePeriod(
   store: BatchRunner,
-  query: { poolIds: "*" | readonly string[]; period: BudgetPeriod; now: number },
+  query: {
+    poolIds: "*" | readonly string[];
+    period: BudgetPeriod;
+    now: number;
+  },
 ): Promise<{
-  estimate: UsageEstimate; measured: boolean; lastCollectedAt: number | null; rateCards: RateCard[];
+  estimate: UsageEstimate;
+  measured: boolean;
+  lastCollectedAt: number | null;
+  rateCards: RateCard[];
   /** Per pool, runners whose app has never been collected. */
   unmeasured: Map<string, number>;
 }> {
   const { period, poolIds } = query;
   const inputs = await readUsagePeriodInputs(store, {
-    poolIds, from: period.startMs, end: period.endMs, now: query.now,
+    poolIds,
+    from: period.startMs,
+    end: period.endMs,
+    now: query.now,
   });
   const estimate = estimateUsage({
-    buckets: inputs.buckets, pods: inputs.pods, jobs: inputs.jobs, rateCards: withDefaultRateCard(inputs.rateCards),
-    from: period.startMs, through: inputs.through, periodEnd: period.endMs,
+    buckets: inputs.buckets,
+    pods: inputs.pods,
+    jobs: inputs.jobs,
+    rateCards: withDefaultRateCard(inputs.rateCards),
+    from: period.startMs,
+    through: inputs.through,
+    periodEnd: period.endMs,
   });
   return {
-    estimate, measured: inputs.fiveMinuteMark !== null, lastCollectedAt: inputs.lastCollectedAt,
-    rateCards: inputs.rateCards, unmeasured: inputs.unmeasured,
+    estimate,
+    measured: inputs.fiveMinuteMark !== null,
+    lastCollectedAt: inputs.lastCollectedAt,
+    rateCards: inputs.rateCards,
+    unmeasured: inputs.unmeasured,
   };
 }
 
@@ -68,13 +98,16 @@ export interface UsageDependencies {
  * at most five minutes older than the deletion. A failed read is retried
  * next round if the app has not been confirmed missing.
  */
-export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ apps: number; failed: number; failedPools: string[] } | null> {
+export async function collectCostSnapshots(
+  deps: UsageDependencies,
+): Promise<{ apps: number; failed: number; failedPools: string[] } | null> {
   const lease = deps.lease();
   if (!lease) return null;
   const now = deps.now();
   // The interval counts from the last attempt, so a round where every read failed isn't retried every pass.
   const last = await lastCostSnapshotAttempt(deps.store);
-  if (last !== null && now - last < snapshotIntervalMs && now >= last) return null;
+  if (last !== null && now - last < snapshotIntervalMs && now >= last)
+    return null;
   const targets = await listActiveRunnerApps(deps.store);
   const snapshots: CostSnapshot[] = [];
   let failed = 0;
@@ -85,28 +118,40 @@ export async function collectCostSnapshots(deps: UsageDependencies): Promise<{ a
   let forbiddenFailure: ProviderFailure | undefined;
   let observedAppId: string | undefined;
   for (let offset = 0; offset < targets.length; offset += snapshotConcurrency) {
-    await Promise.all(targets.slice(offset, offset + snapshotConcurrency).map(async (runner) => {
-      const { poolId, appId } = runner;
-      try {
-        const { monthlyCost } = await deps.bunny.getSummary(appId);
-        summarySucceeded = true;
-        observedAppId ??= appId;
-        snapshots.push({ appId, poolId, observedAt: now, monthlyCost });
-      } catch (error) {
-        const kind = providerErrorKind(error);
-        if (kind === "not-found" && await reconcileMissingApp(deps, lease, runner)) return;
-        failed++;
-        failedPools.add(poolId);
-        if (kind === "forbidden") {
-          forbiddenPools.add(poolId);
-          forbiddenFailure ??= providerFailure(error);
-          observedAppId ??= appId;
-        } else {
-          nonForbiddenFailedPools.add(poolId);
-        }
-        deps.log?.("cost-snapshot-app-error", { pool: poolId, app: appId, error: kind });
-      }
-    }));
+    await Promise.all(
+      targets
+        .slice(offset, offset + snapshotConcurrency)
+        .map(async (runner) => {
+          const { poolId, appId } = runner;
+          try {
+            const { monthlyCost } = await deps.bunny.getSummary(appId);
+            summarySucceeded = true;
+            observedAppId ??= appId;
+            snapshots.push({ appId, poolId, observedAt: now, monthlyCost });
+          } catch (error) {
+            const kind = providerErrorKind(error);
+            if (
+              kind === "not-found" &&
+              (await reconcileMissingApp(deps, lease, runner))
+            )
+              return;
+            failed++;
+            failedPools.add(poolId);
+            if (kind === "forbidden") {
+              forbiddenPools.add(poolId);
+              forbiddenFailure ??= providerFailure(error);
+              observedAppId ??= appId;
+            } else {
+              nonForbiddenFailedPools.add(poolId);
+            }
+            deps.log?.("cost-snapshot-app-error", {
+              pool: poolId,
+              app: appId,
+              error: kind,
+            });
+          }
+        }),
+    );
   }
   await recordCostSnapshots(deps.store, lease, snapshots, now);
   deps.onOutcome?.({

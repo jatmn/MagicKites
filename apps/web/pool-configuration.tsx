@@ -1,28 +1,54 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts";
-import { fleetLabels, remoteBuilderLabels, resourceFieldLabels } from "./dashboard-labels.ts";
+import {
+  fleetLabels,
+  remoteBuilderLabels,
+  resourceFieldLabels,
+} from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, poolCapabilities, type EditorSession } from "./settings.ts";
 import {
-  agentTokenPreflightHint, PoolTokenWarnings, preflightWarningDetails, type PoolTokenWarningDetail,
+  agentTokenPreflightHint,
+  PoolTokenWarnings,
+  preflightWarningDetails,
+  type PoolTokenWarningDetail,
 } from "./pool-token-warnings.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  DEFAULT_RUNNER_IMAGE_VARIANT, maxRunnerSlot, validatePoolResources,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume,
-  type RunnerImageVariantId, type RunnerResourceLimits, type RunnerResourceOverride,
+  DEFAULT_RUNNER_IMAGE_VARIANT,
+  maxRunnerSlot,
+  validatePoolResources,
+  type PodResourceCeiling,
+  type PoolExtraContainer,
+  type PoolRemoteBuilder,
+  type PoolRunnerResources,
+  type PoolVolume,
+  type RunnerImageVariantId,
+  type RunnerResourceLimits,
+  type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import { PoolRouting } from "./pool-routing.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
-  buildRemoteBuilderPayload, emptyRemoteBuilderDraft, remoteBuilderDraftFromConfig,
-  RemoteBuilderFields, validateRemoteBuilderDraft, type RemoteBuilderDraft,
+  buildRemoteBuilderPayload,
+  emptyRemoteBuilderDraft,
+  remoteBuilderDraftFromConfig,
+  RemoteBuilderFields,
+  validateRemoteBuilderDraft,
+  type RemoteBuilderDraft,
 } from "./remote-builder-fields.tsx";
-import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
+import {
+  parseMaxRunnersPerPodText,
+  RunnerPackingPreview,
+} from "./runner-packing-preview.tsx";
 import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
-import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
+import {
+  readResourceLimits,
+  ResourceLimitFields,
+  type LimitError,
+} from "./runner-resource-fields.tsx";
 
 export interface Configuration {
   revision: number;
@@ -42,8 +68,12 @@ export interface Configuration {
 const heading = "pool-configuration-heading";
 const reviewFields = "Review the highlighted fields.";
 const fieldLabels: Record<string, string> = {
-  namePattern: "runner name template", region: "region", clusterId: "Buildkite cluster",
-  queueId: "Buildkite queue", queueKey: "queue name", agentToken: "Buildkite agent token",
+  namePattern: "runner name template",
+  region: "region",
+  clusterId: "Buildkite cluster",
+  queueId: "Buildkite queue",
+  queueKey: "queue name",
+  agentToken: "Buildkite agent token",
   "remoteBuilder.dockerHost": "Docker builder endpoint",
   "remoteBuilder.buildkitHost": "BuildKit builder endpoint",
   "remoteBuilder.credentials": "builder credentials",
@@ -51,81 +81,153 @@ const fieldLabels: Record<string, string> = {
   imageVariant: "runner image variant",
 };
 
-export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss, initialLoaded }: {
-  poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
+export function RunnerConfiguration({
+  poolId,
+  session,
+  onSaved,
+  active,
+  dismiss,
+  initialLoaded,
+}: {
+  poolId: string;
+  session: EditorSession;
+  onSaved: () => void;
+  active: () => boolean;
+  dismiss: () => void;
   /** Optional preloaded configuration for deterministic tests. */
-  initialLoaded?: { configuration: Configuration; podCeiling: PodResourceCeiling };
-}) {
-  const [loaded, setLoaded] = useState<{
+  initialLoaded?: {
     configuration: Configuration;
     podCeiling: PodResourceCeiling;
-    maxReplicasPerAppPerRegion?: number;
-  } | undefined>(initialLoaded);
+  };
+}) {
+  const [loaded, setLoaded] = useState<
+    | {
+        configuration: Configuration;
+        podCeiling: PodResourceCeiling;
+        maxReplicasPerAppPerRegion?: number;
+      }
+    | undefined
+  >(initialLoaded);
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
   const [imageVariant, setImageVariant] = useState<RunnerImageVariantId>(
-    () => initialLoaded?.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
+    () =>
+      initialLoaded?.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
   );
-  const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>(() => initialLoaded?.configuration.runnerResources?.limits ?? {});
+  const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>(
+    () => initialLoaded?.configuration.runnerResources?.limits ?? {},
+  );
   const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState(() =>
     initialLoaded?.configuration.runnerResources?.maxRunnersPerPod != null
       ? String(initialLoaded.configuration.runnerResources.maxRunnersPerPod)
       : "",
   );
-  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>(() => initialLoaded?.configuration.extraContainers ?? []);
-  const [volumes, setVolumes] = useState<PoolVolume[]>(() => initialLoaded?.configuration.volumes ?? []);
-  const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() =>
-    initialLoaded?.configuration.remoteBuilder ? remoteBuilderDraftFromConfig(initialLoaded.configuration.remoteBuilder) : emptyRemoteBuilderDraft(),
+  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>(
+    () => initialLoaded?.configuration.extraContainers ?? [],
   );
+  const [volumes, setVolumes] = useState<PoolVolume[]>(
+    () => initialLoaded?.configuration.volumes ?? [],
+  );
+  const [remoteBuilderDraft, setRemoteBuilderDraft] =
+    useState<RemoteBuilderDraft>(() =>
+      initialLoaded?.configuration.remoteBuilder
+        ? remoteBuilderDraftFromConfig(
+            initialLoaded.configuration.remoteBuilder,
+          )
+        : emptyRemoteBuilderDraft(),
+    );
   const current = loaded?.configuration;
   const [selectedRoute, setSelectedRoute] = useState<RoutingBackendId>();
   const savedRoute = current?.routingBackend ?? "buildkite";
   const routingBackend = selectedRoute ?? savedRoute;
   const needsQueue = routingBackend !== "github";
-  const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>(
-    () => (initialLoaded?.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })),
+  const [overrideRows, setOverrideRows] = useState<
+    { key: number; initial?: RunnerResourceOverride }[]
+  >(() =>
+    (initialLoaded?.configuration.runnerResources?.overrides ?? []).map(
+      (initial, key) => ({ key, initial }),
+    ),
   );
-  const nextRow = useRef(initialLoaded?.configuration.runnerResources?.overrides.length ?? 0);
-  const [status, setStatus] = useState(() => initialLoaded ? "" : "Loading runner setup…");
+  const nextRow = useRef(
+    initialLoaded?.configuration.runnerResources?.overrides.length ?? 0,
+  );
+  const [status, setStatus] = useState(() =>
+    initialLoaded ? "" : "Loading runner setup…",
+  );
   const [pending, setPending] = useState(false);
-  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>([]);
+  const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>(
+    [],
+  );
   const [confirmed, setConfirmed] = useState(false);
   const [errors, setErrors] = useState<Partial<Record<string, string>>>({});
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
   const markFormDirty = () => {
-    formRef.current?.querySelector("input")?.dispatchEvent(new Event("change", { bubbles: true }));
+    formRef.current
+      ?.querySelector("input")
+      ?.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const can = (capability: string) => poolCapabilities(session, poolId).includes(capability);
+  const can = (capability: string) =>
+    poolCapabilities(session, poolId).includes(capability);
   const path = `/v1/pools/${encodeURIComponent(poolId)}/configuration`;
 
   const canViewPolicy = can("view-policy");
   useEffect(() => {
     if (initialLoaded) return;
-    void readJson<NonNullable<typeof loaded>>(path).then((data) => {
-      if (!active()) return;
-      setLoaded(data);
-      setImageVariant(data.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT);
-      setPoolLimits(data.configuration.runnerResources?.limits ?? {});
-      setMaxRunnersPerPodText(data.configuration.runnerResources?.maxRunnersPerPod !== undefined
-        ? String(data.configuration.runnerResources.maxRunnersPerPod) : "");
-      setExtraContainers((data.configuration.extraContainers ?? []).map((entry) => ({
-        ...entry,
-        ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
-      })));
-      setVolumes(data.configuration.volumes ?? []);
-      setRemoteBuilderDraft(remoteBuilderDraftFromConfig(data.configuration.remoteBuilder));
-      setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
-      nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
-      setStatus("");
-    }, () => { if (active()) setStatus("Runner setup isn't available right now."); });
-    if (canViewPolicy) {
-      void readJson<{ settings?: { effectiveOperatingMaximum?: number; adminCeiling?: number | null } }>(
-        `/v1/pools/${encodeURIComponent(poolId)}/settings`,
-      ).then((data) => {
+    void readJson<NonNullable<typeof loaded>>(path).then(
+      (data) => {
         if (!active()) return;
-        const limit = data.settings?.effectiveOperatingMaximum ?? data.settings?.adminCeiling ?? null;
-        setMaxRunners(typeof limit === "number" && limit > 0 ? limit : null);
-      }, () => {});
+        setLoaded(data);
+        setImageVariant(
+          data.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
+        );
+        setPoolLimits(data.configuration.runnerResources?.limits ?? {});
+        setMaxRunnersPerPodText(
+          data.configuration.runnerResources?.maxRunnersPerPod !== undefined
+            ? String(data.configuration.runnerResources.maxRunnersPerPod)
+            : "",
+        );
+        setExtraContainers(
+          (data.configuration.extraContainers ?? []).map((entry) => ({
+            ...entry,
+            ...(entry.environmentKeys?.length
+              ? { keepEnvironmentKeys: [...entry.environmentKeys] }
+              : {}),
+          })),
+        );
+        setVolumes(data.configuration.volumes ?? []);
+        setRemoteBuilderDraft(
+          remoteBuilderDraftFromConfig(data.configuration.remoteBuilder),
+        );
+        setOverrideRows(
+          (data.configuration.runnerResources?.overrides ?? []).map(
+            (initial, key) => ({ key, initial }),
+          ),
+        );
+        nextRow.current =
+          data.configuration.runnerResources?.overrides.length ?? 0;
+        setStatus("");
+      },
+      () => {
+        if (active()) setStatus("Runner setup isn't available right now.");
+      },
+    );
+    if (canViewPolicy) {
+      void readJson<{
+        settings?: {
+          effectiveOperatingMaximum?: number;
+          adminCeiling?: number | null;
+        };
+      }>(`/v1/pools/${encodeURIComponent(poolId)}/settings`).then(
+        (data) => {
+          if (!active()) return;
+          const limit =
+            data.settings?.effectiveOperatingMaximum ??
+            data.settings?.adminCeiling ??
+            null;
+          setMaxRunners(typeof limit === "number" && limit > 0 ? limit : null);
+        },
+        () => {},
+      );
     }
   }, [active, canViewPolicy, initialLoaded, path, poolId]);
 
@@ -138,74 +240,149 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     const name = value("namePattern");
     const region = value("region");
     const token = value("agentToken");
-    const queue = { clusterId: value("clusterId"), queueId: value("queueId"), queueKey: value("queueKey") };
+    const queue = {
+      clusterId: value("clusterId"),
+      queueId: value("queueId"),
+      queueKey: value("queueKey"),
+    };
     const change: Record<string, unknown> = {};
-    if (can("set-runner-name-pattern") && name !== current.namePattern) change.namePattern = name;
-    if (can("set-pool-region") && region !== current.region) change.region = region;
+    if (can("set-runner-name-pattern") && name !== current.namePattern)
+      change.namePattern = name;
+    if (can("set-pool-region") && region !== current.region)
+      change.region = region;
     if (routingBackend !== savedRoute) change.routingBackend = routingBackend;
-    if (needsQueue && can("change-pool-queue") && Object.entries(queue).some(([name, value]) => value !== current[name as keyof typeof queue])) {
+    if (
+      needsQueue &&
+      can("change-pool-queue") &&
+      Object.entries(queue).some(
+        ([name, value]) => value !== current[name as keyof typeof queue],
+      )
+    ) {
       change.queue = queue;
     }
     if (can("set-runner-resources")) {
       const savedVariant = current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
       if (imageVariant !== savedVariant) {
-        change.imageVariant = imageVariant === DEFAULT_RUNNER_IMAGE_VARIANT ? null : imageVariant;
+        change.imageVariant =
+          imageVariant === DEFAULT_RUNNER_IMAGE_VARIANT ? null : imageVariant;
       }
       try {
         const { podCeiling } = loaded;
-        const limits = readResourceLimits(fields, "poolLimit", podCeiling, current.runnerResources?.limits);
+        const limits = readResourceLimits(
+          fields,
+          "poolLimit",
+          podCeiling,
+          current.runnerResources?.limits,
+        );
         const slots = new Set<number>();
-        const savedSlots = new Map(current.runnerResources?.overrides.map((override) => [override.slot, override]));
-        const overrides = overrideRows.map(({ key }) => {
-          const slot = Number(value(`overrideSlot${key}`));
-          if (!Number.isInteger(slot) || slot < 1 || slot > maxRunnerSlot || slots.has(slot)) {
-            throw Object.assign(new Error(`Enter a different runner number from 1 to ${maxRunnerSlot} for each runner.`),
-              { field: `overrideSlot${key}` });
-          }
-          slots.add(slot);
-          const override = readResourceLimits(fields, `override${key}`, podCeiling, savedSlots.get(slot), { defaultMemoryForCpu: false });
-          if (Object.keys(override).length === 0) {
-            throw Object.assign(new Error("Set at least one limit for each runner."), { field: `override${key}Cpu` });
-          }
-          return { slot, ...override };
-        }).sort((a, b) => a.slot - b.slot);
-        const parsedGroupCap = parseMaxRunnersPerPodText(value("poolMaxRunnersPerPod"));
+        const savedSlots = new Map(
+          current.runnerResources?.overrides.map((override) => [
+            override.slot,
+            override,
+          ]),
+        );
+        const overrides = overrideRows
+          .map(({ key }) => {
+            const slot = Number(value(`overrideSlot${key}`));
+            if (
+              !Number.isInteger(slot) ||
+              slot < 1 ||
+              slot > maxRunnerSlot ||
+              slots.has(slot)
+            ) {
+              throw Object.assign(
+                new Error(
+                  `Enter a different runner number from 1 to ${maxRunnerSlot} for each runner.`,
+                ),
+                { field: `overrideSlot${key}` },
+              );
+            }
+            slots.add(slot);
+            const override = readResourceLimits(
+              fields,
+              `override${key}`,
+              podCeiling,
+              savedSlots.get(slot),
+              { defaultMemoryForCpu: false },
+            );
+            if (Object.keys(override).length === 0) {
+              throw Object.assign(
+                new Error("Set at least one limit for each runner."),
+                { field: `override${key}Cpu` },
+              );
+            }
+            return { slot, ...override };
+          })
+          .sort((a, b) => a.slot - b.slot);
+        const parsedGroupCap = parseMaxRunnersPerPodText(
+          value("poolMaxRunnersPerPod"),
+        );
         if (parsedGroupCap.error) {
-          throw Object.assign(new Error(parsedGroupCap.error), { field: "poolMaxRunnersPerPod" });
+          throw Object.assign(new Error(parsedGroupCap.error), {
+            field: "poolMaxRunnersPerPod",
+          });
         }
         const next: PoolRunnerResources = {
           limits,
           overrides,
-          ...(parsedGroupCap.value !== undefined ? { maxRunnersPerPod: parsedGroupCap.value } : {}),
+          ...(parsedGroupCap.value !== undefined
+            ? { maxRunnersPerPod: parsedGroupCap.value }
+            : {}),
         };
-        const layoutIssues = validatePoolResources({
-          runnerResources: next,
-          extraContainers,
-          volumes,
-        }, podCeiling);
+        const layoutIssues = validatePoolResources(
+          {
+            runnerResources: next,
+            extraContainers,
+            volumes,
+          },
+          podCeiling,
+        );
         if (layoutIssues.length > 0) {
-          throw Object.assign(new Error(layoutIssues[0]!.message), { field: layoutIssues[0]!.field });
+          throw Object.assign(new Error(layoutIssues[0]!.message), {
+            field: layoutIssues[0]!.field,
+          });
         }
-        if (JSON.stringify(next) !== JSON.stringify(current.runnerResources ?? { limits: {}, overrides: [] })) {
+        if (
+          JSON.stringify(next) !==
+          JSON.stringify(
+            current.runnerResources ?? { limits: {}, overrides: [] },
+          )
+        ) {
           change.runnerResources = next;
         }
-        const initialContainers = (current.extraContainers ?? []).map((entry) => ({
-          ...entry,
-          ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
-        }));
-        if (JSON.stringify(extraContainers) !== JSON.stringify(initialContainers)) {
-          change.extraContainers = extraContainers.map(({ environmentKeys: _ignoredKeys, ...container }) => container);
+        const initialContainers = (current.extraContainers ?? []).map(
+          (entry) => ({
+            ...entry,
+            ...(entry.environmentKeys?.length
+              ? { keepEnvironmentKeys: [...entry.environmentKeys] }
+              : {}),
+          }),
+        );
+        if (
+          JSON.stringify(extraContainers) !== JSON.stringify(initialContainers)
+        ) {
+          change.extraContainers = extraContainers.map(
+            ({ environmentKeys: _ignoredKeys, ...container }) => container,
+          );
         }
         if (JSON.stringify(volumes) !== JSON.stringify(current.volumes ?? [])) {
           change.volumes = volumes;
         }
-        const initialRemoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraftFromConfig(current.remoteBuilder));
+        const initialRemoteBuilder = buildRemoteBuilderPayload(
+          remoteBuilderDraftFromConfig(current.remoteBuilder),
+        );
         const nextRemoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
-        const remoteBuilderIssues = validateRemoteBuilderDraft(remoteBuilderDraft);
+        const remoteBuilderIssues =
+          validateRemoteBuilderDraft(remoteBuilderDraft);
         if (remoteBuilderIssues.length > 0) {
-          throw Object.assign(new Error(remoteBuilderIssues[0]!.message), { field: remoteBuilderIssues[0]!.field });
+          throw Object.assign(new Error(remoteBuilderIssues[0]!.message), {
+            field: remoteBuilderIssues[0]!.field,
+          });
         }
-        if (JSON.stringify(nextRemoteBuilder) !== JSON.stringify(initialRemoteBuilder)) {
+        if (
+          JSON.stringify(nextRemoteBuilder) !==
+          JSON.stringify(initialRemoteBuilder)
+        ) {
           change.remoteBuilder = nextRemoteBuilder;
         }
       } catch (error) {
@@ -217,7 +394,10 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     }
     if (needsQueue && can("change-agent-token") && (change.queue || token)) {
       if (!token || !confirmed) {
-        if (!token) setErrors({ agentToken: "Enter the new Buildkite agent token for this queue." });
+        if (!token)
+          setErrors({
+            agentToken: "Enter the new Buildkite agent token for this queue.",
+          });
         setStatus("Enter the new agent token and confirm the selected queue.");
         return;
       }
@@ -232,10 +412,15 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
     setPending(true);
     setStatus("Saving runner setup…");
     try {
-      const response = await send(path, session, "PUT", { ...change, revision: current.revision });
+      const response = await send(path, session, "PUT", {
+        ...change,
+        revision: current.revision,
+      });
       if (!active()) return;
       if (response.ok) {
-        const result = await response.json().catch(() => null) as { agentTokenPreflight?: AgentTokenPreflight } | null;
+        const result = (await response.json().catch(() => null)) as {
+          agentTokenPreflight?: AgentTokenPreflight;
+        } | null;
         if (!active()) return;
         const warnings = preflightWarningDetails(result?.agentTokenPreflight);
         if (warnings.length) setSavedWarnings(warnings);
@@ -243,42 +428,110 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
         onSaved();
         return;
       }
-      const problem = await response.json().catch(() => null) as { error?: string; field?: string; message?: string } | null;
+      const problem = (await response.json().catch(() => null)) as {
+        error?: string;
+        field?: string;
+        message?: string;
+      } | null;
       if (!active()) return;
-      const named = problem?.error === "prefix-overlap" || problem?.error === "name-pattern-app-conflict" ? "namePattern"
-        : problem?.field?.startsWith("queue.") ? problem.field.slice("queue.".length) : problem?.field;
-      const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(problem?.field ?? "")?.[1];
-      if (named && Object.hasOwn(fieldLabels, named)) setErrors({ [named]: "Check this value." });
-      else if (limit) setErrors({ [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]: "Check this limit against Bunny's maximum." });
-      setStatus(problem?.message ?? (problem?.error === "revision-conflict" ? "This pool changed while you were editing it. Reopen Runner setup before trying again."
-        : problem?.error === "pool-not-empty" || problem?.error === "operation-active" ? "Wait for all runners to shut down and current actions to finish."
-        : problem?.error === "prefix-overlap" ? "This runner name template overlaps another pool."
-        : problem?.error === "name-pattern-app-conflict" ? "This runner name template matches an existing Bunny app. Choose a different template."
-        : problem?.error === "app-inventory-unavailable" ? "Couldn't check existing Bunny apps right now. Try again."
-        : problem?.field?.startsWith("runnerResources.") ? "Check the runner limits against Bunny's maximum."
-        : problem?.field ? `Check the ${fieldLabels[named ?? ""] ?? problem.field} field.` : "Runner setup couldn't be saved."));
+      const named =
+        problem?.error === "prefix-overlap" ||
+        problem?.error === "name-pattern-app-conflict"
+          ? "namePattern"
+          : problem?.field?.startsWith("queue.")
+            ? problem.field.slice("queue.".length)
+            : problem?.field;
+      const limit = /^runnerResources\.limits\.(cpuMillis|memoryMiB)$/.exec(
+        problem?.field ?? "",
+      )?.[1];
+      if (named && Object.hasOwn(fieldLabels, named))
+        setErrors({ [named]: "Check this value." });
+      else if (limit)
+        setErrors({
+          [limit === "cpuMillis" ? "poolLimitCpu" : "poolLimitMemory"]:
+            "Check this limit against Bunny's maximum.",
+        });
+      setStatus(
+        problem?.message ??
+          (problem?.error === "revision-conflict"
+            ? "This pool changed while you were editing it. Reopen Runner setup before trying again."
+            : problem?.error === "pool-not-empty" ||
+                problem?.error === "operation-active"
+              ? "Wait for all runners to shut down and current actions to finish."
+              : problem?.error === "prefix-overlap"
+                ? "This runner name template overlaps another pool."
+                : problem?.error === "name-pattern-app-conflict"
+                  ? "This runner name template matches an existing Bunny app. Choose a different template."
+                  : problem?.error === "app-inventory-unavailable"
+                    ? "Couldn't check existing Bunny apps right now. Try again."
+                    : problem?.field?.startsWith("runnerResources.")
+                      ? "Check the runner limits against Bunny's maximum."
+                      : problem?.field
+                        ? `Check the ${fieldLabels[named ?? ""] ?? problem.field} field.`
+                        : "Runner setup couldn't be saved."),
+      );
     } catch {
-      if (active()) setStatus("MagicKites didn't respond. Reopen Runner setup to check whether it saved.");
+      if (active())
+        setStatus(
+          "MagicKites didn't respond. Reopen Runner setup to check whether it saved.",
+        );
     } finally {
       saving.current = false;
       if (active()) setPending(false);
     }
   }
 
-  function input(label: string, name: keyof Omit<Configuration, "revision" | "imageVariant" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder">, allowed: boolean, resetConfirm = false) {
+  function input(
+    label: string,
+    name: keyof Omit<
+      Configuration,
+      | "revision"
+      | "imageVariant"
+      | "runnerResources"
+      | "extraContainers"
+      | "volumes"
+      | "remoteBuilder"
+    >,
+    allowed: boolean,
+    resetConfirm = false,
+  ) {
     const error = errors[name];
-    return <label className="field">{label}
-      <input name={name} defaultValue={current?.[name] ?? ""} disabled={!allowed} required autoComplete="off"
-        aria-invalid={error ? true : undefined} aria-describedby={error ? `runner-configuration-${name}-error` : undefined}
-        onInput={resetConfirm ? () => setConfirmed(false) : undefined} />
-      {error && <span className="field-error" id={`runner-configuration-${name}-error`}>{error}</span>}
-    </label>;
+    return (
+      <label className="field">
+        {label}
+        <input
+          name={name}
+          defaultValue={current?.[name] ?? ""}
+          disabled={!allowed}
+          required
+          autoComplete="off"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={
+            error ? `runner-configuration-${name}-error` : undefined
+          }
+          onInput={resetConfirm ? () => setConfirmed(false) : undefined}
+        />
+        {error && (
+          <span
+            className="field-error"
+            id={`runner-configuration-${name}-error`}
+          >
+            {error}
+          </span>
+        )}
+      </label>
+    );
   }
 
-  if (savedWarnings.length) return <>
-    <DialogHeading id={heading} close={dismiss}>{fleetLabels.runnerSetup} saved</DialogHeading>
-    <PoolTokenWarnings warningDetails={savedWarnings} />
-  </>;
+  if (savedWarnings.length)
+    return (
+      <>
+        <DialogHeading id={heading} close={dismiss}>
+          {fleetLabels.runnerSetup} saved
+        </DialogHeading>
+        <PoolTokenWarnings warningDetails={savedWarnings} />
+      </>
+    );
 
   const savedOverLimitIssues =
     loaded && current
@@ -298,157 +551,361 @@ export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss,
         )
       : [];
 
-  return <>
-    <DialogHeading id={heading} close={dismiss} disabled={pending}>{fleetLabels.runnerSetup} · {poolId}</DialogHeading>
-    {!(loaded && current) && <p className="notice" role="status">{status}</p>}
-    {loaded && current && <form ref={formRef} className="settings-form" data-busy={pending ? "true" : undefined}
-      onSubmit={(event) => void save(event)} onInvalid={({ target }) => {
-      // The browser refuses constrained fields before submit runs, so record its message beside each one.
-      if (!(target instanceof HTMLInputElement)) return;
-      const { name, validationMessage } = target;
-      setErrors((previous) => ({ ...previous, [name]: validationMessage }));
-      setStatus(reviewFields);
-    }} onInput={({ target }) => {
-      if (!(target instanceof HTMLInputElement) || !errors[target.name]) return;
-      const { name, validity, validationMessage } = target;
-      const next = { ...errors, [name]: validity.valid ? undefined : validationMessage };
-      setErrors(next);
-      // The prompt only points at highlighted fields, so it goes with the last of them.
-      if (!Object.values(next).some(Boolean)) setStatus((shown) => shown === reviewFields ? "" : shown);
-    }}>
-      {savedOverLimitIssues.length > 0 && <div className="notice" data-tone="error" role="alert">
-        <strong>Saved limits are above Bunny&apos;s maximum.</strong> New runners won&apos;t start until limits are lowered and saved:
-        {" "}{savedOverLimitIssues[0]!.message}
-      </div>}
-      <p className="notice" data-tone="warning">Stop the pool and wait for all runners and actions to finish before saving.</p>
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Runner placement</legend>
-        <div className="form-grid">
-          {input("Runner name template", "namePattern", can("set-runner-name-pattern"))}
-          {input("Region", "region", can("set-pool-region"))}
-        </div>
-      </fieldset>
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Runner image</legend>
-        <RunnerImageVariantPicker
-          id="runner-configuration-imageVariant"
-          value={imageVariant}
-          disabled={!can("set-runner-resources") || pending}
-          error={errors.imageVariant}
-          onChange={(nextVariant) => {
-            markFormDirty();
-            setImageVariant(nextVariant);
+  return (
+    <>
+      <DialogHeading id={heading} close={dismiss} disabled={pending}>
+        {fleetLabels.runnerSetup} · {poolId}
+      </DialogHeading>
+      {!(loaded && current) && (
+        <p className="notice" role="status">
+          {status}
+        </p>
+      )}
+      {loaded && current && (
+        <form
+          ref={formRef}
+          className="settings-form"
+          data-busy={pending ? "true" : undefined}
+          onSubmit={(event) => void save(event)}
+          onInvalid={({ target }) => {
+            // The browser refuses constrained fields before submit runs, so record its message beside each one.
+            if (!(target instanceof HTMLInputElement)) return;
+            const { name, validationMessage } = target;
+            setErrors((previous) => ({
+              ...previous,
+              [name]: validationMessage,
+            }));
+            setStatus(reviewFields);
           }}
-        />
-      </fieldset>
-      {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
-        <legend>Runner size limits</legend>
-        <p className="muted">Pick a runner size or enter custom limits. {resourceFieldLabels.leaveBlankMaxHint} Enter CPU alone to default memory to 4 GB per core.</p>
-        <div className="form-grid"><ResourceLimitFields ceiling={loaded.podCeiling} limits={current.runnerResources?.limits}
-          prefix="poolLimit" errors={errors} maxRunners={maxRunners} extraContainers={extraContainers} onLimitsChange={setPoolLimits} /></div>
-        <RunnerPackingPreview
-          runnerCount={maxRunners}
-          runnerLimits={poolLimits}
-          extraContainers={extraContainers}
-          region={current.region}
-          ceiling={loaded.podCeiling}
-          maxReplicasPerAppPerRegion={loaded.maxReplicasPerAppPerRegion}
-          maxRunnersPerPodText={maxRunnersPerPodText}
-          maxRunnersPerPodError={errors.poolMaxRunnersPerPod}
-          maxRunnersPerPodInputName="poolMaxRunnersPerPod"
-          disabled={pending}
-          onMaxRunnersPerPodChange={(next) => { markFormDirty(); setMaxRunnersPerPodText(next); }}
-        />
-        <PoolLayoutFields
-          ceiling={loaded.podCeiling}
-          runnerLimits={poolLimits}
-          extraContainers={extraContainers}
-          volumes={volumes}
-          disabled={pending}
-          onExtraContainersChange={(next) => { markFormDirty(); setExtraContainers(next); }}
-          onVolumesChange={(next) => { markFormDirty(); setVolumes(next); }}
-        />
-        <p className="muted">{resourceFieldLabels.runnerNumberHint} Leave a field blank to use the pool limit.</p>
-        {overrideRows.map(({ key, initial }, index) => {
-          const overrideLabel = initial?.slot ? `runner ${initial.slot}` : `row ${index + 1}`;
-          return <fieldset className="form-group" key={key}>
-            <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
-            <div className="form-grid">
-              <label className="field">{resourceFieldLabels.runnerNumber}
-                <input name={`overrideSlot${key}`} type="number" min={1} max={maxRunnerSlot} step={1}
-                  defaultValue={initial?.slot} required aria-invalid={errors[`overrideSlot${key}`] ? true : undefined}
-                  aria-describedby={errors[`overrideSlot${key}`] ? `overrideSlot${key}-error` : undefined} />
-                {errors[`overrideSlot${key}`] && <span className="field-error" id={`overrideSlot${key}-error`}>{errors[`overrideSlot${key}`]}</span>}
-              </label>
-              <ResourceLimitFields ceiling={loaded.podCeiling} limits={initial} prefix={`override${key}`} errors={errors}
-                isOverride inheritedLimits={poolLimits} />
+          onInput={({ target }) => {
+            if (!(target instanceof HTMLInputElement) || !errors[target.name])
+              return;
+            const { name, validity, validationMessage } = target;
+            const next = {
+              ...errors,
+              [name]: validity.valid ? undefined : validationMessage,
+            };
+            setErrors(next);
+            // The prompt only points at highlighted fields, so it goes with the last of them.
+            if (!Object.values(next).some(Boolean))
+              setStatus((shown) => (shown === reviewFields ? "" : shown));
+          }}
+        >
+          {savedOverLimitIssues.length > 0 && (
+            <div className="notice" data-tone="error" role="alert">
+              <strong>Saved limits are above Bunny&apos;s maximum.</strong> New
+              runners won&apos;t start until limits are lowered and saved:{" "}
+              {savedOverLimitIssues[0]!.message}
             </div>
-            <IconButton icon="delete" size="row" tone="danger"
-              label={`Remove runner override for ${overrideLabel}`}
-              tooltip={`Remove override for ${overrideLabel}`}
-              onClick={() => {
+          )}
+          <p className="notice" data-tone="warning">
+            Stop the pool and wait for all runners and actions to finish before
+            saving.
+          </p>
+          <fieldset className="form-group" disabled={pending}>
+            <legend>Runner placement</legend>
+            <div className="form-grid">
+              {input(
+                "Runner name template",
+                "namePattern",
+                can("set-runner-name-pattern"),
+              )}
+              {input("Region", "region", can("set-pool-region"))}
+            </div>
+          </fieldset>
+          <fieldset className="form-group" disabled={pending}>
+            <legend>Runner image</legend>
+            <RunnerImageVariantPicker
+              id="runner-configuration-imageVariant"
+              value={imageVariant}
+              disabled={!can("set-runner-resources") || pending}
+              error={errors.imageVariant}
+              onChange={(nextVariant) => {
                 markFormDirty();
-                setOverrideRows((rows) => rows.filter((row) => row.key !== key));
-              }} />
-          </fieldset>;
-        })}
-        <ActionButton icon="plus" variant="outline" disabled={overrideRows.length >= maxRunnerSlot} onClick={() => {
-          markFormDirty();
-          setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);
-        }}>Add limits for one runner</ActionButton>
-      </fieldset>}
-      {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
-        <legend>{remoteBuilderLabels.heading} (optional)</legend>
-        <RemoteBuilderFields
-          draft={remoteBuilderDraft}
-          disabled={pending}
-          errors={errors}
-          idPrefix="runner-configuration-remote-builder"
-          onChange={(next) => { markFormDirty(); setRemoteBuilderDraft(next); }}
-        />
-      </fieldset>}
-      <fieldset className="form-group" disabled={pending}>
-        <legend>Job routing</legend>
-        <PoolRouting value={routingBackend} disabled={!can("change-pool-queue") || !can("change-agent-token")}
-          onChange={(next) => { markFormDirty(); setSelectedRoute(next); setConfirmed(false); setStatus(""); }} />
-        {routingBackend !== "buildkite" && <p className="muted">
-          Installation Admins can edit label sets, repositories, FIFO, priority and fork policy in Pool settings → Routing.
-          {savedRoute === "buildkite" && " Saving restores any previous GitHub settings. New routes allow all enabled repositories by default."}
-        </p>}
-        {!needsQueue && savedRoute !== "github" && <p className="notice" data-tone="attention">
-          Saving removes the stored Buildkite queue and agent token. Switching back requires a new token.
-        </p>}
-        {needsQueue && <>
-        <div className="form-grid">
-          {input("Buildkite cluster", "clusterId", can("change-pool-queue"), true)}
-          {input("Buildkite queue", "queueId", can("change-pool-queue"), true)}
-          {input("Queue name", "queueKey", can("change-pool-queue"), true)}
-          {can("change-agent-token") && <label className="field">Buildkite agent token (one queue only)
-            <input name="agentToken" type="password" autoComplete="new-password" maxLength={512}
-              aria-invalid={errors.agentToken ? true : undefined}
-              aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
-              onInput={() => setConfirmed(false)} />
-            <span className="muted field-hint" id="runner-configuration-token-hint">
-              {savedRoute === "github" ? "Enter a token for this queue." : "Leave blank to keep the current token. Changing queues requires a new token."} {agentTokenPreflightHint}
-            </span>
-            {errors.agentToken && <span className="field-error" id="runner-configuration-agentToken-error">{errors.agentToken}</span>}
-          </label>}
-        </div>
-        {can("change-agent-token") && <label className="field-check">
-          <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          I selected the new token for this queue.
-        </label>}
-        </>}
-      </fieldset>
-      <div className="form-footer dialog-footer">
-        <ActionButton icon="save" type="submit" variant="default" disabled={pending}>Save runner setup</ActionButton>
-        <p className="notice" role="status" data-tone={pending ? "loading" : "error"}>{status}</p>
-      </div>
-    </form>}
-  </>;
+                setImageVariant(nextVariant);
+              }}
+            />
+          </fieldset>
+          {can("set-runner-resources") && (
+            <fieldset className="form-group" disabled={pending}>
+              <legend>Runner size limits</legend>
+              <p className="muted">
+                Pick a runner size or enter custom limits.{" "}
+                {resourceFieldLabels.leaveBlankMaxHint} Enter CPU alone to
+                default memory to 4 GB per core.
+              </p>
+              <div className="form-grid">
+                <ResourceLimitFields
+                  ceiling={loaded.podCeiling}
+                  limits={current.runnerResources?.limits}
+                  prefix="poolLimit"
+                  errors={errors}
+                  maxRunners={maxRunners}
+                  extraContainers={extraContainers}
+                  onLimitsChange={setPoolLimits}
+                />
+              </div>
+              <RunnerPackingPreview
+                runnerCount={maxRunners}
+                runnerLimits={poolLimits}
+                extraContainers={extraContainers}
+                region={current.region}
+                ceiling={loaded.podCeiling}
+                maxReplicasPerAppPerRegion={loaded.maxReplicasPerAppPerRegion}
+                maxRunnersPerPodText={maxRunnersPerPodText}
+                maxRunnersPerPodError={errors.poolMaxRunnersPerPod}
+                maxRunnersPerPodInputName="poolMaxRunnersPerPod"
+                disabled={pending}
+                onMaxRunnersPerPodChange={(next) => {
+                  markFormDirty();
+                  setMaxRunnersPerPodText(next);
+                }}
+              />
+              <PoolLayoutFields
+                ceiling={loaded.podCeiling}
+                runnerLimits={poolLimits}
+                extraContainers={extraContainers}
+                volumes={volumes}
+                disabled={pending}
+                onExtraContainersChange={(next) => {
+                  markFormDirty();
+                  setExtraContainers(next);
+                }}
+                onVolumesChange={(next) => {
+                  markFormDirty();
+                  setVolumes(next);
+                }}
+              />
+              <p className="muted">
+                {resourceFieldLabels.runnerNumberHint} Leave a field blank to
+                use the pool limit.
+              </p>
+              {overrideRows.map(({ key, initial }, index) => {
+                const overrideLabel = initial?.slot
+                  ? `runner ${initial.slot}`
+                  : `row ${index + 1}`;
+                return (
+                  <fieldset className="form-group" key={key}>
+                    <legend>{resourceFieldLabels.limitsForOneRunner}</legend>
+                    <div className="form-grid">
+                      <label className="field">
+                        {resourceFieldLabels.runnerNumber}
+                        <input
+                          name={`overrideSlot${key}`}
+                          type="number"
+                          min={1}
+                          max={maxRunnerSlot}
+                          step={1}
+                          defaultValue={initial?.slot}
+                          required
+                          aria-invalid={
+                            errors[`overrideSlot${key}`] ? true : undefined
+                          }
+                          aria-describedby={
+                            errors[`overrideSlot${key}`]
+                              ? `overrideSlot${key}-error`
+                              : undefined
+                          }
+                        />
+                        {errors[`overrideSlot${key}`] && (
+                          <span
+                            className="field-error"
+                            id={`overrideSlot${key}-error`}
+                          >
+                            {errors[`overrideSlot${key}`]}
+                          </span>
+                        )}
+                      </label>
+                      <ResourceLimitFields
+                        ceiling={loaded.podCeiling}
+                        limits={initial}
+                        prefix={`override${key}`}
+                        errors={errors}
+                        isOverride
+                        inheritedLimits={poolLimits}
+                      />
+                    </div>
+                    <IconButton
+                      icon="delete"
+                      size="row"
+                      tone="danger"
+                      label={`Remove runner override for ${overrideLabel}`}
+                      tooltip={`Remove override for ${overrideLabel}`}
+                      onClick={() => {
+                        markFormDirty();
+                        setOverrideRows((rows) =>
+                          rows.filter((row) => row.key !== key),
+                        );
+                      }}
+                    />
+                  </fieldset>
+                );
+              })}
+              <ActionButton
+                icon="plus"
+                variant="outline"
+                disabled={overrideRows.length >= maxRunnerSlot}
+                onClick={() => {
+                  markFormDirty();
+                  setOverrideRows((rows) => [
+                    ...rows,
+                    { key: nextRow.current++ },
+                  ]);
+                }}
+              >
+                Add limits for one runner
+              </ActionButton>
+            </fieldset>
+          )}
+          {can("set-runner-resources") && (
+            <fieldset className="form-group" disabled={pending}>
+              <legend>{remoteBuilderLabels.heading} (optional)</legend>
+              <RemoteBuilderFields
+                draft={remoteBuilderDraft}
+                disabled={pending}
+                errors={errors}
+                idPrefix="runner-configuration-remote-builder"
+                onChange={(next) => {
+                  markFormDirty();
+                  setRemoteBuilderDraft(next);
+                }}
+              />
+            </fieldset>
+          )}
+          <fieldset className="form-group" disabled={pending}>
+            <legend>Job routing</legend>
+            <PoolRouting
+              value={routingBackend}
+              disabled={!can("change-pool-queue") || !can("change-agent-token")}
+              onChange={(next) => {
+                markFormDirty();
+                setSelectedRoute(next);
+                setConfirmed(false);
+                setStatus("");
+              }}
+            />
+            {routingBackend !== "buildkite" && (
+              <p className="muted">
+                Installation Admins can edit label sets, repositories, FIFO,
+                priority and fork policy in Pool settings → Routing.
+                {savedRoute === "buildkite" &&
+                  " Saving restores any previous GitHub settings. New routes allow all enabled repositories by default."}
+              </p>
+            )}
+            {!needsQueue && savedRoute !== "github" && (
+              <p className="notice" data-tone="attention">
+                Saving removes the stored Buildkite queue and agent token.
+                Switching back requires a new token.
+              </p>
+            )}
+            {needsQueue && (
+              <>
+                <div className="form-grid">
+                  {input(
+                    "Buildkite cluster",
+                    "clusterId",
+                    can("change-pool-queue"),
+                    true,
+                  )}
+                  {input(
+                    "Buildkite queue",
+                    "queueId",
+                    can("change-pool-queue"),
+                    true,
+                  )}
+                  {input(
+                    "Queue name",
+                    "queueKey",
+                    can("change-pool-queue"),
+                    true,
+                  )}
+                  {can("change-agent-token") && (
+                    <label className="field">
+                      Buildkite agent token (one queue only)
+                      <input
+                        name="agentToken"
+                        type="password"
+                        autoComplete="new-password"
+                        maxLength={512}
+                        aria-invalid={errors.agentToken ? true : undefined}
+                        aria-describedby={`runner-configuration-token-hint${errors.agentToken ? " runner-configuration-agentToken-error" : ""}`}
+                        onInput={() => setConfirmed(false)}
+                      />
+                      <span
+                        className="muted field-hint"
+                        id="runner-configuration-token-hint"
+                      >
+                        {savedRoute === "github"
+                          ? "Enter a token for this queue."
+                          : "Leave blank to keep the current token. Changing queues requires a new token."}{" "}
+                        {agentTokenPreflightHint}
+                      </span>
+                      {errors.agentToken && (
+                        <span
+                          className="field-error"
+                          id="runner-configuration-agentToken-error"
+                        >
+                          {errors.agentToken}
+                        </span>
+                      )}
+                    </label>
+                  )}
+                </div>
+                {can("change-agent-token") && (
+                  <label className="field-check">
+                    <input
+                      type="checkbox"
+                      checked={confirmed}
+                      onChange={(event) => setConfirmed(event.target.checked)}
+                    />
+                    I selected the new token for this queue.
+                  </label>
+                )}
+              </>
+            )}
+          </fieldset>
+          <div className="form-footer dialog-footer">
+            <ActionButton
+              icon="save"
+              type="submit"
+              variant="default"
+              disabled={pending}
+            >
+              Save runner setup
+            </ActionButton>
+            <p
+              className="notice"
+              role="status"
+              data-tone={pending ? "loading" : "error"}
+            >
+              {status}
+            </p>
+          </div>
+        </form>
+      )}
+    </>
+  );
 }
 
-export function openPoolConfiguration(dialog: HTMLDialogElement, poolId: string, session: EditorSession, onSaved: () => void, onDismiss: () => void) {
-  return openDialog(dialog, heading, (active, dismiss) =>
-    <RunnerConfiguration poolId={poolId} session={session} onSaved={onSaved} active={active} dismiss={dismiss} />, onDismiss);
+export function openPoolConfiguration(
+  dialog: HTMLDialogElement,
+  poolId: string,
+  session: EditorSession,
+  onSaved: () => void,
+  onDismiss: () => void,
+) {
+  return openDialog(
+    dialog,
+    heading,
+    (active, dismiss) => (
+      <RunnerConfiguration
+        poolId={poolId}
+        session={session}
+        onSaved={onSaved}
+        active={active}
+        dismiss={dismiss}
+      />
+    ),
+    onDismiss,
+  );
 }

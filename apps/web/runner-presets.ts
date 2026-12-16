@@ -12,7 +12,13 @@ import {
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 
-export { formatCores, formatMemoryMiB, RUNNER_SIZE_PRESETS, type RunnerPresetDefinition, type RunnerPresetId };
+export {
+  formatCores,
+  formatMemoryMiB,
+  RUNNER_SIZE_PRESETS,
+  type RunnerPresetDefinition,
+  type RunnerPresetId,
+};
 
 export interface ResourcePreset extends RunnerPresetDefinition {
   available: boolean;
@@ -69,7 +75,8 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
   {
     id: "runner-postgres",
     name: "Runner + Postgres (localhost:5432)",
-    description: "Buildkite runner paired with a Postgres 16 sidecar service reachable on localhost:5432.",
+    description:
+      "Buildkite runner paired with a Postgres 16 sidecar service reachable on localhost:5432.",
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     runnerEphemeralGiB: ephemeralStorageLimitGiB,
     extraContainers: [
@@ -104,7 +111,8 @@ export const RUNNER_LAYOUT_TEMPLATES: ReadonlyArray<RunnerLayoutTemplate> = [
   {
     id: "runner-redis",
     name: "Runner + Redis (localhost:6379)",
-    description: "Buildkite runner paired with a Redis 7 sidecar service reachable on localhost:6379.",
+    description:
+      "Buildkite runner paired with a Redis 7 sidecar service reachable on localhost:6379.",
     runnerLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
     runnerEphemeralGiB: ephemeralStorageLimitGiB,
     extraContainers: [
@@ -138,8 +146,13 @@ export function parseCpuCores(text: string): number | null {
   if (trimmed === "") return null;
   const cores = Number(trimmed);
   const millis = Math.round(cores * 1_000);
-  return Number.isFinite(cores) && cores > 0 && Number.isSafeInteger(millis) && millis >= 1 && millis / 1_000 === cores
-    ? cores : null;
+  return Number.isFinite(cores) &&
+    cores > 0 &&
+    Number.isSafeInteger(millis) &&
+    millis >= 1 &&
+    millis / 1_000 === cores
+    ? cores
+    : null;
 }
 
 export function parseMemoryMiB(text: string): number | null {
@@ -160,7 +173,10 @@ export function defaultMemoryMiBForCpu(
   if (!Number.isFinite(cpuCores) || cpuCores <= 0) return null;
   const raw = Math.max(1, Math.round(cpuCores * DEFAULT_MEMORY_MIB_PER_VCPU));
   if (!ceiling) return { memoryMiB: raw, capped: false };
-  const maxMemoryMiB = Math.max(1, Math.floor(ceiling.memoryBytes / bytesPerMiB));
+  const maxMemoryMiB = Math.max(
+    1,
+    Math.floor(ceiling.memoryBytes / bytesPerMiB),
+  );
   if (raw > maxMemoryMiB) {
     return { memoryMiB: maxMemoryMiB, capped: true };
   }
@@ -179,23 +195,31 @@ export function runnerSizePresets(
   const reservedCpu = Math.max(0, reserved?.cpuMillis ?? 0);
   const reservedMemory = Math.max(0, reserved?.memoryMiB ?? 0);
   const maxCpuMillis = Math.max(0, ceiling.cpuMillis - reservedCpu);
-  const maxMemoryMiB = Math.max(0, Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemory);
+  const maxMemoryMiB = Math.max(
+    0,
+    Math.floor(ceiling.memoryBytes / bytesPerMiB) - reservedMemory,
+  );
   const hasReserved = reservedCpu > 0 || reservedMemory > 0;
-  const scopeLabel = hasReserved ? "remaining Bunny maximum" : "Bunny's maximum";
+  const scopeLabel = hasReserved
+    ? "remaining Bunny maximum"
+    : "Bunny's maximum";
   return RUNNER_SIZE_PRESETS.map((preset) => {
     const cpuExceeded = preset.cpuMillis > maxCpuMillis;
     const memoryExceeded = preset.memoryMiB > maxMemoryMiB;
     const available = !cpuExceeded && !memoryExceeded;
-    const unavailableReason = cpuExceeded && memoryExceeded
-      ? `Above ${scopeLabel} (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
-      : cpuExceeded
-        ? `Above ${scopeLabel} CPU (${formatCores(maxCpuMillis / 1_000)})`
-        : memoryExceeded
-          ? `Above ${scopeLabel} memory (${formatMemoryMiB(maxMemoryMiB)})`
-          : null;
+    const unavailableReason =
+      cpuExceeded && memoryExceeded
+        ? `Above ${scopeLabel} (${formatCores(maxCpuMillis / 1_000)} / ${formatMemoryMiB(maxMemoryMiB)})`
+        : cpuExceeded
+          ? `Above ${scopeLabel} CPU (${formatCores(maxCpuMillis / 1_000)})`
+          : memoryExceeded
+            ? `Above ${scopeLabel} memory (${formatMemoryMiB(maxMemoryMiB)})`
+            : null;
     const specLabel = `${formatCores(preset.cpuMillis / 1_000)} / ${formatMemoryMiB(preset.memoryMiB)}`;
     const baseLabel = `${preset.name} · ${specLabel} (${preset.githubLabel})`;
-    const label = unavailableReason ? `${baseLabel} — ${unavailableReason}` : baseLabel;
+    const label = unavailableReason
+      ? `${baseLabel} — ${unavailableReason}`
+      : baseLabel;
     return {
       ...preset,
       available,
@@ -210,7 +234,10 @@ export function firstAvailablePreset(
   ceiling: PodResourceCeiling,
   reserved?: { cpuMillis?: number; memoryMiB?: number },
 ): ResourcePreset | null {
-  return runnerSizePresets(ceiling, reserved).find((preset) => preset.available) ?? null;
+  return (
+    runnerSizePresets(ceiling, reserved).find((preset) => preset.available) ??
+    null
+  );
 }
 
 /** Compute the live per-runner and pool-wide provisioned resource envelope from current form values. */
@@ -226,10 +253,16 @@ export function computeResourceEnvelope(
 
   const cpuTrimmed = input.cpuText.trim();
   const cpuInherited = cpuTrimmed === "";
-  const cpuSource: ResourceEnvelopeSummary["cpuSource"] = !cpuInherited ? "explicit"
-    : inheritedLimits?.cpuMillis !== undefined ? "pool" : "ceiling";
-  const effectiveCpuCores = !cpuInherited ? parseCpuCores(cpuTrimmed)
-    : inheritedLimits?.cpuMillis !== undefined ? inheritedLimits.cpuMillis / 1_000 : ceilingCpuCores;
+  const cpuSource: ResourceEnvelopeSummary["cpuSource"] = !cpuInherited
+    ? "explicit"
+    : inheritedLimits?.cpuMillis !== undefined
+      ? "pool"
+      : "ceiling";
+  const effectiveCpuCores = !cpuInherited
+    ? parseCpuCores(cpuTrimmed)
+    : inheritedLimits?.cpuMillis !== undefined
+      ? inheritedLimits.cpuMillis / 1_000
+      : ceilingCpuCores;
 
   const memTrimmed = input.memoryText.trim();
   const memoryInherited = memTrimmed === "";
@@ -247,7 +280,11 @@ export function computeResourceEnvelope(
       memorySource = "ceiling";
       effectiveMemoryMiB = ceilingMemoryMiB;
     }
-  } else if (options.defaultMemoryForCpu !== false && !cpuInherited && effectiveCpuCores !== null) {
+  } else if (
+    options.defaultMemoryForCpu !== false &&
+    !cpuInherited &&
+    effectiveCpuCores !== null
+  ) {
     const defaulted = defaultMemoryMiBForCpu(effectiveCpuCores, ceiling);
     memorySource = "cpu-default";
     effectiveMemoryMiB = defaulted ? defaulted.memoryMiB : ceilingMemoryMiB;
@@ -257,28 +294,51 @@ export function computeResourceEnvelope(
     effectiveMemoryMiB = ceilingMemoryMiB;
   }
 
-  const memoryBlocks64MiB = effectiveMemoryMiB !== null ? Math.ceil(effectiveMemoryMiB / 64) : null;
-  const cpuCeilingPercent = effectiveCpuCores !== null && ceilingCpuCores > 0
-    ? Math.round((effectiveCpuCores / ceilingCpuCores) * 100) : null;
-  const memoryCeilingPercent = effectiveMemoryMiB !== null && ceilingMemoryMiB > 0
-    ? Math.round((effectiveMemoryMiB / ceilingMemoryMiB) * 100) : null;
+  const memoryBlocks64MiB =
+    effectiveMemoryMiB !== null ? Math.ceil(effectiveMemoryMiB / 64) : null;
+  const cpuCeilingPercent =
+    effectiveCpuCores !== null && ceilingCpuCores > 0
+      ? Math.round((effectiveCpuCores / ceilingCpuCores) * 100)
+      : null;
+  const memoryCeilingPercent =
+    effectiveMemoryMiB !== null && ceilingMemoryMiB > 0
+      ? Math.round((effectiveMemoryMiB / ceilingMemoryMiB) * 100)
+      : null;
 
   const invalid = effectiveCpuCores === null || effectiveMemoryMiB === null;
-  const overCeiling = effectiveCpuCores !== null && effectiveMemoryMiB !== null
-    && (effectiveCpuCores > ceilingCpuCores || effectiveMemoryMiB > ceilingMemoryMiB);
-  const nearCeiling = !invalid && ((cpuCeilingPercent !== null && cpuCeilingPercent >= 85)
-    || (memoryCeilingPercent !== null && memoryCeilingPercent >= 85));
-  const sizing: ResourceEnvelopeSummary["sizing"] = invalid ? "invalid"
-    : overCeiling ? "above-ceiling"
-    : nearCeiling ? "near-ceiling" : "right-sized";
+  const overCeiling =
+    effectiveCpuCores !== null &&
+    effectiveMemoryMiB !== null &&
+    (effectiveCpuCores > ceilingCpuCores ||
+      effectiveMemoryMiB > ceilingMemoryMiB);
+  const nearCeiling =
+    !invalid &&
+    ((cpuCeilingPercent !== null && cpuCeilingPercent >= 85) ||
+      (memoryCeilingPercent !== null && memoryCeilingPercent >= 85));
+  const sizing: ResourceEnvelopeSummary["sizing"] = invalid
+    ? "invalid"
+    : overCeiling
+      ? "above-ceiling"
+      : nearCeiling
+        ? "near-ceiling"
+        : "right-sized";
 
-  const poolMaxRunners = maxRunners != null && Number.isSafeInteger(maxRunners) && maxRunners > 0 ? maxRunners : null;
-  const poolMaxCpuCores = poolMaxRunners !== null && effectiveCpuCores !== null
-    ? Math.round(effectiveCpuCores * poolMaxRunners * 1_000) / 1_000 : null;
-  const poolMaxMemoryMiB = poolMaxRunners !== null && effectiveMemoryMiB !== null
-    ? Math.round(effectiveMemoryMiB * poolMaxRunners) : null;
-  const poolMaxMemoryBlocks64MiB = poolMaxRunners !== null && memoryBlocks64MiB !== null
-    ? memoryBlocks64MiB * poolMaxRunners : null;
+  const poolMaxRunners =
+    maxRunners != null && Number.isSafeInteger(maxRunners) && maxRunners > 0
+      ? maxRunners
+      : null;
+  const poolMaxCpuCores =
+    poolMaxRunners !== null && effectiveCpuCores !== null
+      ? Math.round(effectiveCpuCores * poolMaxRunners * 1_000) / 1_000
+      : null;
+  const poolMaxMemoryMiB =
+    poolMaxRunners !== null && effectiveMemoryMiB !== null
+      ? Math.round(effectiveMemoryMiB * poolMaxRunners)
+      : null;
+  const poolMaxMemoryBlocks64MiB =
+    poolMaxRunners !== null && memoryBlocks64MiB !== null
+      ? memoryBlocks64MiB * poolMaxRunners
+      : null;
 
   return {
     effectiveCpuCores,

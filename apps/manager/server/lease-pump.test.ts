@@ -11,8 +11,12 @@ async function elapse(ms: number) {
   await settle();
 }
 
-function makeEngine(runBatch: EngineDependencies["store"]["runBatch"]): EngineDependencies {
-  const unused = () => { throw new Error("unused"); };
+function makeEngine(
+  runBatch: EngineDependencies["store"]["runBatch"],
+): EngineDependencies {
+  const unused = () => {
+    throw new Error("unused");
+  };
   return {
     bunny: { listApps: unused, getApp: unused, getOverview: unused },
     bunnyWrite: { createRunnerApp: unused, deleteApp: unused },
@@ -143,7 +147,9 @@ test("OperationPump stop(0) returns immediately and clears pending retries clean
     // Queue a retry while the pass is in flight, then stop(0) before the pass finishes.
     pump.kick();
     let stopped = false;
-    const stopping = pump.stop(0).then(() => { stopped = true; });
+    const stopping = pump.stop(0).then(() => {
+      stopped = true;
+    });
     await settle();
     expect(stopped).toBe(true);
     await stopping;
@@ -168,12 +174,27 @@ test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/m
   // After stop(), step() performs no store operations.
   let calls = 0;
   const idleStore: LeaseStore = {
-    claimLease: () => { calls++; return makeLease(1); },
-    renewLease: () => { calls++; return makeLease(1); },
-    releaseLease: () => { calls++; return true; },
-    applyMigrations: () => { calls++; return true; },
+    claimLease: () => {
+      calls++;
+      return makeLease(1);
+    },
+    renewLease: () => {
+      calls++;
+      return makeLease(1);
+    },
+    releaseLease: () => {
+      calls++;
+      return true;
+    },
+    applyMigrations: () => {
+      calls++;
+      return true;
+    },
   };
-  const stoppedKeeper = new LeaseKeeper({ store: idleStore, holderId: "manager-a" });
+  const stoppedKeeper = new LeaseKeeper({
+    store: idleStore,
+    holderId: "manager-a",
+  });
   await stoppedKeeper.stop();
   await stoppedKeeper.step();
   expect(calls).toBe(0);
@@ -183,12 +204,20 @@ test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/m
   const renewGate = Promise.withResolvers<ManagerLease | null>();
   let claimCount = 0;
   const midRenewalStore: LeaseStore = {
-    claimLease: () => { claimCount++; return makeLease(claimCount); },
+    claimLease: () => {
+      claimCount++;
+      return makeLease(claimCount);
+    },
     renewLease: () => renewGate.promise,
     releaseLease: () => true,
     applyMigrations: () => true,
   };
-  const midRenewal = new LeaseKeeper({ store: midRenewalStore, holderId: "manager-a", ttlMs: 30_000, intervalMs: 10_000 });
+  const midRenewal = new LeaseKeeper({
+    store: midRenewalStore,
+    holderId: "manager-a",
+    ttlMs: 30_000,
+    intervalMs: 10_000,
+  });
   jest.useFakeTimers({ now: 100_000 });
   try {
     midRenewal.start(() => {});
@@ -215,10 +244,21 @@ test("LeaseKeeper step() is a no-op after stop() and stop() aborts mid-renewal/m
   const midClaimStore: LeaseStore = {
     claimLease: () => claimGate.promise,
     renewLease: () => null,
-    releaseLease: (lease) => { released.push(lease.fence); return true; },
-    applyMigrations: () => { migrations++; return true; },
+    releaseLease: (lease) => {
+      released.push(lease.fence);
+      return true;
+    },
+    applyMigrations: () => {
+      migrations++;
+      return true;
+    },
   };
-  const midClaim = new LeaseKeeper({ store: midClaimStore, holderId: "manager-a", ttlMs: 30_000, intervalMs: 10_000 });
+  const midClaim = new LeaseKeeper({
+    store: midClaimStore,
+    holderId: "manager-a",
+    ttlMs: 30_000,
+    intervalMs: 10_000,
+  });
   jest.useFakeTimers({ now: 100_000 });
   try {
     midClaim.start(() => {});
@@ -281,8 +321,12 @@ test("LeaseKeeper concurrent stop() calls share a single releaseLease() and both
 
   let firstDone = false;
   let secondDone = false;
-  const firstStop = keeper.stop().then(() => { firstDone = true; });
-  const secondStop = keeper.stop().then(() => { secondDone = true; });
+  const firstStop = keeper.stop().then(() => {
+    firstDone = true;
+  });
+  const secondStop = keeper.stop().then(() => {
+    secondDone = true;
+  });
   await settle();
   expect(releaseCalls).toBe(1);
   expect(firstDone).toBe(false);
