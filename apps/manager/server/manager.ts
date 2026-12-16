@@ -192,7 +192,7 @@ export function createManager(parts: ManagerParts) {
     const poolScope = "allPools" in scope ? "*" : scope.poolIds;
     let facts = new Map<string, ReturnType<typeof parsePoolControlFacts> extends Map<string, infer V> ? V : never>();
     let policySummaries = new Map<string, ReturnType<typeof parsePoolPolicySummaries> extends Map<string, infer V> ? V : never>();
-    let targetLimit: number | null = null;
+    let capacity: ReturnType<typeof parseFleetCapacity> | undefined;
     let archivedPools: string[] | undefined;
     let periodJobs: Map<string, PoolPeriodJobs> | null | undefined;
     let storeMs = 0;
@@ -235,7 +235,7 @@ export function createManager(parts: ManagerParts) {
 
       facts = parsePoolControlFacts(rows[2]!, rows[3]!);
       policySummaries = parsePoolPolicySummaries(rows[4]!);
-      if (capacityIndex !== -1) targetLimit = parseFleetCapacity(rows[capacityIndex]!).fleetCeiling;
+      if (capacityIndex !== -1) capacity = parseFleetCapacity(rows[capacityIndex]!);
       if (archivedIndex !== -1) archivedPools = parseArchivedPools(rows[archivedIndex]!);
       if (jobsAvailable) periodJobs = parsePoolPeriodJobCounts(rows[jobsIndex]!);
       return assemblePools(
@@ -277,6 +277,7 @@ export function createManager(parts: ManagerParts) {
         ...(policySummary ? {
           scalingMode: policySummary.scalingMode,
           effectiveOperatingMaximum: policySummary.effectiveOperatingMaximum,
+          limitingPolicy: policySummary.limitingPolicy,
         } : {}),
         ...(pool.power?.off ? { desired: 0 } : currentTarget ? {
           desired: capacityTarget.count, ...(capacityTarget.capped ? { capped: capacityTarget.capped } : {}),
@@ -284,9 +285,23 @@ export function createManager(parts: ManagerParts) {
         ...(Object.keys(control).length ? { control } : {}),
       };
     });
+    // The fleet route starts the capability read alongside this batch.
+    if (period) await accountLimits?.result;
     return {
       pools: enriched,
-      targetLimit,
+      targetLimit: capacity?.fleetCeiling ?? null,
+      limits: {
+        maxReplicasPerAppPerRegion,
+        // Keep unread dimensions distinguishable from the planner's safe minimum.
+        podCeiling: { ...observedApp, ...verifiedAccount },
+        account: capacity && {
+          fleetCeiling: capacity.fleetCeiling,
+          applicationQuota: capacity.applicationQuota,
+          pendingCreates: pools.reduce((sum, pool) => sum + (pool.pendingCreates ?? 0), 0),
+          occupiedRunners: pools.reduce((sum, pool) => sum + (pool.occupiedRunners ?? 0), 0),
+          inventory: inventory && { count: inventory.ids.size, at: inventory.at },
+        },
+      },
       archivedPools,
       ...(periodJobs !== undefined ? { periodJobs } : {}),
       timings: { storeMs, observeMs },
@@ -311,7 +326,10 @@ export function createManager(parts: ManagerParts) {
       // A store failure rejects here, and the fleet route answers 503.
       const principal = await auth.readPrincipal(request);
       const grant = principal && config.grants.summarize(principal);
-      return principal && grant ? { githubUserId: principal.githubUserId, pools: grant.pools } : null;
+      return principal && grant ? {
+        githubUserId: principal.githubUserId, pools: grant.pools,
+        canViewFleetPolicy: grant.capabilities.installation.includes("view-policy"),
+      } : null;
     },
     readPools,
     readTargetLimit: async () => null,
@@ -400,6 +418,7 @@ export function createManager(parts: ManagerParts) {
   let syncPausedIntake: () => Promise<void> = async () => {};
   let inventoryStartupFailure: ProviderFailure | null = null;
   let inventorySuccesses = 0;
+  let inventory: { ids: Set<string>; at: number } | null = null;
   const bunnyRotationRunbookPath = "docs/managed-deployment.md#rotating-a-bunny-scoped-api-key";
   let bunnyPermissions: BunnyPermissionsReport | null = null;
   let permissionProbeInFlight: Promise<BunnyPermissionsReport> | null = null;
@@ -489,7 +508,12 @@ export function createManager(parts: ManagerParts) {
   }
 
   async function listInventory(signal?: AbortSignal, purpose: "fleet" | "setup" = "fleet") {
-    const apps = await parts.bunny.listApps(signal, purpose);
+    const previous = inventory;
+    const apps = await parts.bunny.listApps(signal, purpose).catch(error => {
+      if (inventory === previous) inventory = null;
+      throw error;
+    });
+    inventory = { ids: new Set(apps.map(app => app.id)), at: now() };
     inventorySuccesses++;
     updatePermissionFromLive("listApps", { status: "ok" });
     if (inventoryStartupFailure !== null) {
@@ -505,10 +529,21 @@ export function createManager(parts: ManagerParts) {
       lease: () => lease.lease,
       bunny: {
         listApps: listInventory,
-        getApp: (appId) => parts.bunny.getApp(appId),
+        getApp: (appId) => parts.bunny.getApp(appId).catch(error => {
+          // Deletion is asynchronous. Only release a slot after confirmed absence.
+          if (providerFailure(error).kind === "not-found") inventory?.ids.delete(appId);
+          throw error;
+        }),
         getOverview: (appId) => parts.bunny.getOverview(appId),
       },
-      bunnyWrite: parts.bunnyWrite,
+      bunnyWrite: {
+        async createRunnerApp(request) {
+          const app = await parts.bunnyWrite.createRunnerApp(request);
+          inventory?.ids.add(app.id);
+          return app;
+        },
+        deleteApp: appId => parts.bunnyWrite.deleteApp(appId),
+      },
       buildkite: parts.buildkite,
       buildkiteWrite: parts.buildkiteWrite,
       upgradeSmoke: parts.upgradeSmoke,

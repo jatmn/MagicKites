@@ -117,6 +117,7 @@ export type PoolScalingMode = "queue" | "fixed" | "activity" | "invalid" | null;
 export interface PoolPolicySummary {
   readonly scalingMode: PoolScalingMode;
   readonly effectiveOperatingMaximum: number;
+  readonly limitingPolicy: "adminCeiling" | "operatingMaximum" | "both" | null;
 }
 
 const poolPolicySummariesSql = `SELECT p.pool_id AS poolId, c.admin_ceiling AS adminCeiling,
@@ -147,7 +148,10 @@ export function parsePoolPolicySummaries(rows: readonly Record<string, unknown>[
         scalingMode = "invalid";
       }
     }
-    summaries.set(String(row.poolId), { scalingMode, effectiveOperatingMaximum });
+    const limitingPolicy = int(row.adminCeiling) === null ? null
+      : operatingMaximum === null || operatingMaximum > ceiling ? "adminCeiling"
+      : operatingMaximum < ceiling ? "operatingMaximum" : "both";
+    summaries.set(String(row.poolId), { scalingMode, effectiveOperatingMaximum, limitingPolicy });
   }
   return summaries;
 }

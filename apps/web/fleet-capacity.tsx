@@ -138,7 +138,7 @@ export function FleetCeilingMeter({ snapshot, fleetCeiling, applicationQuota }: 
         : `Your fleet is using ${usage.percent}% of its ${usage.fleetCeiling}-runner maximum (${usage.headroom} more ${usage.headroom === 1 ? "runner" : "runners"} allowed).`}
     </p>}
     {applicationQuota !== null && usage.fleetCeiling !== null && usage.fleetCeiling > applicationQuota && <p className="muted text-xs">
-      Maximum runners ({usage.fleetCeiling}) is above the Bunny app limit ({applicationQuota}); Bunny's limit will cap scale-out first.
+      Maximum runners ({usage.fleetCeiling}) is above the Bunny app limit ({applicationQuota}). An app can hold multiple runners. See Limits for actual app usage.
     </p>}
   </section>;
 }
