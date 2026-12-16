@@ -1,3 +1,4 @@
+import type { RoutingBackendId } from "./contracts";
 import { parseStoredScalingPolicy } from "../activity/policy.ts";
 import { guard, GuardFailedError, type BatchRow, type BatchRunner } from "./batch";
 import { isRunnerImageVariant, type RunnerImageVariantId } from "./runner-resources.ts";
@@ -5,12 +6,26 @@ import { isRunnerImageVariant, type RunnerImageVariantId } from "./runner-resour
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
 
+const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
+    FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = ${id} ORDER BY revision DESC LIMIT 1)`;
+
+const proposedMode = (scalingJson?: string) => scalingJson === undefined
+  ? currentMode("$poolId") : "json_extract($scaling, '$.mode')";
+
+/** Check the other half of a route/policy pair inside the same write transaction. */
+export function queueRoutingGuard(poolId: string, change: { routingBackend?: RoutingBackendId; scalingJson?: string }) {
+  const mode = proposedMode(change.scalingJson);
+  return guard("queue-routing-required", `coalesce($route,
+    (SELECT routing_backend FROM pools WHERE pool_id = $poolId)) IS NOT 'github' OR ${mode} IS NOT 'queue'`, {
+    $poolId: poolId, $route: change.routingBackend ?? null,
+    ...(change.scalingJson === undefined ? {} : { $scaling: change.scalingJson }),
+  });
+}
+
 /** Queue demand belongs to a single pool. Check both sides inside the write transaction. */
 export function queueAssignmentGuard(poolId: string, change: { clusterId?: string | null; queueId?: string | null; scalingJson?: string }) {
-  const currentMode = (id: string) => `(SELECT CASE WHEN json_valid(scaling_json) THEN json_extract(scaling_json, '$.mode') END
-    FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = ${id} ORDER BY revision DESC LIMIT 1)`;
   // A policy-only edit must always be able to leave Queue mode on an already shared queue.
-  const mode = change.scalingJson === undefined ? currentMode("$poolId") : "json_extract($scaling, '$.mode')";
+  const mode = proposedMode(change.scalingJson);
   return guard("queue-in-use", `NOT EXISTS (
     SELECT 1 FROM pools AS other
     WHERE other.pool_id <> $poolId AND other.archived_at IS NULL
@@ -34,6 +49,7 @@ export const poolSettingsEvents = `(
 
 /** A pool's editable settings: schedule, override and the current capacity policy revision. */
 export interface PoolPolicy {
+  routingBackend?: RoutingBackendId;
   poolId: string;
   /** The pool settings revision that schedule and override edits must name. */
   revision: number;
@@ -55,7 +71,7 @@ const int = (value: unknown) => value === null || value === undefined ? null : N
 
 const poolPolicySql = `SELECT p.pool_id AS poolId, p.revision, p.schedule_json AS scheduleJson, p.override_kind AS overrideKind,
     p.override_count AS overrideCount, p.override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
-    p.power_off AS powerOff, p.image_variant AS imageVariant,
+    p.power_off AS powerOff, p.image_variant AS imageVariant, p.routing_backend AS routingBackend,
     c.revision AS policyRevision, c.admin_ceiling AS adminCeiling, c.operating_maximum AS operatingMaximum,
     c.scaling_json AS scalingJson, c.actor_type || ':' || c.actor_id AS changedBy, c.changed_at AS changedAt
   FROM pools AS p
@@ -82,6 +98,7 @@ function parsePoolPolicy(row: BatchRow): PoolPolicy {
   return {
     poolId: String(row.poolId),
     revision: Number(row.revision),
+    routingBackend: row.routingBackend as RoutingBackendId,
     scheduleJson: typeof row.scheduleJson === "string" ? row.scheduleJson : null,
     override: row.overrideKind === "open" || row.overrideKind === "stop"
       ? { kind: row.overrideKind, count: int(row.overrideCount), until: int(row.overrideUntil) }
@@ -294,7 +311,7 @@ export async function setPoolCapacity(
       guard("revision", `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND archived_at IS NULL)
         AND coalesce((SELECT max(revision) FROM capacity_policy WHERE scope_kind = 'pool' AND scope_id = $poolId), 0) = $expected`,
         { $poolId: change.poolId, $expected: change.expectedRevision }),
-      ...(change.scalingJson !== undefined ? [queueAssignmentGuard(change.poolId, change)] : []),
+      ...(change.scalingJson !== undefined ? [queueRoutingGuard(change.poolId, change), queueAssignmentGuard(change.poolId, change)] : []),
       {
         sql: `WITH latest AS (
             SELECT admin_ceiling, operating_maximum, scaling_json

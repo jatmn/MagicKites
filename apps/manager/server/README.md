@@ -50,6 +50,17 @@ Until GitHub dispatch is available they stay out of reconciliation, and
 new runner operations return `409 conflict-routing_unavailable`. The
 manager still uses its existing installation environment.
 
+GitHub-only pools support Fixed and Activity scaling. Create pool defaults
+to Fixed with one runner for that route. If a pool uses Queue scaling,
+save Fixed or Activity before switching it to GitHub. The manager rejects
+incompatible creates, route changes and scaling updates with
+`422 queue-routing-required`.
+
+Upgrade every manager eligible for takeover or rollback before saving
+GitHub-only pools. Earlier versions expect a queue and agent token on
+every pool. To roll back to one of those versions, first switch all
+GitHub-only pools back to Buildkite with valid queue settings and tokens.
+
 To change routes, send `revision` and `routingBackend` for an empty,
 settled pool. This requires both queue and token change permissions.
 Switching to `github` clears the stored Buildkite settings. To switch

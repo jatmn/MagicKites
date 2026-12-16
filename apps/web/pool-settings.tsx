@@ -348,7 +348,10 @@ export function Scaling({
   if (draft.mode && draft.mode !== defaults.mode) {
     defaults.poolIdleMinutes = draft.mode === "queue" ? "5" : "60";
   }
+  const queueAllowed = current.routingBackend !== "github";
   const values = { ...defaults, ...draft };
+  // A route change can invalidate a draft left open in another tab.
+  if (!queueAllowed && values.mode === "queue") values.mode = "";
   const hasMode = values.mode === "fixed" || values.mode === "activity" || values.mode === "queue";
   const fixedCandidate = values.mode === "fixed" ? Number(values.fixedCount) : Number(current.scaling?.fixedCount ?? 1);
   const baselineRunners = Number.isSafeInteger(fixedCandidate) && fixedCandidate >= 1 ? fixedCandidate : 1;
@@ -412,9 +415,10 @@ export function Scaling({
           aria-invalid={invalid === "mode" || undefined}
           onChange={(event) => edit("mode", event.target.value)}>
           {!current.scaling && <option value="">No settings saved</option>}
+          {current.scaling && !hasMode && <option value="">Choose a compatible mode</option>}
           <option value="fixed">{poolSettingsLabels.modeFixed}</option>
           <option value="activity">{poolSettingsLabels.modeActivity}</option>
-          <option value="queue">{poolSettingsLabels.modeQueue}</option>
+          {queueAllowed && <option value="queue">{poolSettingsLabels.modeQueue}</option>}
         </select></label>
         {!hasMode ? (
           <div className="field scaling-unconfigured">
@@ -464,17 +468,19 @@ export function Scaling({
     </form>
     {enabled && maximum > 0 && <details className="profile-preview" open={preview} onToggle={event => setPreview(event.currentTarget.open)}>
       <summary>Quick scaling presets &amp; last 24 hours</summary>
-      <p className="muted">Pick a preset to fill the scaling form above ({poolSettingsLabels.presetScaleToZero2Min} saves the most on Bunny.net):</p>
+      <p className="muted">Pick a preset to fill the scaling form above.{queueAllowed && ` ${poolSettingsLabels.presetScaleToZero2Min} saves the most on Bunny.net.`}</p>
       <div className="profile-choices">
-        <ActionButton icon="apply" variant="outline" onClick={() => profile("economy")} tooltip={poolSettingsLabels.presetScaleToZero2MinTooltip}>{poolSettingsLabels.presetScaleToZero2Min}</ActionButton>
-        <ActionButton icon="apply" variant="outline" disabled={cooldown === undefined} onClick={() => profile("balanced")} tooltip={poolSettingsLabels.presetTunedTooltip}>
-          {poolSettingsLabels.presetTuned}{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
-        </ActionButton>
+        {queueAllowed && <>
+          <ActionButton icon="apply" variant="outline" onClick={() => profile("economy")} tooltip={poolSettingsLabels.presetScaleToZero2MinTooltip}>{poolSettingsLabels.presetScaleToZero2Min}</ActionButton>
+          <ActionButton icon="apply" variant="outline" disabled={cooldown === undefined} onClick={() => profile("balanced")} tooltip={poolSettingsLabels.presetTunedTooltip}>
+            {poolSettingsLabels.presetTuned}{cooldown !== undefined && " · " + (cooldown ?? defaultBalancedMinutes) + " min"}
+          </ActionButton>
+        </>}
         <ActionButton icon="apply" variant="outline" onClick={() => profile("performance")} tooltip={poolSettingsLabels.presetKeep1Tooltip}>{poolSettingsLabels.presetKeep1}</ActionButton>
         <ActionButton icon="apply" variant="outline" disabled={!current.schedule} onClick={() => profile("scheduled")} tooltip={poolSettingsLabels.presetWorkingHoursTooltip}>{poolSettingsLabels.presetWorkingHours}</ActionButton>
         <IconButton icon="reset" size="card" label="Reset to saved" tooltip="Reset to saved" onClick={() => setDraft({})} />
       </div>
-      {(preview || activityReport !== undefined) && (activity.isError && !activity.isFetching && activityReport === undefined ?
+      {queueAllowed && (preview || activityReport !== undefined) && (activity.isError && !activity.isFetching && activityReport === undefined ?
         <p role="alert">Couldn&apos;t load activity for the tuned preset. <IconButton icon="retry" size="row" label="Retry loading activity" tooltip="Retry" onClick={() => void activity.refetch()} /></p> :
         cooldown === undefined ? <p role="status">Loading activity for the tuned preset…</p> :
         <p className="muted">{cooldown === null ?

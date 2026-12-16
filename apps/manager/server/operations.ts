@@ -814,6 +814,8 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         return reply({ error: "pool-exists" }, 409);
       case "pool-creation-in-progress":
         return reply({ error: created }, 409);
+      case "queue-routing-required":
+        throw new RequestError(422, created, "scalingPolicy.mode", "Choose Fixed or Activity scaling for a GitHub-only pool.");
       case "queue-in-use":
         throw new RequestError(422, created, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");
       case "prefix-overlap":
@@ -977,6 +979,9 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     if (result === "saved") {
       const [configuration, podCeiling] = await Promise.all([readPoolConfiguration(options.store, poolId), readPodCeiling()]);
       return reply({ configuration, podCeiling, maxReplicasPerAppPerRegion, agentTokenPreflight });
+    }
+    if (result === "queue-routing-required") {
+      throw new RequestError(422, result, "routingBackend", "Save Fixed or Activity scaling before switching to GitHub-only routing.");
     }
     if (result === "queue-in-use") {
       throw new RequestError(422, result, "queueId", "Queue scaling requires a dedicated queue. Choose a different queue.");

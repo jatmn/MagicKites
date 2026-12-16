@@ -315,6 +315,17 @@ test("places Mode, Runners, and inline limits before the collapsed presets and L
   expect(openCapacity).toHaveBeenCalledTimes(1);
 });
 
+test("GitHub-only scaling offers Fixed and Activity without queue presets", async () => {
+  const current = await (await poolRoutes(3)).settings();
+  const html = renderToStaticMarkup(<Scaling current={{ ...current, routingBackend: "github" }} draft={{}}
+    setDraft={() => {}} conflicting={null} reapply={() => {}} enabled save={async () => {}} message={() => {}} status={null} />);
+  expect(html).toContain('value="fixed"');
+  expect(html).toContain('value="activity"');
+  expect(html).not.toContain('value="queue"');
+  expect(html).not.toContain("Scale to zero");
+  expect(html).toContain("Keep 1 runner ready");
+});
+
 test("unconfigured pool opens as No settings saved and requires an explicit mode choice to save", async () => {
   const pool = await poolRoutes(3);
   const settings = await pool.settings();

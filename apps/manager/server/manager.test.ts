@@ -2746,6 +2746,34 @@ test("the control loop turns a stored scaling policy into a system operation the
 
 const queueScaling = { mode: "queue", busyTarget: 2, poolIdleMinutes: 5, shutdownQuietMinutes: 0, runnerRefreshMinutes: null };
 
+test("GitHub routing and Queue scaling exclude each other on creation, policy saves and route changes", async () => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.loop.stop();
+  await f.lease.step();
+  const write = await sessionWithCsrf(f.send);
+  const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
+  const github = { ...pool, routingBackend: "github" };
+  const create = (body: object) => f.send("/v1/pools", write(body));
+  const settings = async () => (await (await f.send("/v1/pools/pool-c/settings", { headers: write(null).headers })).json()).settings;
+  const route = (revision: number) => f.send("/v1/pools/pool-c/configuration",
+    write({ routingBackend: "github", revision }, "PUT"));
+  const save = (revision: number, policy: object) =>
+    f.send("/v1/pools/pool-c/scaling-policy", write({ revision, policy }, "PUT"));
+  const refused = async (response: Response, field: string) => {
+    expect(response.status).toBe(422);
+    expect(await response.json()).toMatchObject({ error: "queue-routing-required", field });
+  };
+  await refused(await create({ ...github, scalingPolicy: queueScaling }), "scalingPolicy.mode");
+  expect(f.store.listPools("*")).toHaveLength(0);
+  expect((await create({ ...newPool, routingBackend: "shared", scalingPolicy: queueScaling })).status).toBe(201);
+  await refused(await route(0), "routingBackend");
+  expect(f.store.listPools("*")[0]).toMatchObject({ revision: 0, routingBackend: "shared", queueId });
+  expect((await save(1, { mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 0, runnerRefreshMinutes: null })).status).toBe(200);
+  expect((await route(1)).status).toBe(200);
+  await refused(await save(2, queueScaling), "mode");
+  expect(await settings()).toMatchObject({ routingBackend: "github", policyRevision: 2, scaling: { mode: "fixed", fixedCount: 1 } });
+});
+
 test("Queue scaling reserves its Buildkite queue across creation, policy edits and queue moves", async () => {
   const f = await fixture({ grants: "1234:admin:*" });
   await f.loop.stop();

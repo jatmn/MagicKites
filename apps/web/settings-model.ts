@@ -1,8 +1,10 @@
+import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
 import type { RunnerImageVariantId } from "../../packages/control/store/runner-resources.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 
 /** What `GET /v1/pools/{id}/settings` returns. */
 export interface SettingsView {
+  routingBackend?: RoutingBackendId;
   poolId: string;
   revision: number;
   /** Schedule and override edits name this; capacity edits name policyRevision. */
