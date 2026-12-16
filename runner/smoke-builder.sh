@@ -100,6 +100,12 @@ fi
 [[ "$preflight_out" == *'docs/remote-builder.md'* ]]
 
 # Minimal flags needed for nested rootlesskit user namespaces inside Docker on a standard Linux CI host.
+# Note: Ubuntu 24.04 defaults to kernel.apparmor_restrict_unprivileged_userns=1, which blocks
+# unprivileged user namespaces even under apparmor=unconfined unless relaxed on the host.
+if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] \
+    && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true)" == 1 ]]; then
+    printf 'Warning: host has kernel.apparmor_restrict_unprivileged_userns=1, which blocks nested rootlesskit even under apparmor=unconfined (run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0).\n' >&2
+fi
 builder_run=(
     docker run --rm
     --platform linux/amd64
@@ -198,10 +204,12 @@ printf '\n=== Check 5: in-pod docker buildx builds (fixtures + manager + runner,
             -f /workspace/tests/fixtures/builder/Dockerfile.secrets-cache \
             --secret "id=github_token,src=${work_dir}/github_token.txt" \
             --cache-to "type=local,dest=${cache_dir},mode=max" \
-            --output "type=oci,dest=${out_dir}/secrets-cache-1.tar" \
+            --output "type=oci,dest=${out_dir}/secrets-cache-1.tar,compression=uncompressed" \
             /workspace/tests/fixtures/builder
         test -s "${out_dir}/secrets-cache-1.tar"
         test -f "${cache_dir}/index.json"
+        # Positive control: confirm uncompressed layer blobs are searchable before checking secret absence.
+        grep -aFq "cache-verified" "${out_dir}/secrets-cache-1.tar"
         if grep -aFq "$secret_value" "${out_dir}/secrets-cache-1.tar"; then
             printf "ERROR: plaintext secret leaked into exported OCI image!\n" >&2
             exit 1

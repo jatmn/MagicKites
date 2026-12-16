@@ -147,7 +147,14 @@ bootstrap setup before dropping privileges to `buildkite-agent` (`uid 10001`):
    and registers a default `magickites-local` Buildx builder using
    `--driver remote` pointed at the local Unix socket so `docker buildx build`,
    registry/local cache flags (`--cache-from`/`--cache-to`), `--mount=type=secret`,
-   and `--mount=type=cache` work out of the box.
+   and `--mount=type=cache` work out of the box. By default,
+   `bunny-builder-entrypoint` passes `--oci-worker-no-process-sandbox` to
+   `buildkitd` so nested `buildkit-runc` steps run inside standard containers
+   without remounting `/proc` or requiring `--privileged` /
+   `systempaths=unconfined`; this shares `buildkitd`'s PID namespace with `RUN`
+   steps (trusted CI builds). On hosts that permit mounting a fresh `/proc`
+   inside the container, set `BK_BUILDER_PROCESS_SANDBOX=1` to enable the
+   per-step PID process sandbox.
 4. **Privilege drop for all job steps:** Drops privileges via
    `setpriv --reuid=10001 --regid=10001 --clear-groups --no-new-privs` before
    running `/usr/local/bin/bunny-buildkite-entrypoint` so every Buildkite job
@@ -227,7 +234,13 @@ On a standard Linux CI host with Docker, running nested `rootlesskit` inside
 `builder-runner` requires `--security-opt seccomp=unconfined`,
 `--security-opt apparmor=unconfined`, and `--cap-add=SYS_ADMIN` (without
 `--privileged`), which [`runner/smoke-builder.sh`](../runner/smoke-builder.sh)
-sets automatically.
+sets automatically. On Ubuntu 24.04 hosts where
+`kernel.apparmor_restrict_unprivileged_userns=1` is enabled by default,
+unprivileged user namespaces are blocked even under `apparmor=unconfined`; set
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` (as
+[`.github/workflows/verify.yml`](../.github/workflows/verify.yml) does on its
+ephemeral `ubuntu-24.04` runner) or load an AppArmor profile that grants
+`userns`.
 
 The smoke script verifies `runner/Dockerfile` digests against
 `runner/versions.env`, builds each Linux AMD64 target, verifies the Buildkite
