@@ -40,6 +40,7 @@ import {
   type BuildkiteLiveJobsSnapshot,
   type BuildkiteReadClient,
   type BuildkiteWriteClient,
+  type LiveJobQueue,
 } from "../../../packages/providers/buildkite.ts";
 import {
   ProviderError,
@@ -205,6 +206,8 @@ export interface JobsRoutesOptions {
   refreshSharedJobs?(live: BuildkiteLiveJobsSnapshot): Promise<void>;
   reported?(podId: string): ReportedSnapshot | null;
   buildkite: Partial<Pick<BuildkiteReadClient, "listLiveJobs">>;
+  /** The pools' cluster queues, which scope live Buildkite job reads. */
+  liveJobQueues?(): Promise<readonly LiveJobQueue[]>;
   buildkiteWrite: Partial<
     Pick<
       BuildkiteWriteClient,
@@ -230,6 +233,8 @@ const minOldestWaitAlertThresholdSeconds = 30;
 const maxOldestWaitAlertThresholdSeconds = 86_400;
 // Each GraphQL read costs complexity points from a quota shared with scaling reads.
 const liveCacheTtlMs = 15_000;
+/** How long past its expiry the last snapshot may be shown during a quota pause. */
+const liveStaleMaxMs = 300_000;
 const liveReadTimeoutMs = 5_000;
 /** Retry a failing live jobs read after 15s, doubling up to five minutes. */
 const liveRetryBaseMs = 15_000;
@@ -996,30 +1001,51 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     });
   }
 
+  /** The last snapshot, shown while Buildkite's GraphQL quota recovers. */
+  function staleLiveJobs(time: number): BuildkiteLiveJobsSnapshot | null {
+    return liveJobsFailure?.failure.kind === "rate-limited" &&
+      cachedLiveJobs &&
+      time < cachedLiveJobs.expiresAt + liveStaleMaxMs
+      ? cachedLiveJobs.value
+      : null;
+  }
+
+  function isStaleLiveJobs(snapshot: BuildkiteLiveJobsSnapshot): boolean {
+    return (
+      cachedLiveJobs?.value === snapshot && now() >= cachedLiveJobs.expiresAt
+    );
+  }
+
+  /**
+   * Job actions force a fresh read. Display reads may get the last snapshot
+   * during a quota pause; claims and the control loop never act on it.
+   */
   async function readLiveJobs(
     callerSignal?: AbortSignal,
     force = false,
+    display = false,
   ): Promise<BuildkiteLiveJobsSnapshot | null> {
-    if (!options.buildkite.listLiveJobs) return null;
+    const { listLiveJobs } = options.buildkite;
+    if (!listLiveJobs) return null;
     if (callerSignal?.aborted) throw new RequestError(503, "jobs-unavailable");
     const time = now();
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
     }
-    // A job action may still spend the GraphQL reserve that routine reads leave.
-    if (
-      liveJobsFailure &&
-      time < liveJobsFailure.retryAt &&
-      !(force && liveJobsFailure.failure.kind === "rate-limited")
-    )
+    if (!force && liveJobsFailure && time < liveJobsFailure.retryAt) {
+      const stale = display ? staleLiveJobs(time) : null;
+      if (stale) return stale;
       throw liveJobsUnavailable(liveJobsFailure.failure);
+    }
     let shared = !force ? liveJobsInFlight : null;
     if (!shared) {
       // Detach the shared provider fetch from any individual caller's AbortSignal so one disconnect
       // never aborts concurrent viewers sharing the same in-flight read.
       const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
-      const promise = options.buildkite
-        .listLiveJobs({ signal: internalSignal, force })
+      const promise = Promise.resolve(options.liveJobQueues?.() ?? [])
+        .then((queues) =>
+          listLiveJobs({ queues, signal: internalSignal, force }),
+        )
         .then(
           (snapshot) => {
             cachedLiveJobs = {
@@ -1041,7 +1067,13 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       if (!force) liveJobsInFlight = promise;
       shared = promise;
     }
-    return raceCallerSignal(shared, callerSignal);
+    const read = raceCallerSignal(shared, callerSignal);
+    if (force || !display) return read;
+    return read.catch((error: unknown) => {
+      const stale = callerSignal?.aborted ? null : staleLiveJobs(now());
+      if (stale) return stale;
+      throw error;
+    });
   }
 
   async function buildSnapshot(
@@ -1054,7 +1086,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     const [pools, budgets, live] = await Promise.all([
       options.readPools(scope),
       readBudgets(options.store, poolScope).catch(() => null),
-      readLiveJobs(optionsFilter?.signal, optionsFilter?.force),
+      readLiveJobs(optionsFilter?.signal, optionsFilter?.force, true),
     ]);
     // Pause any newly connected unpaused agents in pools whose intake is paused.
     void syncPausedIntake(pools).catch(() => {});
@@ -1116,7 +1148,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
         : null;
     let approvals: Map<string, number> | undefined;
     if (supervised.length) {
-      if (live && provider) await options.refreshSharedJobs?.(live);
+      if (live && provider && !isStaleLiveJobs(live))
+        await options.refreshSharedJobs?.(live);
       const byId = new Map(supervised.map((pool) => [pool.id, pool]));
       const orders = await dashboardOrders(options.store, [...byId.keys()]);
       approvals = orders.approvals;
@@ -1398,7 +1431,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     await ensureSettingsLoaded();
     const [pools, live] = await Promise.all([
       options.readPools(scope),
-      readLiveJobs().catch(() => null),
+      readLiveJobs(undefined, false, true).catch(() => null),
     ]);
     if (!live) return new Map();
     const time = now();

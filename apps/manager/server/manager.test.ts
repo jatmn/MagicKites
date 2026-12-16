@@ -62,6 +62,12 @@ function scheduledJobsResponse(
   }[],
 ) {
   const { query } = JSON.parse(String(init.body)) as { query: string };
+  if (query.includes("LiveJobQueues")) {
+    const node = { id: "ClusterQueue---fixture", uuid: queueId };
+    return Response.json({
+      data: { organization: { cluster: { queues: { edges: [{ node }] } } } },
+    });
+  }
   const nodes = query.includes("SCHEDULED")
     ? jobs.map((job) => ({
         uuid: job.id,
@@ -13958,10 +13964,16 @@ test("a Buildkite token without GraphQL access raises one alert at startup, stop
     },
   });
   f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  f.observe
+    .query(
+      `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        name_pattern, encrypted_agent_token, desired_version)
+      VALUES ('pool-a', 'org', 'cluster', ?, 'ci-linux', 'DE', 'registry', 'ci-%02d', x'CAFE', '0.1.0')`,
+    )
+    .run(queueId);
   await f.checkJobsAtStartup();
-  expect(requests).toEqual(
-    Array.from({ length: 3 }, () => "https://graphql.buildkite.com/v1"),
-  );
+  // The pool's cluster queue lookup is refused before any jobs are read.
+  expect(requests).toEqual(["https://graphql.buildkite.com/v1"]);
   const message =
     "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access. Enable GraphQL API access on the token.";
   const jobs = await f.send("/v1/jobs", { headers });
@@ -13982,14 +13994,14 @@ test("a Buildkite token without GraphQL access raises one alert at startup, stop
   f.advance(60_000);
   expect((await f.send("/v1/jobs", { headers })).status).toBe(503);
   expect(await readAlerts()).toHaveLength(1);
-  expect(requests).toHaveLength(3);
+  expect(requests).toHaveLength(1);
   await usage.flush();
   const report = await (
     await f.send("/v1/settings/api-usage?range=1h", { headers })
   ).json();
   expect(JSON.stringify(report)).not.toContain("fixture-secret");
   expect(report.buckets).toMatchObject([
-    { purpose: "jobs", api: "GraphQL", requests: 3, errors: 3 },
+    { purpose: "jobs", api: "GraphQL", requests: 1, errors: 1 },
   ]);
   expect(report.errorCauses).toMatchObject([
     { purpose: "jobs", api: "GraphQL", cause: "HTTP 403" },

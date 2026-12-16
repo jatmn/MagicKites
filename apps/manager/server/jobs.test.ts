@@ -1537,25 +1537,41 @@ test("failing live job reads back off, alert only once they repeat, and recover"
   expect(h.route.liveJobsAlert()).toBeNull();
 });
 
-test("routine live job reads wait out a low GraphQL quota while job actions still read", async () => {
+test("a GraphQL quota pause shows the last snapshot but claims wait, and job actions read through any backoff", async () => {
   const forced: (boolean | undefined)[] = [];
+  let failure: ProviderError | null = null;
   const h = await createTestHarness({
     listLiveJobs: async ({ force } = {}) => {
       forced.push(force);
-      if (!force) throw new ProviderError("rate-limited", undefined, 120_000);
+      if (failure && !force) throw failure;
       return h.liveSnapshot;
     },
   });
-  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
-  // Routine polls reuse the failure until the quota resets.
-  h.advance(119_999);
-  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
-  expect(forced).toEqual([false]);
+  const waiting = async () =>
+    (await (await h.get("/v1/jobs", 100)).json()).waiting.length;
+  expect(await waiting()).toBeGreaterThan(0);
+  failure = new ProviderError("rate-limited", undefined, 120_000);
+  h.advance(15_000);
+  // The Jobs page and queue summaries keep the last snapshot during the pause.
+  expect(await waiting()).toBeGreaterThan(0);
+  expect(
+    (await h.route.readQueueSummaries({ allPools: true })).size,
+  ).toBeGreaterThan(0);
+  expect(forced).toEqual([false, false]);
+  // Claims and the control loop never act on it.
+  await expect(h.route.readLiveJobs()).rejects.toMatchObject({ status: 503 });
+  // A job action still reads Buildkite, which refreshes the snapshot.
   expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
-  expect(forced).toEqual([false, true]);
-  // The action's fresh snapshot serves the next poll.
-  expect((await h.get("/v1/jobs", 100)).status).toBe(200);
-  expect(forced).toEqual([false, true]);
+  expect(forced).toEqual([false, false, true]);
+  // The last snapshot is shown for at most five minutes past its expiry.
+  h.advance(315_000);
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  // A transient failure's backoff doesn't hold back job actions either.
+  failure = new ProviderError("unavailable");
+  h.advance(300_000);
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
+  expect(forced).toEqual([false, false, true, false, false, true]);
 });
 
 test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {

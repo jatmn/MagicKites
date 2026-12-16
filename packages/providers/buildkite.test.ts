@@ -1451,6 +1451,46 @@ function liveJob(
   };
 }
 
+const liveQueueId = "00000000-0000-4000-8000-000000000302";
+const liveQueues = [
+  { clusterId: "00000000-0000-4000-8000-000000000301", queueId: liveQueueId },
+];
+const liveQueueGraphqlId = "ClusterQueue---302";
+
+/** Answer the cluster queue lookup that scopes live job reads. */
+function withLiveFixture(
+  handler: (request: Request) => Response | Promise<Response>,
+  exercise: (client: BuildkiteReadClient) => Promise<void>,
+  meter?: ApiMeter,
+) {
+  return withFixture(
+    async (request) => {
+      const { query } = (await request.clone().json()) as { query: string };
+      if (!query.includes("LiveJobQueues")) return handler(request);
+      return Response.json({
+        data: {
+          organization: {
+            cluster: {
+              queues: {
+                edges: [
+                  {
+                    node: {
+                      id: liveQueueGraphqlId,
+                      uuid: liveQueueId,
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      });
+    },
+    exercise,
+    meter,
+  );
+}
+
 function liveJobsPage(
   nodes: unknown[],
   pageInfo: { hasNextPage: boolean; endCursor: string | null } = {
@@ -1478,7 +1518,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   const requests: string[] = [];
   const observations: string[] = [];
 
-  await withFixture(
+  await withLiveFixture(
     async (request) => {
       const url = new URL(request.url);
       requests.push(
@@ -1490,6 +1530,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
       };
       expect(variables).toEqual({
         slug: organization,
+        queues: [liveQueueGraphqlId],
         first: query.includes("passed: false") ? 30 : 100,
       });
       expect(query).toContain("type: [COMMAND]");
@@ -1555,7 +1596,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
       ]);
     },
     async (client) => {
-      const snapshot = await client.listLiveJobs();
+      const snapshot = await client.listLiveJobs({ queues: liveQueues });
       expect(snapshot.running).toHaveLength(1);
       expect(snapshot.running[0]).toMatchObject({
         id: runningId,
@@ -1617,7 +1658,57 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   expect(requests).toEqual(
     Array.from({ length: 3 }, () => `POST ${graphQLOrigin}/v1`),
   );
-  expect(observations).toEqual(Array.from({ length: 3 }, () => "jobs/GraphQL"));
+  // One more request finds the cluster queue's GraphQL ID.
+  expect(observations).toEqual(Array.from({ length: 4 }, () => "jobs/GraphQL"));
+});
+
+function queueEdge(id: string, uuid: string) {
+  return { node: { id, uuid } };
+}
+
+test("listLiveJobs reads only the pools' cluster queues and looks up their GraphQL IDs once", async () => {
+  const lookups: unknown[] = [];
+  const scopes: unknown[] = [];
+  await withFixture(
+    async (request) => {
+      const { query, variables } = (await request.json()) as {
+        query: string;
+        variables: Record<string, unknown>;
+      };
+      if (!query.includes("LiveJobQueues")) {
+        scopes.push(variables.queues);
+        return liveJobsPage([]);
+      }
+      lookups.push(variables.cluster);
+      return Response.json({
+        data: {
+          organization: {
+            cluster: {
+              queues: {
+                edges: [
+                  queueEdge("ClusterQueue---other", firstId),
+                  queueEdge(liveQueueGraphqlId, liveQueueId.toUpperCase()),
+                ],
+              },
+            },
+          },
+        },
+      });
+    },
+    async (client) => {
+      // Without pools there is nothing to ask Buildkite.
+      expect(await client.listLiveJobs({ queues: [] })).toEqual({
+        running: [],
+        waiting: [],
+        recentFailed: [],
+      });
+      expect(lookups).toEqual([]);
+      await client.listLiveJobs({ queues: liveQueues, force: true });
+      await client.listLiveJobs({ queues: liveQueues, force: true });
+    },
+  );
+  expect(lookups).toEqual([liveQueues[0]?.clusterId]);
+  expect(scopes).toEqual(Array.from({ length: 6 }, () => [liveQueueGraphqlId]));
 });
 
 test("listLiveJobs reports a token that can't use GraphQL or see the organization", async () => {
@@ -1633,7 +1724,9 @@ test("listLiveJobs reports a token that can't use GraphQL or see the organizatio
   await Promise.all(
     cases.map(([response, kind]) =>
       withFixture(response, async (client) => {
-        await expect(client.listLiveJobs()).rejects.toMatchObject({ kind });
+        await expect(
+          client.listLiveJobs({ queues: liveQueues }),
+        ).rejects.toMatchObject({ kind });
       }),
     ),
   );
@@ -1649,7 +1742,7 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
   let remaining = "4900";
   try {
     at("10:00:00");
-    await withFixture(
+    await withLiveFixture(
       async (request) => {
         const { query } = (await request.json()) as { query: string };
         const failed = query.includes("passed: false");
@@ -1678,22 +1771,24 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
       },
       async (client) => {
         const failedReads = () => reads.filter((r) => r === "failed").length;
-        const failedIds = async (options?: { force: boolean }) =>
-          (await client.listLiveJobs(options)).recentFailed.map((j) => j.id);
+        const failedIds = async (force = false) =>
+          (
+            await client.listLiveJobs({ queues: liveQueues, force })
+          ).recentFailed.map((j) => j.id);
 
         expect(await failedIds()).toEqual([failedId]);
         at("10:00:59");
         expect(await failedIds()).toEqual([failedId]);
         expect(failedReads()).toBe(1);
         at("10:01:00");
-        await client.listLiveJobs();
+        await client.listLiveJobs({ queues: liveQueues });
         expect(failedReads()).toBe(2);
 
         // This read leaves 1,000 points, inside the reserve kept for scaling.
         remaining = "1000";
-        await client.listLiveJobs();
+        await client.listLiveJobs({ queues: liveQueues });
         const sent = reads.length;
-        const waiting = client.listLiveJobs();
+        const waiting = client.listLiveJobs({ queues: liveQueues });
         await expect(waiting).rejects.toMatchObject({ kind: "rate-limited" });
         const { retryAfterMs } = (await waiting.catch((e: unknown) => e)) as {
           retryAfterMs: number;
@@ -1703,7 +1798,7 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
         expect(reads).toHaveLength(sent);
 
         // A job action still reads everything, recent failures included.
-        expect(await failedIds({ force: true })).toEqual([failedId]);
+        expect(await failedIds(true)).toEqual([failedId]);
         expect(reads.slice(sent).toSorted()).toEqual([
           "failed",
           "running",
@@ -1712,7 +1807,7 @@ test("listLiveJobs reuses recent failures for a minute and waits near the GraphQ
 
         at("10:03:01");
         remaining = "4900";
-        await client.listLiveJobs();
+        await client.listLiveJobs({ queues: liveQueues });
         expect(reads).toHaveLength(sent + 6);
       },
     );
@@ -1900,7 +1995,7 @@ test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", asyn
   const oldestJob = "00000000-0000-4000-8000-000000000702";
   const cursors: unknown[] = [];
 
-  await withFixture(
+  await withLiveFixture(
     async (request) => {
       const { query, variables } = (await request.json()) as {
         query: string;
@@ -1925,7 +2020,7 @@ test("listLiveJobs follows GraphQL cursors to find the oldest waiting job", asyn
       ]);
     },
     async (client) => {
-      const snapshot = await client.listLiveJobs();
+      const snapshot = await client.listLiveJobs({ queues: liveQueues });
       expect(cursors).toEqual([undefined, "cursor-1"]);
       expect(snapshot.waiting.map((j) => j.id)).toEqual([oldestJob, newerJob]);
     },

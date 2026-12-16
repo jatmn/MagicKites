@@ -445,15 +445,27 @@ function inFailedBuild(node: unknown): boolean {
   return state === "FAILED" || state === "CANCELED";
 }
 
+// Only the pools' cluster queues, so cost follows MagicKites jobs rather than the organization's.
 function liveJobsQuery(filter: string): string {
-  return `query LiveJobs($slug: ID!, $first: Int!, $after: String) {
+  return `query LiveJobs($slug: ID!, $queues: [ID!]!, $first: Int!, $after: String) {
   organization(slug: $slug) {
-    jobs(first: $first, after: $after, type: [COMMAND], ${filter}) {
+    jobs(first: $first, after: $after, type: [COMMAND], clusterQueue: $queues, ${filter}) {
       pageInfo { hasNextPage endCursor }
       edges { node { ${liveJobFields} } }
     }
   }
 }`;
+}
+
+const liveJobQueuesQuery = `query LiveJobQueues($slug: ID!, $cluster: ID!) {
+  organization(slug: $slug) {
+    cluster(id: $cluster) { queues(first: 100) { edges { node { id uuid } } } }
+  }
+}`;
+/** A pool's Buildkite cluster queue, by UUID. */
+export interface LiveJobQueue {
+  clusterId: string;
+  queueId: string;
 }
 
 const runningJobsQuery = liveJobsQuery("state: [RUNNING]");
@@ -789,7 +801,9 @@ export class BuildkiteReadClient {
   readonly #headers: Headers;
   readonly #tokenReadTimeoutMs: number;
   #graphQLReserveUntil = 0;
-  #recentFailed: { at: number; nodes: unknown[] } | null = null;
+  #recentFailed: { at: number; queues: string; nodes: unknown[] } | null = null;
+  /** Cluster queue UUIDs to their GraphQL IDs, which never change. */
+  readonly #clusterQueueIds = new Map<string, string>();
   readonly #queueIds = new Map<
     string,
     { id: string; key: string; expires: number }
@@ -1084,21 +1098,85 @@ export class BuildkiteReadClient {
       .map(({ id, key }) => ({ id, key }));
   }
 
+  /** Read the organization from a live jobs GraphQL query. */
+  async #liveJobsOrganization(
+    query: string,
+    variables: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+  ): Promise<Record<string, unknown>> {
+    const envelope = object(
+      await this.#http.readJson({
+        purpose: "jobs",
+        api: "GraphQL",
+        url: new URL(graphQLEndpoint),
+        headers: this.#headers,
+        fetch: this.#fetchGraphQL,
+        signal,
+        getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+        body: { query, variables: { slug: this.#organization, ...variables } },
+      }),
+    );
+    if (envelope.errors !== undefined)
+      throw new ProviderError("invalid-response");
+    const organization = object(envelope.data).organization;
+    // The organization is hidden from tokens that can't read it.
+    if (organization === null) throw new ProviderError("not-found");
+    return object(organization);
+  }
+
+  /** GraphQL IDs of the pools' cluster queues. Queues Buildkite doesn't list are left out. */
+  async #liveJobQueueIds(
+    queues: readonly LiveJobQueue[],
+    signal: AbortSignal | undefined,
+  ): Promise<string[]> {
+    const clusters = new Set(
+      queues
+        .filter(
+          ({ queueId }) => !this.#clusterQueueIds.has(queueId.toLowerCase()),
+        )
+        .map(({ clusterId }) => clusterId),
+    );
+    const listed = await Promise.all(
+      [...clusters].map((cluster) =>
+        this.#liveJobsOrganization(liveJobQueuesQuery, { cluster }, signal),
+      ),
+    );
+    for (const organization of listed) {
+      const edges = optionalObject(
+        optionalObject(organization.cluster)?.queues,
+      )?.edges;
+      for (const edge of Array.isArray(edges) ? edges : []) {
+        const node = optionalObject(optionalObject(edge)?.node);
+        const id = optionalText(node?.id);
+        if (id && typeof node?.uuid === "string" && uuidPattern.test(node.uuid))
+          this.#clusterQueueIds.set(node.uuid.toLowerCase(), id);
+      }
+    }
+    return [
+      ...new Set(
+        queues.flatMap(
+          ({ queueId }) =>
+            this.#clusterQueueIds.get(queueId.toLowerCase()) ?? [],
+        ),
+      ),
+    ].toSorted();
+  }
+
   /**
-   * Read running, waiting and recent failed or canceled command jobs through
-   * GraphQL. Bounded cursor pages for waiting jobs still surface the oldest
-   * waiting job when more than one page is queued. Recent failures are reused
-   * for a minute. Unless forced, a read waits while the GraphQL quota is near
-   * its reserve so scaling reads keep their budget.
+   * Read running, waiting and recent failed or canceled command jobs in the
+   * given cluster queues through GraphQL. Bounded cursor pages for waiting
+   * jobs still surface the oldest waiting job when more than one page is
+   * queued. Recent failures are reused for a minute. Unless forced, a read
+   * waits while the GraphQL quota is near its reserve so scaling reads keep
+   * their budget.
    */
-  async listLiveJobs(
-    options: {
-      signal?: AbortSignal;
-      limit?: number;
-      maxScheduledPages?: number;
-      force?: boolean;
-    } = {},
-  ): Promise<BuildkiteLiveJobsSnapshot> {
+  async listLiveJobs(options: {
+    queues: readonly LiveJobQueue[];
+    signal?: AbortSignal;
+    limit?: number;
+    maxScheduledPages?: number;
+    force?: boolean;
+  }): Promise<BuildkiteLiveJobsSnapshot> {
     const reserveWaitMs = this.#graphQLReserveUntil - Date.now();
     if (!options.force && reserveWaitMs > 0)
       throw new ProviderError("rate-limited", undefined, reserveWaitMs);
@@ -1107,6 +1185,10 @@ export class BuildkiteReadClient {
       1,
       Math.min(options.maxScheduledPages ?? 5, 10),
     );
+    const queues = await this.#liveJobQueueIds(options.queues, options.signal);
+    if (queues.length === 0)
+      return { running: [], waiting: [], recentFailed: [] };
+    const queueKey = queues.join(",");
 
     const readJobsPaged = async (
       query: string,
@@ -1116,31 +1198,12 @@ export class BuildkiteReadClient {
       const nodes: unknown[] = [];
       let after: string | undefined;
       for (let page = 0; page < maxPages; page++) {
-        const envelope = object(
-          await this.#http.readJson({
-            purpose: "jobs",
-            api: "GraphQL",
-            url: new URL(graphQLEndpoint),
-            headers: this.#headers,
-            fetch: this.#fetchGraphQL,
-            signal: options.signal,
-            getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-            body: {
-              query,
-              variables: {
-                slug: this.#organization,
-                first,
-                ...(after === undefined ? {} : { after }),
-              },
-            },
-          }),
+        const organization = await this.#liveJobsOrganization(
+          query,
+          { queues, first, ...(after === undefined ? {} : { after }) },
+          options.signal,
         );
-        if (envelope.errors !== undefined)
-          throw new ProviderError("invalid-response");
-        const organization = object(envelope.data).organization;
-        // The organization is hidden from tokens that can't read it.
-        if (organization === null) throw new ProviderError("not-found");
-        const connection = object(object(organization).jobs);
+        const connection = object(organization.jobs);
         const { edges } = connection;
         const { hasNextPage, endCursor } = object(connection.pageInfo);
         if (
@@ -1163,13 +1226,17 @@ export class BuildkiteReadClient {
       readJobsPaged(runningJobsQuery, limit, Math.min(maxScheduledPages, 3)),
       readJobsPaged(waitingJobsQuery, limit, maxScheduledPages),
       !options.force &&
-      cachedFailed &&
+      cachedFailed?.queues === queueKey &&
       Date.now() - cachedFailed.at < recentFailedTtlMs
         ? cachedFailed.nodes
         : readJobsPaged(failedJobsQuery, Math.min(limit, 30), 1).then(
             (nodes) => {
               const failed = nodes.filter(inFailedBuild);
-              this.#recentFailed = { at: Date.now(), nodes: failed };
+              this.#recentFailed = {
+                at: Date.now(),
+                queues: queueKey,
+                nodes: failed,
+              };
               return failed;
             },
             () => [] as unknown[],

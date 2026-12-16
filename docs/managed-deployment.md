@@ -172,6 +172,7 @@ Require the intended pipeline, trusted branch and queue in the secret policy.
 4. Create a Buildkite API access token for the chosen organization with:
    - **GraphQL API access**, for busy and paused agent state and for live
      jobs on the Jobs page, queue summaries and shared pool job discovery.
+     Live jobs come only from the pools' cluster queues.
    - `read_agents` for registration reads and `write_agents` for agent pause
      and resume.
    - `read_clusters` for setup discovery and queue changes.
