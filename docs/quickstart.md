@@ -291,7 +291,10 @@ isolate jobs or repositories. Keep unrelated trust domains on separate runners. 
 
 The optional `bun-runner` build target adds the same pinned Bun toolchain used by
 the manager. The image build runs `bun --version` as the runner user and
-requires 1.4.4. The ordinary runner skips this stage. Build from the repository root with
+requires 1.4.4. The ordinary runner skips this stage. Additional prebuilt
+toolchain targets (`rust-runner`, `node-runner`, `lua-runner`, `cpp-runner`,
+and the optional `cpp-openwrt-runner` add-on) are documented in
+[Toolchain runner image variants](runner-variants.md). Build from the repository root with
 a unique release tag and push and pin its registry digest as in the main guide.
 For guidance on baking toolchains, browsers, and static archives into derived
 runner images to stay within Bunny's 10 GiB disk cap, see
