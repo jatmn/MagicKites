@@ -20,6 +20,7 @@ import {
   type BuildkiteRetryRequest,
   type BuildkiteRetryResult,
 } from "../../../packages/providers/buildkite.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import { computeAlerts } from "./activity.ts";
 import {
   classifyWaitingReason,
@@ -1491,6 +1492,48 @@ test("reorder cancel-and-requeue partial failure returns structured 502 and reco
     canceled: true,
     requeueFailed: true,
   });
+});
+
+test("failing live job reads back off, alert only once they repeat, and recover", async () => {
+  let reads = 0;
+  let failure: ProviderError | null = new ProviderError("unavailable");
+  const h = await createTestHarness({
+    listLiveJobs: async () => {
+      reads++;
+      if (failure) throw failure;
+      return h.liveSnapshot;
+    },
+  });
+  const poll = async () => (await h.get("/v1/jobs", 100)).status;
+  expect(await poll()).toBe(503);
+  expect(h.route.liveJobsAlert()).toBeNull();
+  // Each poll inside the backoff reuses the failure without calling Buildkite.
+  h.advance(14_999);
+  expect(await poll()).toBe(503);
+  expect(await h.route.readQueueSummaries({ allPools: true })).toEqual(
+    new Map(),
+  );
+  expect(reads).toBe(1);
+  h.advance(1);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(2);
+  h.advance(30_000);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(3);
+  expect(h.route.liveJobsAlert()).toEqual({ kind: "unavailable" });
+  // Missing access waits the longest backoff, then a working token clears it.
+  h.advance(60_000);
+  failure = new ProviderError("not-found", 200);
+  expect(await poll()).toBe(503);
+  expect(h.route.liveJobsAlert()).toEqual({ kind: "not-found", status: 200 });
+  h.advance(299_999);
+  expect(await poll()).toBe(503);
+  expect(reads).toBe(4);
+  failure = null;
+  h.advance(1);
+  expect(await poll()).toBe(200);
+  expect(reads).toBe(5);
+  expect(h.route.liveJobsAlert()).toBeNull();
 });
 
 test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {

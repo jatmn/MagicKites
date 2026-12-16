@@ -28,12 +28,22 @@ interface Quota {
   complexity: number | null;
 }
 
+interface ErrorCause {
+  provider: Provider;
+  api: ApiKind;
+  purpose: ApiPurpose;
+  cause: string;
+  lastAt: number;
+}
+
 export interface ApiUsageReport {
   from: number;
   to: number;
   width: number;
   quotas: Quota[];
   buckets: Bucket[];
+  /** Error classes seen in the range, newest first. */
+  errorCauses: ErrorCause[];
 }
 
 function count(headers: Headers, name: string) {
@@ -48,12 +58,13 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
   const writer = crypto.randomUUID();
   const minutes = new Map<string, Bucket & { lastLimitedAt: number | null }>();
   const quotas = new Map<string, Quota>();
+  const causes = new Map<string, ErrorCause>();
   let dirty = false;
   let saving: Promise<void> | undefined;
 
   function client(provider: Provider): ApiMeter {
     return (purpose, api = "REST") =>
-      (outcome, headers) => {
+      (outcome, headers, cause) => {
         const time = now();
         const at = time - (time % minute);
         const key = `${at}:${provider}:${api}:${purpose}`;
@@ -71,7 +82,17 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
         if (outcome === "rate-limited") {
           row.limited++;
           row.lastLimitedAt = time;
-        } else if (outcome === "error") row.errors++;
+        } else if (outcome === "error") {
+          row.errors++;
+          if (cause)
+            causes.set(`${provider}:${api}:${purpose}:${cause}`, {
+              provider,
+              api,
+              purpose,
+              cause,
+              lastAt: time,
+            });
+        }
         minutes.set(key, row);
         dirty = true;
         if (!headers) return;
@@ -140,6 +161,7 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
       row,
       requests: row.requests,
     }));
+    const savedCauses = [...causes];
     dirty = false;
     try {
       await store.runBatch([
@@ -167,6 +189,19 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
           args: { $quotas: JSON.stringify([...quotas.values()]) },
         },
         {
+          sql: `INSERT INTO api_error_causes
+          SELECT value->>'$.provider', value->>'$.api', value->>'$.purpose', value->>'$.cause', value->>'$.lastAt'
+          FROM json_each($causes) WHERE true
+          ON CONFLICT DO UPDATE SET last_at = excluded.last_at WHERE excluded.last_at > last_at`,
+          args: {
+            $causes: JSON.stringify(savedCauses.map(([, cause]) => cause)),
+          },
+        },
+        {
+          sql: "DELETE FROM api_error_causes WHERE last_at < $from",
+          args: { $from: retainFrom },
+        },
+        {
           // Fold closed hours outside the 24h view and the 1h retry buffer.
           // Moving the rows in one transaction makes retries and concurrent flushes safe.
           sql: `INSERT INTO api_usage_hours
@@ -189,6 +224,8 @@ export function createApiUsage(store: BatchRunner, now = Date.now) {
         if (row.at + minute <= time && row.requests === requests)
           minutes.delete(key);
       }
+      for (const [key, cause] of savedCauses)
+        if (causes.get(key) === cause) causes.delete(key);
     } catch (error) {
       dirty = true;
       throw error;
@@ -230,7 +267,7 @@ export async function readApiUsage(
     UNION ALL SELECT hour, provider, api, purpose, requests, limited, errors
     FROM api_usage_hours WHERE hour >= $from AND hour <= $now`
       : recent;
-  const [, quotas, buckets] = await store.runBatch([
+  const [, quotas, buckets, errorCauses] = await store.runBatch([
     admin,
     {
       sql: `SELECT provider, api, scope, observed_at AS observedAt, quota_limit AS "limit",
@@ -243,6 +280,11 @@ export async function readApiUsage(
       GROUP BY at, provider, api, purpose ORDER BY at, provider, api, purpose`,
       args: { $from: from, $now: now, $width: width },
     },
+    {
+      sql: `SELECT provider, api, purpose, cause, last_at AS lastAt FROM api_error_causes
+      WHERE last_at >= $from AND last_at <= $now ORDER BY last_at DESC, cause`,
+      args: { $from: from, $now: now },
+    },
   ]);
   return {
     from,
@@ -250,6 +292,7 @@ export async function readApiUsage(
     width,
     quotas: quotas as unknown as Quota[],
     buckets: buckets as unknown as Bucket[],
+    errorCauses: errorCauses as unknown as ErrorCause[],
   };
 }
 

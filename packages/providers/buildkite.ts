@@ -403,135 +403,164 @@ function describeFailureReason(
 ): string | null {
   if (state === "canceled") return "Canceled";
   if (state === "timed_out") return "Timed out";
-  if (typeof job.failure_reason === "string" && job.failure_reason.trim()) {
-    return job.failure_reason.trim().slice(0, 200);
-  }
   if (exitStatus !== null) {
     if (exitStatus === 137)
       return "Exited with status 137 (killed / out of memory)";
     if (exitStatus === 143) return "Exited with status 143 (terminated)";
     return `Exited with status ${exitStatus}`;
   }
-  if (job.soft_failed === true) return "Soft failed";
+  if (job.softFailed === true) return "Soft failed";
   if (state === "failed") return "Job failed";
   return null;
 }
 
+function optionalObject(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function optionalText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+// Organization jobs filtered by state replace the REST builds list, which
+// needs the `read_builds` scope. Keep the selection small: each object counts
+// towards Buildkite's GraphQL complexity.
+const liveJobFields = `... on JobTypeCommand {
+  id uuid label state passed softFailed exitStatus url agentQueryRules
+  runnableAt createdAt startedAt finishedAt canceledAt
+  priority { number }
+  step { key }
+  agent { uuid name }
+  build { uuid number url }
+  pipeline { slug name repository { url } }
+}`;
+
+function liveJobsQuery(filter: string): string {
+  return `query LiveJobs($slug: ID!, $first: Int!, $after: String) {
+  organization(slug: $slug) {
+    jobs(first: $first, after: $after, type: [COMMAND], ${filter}) {
+      pageInfo { hasNextPage endCursor }
+      edges { node { ${liveJobFields} } }
+    }
+  }
+}`;
+}
+
+const runningJobsQuery = liveJobsQuery("state: [RUNNING]");
+const waitingJobsQuery = liveJobsQuery(
+  "state: [SCHEDULED, LIMITED, ASSIGNED, ACCEPTED, WAITING]",
+);
+const failedJobsQuery = liveJobsQuery(
+  "state: [FINISHED, BROKEN, CANCELED, CANCELING, TIMED_OUT, EXPIRED], passed: false",
+);
+
 function parseLiveJob(
   rawJob: unknown,
   receiptOrder: number,
-  build: {
-    id: string;
-    number: number;
-    webUrl: string | null;
-    pipelineSlug: string;
-    pipelineName: string;
-    repository: string | null;
-  },
 ): BuildkiteLiveJob | null {
-  if (typeof rawJob !== "object" || rawJob === null || Array.isArray(rawJob))
-    return null;
-  const job = rawJob as Record<string, unknown>;
-  const type = typeof job.type === "string" ? job.type.toLowerCase() : "script";
-  if (type !== "script" && type !== "command") return null;
-  const state = normalizeLiveJobState(job.state);
+  const job = optionalObject(rawJob);
+  if (!job) return null;
+  // A failed command job finishes in the FINISHED state without passing.
+  const state =
+    job.state === "FINISHED"
+      ? job.passed === false
+        ? "failed"
+        : null
+      : normalizeLiveJobState(job.state);
   if (!state) return null;
   const id =
-    typeof job.id === "string" && uuidPattern.test(job.id) ? job.id : null;
+    typeof job.uuid === "string" && uuidPattern.test(job.uuid)
+      ? job.uuid
+      : null;
   if (!id) return null;
-
-  const rules = parseQueryRules(job.agent_query_rules);
-  const agent =
-    typeof job.agent === "object" &&
-    job.agent !== null &&
-    !Array.isArray(job.agent)
-      ? (job.agent as Record<string, unknown>)
+  const build = optionalObject(job.build);
+  const pipeline = optionalObject(job.pipeline);
+  const buildId =
+    build && typeof build.uuid === "string" && uuidPattern.test(build.uuid)
+      ? build.uuid
       : null;
+  const buildNumber =
+    build &&
+    typeof build.number === "number" &&
+    Number.isSafeInteger(build.number) &&
+    build.number > 0
+      ? build.number
+      : null;
+  const pipelineSlug =
+    pipeline &&
+    typeof pipeline.slug === "string" &&
+    pipelineSlugPattern.test(pipeline.slug)
+      ? pipeline.slug
+      : null;
+  if (!pipeline || !buildId || !buildNumber || !pipelineSlug) return null;
+
+  const rules = parseQueryRules(job.agentQueryRules);
+  const agent = optionalObject(job.agent);
   const agentId =
-    agent && typeof agent.id === "string" && uuidPattern.test(agent.id)
-      ? agent.id
+    agent && typeof agent.uuid === "string" && uuidPattern.test(agent.uuid)
+      ? agent.uuid
       : null;
-  const agentName =
-    agent && typeof agent.name === "string" && agent.name.trim()
-      ? agent.name.trim()
-      : null;
-  const exitStatus =
-    typeof job.exit_status === "number" && Number.isSafeInteger(job.exit_status)
-      ? job.exit_status
-      : null;
+  const exitNumber =
+    typeof job.exitStatus === "string" && /^-?\d+$/.test(job.exitStatus)
+      ? Number(job.exitStatus)
+      : NaN;
+  const exitStatus = Number.isSafeInteger(exitNumber) ? exitNumber : null;
+  const priorityNumber = optionalObject(job.priority)?.number;
   const priority =
-    typeof job.priority === "number" && Number.isSafeInteger(job.priority)
-      ? job.priority
+    typeof priorityNumber === "number" && Number.isSafeInteger(priorityNumber)
+      ? priorityNumber
       : 0;
-  const rawLabel =
-    typeof job.name === "string" && job.name.trim()
-      ? job.name.trim()
-      : typeof job.label === "string" && job.label.trim()
-        ? job.label.trim()
-        : typeof job.step_key === "string" && job.step_key.trim()
-          ? job.step_key.trim()
-          : `Job ${id.slice(0, 8)}`;
-  const retriedInJobId =
-    typeof job.retried_in_job_id === "string" &&
-    uuidPattern.test(job.retried_in_job_id)
-      ? job.retried_in_job_id
-      : null;
-  const webUrl =
-    safeBuildkiteUrl(job.web_url) ??
-    (build.webUrl ? `${build.webUrl}#${id}` : null);
-  const retriedInJobUrl =
-    retriedInJobId && build.webUrl ? `${build.webUrl}#${retriedInJobId}` : null;
-  const queuedAt =
-    parseOptionalTimestampMs(job.runnable_at) ??
-    parseOptionalTimestampMs(job.created_at);
-  const startedAt = parseOptionalTimestampMs(job.started_at);
+  const stepKey = optionalText(optionalObject(job.step)?.key);
+  const buildWebUrl = safeBuildkiteUrl(build?.url);
   const finishedAt =
-    parseOptionalTimestampMs(job.finished_at) ??
-    (state === "canceled" ? parseOptionalTimestampMs(job.canceled_at) : null);
+    parseOptionalTimestampMs(job.finishedAt) ??
+    (state === "canceled" ? parseOptionalTimestampMs(job.canceledAt) : null);
 
+  // Direct acquisition ignores tag rules, so require a verified queue-only request.
   const acquisitionOrder =
-    job.state === "scheduled" &&
-    Array.isArray(job.agent_query_rules) &&
-    rules.length === job.agent_query_rules.length &&
+    job.state === "SCHEDULED" &&
+    Array.isArray(job.agentQueryRules) &&
+    rules.length === job.agentQueryRules.length &&
     (rules.length === 0 ||
-      (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0]!)))
+      (rules.length === 1 && /^queue=[^*?]+$/.test(rules[0] ?? "")))
       ? receiptOrder
       : undefined;
 
   return {
     id,
-    graphqlId:
-      typeof job.graphql_id === "string" && job.graphql_id.trim()
-        ? job.graphql_id
-        : null,
-    buildId: build.id,
-    buildNumber: build.number,
-    pipelineSlug: build.pipelineSlug,
-    pipelineName: build.pipelineName,
-    repository: build.repository,
-    label: rawLabel,
+    graphqlId: optionalText(job.id),
+    buildId,
+    buildNumber,
+    pipelineSlug,
+    pipelineName: optionalText(pipeline.name) ?? pipelineSlug,
+    repository: parseRepositoryLabel(optionalObject(pipeline.repository)?.url),
+    label: optionalText(job.label) ?? stepKey ?? `Job ${id.slice(0, 8)}`,
     state,
-    webUrl,
+    webUrl:
+      safeBuildkiteUrl(job.url) ??
+      (buildWebUrl ? `${buildWebUrl}#${id}` : null),
     queue: extractQueueFromRules(rules),
     agentQueryRules: rules,
     ...(acquisitionOrder !== undefined ? { acquisitionOrder } : {}),
     priority,
-    queuedAt,
-    startedAt,
+    queuedAt:
+      parseOptionalTimestampMs(job.runnableAt) ??
+      parseOptionalTimestampMs(job.createdAt),
+    startedAt: parseOptionalTimestampMs(job.startedAt),
     finishedAt,
     agentId,
-    agentName,
+    agentName: optionalText(agent?.name),
     exitStatus,
     failureReason:
       state === "failed" || state === "canceled" || state === "timed_out"
         ? describeFailureReason(job, state, exitStatus)
         : null,
-    retriedInJobId,
-    retriedInJobUrl,
-    stepKey:
-      typeof job.step_key === "string" && job.step_key.trim()
-        ? job.step_key.trim()
-        : null,
+    // The GraphQL job type has no link to the job that retried it.
+    retriedInJobId: null,
+    retriedInJobUrl: null,
+    stepKey,
   };
 }
 
@@ -1047,10 +1076,9 @@ export class BuildkiteReadClient {
   }
 
   /**
-   * Read active (running & waiting/scheduled) and recent failed/canceled command jobs
-   * using minimal `read_builds` REST scope without leaking deployment identifiers.
-   * Paginates bounded pages for scheduled & running builds so >30 scheduled builds
-   * still surface the true oldest waiting job.
+   * Read running, waiting and recent failed or canceled command jobs through
+   * GraphQL. Bounded cursor pages for waiting jobs still surface the oldest
+   * waiting job when more than one page is queued.
    */
   async listLiveJobs(
     options: {
@@ -1064,152 +1092,69 @@ export class BuildkiteReadClient {
       1,
       Math.min(options.maxScheduledPages ?? 5, 10),
     );
-    const nextBuildsPage = (
-      link: string | null,
-      request: URL,
-      currentPage: number,
-      maxPages: number,
-    ): number | null => {
-      if (!link || currentPage >= maxPages) return null;
-      let nextHref: string | undefined;
-      const links = link.matchAll(
-        /(?:^|,)\s*<([^>]*)>((?:[^",]|"(?:[^"\\]|\\.)*")*)/g,
-      );
-      for (const [, href, parameters] of links) {
-        const attributes = (parameters ?? "").matchAll(
-          /;\s*([^\s=;]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;]+)))?/g,
-        );
-        const rel = [...attributes].find(
-          ([, name]) => name?.toLowerCase() === "rel",
-        );
-        const relations = rel?.[2]?.replace(/\\(.)/g, "$1") ?? rel?.[3];
-        if (!relations?.toLowerCase().split(/\s+/).includes("next")) continue;
-        if (nextHref !== undefined) throw new ProviderError("invalid-response");
-        nextHref = href;
-      }
-      if (nextHref === undefined) return null;
-      let target: URL;
-      try {
-        target = new URL(nextHref, request);
-      } catch {
-        throw new ProviderError("invalid-response");
-      }
-      const pages = target.searchParams.getAll("page");
-      const page = Number(pages[0]);
-      if (
-        target.origin !== request.origin ||
-        target.pathname !== request.pathname ||
-        target.username ||
-        target.password ||
-        target.hash ||
-        pages.length !== 1 ||
-        page !== currentPage + 1 ||
-        page > maxPages
-      ) {
-        throw new ProviderError("invalid-response");
-      }
-      return page;
-    };
 
-    const readBuildsPaged = async (
-      states: readonly string[],
-      perPage: number,
+    const readJobsPaged = async (
+      query: string,
+      first: number,
       maxPages: number,
     ): Promise<unknown[]> => {
-      const url = new URL(
-        `/v2/organizations/${this.#organization}/builds`,
-        restOrigin,
-      );
-      for (const state of states) url.searchParams.append("state[]", state);
-      url.searchParams.set("per_page", String(perPage));
-      const all: unknown[] = [];
-      let page: number | null = 1;
-      while (page !== null) {
-        url.searchParams.set("page", String(page));
-        const { data, headers } = await this.#http.readResponse({
-          url,
-          headers: this.#headers,
-          purpose: "jobs",
-          fetch: this.#fetch,
-          signal: options.signal,
-          getRateLimitDelayMs: buildkiteRateLimitDelayMs,
-        });
-        if (!Array.isArray(data)) throw new ProviderError("invalid-response");
-        all.push(...data);
-        page = nextBuildsPage(headers.get("Link"), url, page, maxPages);
+      const nodes: unknown[] = [];
+      let after: string | undefined;
+      for (let page = 0; page < maxPages; page++) {
+        const envelope = object(
+          await this.#http.readJson({
+            purpose: "jobs",
+            api: "GraphQL",
+            url: new URL(graphQLEndpoint),
+            headers: this.#headers,
+            fetch: this.#fetchGraphQL,
+            signal: options.signal,
+            getRateLimitDelayMs: buildkiteRateLimitDelayMs,
+            body: {
+              query,
+              variables: {
+                slug: this.#organization,
+                first,
+                ...(after === undefined ? {} : { after }),
+              },
+            },
+          }),
+        );
+        if (envelope.errors !== undefined)
+          throw new ProviderError("invalid-response");
+        const organization = object(envelope.data).organization;
+        // The organization is hidden from tokens that can't read it.
+        if (organization === null) throw new ProviderError("not-found");
+        const connection = object(object(organization).jobs);
+        const { edges } = connection;
+        const { hasNextPage, endCursor } = object(connection.pageInfo);
+        if (
+          !Array.isArray(edges) ||
+          edges.length > first ||
+          typeof hasNextPage !== "boolean"
+        )
+          throw new ProviderError("invalid-response");
+        for (const edge of edges) nodes.push(optionalObject(edge)?.node);
+        if (!hasNextPage) break;
+        if (typeof endCursor !== "string" || !endCursor || endCursor === after)
+          throw new ProviderError("invalid-response");
+        after = endCursor;
       }
-      return all;
+      return nodes;
     };
 
-    const [runningBuilds, scheduledBuilds, recentBuilds] = await Promise.all([
-      readBuildsPaged(["running"], limit, Math.min(maxScheduledPages, 3)),
-      readBuildsPaged(["scheduled"], limit, maxScheduledPages),
-      readBuildsPaged(["failed", "canceled"], Math.min(limit, 30), 1).catch(
+    const [runningJobs, waitingJobs, failedJobs] = await Promise.all([
+      readJobsPaged(runningJobsQuery, limit, Math.min(maxScheduledPages, 3)),
+      readJobsPaged(waitingJobsQuery, limit, maxScheduledPages),
+      readJobsPaged(failedJobsQuery, Math.min(limit, 30), 1).catch(
         () => [] as unknown[],
       ),
     ]);
 
     const seen = new Map<string, BuildkiteLiveJob>();
-    for (const rawBuild of [
-      ...runningBuilds,
-      ...scheduledBuilds,
-      ...recentBuilds,
-    ]) {
-      if (
-        typeof rawBuild !== "object" ||
-        rawBuild === null ||
-        Array.isArray(rawBuild)
-      )
-        continue;
-      const build = rawBuild as Record<string, unknown>;
-      const buildId =
-        typeof build.id === "string" && uuidPattern.test(build.id)
-          ? build.id
-          : null;
-      const buildNumber =
-        typeof build.number === "number" &&
-        Number.isSafeInteger(build.number) &&
-        build.number > 0
-          ? build.number
-          : null;
-      const pipeline =
-        typeof build.pipeline === "object" &&
-        build.pipeline !== null &&
-        !Array.isArray(build.pipeline)
-          ? (build.pipeline as Record<string, unknown>)
-          : null;
-      const pipelineSlug =
-        pipeline &&
-        typeof pipeline.slug === "string" &&
-        pipelineSlugPattern.test(pipeline.slug)
-          ? pipeline.slug
-          : null;
-      if (
-        !buildId ||
-        !buildNumber ||
-        !pipelineSlug ||
-        !Array.isArray(build.jobs)
-      )
-        continue;
-      const pipelineName =
-        typeof pipeline?.name === "string" && pipeline.name.trim()
-          ? pipeline.name.trim()
-          : pipelineSlug;
-      const repository = parseRepositoryLabel(pipeline?.repository);
-      const buildWebUrl = safeBuildkiteUrl(build.web_url);
-
-      for (const rawJob of build.jobs) {
-        const parsed = parseLiveJob(rawJob, seen.size, {
-          id: buildId,
-          number: buildNumber,
-          webUrl: buildWebUrl,
-          pipelineSlug,
-          pipelineName,
-          repository,
-        });
-        if (!parsed) continue;
-        if (!seen.has(parsed.id)) seen.set(parsed.id, parsed);
-      }
+    for (const rawJob of [...runningJobs, ...waitingJobs, ...failedJobs]) {
+      const parsed = parseLiveJob(rawJob, seen.size);
+      if (parsed && !seen.has(parsed.id)) seen.set(parsed.id, parsed);
     }
 
     const running: BuildkiteLiveJob[] = [];

@@ -41,7 +41,12 @@ import {
   type BuildkiteReadClient,
   type BuildkiteWriteClient,
 } from "../../../packages/providers/buildkite.ts";
-import { ProviderWriteError } from "../../../packages/providers/http.ts";
+import {
+  ProviderError,
+  ProviderWriteError,
+  providerFailure,
+  type ProviderFailure,
+} from "../../../packages/providers/http.ts";
 
 export type WaitingReason =
   | "Waiting in Buildkite"
@@ -225,6 +230,11 @@ const minOldestWaitAlertThresholdSeconds = 30;
 const maxOldestWaitAlertThresholdSeconds = 86_400;
 const liveCacheTtlMs = 5_000;
 const liveReadTimeoutMs = 5_000;
+/** Retry a failing live jobs read after 15s, doubling up to five minutes. */
+const liveRetryBaseMs = 15_000;
+const liveRetryMaxMs = 300_000;
+/** A transient failure becomes an alert once it repeats this many times in a row. */
+const liveFailureAlertAfter = 3;
 const hour = 3_600_000;
 /** Renew paused intake agents every 24h, well ahead of Buildkite's 7-day (10,080m) pause maximum. */
 export const intakePauseRenewIntervalMs = 24 * hour;
@@ -242,6 +252,42 @@ class RequestError extends Error {
   ) {
     super(code);
   }
+}
+
+/** Access failures need an operator change, so they never clear by retrying. */
+function isAccessFailure(failure: ProviderFailure): boolean {
+  return (
+    failure.kind === "unauthorized" ||
+    failure.kind === "forbidden" ||
+    failure.kind === "not-found"
+  );
+}
+
+/** One sentence naming why Buildkite jobs can't be read and what to change. */
+export function describeLiveJobsFailure(failure: ProviderFailure): string {
+  switch (failure.kind) {
+    case "unauthorized":
+      return "Couldn't read Buildkite jobs: Buildkite rejected the manager's API token. Replace BUILDKITE_API_TOKEN with a valid token.";
+    case "forbidden":
+      return "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access. Enable GraphQL API access on the token.";
+    case "not-found":
+      return "Couldn't read Buildkite jobs: the manager's API token can't read the organization in BUILDKITE_ORG. Give the token access to that organization.";
+    case "rate-limited":
+      return "Couldn't read Buildkite jobs: Buildkite rate-limited the manager. MagicKites will try again.";
+    case "unavailable":
+      return "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable. MagicKites will try again.";
+    default:
+      return "Couldn't read Buildkite jobs: Buildkite returned a response MagicKites couldn't read. MagicKites will try again.";
+  }
+}
+
+function liveJobsUnavailable(failure: ProviderFailure): RequestError {
+  return new RequestError(
+    503,
+    "jobs-unavailable",
+    undefined,
+    describeLiveJobsFailure(failure),
+  );
 }
 
 function reply(data: unknown, status = 200): Response {
@@ -682,6 +728,39 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     expiresAt: number;
   } | null = null;
   let liveJobsInFlight: Promise<BuildkiteLiveJobsSnapshot> | null = null;
+  // The latest failed live jobs read. Reads wait until `retryAt` so a
+  // missing permission isn't requested again on every poll.
+  let liveJobsFailure: {
+    failure: ProviderFailure;
+    consecutive: number;
+    retryAt: number;
+  } | null = null;
+
+  function recordLiveJobsFailure(error: unknown): ProviderFailure {
+    const failure = providerFailure(error);
+    const consecutive = (liveJobsFailure?.consecutive ?? 0) + 1;
+    const backoff = isAccessFailure(failure)
+      ? liveRetryMaxMs
+      : Math.min(liveRetryMaxMs, liveRetryBaseMs * 2 ** (consecutive - 1));
+    const providerDelay =
+      error instanceof ProviderError ? (error.retryAfterMs ?? 0) : 0;
+    liveJobsFailure = {
+      failure,
+      consecutive,
+      retryAt:
+        now() + Math.max(backoff, Math.min(providerDelay, liveRetryMaxMs)),
+    };
+    return failure;
+  }
+
+  /** A failed read that needs attention: missing access, or one that keeps failing. */
+  function liveJobsAlert(): ProviderFailure | null {
+    if (!liveJobsFailure) return null;
+    const { failure, consecutive } = liveJobsFailure;
+    return isAccessFailure(failure) || consecutive >= liveFailureAlertAfter
+      ? failure
+      : null;
+  }
 
   function invalidateCache() {
     cachedLiveJobs = null;
@@ -926,6 +1005,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
     }
+    if (liveJobsFailure && time < liveJobsFailure.retryAt)
+      throw liveJobsUnavailable(liveJobsFailure.failure);
     let shared = !force ? liveJobsInFlight : null;
     if (!shared) {
       // Detach the shared provider fetch from any individual caller's AbortSignal so one disconnect
@@ -933,13 +1014,19 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
       const promise = options.buildkite
         .listLiveJobs({ signal: internalSignal })
-        .then((snapshot) => {
-          cachedLiveJobs = {
-            value: snapshot,
-            expiresAt: now() + liveCacheTtlMs,
-          };
-          return snapshot;
-        })
+        .then(
+          (snapshot) => {
+            cachedLiveJobs = {
+              value: snapshot,
+              expiresAt: now() + liveCacheTtlMs,
+            };
+            liveJobsFailure = null;
+            return snapshot;
+          },
+          (error: unknown) => {
+            throw liveJobsUnavailable(recordLiveJobsFailure(error));
+          },
+        )
         .finally(() => {
           if (liveJobsInFlight === promise) liveJobsInFlight = null;
         });
@@ -2403,5 +2490,6 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     readQueueSummaries,
     invalidateCache,
     syncPausedIntake,
+    liveJobsAlert,
   });
 }

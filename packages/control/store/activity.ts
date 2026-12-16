@@ -713,6 +713,7 @@ export const fleetOnlyAlertKinds = new Set([
   "github-reconcile-stale",
   "api-rate-limit",
   "inventory-startup-failed",
+  "buildkite-jobs-unavailable",
   "bunny-statistics-permission-missing",
   "budget-hold",
   "budget-warning",

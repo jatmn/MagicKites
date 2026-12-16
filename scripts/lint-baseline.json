@@ -790,8 +790,8 @@
       "eslint(no-await-in-loop)": 7,
       "eslint(no-control-regex)": 1,
       "eslint(no-shadow)": 3,
-      "typescript(no-non-null-assertion)": 3,
-      "unicorn(consistent-function-scoping)": 3
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 2
     },
     "packages/providers/bunny.test.ts": {
       "typescript(no-non-null-assertion)": 7

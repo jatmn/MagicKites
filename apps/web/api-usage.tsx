@@ -140,6 +140,18 @@ function trend(rows: Bucket[], data: ApiUsageReport) {
 export function ApiReport({ data }: { data: ApiUsageReport }) {
   const [filter, setFilter] = useState("");
   const groups = new Map<Bucket["purpose"], Map<number, Bucket>>();
+  const causes = (purpose: Bucket["purpose"]) =>
+    [
+      ...new Set(
+        data.errorCauses
+          .filter(
+            (row) =>
+              row.purpose === purpose &&
+              (!filter || filter === row.provider + " " + row.api),
+          )
+          .map((row) => row.cause),
+      ),
+    ].join(", ");
   let total = 0;
   for (const row of data.buckets) {
     if (filter && filter !== row.provider + " " + row.api) continue;
@@ -208,6 +220,7 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
                 const rows = [...series.values()];
                 const sum = (key: "requests" | "limited" | "errors") =>
                   rows.reduce((n, row) => n + row[key], 0);
+                const cause = causes(purpose);
                 return (
                   <tr key={purpose}>
                     <th scope="row">{purposes[purpose]}</th>
@@ -219,7 +232,10 @@ export function ApiReport({ data }: { data: ApiUsageReport }) {
                       {percentage.format(sum("requests") / total)}
                     </td>
                     <td className="numeric">{number.format(sum("limited"))}</td>
-                    <td className="numeric">{number.format(sum("errors"))}</td>
+                    <td className="numeric">
+                      {number.format(sum("errors"))}
+                      {cause && <span className="muted">{` · ${cause}`}</span>}
+                    </td>
                   </tr>
                 );
               })}

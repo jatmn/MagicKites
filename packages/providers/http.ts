@@ -6,10 +6,14 @@ export type ApiPurpose =
   "fleet" | "logs" | "jobs" | "analytics" | "scaling" | "releases" | "setup";
 export type ApiKind = "REST" | "GraphQL";
 export type ApiOutcome = "success" | "rate-limited" | "error";
+/**
+ * An error's `cause` is a safe failure class: an HTTP status, `GraphQL error`,
+ * `No response` or `Unreadable response`. Never a URL, header or provider message.
+ */
 export type ApiMeter = (
   purpose: ApiPurpose,
   api?: ApiKind,
-) => (outcome: ApiOutcome, headers?: Headers) => void;
+) => (outcome: ApiOutcome, headers?: Headers, cause?: string) => void;
 
 type Metered<T> = Omit<T, "meter"> & { purpose: ApiPurpose; api?: ApiKind };
 
@@ -34,18 +38,30 @@ function report(
   response?: Response,
   parsed = false,
   data?: unknown,
+  unreadable = false,
 ) {
   if (!meter) return;
   const errors =
     data && typeof data === "object" && "errors" in data ? data.errors : null;
+  const graphqlError = Array.isArray(errors) && errors.length > 0;
   const outcome =
     response?.status === 429
       ? "rate-limited"
-      : parsed && response?.ok && !(Array.isArray(errors) && errors.length)
+      : parsed && response?.ok && !graphqlError
         ? "success"
         : "error";
+  const cause =
+    outcome !== "error"
+      ? undefined
+      : !response
+        ? "No response"
+        : unreadable
+          ? "Unreadable response"
+          : parsed && response.ok && graphqlError
+            ? "GraphQL error"
+            : `HTTP ${response.status}`;
   try {
-    meter(outcome, response?.headers);
+    meter(outcome, response?.headers, cause);
   } catch {
     /* Metrics cannot change a provider result. */
   }
@@ -260,7 +276,8 @@ export async function readProviderResponse(
       }
       report(options.meter, response);
     } catch (error) {
-      report(options.meter, response);
+      // A response whose body failed to arrive or parse still answered.
+      report(options.meter, response, false, undefined, response !== undefined);
       if (options.signal?.aborted) break;
       if (response && error instanceof SyntaxError) {
         throw new ProviderError("invalid-response", response.status);
@@ -467,7 +484,7 @@ export async function sendProviderWrite(
       report(options.meter, response, true, data);
       return { status: response.status, data };
     } catch {
-      report(options.meter, response);
+      report(options.meter, response, false, undefined, true);
       // The provider accepted the write, but its answer can't be read.
       throw new ProviderWriteError("invalid-response", response.status, {
         uncertain: true,
