@@ -6188,7 +6188,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
       expect(pathname).toMatch(/^\/app\/installations\/(10|20)\/access_tokens$/);
       const body = JSON.parse(String(init.body));
       const expires_at = new Date(f.parts.now!() + 3_600_000).toISOString();
-      if (body.permissions.metadata) {
+      if (body.permissions.metadata && !body.repository_ids) {
         expect(body).toEqual({ permissions: { metadata: "read" } });
         return Response.json({ token: "metadata-" + pathname.split("/")[3], expires_at });
       }
@@ -6238,7 +6238,7 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   await token(1, "repo-jit");
   await token(2, "org-jit");
   expect(requests).toEqual([
-    { repository_ids: [1], permissions: { actions: "read" } },
+    { repository_ids: [1], permissions: { actions: "read", metadata: "read" } },
     { repository_ids: [1], permissions: { administration: "write" } },
     { repository_ids: [2], permissions: { organization_self_hosted_runners: "write" } },
   ]);
@@ -6395,7 +6395,7 @@ test("GitHub webhook acknowledges a durable job before run discovery, dedupes an
     const path = new URL(url).pathname;
     calls.push(path);
     if (path === "/app/installations/20/access_tokens") {
-      expect(JSON.parse(String(init.body))).toEqual({ permissions: { actions: "read" }, repository_ids: [2] });
+      expect(JSON.parse(String(init.body))).toEqual({ permissions: { actions: "read", metadata: "read" }, repository_ids: [2] });
       return Response.json({ token: "read-jobs", expires_at: "2030-01-01T00:00:00Z" });
     }
     expect(new Headers(init.headers).get("Authorization")).toBe("Bearer read-jobs");
@@ -7484,4 +7484,109 @@ test("GitHub policy enriches a polled attempt once and reuses the evidence for s
   await renewFor(f, 60);
   await f.githubApp.processPending();
   expect(checks).toBe(1);
+});
+
+test("GitHub policy verifies the exact fork PR when the run omits links and rejects inconsistent heads", async () => {
+  const sha = "a".repeat(40);
+  const pull = { number: 11, head: { repo: { id: 99 }, sha, ref: "feature" }, base: { repo: { id: 2 } },
+    user: { login: "author" }, author_association: "MEMBER" };
+  const wrongHead = { ...pull, head: { ...pull.head, repo: { id: 2 } } };
+  const answers = [
+    [pull], [pull, { ...pull, number: 12 }], [wrongHead],
+    [{ ...pull, head: { ...pull.head, sha: "b".repeat(40) } }],
+    [{ ...pull, base: { repo: { id: 3 } } }], [{ ...pull, head: { ...pull.head, ref: "other" } }],
+  ];
+  const lookups: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) return JSON.parse(String(init.body)).permissions.pull_requests
+      ? Response.json({ token: "read-pulls", expires_at: "2030-01-01T00:00:00Z" }) : pollToken();
+    if (url.includes("/commits/")) {
+      lookups.push(url + " " + new Headers(init.headers).get("Authorization"));
+      return Response.json(answers[lookups.length - 1]);
+    }
+    if (url.endsWith("/pulls/11")) return Response.json(wrongHead);
+    const id = Number(url.split("/").at(-3));
+    return Response.json({ id, run_attempt: 2, repository: { id: 2 }, event: "pull_request", actor: { login: "rerunner" },
+      head_repository: { id: 99 }, head_sha: sha, head_branch: "feature",
+      pull_requests: id === 110 ? [wrongHead] : id === 111 ? [{ number: 11, head: pull.head, base: pull.base }] : [] });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const post = async (run: number) => {
+    const fields = { id: run + 100, run_id: run, labels: ["self-hosted", "linux", "x64", "magickites"] };
+    await f.post("workflow_job", jobPayload("queued", fields));
+    await f.githubApp.processPending();
+  };
+  await post(100);
+  const state = () => f.observe.query("SELECT trigger_actor, is_fork, policy_result FROM github_policy ORDER BY job_id").all();
+  const allowed = { trigger_actor: "author", is_fork: 1, policy_result: "allowed" };
+  expect(state()).toEqual([allowed]);
+  expect(f.observe.query("SELECT state FROM dispatch_queue").get()).toEqual({ state: "waiting" });
+  f.observe.run("UPDATE pools SET fork_policy = 'require-approval'");
+  expect(state()).toEqual([{ ...allowed, policy_result: "needs-approval" }]);
+  f.observe.run("UPDATE pools SET fork_policy = NULL");
+  for (const run of [101, 102, 103, 104, 105, 110, 111]) await post(run);
+  expect(lookups).toEqual(answers.map(() => "https://api.github.com/repos/team/app/commits/" + sha + "/pulls?per_page=2 Bearer read-pulls"));
+  expect(state()).toEqual([allowed, ...Array(7).fill({ trigger_actor: null, is_fork: 1, policy_result: "blocked-actor" })]);
+});
+
+test("GitHub policy retries temporary collaborator failures and caches only definitive answers", async () => {
+  const requested: unknown[] = [];
+  const checks: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) {
+      requested.push(JSON.parse(String(init.body)));
+      return pollToken();
+    }
+    if (url.endsWith("/collaborators/dev")) {
+      checks.push(new Headers(init.headers).get("Authorization")!);
+      if (checks.length === 3) throw new Error("temporary network outage");
+      return new Response(null, { status: [503, 429, 0, 403, 204][checks.length - 1] });
+    }
+    return Response.json({ id: 456, run_attempt: 2, event: "push", actor: { login: "dev" } });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  await f.post("workflow_job", jobPayload("queued", { labels: ["self-hosted", "linux", "x64", "magickites"] }));
+  await f.githubApp.processPending();
+  const result = () => f.observe.query("SELECT policy_result, evidence_event FROM github_policy").get();
+  for (const minutes of [1, 2, 4, 8]) {
+    expect(result()).toEqual({ policy_result: "checking", evidence_event: null });
+    await f.githubApp.processPending();
+    f.advance(minutes * 60_000);
+    await f.githubApp.processPending();
+  }
+  expect(result()).toEqual({ policy_result: "allowed", evidence_event: "push" });
+  expect(checks).toEqual(Array(5).fill("Bearer read-jobs"));
+  expect(requested).toEqual([{ permissions: { actions: "read", metadata: "read" }, repository_ids: [2] }]);
+});
+
+test("GitHub policy retries a temporary fork lookup outage without persisting an unknown author", async () => {
+  const sha = "c".repeat(40);
+  let tokens = 0, reads = 0;
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) {
+      if (JSON.parse(String(init.body)).permissions.pull_requests && ++tokens === 1) return new Response(null, { status: 503 });
+      return pollToken();
+    }
+    if (url.includes("/commits/")) {
+      if (++reads === 1) return new Response(null, { status: 403, headers: { "Retry-After": "60" } });
+      return Response.json([{ number: 8, base: { repo: { id: 2 } }, head: { repo: { id: 99 }, sha },
+        user: { login: "member" }, author_association: "MEMBER" }]);
+    }
+    return Response.json({ id: 456, run_attempt: 2, event: "pull_request", head_repository: { id: 99 },
+      head_sha: sha, pull_requests: [] });
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  await f.post("workflow_job", jobPayload("queued", { labels: ["self-hosted", "linux", "x64", "magickites"] }));
+  await f.githubApp.processPending();
+  const result = () => f.observe.query("SELECT policy_result, trigger_actor FROM github_policy").get();
+  for (const minutes of [1, 2]) {
+    expect(result()).toEqual({ policy_result: "checking", trigger_actor: null });
+    f.advance(minutes * 60_000);
+    await f.githubApp.processPending();
+  }
+  expect(result()).toEqual({ policy_result: "allowed", trigger_actor: "member" });
+  expect([tokens, reads]).toEqual([2, 2]);
 });

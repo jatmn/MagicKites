@@ -8,6 +8,7 @@ import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncIn
 import { routeChanges, unroutedJobs, validForkPolicy } from "../../../packages/control/store/github-routes.ts";
 import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending, schedulePolicy } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, workflowIdentity, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
+import { ProviderError } from "../../../packages/providers/http.ts";
 import { createGitHubReconciler } from "./github-reconcile.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -56,8 +57,10 @@ export function createGitHubApp(options: {
     tokens.set(key, request);
     try {
       return (await request).token;
-    } catch {
+    } catch (error) {
       tokens.delete(key);
+      // The policy lookup distinguishes a refused optional permission from a temporary outage.
+      if (purpose === "pulls" && error instanceof ProviderError) throw error;
       throw new Error("GitHub repository unavailable");
     }
   }

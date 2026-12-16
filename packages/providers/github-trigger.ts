@@ -1,4 +1,4 @@
-import { ProviderError, readProviderJson, type ProviderFetch } from "./http.ts";
+import { ProviderError, readProviderJson, readProviderResponse, type ProviderFetch } from "./http.ts";
 
 interface Author {
   user?: { login?: string };
@@ -6,7 +6,7 @@ interface Author {
 }
 interface Pull extends Author {
   number?: number;
-  head?: { repo?: { id?: number } };
+  head?: { repo?: { id?: number }; sha?: string; ref?: string };
   base?: { repo?: { id?: number } };
 }
 export interface TriggerRun {
@@ -17,6 +17,8 @@ export interface TriggerRun {
   triggering_actor?: { login?: string };
   repository?: { id?: number };
   head_repository?: { id?: number };
+  head_sha?: string;
+  head_branch?: string;
   pull_requests?: Pull[];
   comment?: Author;
   review?: Author;
@@ -45,17 +47,41 @@ export async function triggerEvidence(run: TriggerRun, repository: number, url: 
   if (["push", "workflow_dispatch", "schedule"].includes(run.event)) {
     fork = head === undefined ? false : fromHead(head);
   } else if (run.event === "pull_request" || run.event === "pull_request_target") {
-    let pull = linked;
-    if (pull && (!login(pull.user) || !association(pull)) && Number.isSafeInteger(pull.number) && pull.number! > 0) {
+    const linkedHead = linked?.head?.repo?.id;
+    const agrees = (pull: Pull) => pull.base?.repo?.id === repository &&
+      fromHead(pull.head?.repo?.id) !== null &&
+      (head === undefined || pull.head?.repo?.id === head) &&
+      (linkedHead === undefined || pull.head?.repo?.id === linkedHead);
+    let pull = linked && agrees(linked) ? linked : undefined;
+    const number = linked?.number;
+    const lookupNumber = Number.isSafeInteger(number) && number! > 0 && (!login(pull?.user) || !association(pull))
+      && (linked?.base?.repo?.id === undefined || linked.base.repo.id === repository)
+      && (head === undefined || linkedHead === undefined || head === linkedHead);
+    // Fork runs can omit the link. A branch name or a run actor alone
+    // cannot identify the author. Reject ambiguous commit associations.
+    const sha = run.head_sha;
+    const lookupCommit = run.event === "pull_request" && !run.pull_requests?.length && fromHead(head) !== null
+      && typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
+    if (lookupNumber || lookupCommit) {
+      const path = lookupNumber ? "/pulls/" + number : "/commits/" + sha + "/pulls?per_page=2";
       try {
-        const details = await readProviderJson({ fetch, signal, headers: await pullHeaders(), retry: false,
-          url: new URL(url + "/pulls/" + pull.number) }) as Pull;
-        if (details?.number === pull.number && details.base?.repo?.id === repository) pull = details;
-      } catch {
-        // Missing optional Pull requests permission cannot establish authorship.
+        const result = await readProviderResponse({
+          fetch, signal, headers: await pullHeaders(), retry: false, url: new URL(url + path),
+        });
+        if (lookupNumber) {
+          const details = result.data as Pull;
+          pull = details?.number === number && agrees(details) ? details : undefined;
+        } else if (Array.isArray(result.data) && result.data.length === 1 && !result.headers.has("link")) {
+          const candidate = result.data[0] as Pull;
+          if (candidate && agrees(candidate) && candidate.head?.sha === sha &&
+              (!run.head_branch || candidate.head?.ref === run.head_branch)) pull = candidate;
+        }
+      } catch (error) {
+        // A missing PR or an invalid optional permission leaves the author
+        // unverified. Other failures, including rate limits, must be retried.
+        if (!(error instanceof ProviderError && (error.status === 404 || error.status === 422))) throw error;
       }
     }
-    if (pull?.base?.repo?.id !== undefined && pull.base.repo.id !== repository) pull = undefined;
     actor = login(pull?.user);
     relation = actor ? association(pull) : null;
     fork = fromHead(pull?.head?.repo?.id) ?? (run.event === "pull_request" ? fromHead(head) : null);
@@ -80,8 +106,10 @@ export async function triggerEvidence(run: TriggerRun, repository: number, url: 
       await readProviderJson({ fetch, signal, headers, retry: false, successStatus: 204, discardBody: true,
         url: new URL(url + "/collaborators/" + encodeURIComponent(actor)) });
       relation = "COLLABORATOR";
-    } catch {
-      // No affirmative repository association. Treat as a non-contributor.
+    } catch (error) {
+      // Only a 404 establishes non-membership. Let the durable lookup
+      // schedule retry temporary errors before committing event evidence.
+      if (!(error instanceof ProviderError && error.status === 404)) throw error;
     }
   }
   return { actor, association: relation, fork };

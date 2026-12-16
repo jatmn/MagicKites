@@ -103,15 +103,23 @@ before enabling public repositories. Keep GitHub's own fork approvals enabled.
 The manager looks up the [workflow run attempt](https://docs.github.com/en/rest/actions/workflow-runs)
 with Actions read access. For pull requests it uses the linked PR author and
 head repository. Grant the App **Pull requests → Read-only** so it can look up
-the author when the run includes only the PR number. If there is no unambiguous
-PR, the manager cannot establish the author's association. For comments and
+the author when the run includes only the PR number. If GitHub omits the link
+on a `pull_request` run, the manager checks [pull requests associated with the
+commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit).
+It accepts a single match with the same base and head repositories, head SHA
+and, when supplied, head branch. Missing or conflicting evidence leaves the
+author unknown. **Contributors only** blocks unknown authors. **Require approval**
+holds every fork for a decision, including forks from known members.
+
+For comments and
 reviews it uses the author and association when supplied, or the original
 [run actor](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
 when GitHub omits the comment or review. A rerun does not promote the person
 who requested it to original author. For an identified actor without an
 association, the manager checks [repository collaborator status](https://docs.github.com/en/rest/collaborators/collaborators)
-with Metadata read access. Only a positive result counts. Missing or unavailable
-evidence counts as a non-contributor. Push, schedule and manual dispatch events
+with Metadata read access on the same repository. A 404 counts as a
+non-contributor. Temporary lookup failures keep the job in verification while
+the manager retries with backoff. Push, schedule and manual dispatch events
 on the repository count as base jobs.
 
 Open **Jobs → Held GitHub jobs** to inspect the reason and follow the job link

@@ -101,7 +101,7 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
 
   function repositoryToken(config: AppConfig, installation: number, repository: number, purpose: AppPurpose) {
     const permissions: Record<AppPurpose, Record<string, string>> = {
-      pulls: { pull_requests: "read" }, jobs: { actions: "read" }, "repo-jit": { administration: "write" },
+      pulls: { pull_requests: "read" }, jobs: { actions: "read", metadata: "read" }, "repo-jit": { administration: "write" },
       "org-jit": { organization_self_hosted_runners: "write" },
     };
     return token(config, installation, permissions[purpose], AbortSignal.timeout(5000), repository);
