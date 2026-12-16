@@ -1017,16 +1017,16 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
   }
 
   /**
-   * Job actions force a fresh read. Display reads may get the last snapshot
-   * during a quota pause; claims and the control loop never act on it.
+   * Job actions force a fresh read. The Jobs page may get the last snapshot
+   * during a quota pause; claims, alerts and the control loop never use it.
    */
   async function readLiveJobs(
     callerSignal?: AbortSignal,
     force = false,
     display = false,
   ): Promise<BuildkiteLiveJobsSnapshot | null> {
-    const { listLiveJobs } = options.buildkite;
-    if (!listLiveJobs) return null;
+    if (!options.buildkite.listLiveJobs) return null;
+    const listLiveJobs = options.buildkite.listLiveJobs.bind(options.buildkite);
     if (callerSignal?.aborted) throw new RequestError(503, "jobs-unavailable");
     const time = now();
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
@@ -1431,7 +1431,8 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     await ensureSettingsLoaded();
     const [pools, live] = await Promise.all([
       options.readPools(scope),
-      readLiveJobs(undefined, false, true).catch(() => null),
+      // Oldest-wait alerts measure against now, so they never use an old snapshot.
+      readLiveJobs().catch(() => null),
     ]);
     if (!live) return new Map();
     const time = now();

@@ -1537,6 +1537,17 @@ test("failing live job reads back off, alert only once they repeat, and recover"
   expect(h.route.liveJobsAlert()).toBeNull();
 });
 
+test("live job reads keep the Buildkite client as the method receiver", async () => {
+  const h = await createTestHarness({
+    // Like BuildkiteReadClient, the method needs its object.
+    async listLiveJobs(this: unknown) {
+      if (this === undefined) throw new TypeError("unbound listLiveJobs");
+      return h.liveSnapshot;
+    },
+  });
+  expect((await h.get("/v1/jobs", 100)).status).toBe(200);
+});
+
 test("a GraphQL quota pause shows the last snapshot but claims wait, and job actions read through any backoff", async () => {
   const forced: (boolean | undefined)[] = [];
   let failure: ProviderError | null = null;
@@ -1552,14 +1563,14 @@ test("a GraphQL quota pause shows the last snapshot but claims wait, and job act
   expect(await waiting()).toBeGreaterThan(0);
   failure = new ProviderError("rate-limited", undefined, 120_000);
   h.advance(15_000);
-  // The Jobs page and queue summaries keep the last snapshot during the pause.
+  // The Jobs page keeps the last snapshot during the pause.
   expect(await waiting()).toBeGreaterThan(0);
-  expect(
-    (await h.route.readQueueSummaries({ allPools: true })).size,
-  ).toBeGreaterThan(0);
   expect(forced).toEqual([false, false]);
-  // Claims and the control loop never act on it.
+  // Claims, the control loop and oldest-wait alerts never act on it.
   await expect(h.route.readLiveJobs()).rejects.toMatchObject({ status: 503 });
+  expect(await h.route.readQueueSummaries({ allPools: true })).toEqual(
+    new Map(),
+  );
   // A job action still reads Buildkite, which refreshes the snapshot.
   expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
   expect(forced).toEqual([false, false, true]);
