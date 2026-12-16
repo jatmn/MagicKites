@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { combineGrants, GitHubGrants } from "../manager/auth/grants.ts";
+import { poolCapabilities } from "./settings.ts";
 import { canManageAlert } from "./activity-model.ts";
 import { DashboardNav } from "./dashboard-pages.tsx";
 import { canManagePoolJobs } from "./jobs-model.ts";
@@ -11,6 +13,24 @@ test("Users navigation requires installation user management", () => {
   );
   expect(nav(false)).not.toContain('href="#/users"');
   expect(nav(true)).toContain('href="#/users"');
+});
+
+test("uniform manager grants keep their label and restrict controls to assigned pools", () => {
+  const env = new GitHubGrants("101:manager:linux").summarize(101)!;
+  const direct = combineGrants(null, [{ role: "manager", pool: "linux" }], [])!;
+  for (const session of [env, direct]) {
+    expect(session.role).toBe("manager");
+    expect(session.scopes).toBeUndefined();
+    expect(poolCapabilities(session, "linux")).toContain("scale");
+    expect(poolCapabilities(session, "mac")).toEqual([]);
+    expect(canManagePoolJobs({ ...session, csrfToken: "" }, "mac")).toBe(false);
+  }
+  const all = combineGrants(null, [{ role: "manager", pool: "*" }], [])!;
+  expect(poolCapabilities(all, "mac")).toContain("scale");
+  const admin = combineGrants(null, [{ role: "admin", pool: "linux" }], [])!;
+  const alert = { key: "warn", kind: "test", severity: "warning", message: "Test" } as const;
+  expect(canManageAlert({ ...admin, csrfToken: "" }, { ...alert, poolId: "mac" })).toBe(false);
+  expect(canManageAlert({ ...admin, csrfToken: "" }, alert)).toBe(false);
 });
 
 test("an admin on one pool gets no job or alert controls on a read-only pool", () => {
