@@ -4,12 +4,10 @@ import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/
 import { deriveSizeLabel, isImageDigestPin } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
-import type {
-  BuildkiteAgentStatus,
-  BuildkiteReadClient,
-  BuildkiteRegistration,
-  ListAgentsOptions,
-} from "../../../packages/providers/buildkite.ts";
+import {
+  routingBackendFor, type Registration, type RegistrationListOptions,
+  type RegistrationStatus, type RoutingLookup, type RoutingReads,
+} from "../../../packages/control/routing/backend.ts";
 
 type PoolScope = { readonly allPools: true } | { readonly poolIds: readonly string[] };
 type Overview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
@@ -17,7 +15,7 @@ type Pod = Overview["regions"][number]["pods"][number];
 type AgentSnapshot = Exclude<PoolSnapshot["current"], null>["runners"][number]["pods"][number]["agent"];
 
 interface ObservedAgent {
-  registration: BuildkiteRegistration;
+  registration: Registration;
   snapshot: ReturnType<typeof agentSnapshot>;
   detailed?: boolean;
   direct?: true;
@@ -36,11 +34,11 @@ interface QueueRead {
   completedAt: number | null;
   failed: boolean;
   authError: ProviderAuthIssue | null;
-  listed: Promise<BuildkiteRegistration[] | null>;
+  listed: Promise<Registration[] | null>;
   pending: Promise<void>;
   agents: Map<string, ObservedAgent> | null;
   directReads: Map<string, DirectEvidence>;
-  readStatus(registration: BuildkiteRegistration): Promise<BuildkiteAgentStatus | null>;
+  readStatus(registration: Registration): Promise<RegistrationStatus | null>;
 }
 
 interface LastGoodQueue {
@@ -73,13 +71,12 @@ interface PoolObservation {
 }
 
 type StartDirect = (pod: string, id: string) =>
-  ((registration: BuildkiteRegistration | null | undefined) => boolean) | undefined;
+  ((registration: Registration | null | undefined) => boolean) | undefined;
 
 export interface FleetSources {
   store: { listPools(selection: PoolSelection): PoolRecord[] | Promise<PoolRecord[]> };
   bunny: Pick<BunnyClient, "getOverview">;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus"> &
-    Partial<Pick<BuildkiteReadClient, "getAgentStatuses">>;
+  buildkite: RoutingReads & RoutingLookup;
   now?: () => number;
   log?: (event: string, detail: { error: string }) => void;
   /** Viewers share one finished provider observation per pool for this long. */
@@ -133,7 +130,7 @@ export function isBunnyReadyStatus(status: string): boolean {
   return readyStatuses.has(status.toLowerCase());
 }
 
-function connection(state: BuildkiteRegistration["connectionState"]) {
+function connection(state: Registration["connectionState"]) {
   if (state === "connected" || state === "stopping") return "connected" as const;
   return offlineStates.has(state) ? "offline" as const : "unknown" as const;
 }
@@ -149,8 +146,8 @@ function sameRunnerInputs(before: readonly RunnerRecord[], after: readonly Runne
 }
 
 function agentSnapshot(
-  registration: BuildkiteRegistration,
-  status: BuildkiteAgentStatus | null,
+  registration: Registration,
+  status: RegistrationStatus | null,
 ): Exclude<AgentSnapshot, "unknown" | null> {
   const detailedConnection = status ? connection(status.connectionState) : "unknown";
   const connected = detailedConnection === "unknown" ? connection(registration.connectionState) : detailedConnection;
@@ -246,10 +243,10 @@ export function createFleetReader(sources: FleetSources) {
 
   async function observeAgents(
     pool: PoolRecord,
-    onBackgroundComplete: (registrations: BuildkiteRegistration[]) => void,
-  ): Promise<{ registrations: BuildkiteRegistration[] | null; authError: ProviderAuthIssue | null }> {
+    onBackgroundComplete: (registrations: Registration[]) => void,
+  ): Promise<{ registrations: Registration[] | null; authError: ProviderAuthIssue | null }> {
     try {
-      const listOptions: ListAgentsOptions = {
+      const listOptions: RegistrationListOptions = {
         firstPageTimeoutMs: 2_000,
         totalBudgetMs: 4_000,
         maxPages: 5,
@@ -257,7 +254,7 @@ export function createFleetReader(sources: FleetSources) {
           onBackgroundComplete(all.filter((registration) => registration.queue === pool.queueKey));
         },
       };
-      const registrations = await sources.buildkite.listAgents(pool.queueId, listOptions);
+      const registrations = await routingBackendFor(pool).listRegistrations(sources, pool.queueId, listOptions);
       return {
         registrations: registrations.filter((registration) => registration.queue === pool.queueKey),
         authError: null,
@@ -272,7 +269,7 @@ export function createFleetReader(sources: FleetSources) {
     pool: PoolRecord,
     appId: string | null,
     podId: string,
-    registrations: readonly BuildkiteRegistration[] | null,
+    registrations: readonly Registration[] | null,
     known: ReadonlyMap<string, string>,
     remember: (pod: string, id?: string, listed?: true) => void,
     queue: QueueRead,
@@ -282,8 +279,8 @@ export function createFleetReader(sources: FleetSources) {
     if (appId === null) return;
     const key = podKey(appId, podId);
     const knownId = known.get(key);
-    const matches = registrations?.filter((registration) =>
-      registration.bunnyAppId === appId && registration.bunnyPodId === podId);
+    const routing = routingBackendFor(pool);
+    const matches = registrations?.filter((registration) => routing.matchesPod(registration, appId, podId));
     // A failed or ambiguous list cannot replace a previously matched registration.
     if (!matches || matches.length > 1) {
       if (knownId) remember(key, knownId);
@@ -307,9 +304,8 @@ export function createFleetReader(sources: FleetSources) {
     // A transient or superseded lookup leaves the known ID available for retry.
     remember(key, knownId);
     try {
-      const registration = await sources.buildkite.getAgent(knownId);
-      if (registration.bunnyAppId !== appId || registration.bunnyPodId !== podId ||
-          registration.queue !== pool.queueKey) {
+      const registration = await routing.readRegistration(sources, knownId);
+      if (!routing.matchesPod(registration, appId, podId) || registration.queue !== pool.queueKey) {
         if (finish(null)) remember(key);
         return;
       }
@@ -395,11 +391,12 @@ export function createFleetReader(sources: FleetSources) {
     const cached = queueReads.get(key);
     if (cached) return cached;
 
-    const statuses = new Map<string, Promise<BuildkiteAgentStatus | null>>();
-    function readStatus(registration: BuildkiteRegistration) {
+    const routing = routingBackendFor(pool);
+    const statuses = new Map<string, Promise<RegistrationStatus | null>>();
+    function readStatus(registration: Registration) {
       let status = statuses.get(registration.id);
       if (!status) {
-        status = sources.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+        status = routing.status(sources, registration).catch((error: unknown) => {
           logReadFailure("fleet-buildkite-status-error", error);
           return null;
         }).then((value) => {
@@ -415,7 +412,7 @@ export function createFleetReader(sources: FleetSources) {
       return status;
     }
 
-    const mergeAgents = (registrations: BuildkiteRegistration[]) => {
+    const mergeAgents = (registrations: Registration[]) => {
       const map = queue.agents ?? new Map<string, ObservedAgent>();
       for (const registration of registrations) {
         if (connection(registration.connectionState) !== "connected") continue;
@@ -449,9 +446,10 @@ export function createFleetReader(sources: FleetSources) {
         if (queueReads.get(key) !== queue) return;
         const batch = candidates.slice(index, index + queueStatusBatchSize);
         const batchable = batch.filter(({ registration }) => !statuses.has(registration.id));
-        if (sources.buildkite.getAgentStatuses && batchable.length > 1) {
+        const batchStatus = routing.batchStatus(sources);
+        if (batchStatus && batchable.length > 1) {
           const registrations = batchable.map(({ registration }) => registration);
-          const list = await sources.buildkite.getAgentStatuses(registrations).catch((error: unknown) => {
+          const list = await batchStatus(registrations).catch((error: unknown) => {
             logReadFailure("fleet-buildkite-status-error", error);
             return null;
           });
@@ -493,7 +491,7 @@ export function createFleetReader(sources: FleetSources) {
     const read = evidence;
     const version = ++read.issued;
     read.pending.add(version);
-    return (registration: BuildkiteRegistration | null | undefined): boolean => {
+    return (registration: Registration | null | undefined): boolean => {
       read.pending.delete(version);
       // A transient error supplies no connection state. Definitive results
       // from this snapshot are ordered by dispatch, even when it is detached.

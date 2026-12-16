@@ -1,4 +1,4 @@
-import type { BuildkiteReadClient } from "../../providers/buildkite.ts";
+import { routingBackendFor, type RoutingJobReads } from "../routing/backend.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 import {
   analyticsSampleMs,
@@ -12,7 +12,7 @@ import type { LeaseIdentity } from "../store/contracts.ts";
 export interface AnalyticsCollection {
   store: BatchRunner;
   lease(): LeaseIdentity | null;
-  buildkite: Pick<BuildkiteReadClient, "getAgentJobs">;
+  buildkite: RoutingJobReads;
   now(): number;
   log?: (event: string, detail: Record<string, string>) => void;
 }
@@ -21,7 +21,8 @@ export interface AnalyticsCollection {
 const readsPerSlot = 8;
 
 /** Independent of scaling. Scope each provider read to a recently matched managed registration. */
-export async function collectAnalyticsJobs({ store, lease, now, buildkite, log }: AnalyticsCollection): Promise<void> {
+export async function collectAnalyticsJobs(deps: AnalyticsCollection): Promise<void> {
+  const { store, lease, now, log } = deps;
   const held = lease();
   const at = now();
   if (!held) return;
@@ -37,7 +38,7 @@ export async function collectAnalyticsJobs({ store, lease, now, buildkite, log }
       const agent = agents[(offset + index) % agents.length]!;
       try {
         const readStartedAt = now();
-        const result = await buildkite.getAgentJobs(agent, signal);
+        const result = await routingBackendFor(agent).registrationJobs(deps, agent, signal);
         collected.push({ agent, result, readStartedAt, now: now() });
       } catch (error) {
         const kind = providerErrorKind(error);

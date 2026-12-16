@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SqliteControlStore } from "../store/sqlite.ts";
@@ -15,7 +15,7 @@ import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
 import { collectAnalyticsJobs } from "../loop/analytics.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
-import type { RunnerAppRequest } from "../../providers/bunny.ts";
+import { BunnyWriteClient, type RunnerAppRequest } from "../../providers/bunny.ts";
 import { ProviderError, ProviderWriteError } from "../../providers/http.ts";
 import { advance, pilotGates, runnerResourceWeight, type EngineDependencies } from "./engine.ts";
 import { defaultPodResourceCeiling, podPackingLimitsFromCeiling } from "../store/runner-resources.ts";
@@ -216,6 +216,52 @@ test("names runners from the pool pattern", () => {
   for (const invalid of ["%d", "ci-linux", "ci-%d-%d", "CI-%d", "ci_%d", `${"a".repeat(62)}-%d`]) {
     expect(validNamePattern(invalid)).toBe(false);
   }
+});
+
+test("Buildkite routing preserves the exact Bunny create payload", async () => {
+  const f = await fixture();
+  let body = "";
+  const bunny = new BunnyWriteClient({
+    accessKey: "fixture",
+    fetch: async (_url, init) => {
+      body = String(init.body);
+      return Response.json({ id: "app-1" }, { status: 201 });
+    },
+  });
+  f.deps.bunnyWrite.createRunnerApp = bunny.createRunnerApp.bind(bunny);
+  const scale = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, scale)).outcome).toBe("created");
+  expect(body).toBe(readFileSync(new URL("./fixtures/buildkite-create.json", import.meta.url), "utf8"));
+});
+
+test("Buildkite routing preserves operator pause, resume and drain order and notes", async () => {
+  const f = await fixture();
+  await poolOf(f, 1);
+  const writes: string[] = [];
+  const { pauseAgent, resumeAgent } = f.deps.buildkiteWrite;
+  const { deleteApp } = f.deps.bunnyWrite;
+  f.deps.buildkiteWrite.pauseAgent = (id, request) => {
+    writes.push("pause " + request.note);
+    return pauseAgent(id, request);
+  };
+  f.deps.buildkiteWrite.resumeAgent = id => {
+    writes.push("resume " + id);
+    return resumeAgent(id);
+  };
+  f.deps.bunnyWrite.deleteApp = id => {
+    writes.push("delete " + id);
+    return deleteApp(id);
+  };
+  const target = { runnerId: "runner-1" };
+  const pause = await f.submit("pool-a", "pause-agent", target, target.runnerId);
+  await run(f, pause);
+  await run(f, await f.submit("pool-a", "resume-agent", target, target.runnerId));
+  const drain = await f.submit("pool-a", "scale", { runners: 0 });
+  await run(f, drain, false, 60);
+  expect(writes).toEqual([
+    `pause buildkite-magic-containers/operator/${pause}`, "resume " + f.registrations[0]!.id,
+    `pause buildkite-magic-containers/drain/${drain}`, "delete app-1",
+  ]);
 });
 
 test("scales a pool up one runner at a time and verifies each registration", async () => {

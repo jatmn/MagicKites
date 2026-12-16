@@ -3,7 +3,7 @@ import {
   type PoolActivity, type PoolDemand, type PoolPolicyIssue, type PoolPolicyNotice, type ScalingPolicy,
 } from "../activity/policy.ts";
 import {
-  matchesRunnerRegistration, minSpareWindowMs, missingPilotGates, registrationTimeoutMs, spareFinish, type PilotGate, type Spare,
+  minSpareWindowMs, missingPilotGates, registrationTimeoutMs, spareFinish, type PilotGate, type Spare,
 } from "../engine/engine.ts";
 import { evaluateBudgets, type PoolBudget } from "./budget.ts";
 import { evaluateSchedule, parseSchedule, resolveAvailability, type ScheduleState } from "../schedule/schedule.ts";
@@ -36,7 +36,9 @@ import {
   type LoopPool,
   type RunnerActivityUpdate,
 } from "../store/loop.ts";
-import type { BuildkiteReadClient, BuildkiteRegistration } from "../../providers/buildkite.ts";
+import {
+  routingBackendFor, type Registration, type RegistrationStatus, type RoutingDemand, type RoutingReads,
+} from "../routing/backend.ts";
 import type { AnalyticsRunnerSample } from "../store/analytics-collection.ts";
 import { providerErrorKind } from "../../providers/http.ts";
 
@@ -67,7 +69,7 @@ export interface LoopDependencies {
   readPodPackingLimits?: () => Promise<PodPackingLimits>;
   store: BatchRunner & { submitOperation(command: OperationSubmission): MaybePromise<OperationSubmissionResult> };
   lease(): LeaseIdentity | null;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgentStatus"> & Partial<Pick<BuildkiteReadClient, "getQueueDemand" | "getAgentStatuses">>;
+  buildkite: RoutingReads & RoutingDemand;
   /** Optional Bunny read client used to record pod evictions, check sidecar health/digests, and replace failing runners. */
   bunny?: Pick<BunnyClient, "getOverview"> & Partial<Pick<BunnyClient, "getApp">>;
   /** BK_BUNNY_WRITES. With writes off, the loop observes but submits nothing. */
@@ -160,15 +162,16 @@ async function observe(
   deps: LoopDependencies,
   pool: LoopPool,
   previous: StoredPoolActivity | null,
-  queueAgentsCache?: Map<string, Promise<BuildkiteRegistration[]>>,
+  queueAgentsCache?: Map<string, Promise<Registration[]>>,
   bunnyCache?: BunnyPassCache,
 ): Promise<Observed> {
-  let registrations: BuildkiteRegistration[] | null = null;
+  const routing = routingBackendFor(pool);
+  let registrations: Registration[] | null = null;
   let readFailure: Observed["readFailure"];
   try {
     let pending = queueAgentsCache?.get(pool.queueId);
     if (!pending) {
-      pending = deps.buildkite.listAgents(pool.queueId);
+      pending = routing.listRegistrations(deps, pool.queueId);
       queueAgentsCache?.set(pool.queueId, pending);
     }
     registrations = (await pending).filter(({ queue }) => queue === pool.queueKey);
@@ -193,13 +196,13 @@ async function observe(
   let latestFinish: number | null = null;
   const byApp = Map.groupBy(registrations ?? [], ({ bunnyAppId }) => bunnyAppId);
   // Overlap independent reads, then apply observations in runner order.
-  type StatusResult = Awaited<ReturnType<LoopDependencies["buildkite"]["getAgentStatus"]>> | null;
+  type StatusResult = RegistrationStatus | null;
   const observations: Array<{
     runner: LoopPool["runners"][number];
-    matches: BuildkiteRegistration[];
-    registration: BuildkiteRegistration | null;
+    matches: Registration[];
+    registration: Registration | null;
     status: StatusResult;
-    packedRegs?: Array<{ registration: BuildkiteRegistration; status: StatusResult }>;
+    packedRegs?: Array<{ registration: Registration; status: StatusResult }>;
   }> = [];
   for (let i = 0; i < pool.runners.length; i += statusBatchSize) {
     const batch = pool.runners.slice(i, i + statusBatchSize);
@@ -215,11 +218,12 @@ async function observe(
         : matches.length > 1
           ? matches.find((m) => m.name === runner.plannedName && m.connectionState === "connected") ?? null
           : null;
-      return { runner, matches, registration, connected: null as BuildkiteRegistration[] | null };
+      return { runner, matches, registration, connected: null as Registration[] | null };
     });
     const toQuery = entries.flatMap((e) => e.connected ? e.connected : e.registration ? [e.registration] : []);
-    if (deps.buildkite.getAgentStatuses && toQuery.length > 1) {
-      const statuses = await deps.buildkite.getAgentStatuses(toQuery).catch((error: unknown) => {
+    const batchStatus = routing.batchStatus(deps);
+    if (batchStatus && toQuery.length > 1) {
+      const statuses = await batchStatus(toQuery).catch((error: unknown) => {
         deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
         return [];
       });
@@ -243,7 +247,7 @@ async function observe(
     observations.push(...await Promise.all(entries.map(async ({ runner, matches, registration, connected }) => {
       if (connected) {
         const packedRegs = await Promise.all(connected.map(async (reg) => {
-          const st = await deps.buildkite.getAgentStatus(reg).catch((error: unknown) => {
+          const st = await routing.status(deps, reg).catch((error: unknown) => {
             readFailure = "agent-status";
             deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
             return null;
@@ -252,7 +256,7 @@ async function observe(
         }));
         return { runner, matches, registration, status: packedRegs[0]?.status ?? null, packedRegs };
       }
-      const status = registration ? await deps.buildkite.getAgentStatus(registration).catch((error: unknown) => {
+      const status = registration ? await routing.status(deps, registration).catch((error: unknown) => {
         readFailure = "agent-status";
         deps.log?.("loop-buildkite-agent-status-error", { pool: pool.poolId, error: providerErrorKind(error) });
         return null;
@@ -319,7 +323,7 @@ async function observe(
       }
       if (!allReadable) continue;
       sample.activity = anyBusy ? "busy" : anyPaused ? "paused" : "idle";
-      if (registration && matchesRunnerRegistration(registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion)) {
+      if (registration && routing.isReady(registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion)) {
         sample.agent = { id: registration.id, graphqlId: registration.graphqlId };
         if (registration.bunnyRegion) sample.region = registration.bunnyRegion;
       }
@@ -350,7 +354,7 @@ async function observe(
     // A timed-out release upgrade still requires its separate smoke proof.
     if (runner.state === "starting" && (runner.registrationTimeout === "scale" ||
         (runner.abandonedScale && !runner.registrationTimeout && matches.length === 1)) &&
-        matches.some((registration) => matchesRunnerRegistration(
+        matches.some((registration) => routing.isReady(
           registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion,
         ))) {
       recoveredRegistrations.push({ runnerId: runner.runnerId, appId: runner.appId });
@@ -360,7 +364,7 @@ async function observe(
       continue;
     }
     sample.activity = status.activity.kind === "busy" ? "busy" : status.paused ? "paused" : "idle";
-    if (matchesRunnerRegistration(registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion)) {
+    if (routing.isReady(registration, runner.appId, pool.queueKey, runner.releaseVersion ?? pool.desiredVersion)) {
       sample.agent = { id: registration.id, graphqlId: registration.graphqlId };
       if (registration.bunnyRegion) sample.region = registration.bunnyRegion;
     }
@@ -748,7 +752,7 @@ export async function runPass(deps: LoopDependencies): Promise<PoolPassResult[]>
     ? await deps.readPodPackingLimits().catch(() => undefined)
     : undefined);
   const results: PoolPassResult[] = [];
-  const queueAgentsCache = new Map<string, Promise<BuildkiteRegistration[]>>();
+  const queueAgentsCache = new Map<string, Promise<Registration[]>>();
   const bunnyCache: BunnyPassCache = { overviews: new Map(), apps: new Map() };
   // Read independent pools in pairs. Decisions, submissions and writes remain
   // in pool order. Never leave an observation running beyond this pass.
@@ -858,7 +862,7 @@ async function passPool(
     if (policy.mode === "queue" && availability.open && !budget.shutdown && !pool.fleetStop &&
         !(availability.source === "override" && availability.target !== null)) {
       try {
-        const sample = pool.sharedQueue ? undefined : await deps.buildkite.getQueueDemand?.(pool, AbortSignal.timeout(4_000));
+        const sample = pool.sharedQueue ? undefined : await routingBackendFor(pool).demand(deps, pool, 4_000);
         const checkedAt = deps.now();
         if (sample && sample.at <= checkedAt && checkedAt - sample.at <= poolObservationFreshnessMs) {
           const continuous = previous?.queueIdleSince !== undefined &&

@@ -18,7 +18,10 @@ import {
   type OperationPhase,
   type OperationStep,
 } from "../store/operations.ts";
-import type { BuildkiteReadClient, BuildkiteRegistration, BuildkiteWriteClient } from "../../providers/buildkite.ts";
+import {
+  routingBackendFor, type Registration, type RegistrationStatus, type RoutingBackend,
+  type RoutingLookup, type RoutingReads, type RoutingWrites,
+} from "../routing/backend.ts";
 import { allContainersMatchDigests, isBunnyContainerReady, type BunnyClient, type BunnyWriteClient } from "../../providers/bunny.ts";
 import { providerFailure, ProviderError, providerErrorKind as errorKind, ProviderWriteError } from "../../providers/http.ts";
 import type { UpgradeSmoke, UpgradeSmokeTarget } from "../../providers/upgrade-smoke.ts";
@@ -90,9 +93,8 @@ export interface EngineDependencies {
   lease(): LeaseIdentity | null;
   bunny: Pick<BunnyClient, "listApps" | "getApp" | "getOverview">;
   bunnyWrite: Pick<BunnyWriteClient, "createRunnerApp" | "deleteApp">;
-  buildkite: Pick<BuildkiteReadClient, "listAgents" | "getAgent" | "getAgentStatus"> &
-    Partial<Pick<BuildkiteReadClient, "getAgentStatuses">>;
-  buildkiteWrite: Pick<BuildkiteWriteClient, "pauseAgent" | "resumeAgent">;
+  buildkite: RoutingReads & RoutingLookup;
+  buildkiteWrite: RoutingWrites;
   upgradeSmoke?: UpgradeSmoke;
   /** Decrypt a pool's agent token for a runner's environment. */
   openAgentToken(poolId: string, sealed: Uint8Array): Promise<string>;
@@ -281,6 +283,7 @@ export async function advance(deps: EngineDependencies, operationId: string): Pr
 }
 
 class Stepper {
+  readonly routing: RoutingBackend;
   generation: number;
   phase: OperationPhase;
 
@@ -290,6 +293,7 @@ class Stepper {
     readonly state: EngineState,
     readonly now: number,
   ) {
+    this.routing = routingBackendFor(state.pool);
     this.generation = state.operation.generation;
     this.phase = state.operation.phase;
   }
@@ -427,13 +431,7 @@ export function allPodContainersReady(
   });
 }
 
-/** A connected registration proves readiness for an ordinary runner on its expected release. */
-export function matchesRunnerRegistration(
-  registration: BuildkiteRegistration, appId: string | null, queueKey: string, release: string,
-): boolean {
-  return appId !== null && registration.bunnyAppId === appId && registration.queue === queueKey &&
-    registration.runnerRelease === release && registration.connectionState === "connected";
-}
+export { matchesRunnerRegistration } from "../routing/backend.ts";
 
 export interface Spare {
   runnerId: string;
@@ -445,7 +443,7 @@ export interface Spare {
 
 /** Compare only the current listing. A missing finish is distinct from a previous timestamp.
  * Invalid or future values and a listed job cannot establish idle evidence. */
-export function spareFinish(registration: BuildkiteRegistration, at: number): number | null | undefined {
+export function spareFinish(registration: Registration, at: number): number | null | undefined {
   if (registration.jobId !== null) return undefined;
   if (registration.lastJobFinishedAt === null) return null;
   const finished = Date.parse(registration.lastJobFinishedAt);
@@ -731,16 +729,16 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
     const retry = (outcome: string) => progress.lastRegistrationOutcome === outcome
       ? step.later(now + pollMs, outcome)
       : step.wait("verify", { ...progress, lastRegistrationOutcome: outcome }, now + pollMs, outcome);
-    let registrations: BuildkiteRegistration[];
+    let registrations: Registration[];
     try {
-      registrations = await deps.buildkite.listAgents(pool.queueId);
+      registrations = await step.routing.listRegistrations(deps, pool.queueId);
     } catch (error) {
       return retry(`registration-unknown-${errorKind(error)}`);
     }
     // Verify against the release the runner was created with, even if the pool changed pins.
     const release = runner.releaseVersion ?? pool.desiredVersion;
     const expectedAgents = runnerCapacity(runner);
-    const matches = registrations.filter((registration) => matchesRunnerRegistration(registration, runner.appId, pool.queueKey, release));
+    const matches = registrations.filter((registration) => step.routing.isReady(registration, runner.appId, pool.queueKey, release));
     const registered = matches.length >= expectedAgents ? matches[0] : undefined;
     if (registered) {
       if (pool.extraContainers?.length) {
@@ -1087,9 +1085,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       },
       environment: {
         ...remoteBuilderEnv,
-        BUILDKITE_AGENT_TOKEN: agentToken,
-        BUILDKITE_AGENT_QUEUE: pool.queueKey,
-        BUILDKITE_AGENT_NAME: plannedName,
+        ...step.routing.bootstrapEnvironment(agentToken, pool.queueKey, plannedName),
         ...(jobCpuMillis === undefined ? {} : { BK_BUNNY_JOB_CPU_MILLIS: String(jobCpuMillis) }),
         ...(jobMemoryMiB === undefined ? {} : { BK_BUNNY_JOB_MEMORY_MIB: String(jobMemoryMiB) }),
         ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
@@ -1147,14 +1143,14 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
   let target = progress.target;
   if (progress.triggerPending) {
     // Only an unsent trigger can use a fresh registration. A sent build is read back against its committed target.
-    let registrations: BuildkiteRegistration[];
+    let registrations: Registration[];
     try {
-      registrations = await deps.buildkite.listAgents(state.pool.queueId);
+      registrations = await step.routing.listRegistrations(deps, state.pool.queueId);
     } catch (error) {
       return step.later(now + reconcileMs, `upgrade-smoke-agent-read-${errorKind(error)}`);
     }
     const release = runner.releaseVersion ?? state.pool.desiredVersion;
-    const matches = registrations.filter((agent) => matchesRunnerRegistration(agent, target.appId, state.pool.queueKey, release));
+    const matches = registrations.filter((agent) => step.routing.isReady(agent, target.appId, state.pool.queueKey, release));
     const registered = matches[0];
     if (matches.length !== 1 || !registered?.bunnyPodId) return step.later(now + reconcileMs, "upgrade-smoke-pod-unknown");
     target = { ...target, agentId: registered.id, podId: registered.bunnyPodId };
@@ -1262,7 +1258,7 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
     return null;
   });
   if (result === "passed") {
-    const agent = await deps.buildkite.getAgent(progress.target.agentId).catch((error: unknown) => {
+    const agent = await step.routing.readRegistration(deps, progress.target.agentId).catch((error: unknown) => {
       unavailable = `upgrade-smoke-agent-read-${errorKind(error)}`;
       return null;
     });
@@ -1353,9 +1349,9 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
     return step.finish("deferred", "runner-retiring");
   }
 
-  let registrations: BuildkiteRegistration[];
+  let registrations: Registration[];
   try {
-    registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter((registration) =>
+    registrations = (await step.routing.listRegistrations(deps, state.pool.queueId)).filter((registration) =>
       registration.bunnyAppId === runner.appId && registration.queue === state.pool.queueKey);
   } catch {
     return step.later(now + pollMs, "registration-unknown");
@@ -1363,7 +1359,7 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   if (progress.step === "sent") {
     // Read back an uncertain send before deciding anything else.
     const registration = registrations.find(({ id }) => id === progress.agentId);
-    const status = registration && await deps.buildkite.getAgentStatus(registration).catch(() => null);
+    const status = registration && await step.routing.status(deps, registration).catch(() => null);
     if (status && (pausing ? status.paused && status.pausedNote === pauseNote(state.operation.id) : !status.paused)) {
       return step.finish("done", null);
     }
@@ -1390,9 +1386,9 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
   if (deps.now() >= state.operation.deadline) return step.finish("deferred", "deadline");
   try {
     if (pausing) {
-      await deps.buildkiteWrite.pauseAgent(registration.id, { note: pauseNote(state.operation.id), timeoutInMinutes: timeoutMinutes });
+      await step.routing.holdIntake(deps, registration.id, { note: pauseNote(state.operation.id), timeoutInMinutes: timeoutMinutes });
     } else {
-      await deps.buildkiteWrite.resumeAgent(registration.id);
+      await step.routing.releaseIntake(deps, registration.id);
     }
   } catch (error) {
     if (uncertainWrite(error) || !(error instanceof ProviderWriteError)) {
@@ -1400,7 +1396,7 @@ async function agentPause(step: Stepper): Promise<AdvanceResult> {
     }
     if (error.kind === "conflict") {
       // Already paused, not paused, or not connected. Read it to say which.
-      const status = await deps.buildkite.getAgentStatus(registration).catch(() => null);
+      const status = await step.routing.status(deps, registration).catch(() => null);
       if (status && status.paused === pausing) return step.finish("done", pausing ? "already-paused" : "not-paused");
       return step.finish("deferred", "agent-not-connected");
     }
@@ -1450,8 +1446,8 @@ async function reconcile(step: Stepper): Promise<AdvanceResult> {
     if (progress.step !== "sent") return step.reconciled(false, "resolved");
     const pausing = operation.kind === "pause-agent";
     try {
-      const registration = (await deps.buildkite.listAgents(state.pool.queueId)).find(({ id }) => id === progress.agentId);
-      const status = registration && await deps.buildkite.getAgentStatus(registration);
+      const registration = (await step.routing.listRegistrations(deps, state.pool.queueId)).find(({ id }) => id === progress.agentId);
+      const status = registration && await step.routing.status(deps, registration);
       if (status && (pausing ? status.paused && status.pausedNote === pauseNote(operation.id) : !status.paused)) {
         return step.reconciled(false, "effect-confirmed");
       }
@@ -1522,6 +1518,7 @@ function holdsEffect(retirement: RetirementState): boolean {
  * Buildkite's for the registration, counts as absence.
  */
 async function observeDrain(deps: EngineDependencies, state: EngineState, retirement: RetirementState): Promise<DrainObservation> {
+  const routing = routingBackendFor(state.pool);
   const { plan } = retirement;
   const spare = (state.operation.target as { spare?: Spare }).spare;
   const observedAt = deps.now();
@@ -1577,7 +1574,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
     let membership: DrainObservation["membership"] = { complete: false, matchingAgentIds: [] };
     let interveningFinish = false;
     try {
-      const registrations = await deps.buildkite.listAgents(state.pool.queueId);
+      const registrations = await routing.listRegistrations(deps, state.pool.queueId);
       membership = {
         complete: true,
         matchingAgentIds: registrations.filter(({ bunnyAppId }) => bunnyAppId === plan.appId).map(({ id }) => id),
@@ -1587,7 +1584,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
         interveningFinish = spareFinish(listed, observedAt) !== spare.finished;
       }
       if (listed && listed.connectionState === "connected") {
-        const status = await deps.buildkite.getAgentStatus(listed);
+        const status = await routing.status(deps, listed);
         agent = {
           state: "connected",
           agentId: listed.id,
@@ -1607,17 +1604,7 @@ async function observeDrain(deps: EngineDependencies, state: EngineState, retire
             : { state: "unpaused" },
         };
       } else {
-        // The queue list omits disconnected agents. Read the registration itself.
-        try {
-          const direct = await deps.buildkite.getAgent(plan.agentId);
-          const connection = direct.connectionState;
-          agent = connection === "disconnected" || connection === "lost" || connection === "stopped"
-            ? { state: connection, agentId: plan.agentId }
-            : { state: "unknown", agentId: plan.agentId };
-        } catch (error) {
-          // A registration Buildkite no longer has can't take a job.
-          if (error instanceof ProviderError && error.kind === "not-found") agent = { state: "stopped", agentId: plan.agentId };
-        }
+        agent = { state: await routing.cleanupStaleRegistration(deps, plan.agentId), agentId: plan.agentId };
       }
     } catch {
       membership = { complete: false, matchingAgentIds: [] };
@@ -1662,7 +1649,7 @@ export function runnerResourceWeight(limits: RunnerResourceLimits | undefined): 
 async function retirePackedApp(
   step: Stepper,
   runner: EngineRunner,
-  registrations: readonly BuildkiteRegistration[],
+  registrations: readonly Registration[],
   shutdown: boolean,
   progress: Pick<ScaleProgress, "restoreTo" | "manualCleanup" | "replacePacking">,
   finishOnDelete = false,
@@ -1675,25 +1662,25 @@ async function retirePackedApp(
 
   try {
     for (const registration of registrations) {
-      await deps.buildkiteWrite.pauseAgent(registration.id, { note, timeoutInMinutes });
+      await step.routing.holdIntake(deps, registration.id, { note, timeoutInMinutes });
       pausedIds.push(registration.id);
     }
   } catch {
     for (const id of pausedIds) {
-      await deps.buildkiteWrite.resumeAgent(id).catch(() => {});
+      await step.routing.releaseIntake(deps, id).catch(() => {});
     }
     return step.later(now + pollMs, "packed-pod-pause-failed");
   }
 
   // Re-verify EVERY sibling container in the pod is still idle after the pause barrier.
   const rechecked = await Promise.all(
-    registrations.map((registration) => deps.buildkite.getAgentStatus(registration).catch(() => null)),
+    registrations.map((registration) => step.routing.status(deps, registration).catch(() => null)),
   );
   const anyBusy = rechecked.some((status) => !status || status.activity.kind !== "idle");
   if (anyBusy) {
     if (!shutdown) {
       for (const id of pausedIds) {
-        await deps.buildkiteWrite.resumeAgent(id).catch(() => {});
+        await step.routing.releaseIntake(deps, id).catch(() => {});
       }
       return step.later(now + pollMs, "busy-sibling-protected");
     }
@@ -1762,9 +1749,9 @@ async function startPackedRetirement(
       ? step.afterInventoryRead(now + pollMs, "retirement-identity-unknown")
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
-  let registrations: BuildkiteRegistration[];
+  let registrations: Registration[];
   try {
-    registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(
+    registrations = (await step.routing.listRegistrations(deps, state.pool.queueId)).filter(
       (reg) => reg.bunnyAppId === appId && reg.connectionState === "connected",
     );
   } catch {
@@ -1780,7 +1767,7 @@ async function startPackedRetirement(
       : step.later(now + pollMs, "retirement-identity-unknown");
   }
   const statuses = await Promise.all(
-    registrations.map((reg) => deps.buildkite.getAgentStatus(reg).catch(() => null)),
+    registrations.map((reg) => step.routing.status(deps, reg).catch(() => null)),
   );
   if (statuses.some((status) => !status)) {
     return options.inventoryRead
@@ -1836,13 +1823,13 @@ async function chooseRetirement(
   if (!deps.writesEnabled) return step.finish("deferred", "writes-disabled");
   if (!await deps.authorized(state.operation)) return step.finish("deferred", "authorization-revoked");
   if (now >= state.operation.deadline) return step.finish("deferred", "deadline");
-  let registrations: BuildkiteRegistration[];
+  let registrations: Registration[];
   try {
-    registrations = await deps.buildkite.listAgents(state.pool.queueId);
+    registrations = await step.routing.listRegistrations(deps, state.pool.queueId);
   } catch {
     return step.later(now + pollMs, "registration-unknown");
   }
-  type Candidate = { runner: EngineRunner; registration: BuildkiteRegistration; allRegistrations: BuildkiteRegistration[] };
+  type Candidate = { runner: EngineRunner; registration: Registration; allRegistrations: Registration[] };
   const candidates: Candidate[] = [];
   const busy: Candidate[] = [];
   const eligible: Candidate[] = [];
@@ -1886,13 +1873,14 @@ async function chooseRetirement(
     }
   }
   const flatRegistrations = eligible.flatMap((entry) => entry.allRegistrations);
-  const flatStatuses: (Awaited<ReturnType<typeof deps.buildkite.getAgentStatus>> | null)[] = new Array(flatRegistrations.length).fill(null);
+  const flatStatuses: (RegistrationStatus | null)[] = new Array(flatRegistrations.length).fill(null);
   const missingIndices: number[] = [];
-  if (deps.buildkite.getAgentStatuses && flatRegistrations.length > 1) {
+  const batchStatus = step.routing.batchStatus(deps);
+  if (batchStatus && flatRegistrations.length > 1) {
     for (let offset = 0; offset < flatRegistrations.length; offset += 8) {
       const slice = flatRegistrations.slice(offset, offset + 8);
       try {
-        const batch = await deps.buildkite.getAgentStatuses(slice);
+        const batch = await batchStatus(slice);
         for (let j = 0; j < slice.length; j++) flatStatuses[offset + j] = batch[j] ?? null;
       } catch {
         for (let j = 0; j < slice.length; j++) missingIndices.push(offset + j);
@@ -1907,7 +1895,7 @@ async function chooseRetirement(
     await Promise.all(Array.from({ length: workers }, async () => {
       while (cursor < missingIndices.length) {
         const idx = missingIndices[cursor++]!;
-        flatStatuses[idx] = await deps.buildkite.getAgentStatus(flatRegistrations[idx]!).catch(() => null);
+        flatStatuses[idx] = await step.routing.status(deps, flatRegistrations[idx]!).catch(() => null);
       }
     }));
   }
@@ -2032,10 +2020,10 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
     const { deps } = step;
     // Preflight the original before creating anything: a pause someone else
     // holds makes it ineligible, and the pool keeps its size.
-    let registrations: BuildkiteRegistration[];
+    let registrations: Registration[];
     let apps: Awaited<ReturnType<typeof deps.bunny.listApps>>;
     try {
-      registrations = (await deps.buildkite.listAgents(state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
+      registrations = (await step.routing.listRegistrations(deps, state.pool.queueId)).filter(({ bunnyAppId }) => bunnyAppId === runner.appId);
     } catch {
       return step.later(now + pollMs, "replacement-preflight-unknown");
     }
@@ -2054,7 +2042,7 @@ async function retireOne(step: Stepper): Promise<AdvanceResult> {
       return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
     }
     const statuses = await Promise.all(
-      preflightRegs.map((reg) => deps.buildkite.getAgentStatus(reg).catch(() => null)),
+      preflightRegs.map((reg) => step.routing.status(deps, reg).catch(() => null)),
     );
     if (statuses.some((status) => !status)) {
       return step.afterInventoryRead(now + pollMs, "replacement-preflight-unknown");
@@ -2131,11 +2119,11 @@ async function bindRetirement(
   if (!app) return "unknown";
   if (app.containers.length !== 1) return "invalid";
   let identity: { repository: string; digest: string | null; pods: string[] };
-  let registrations: BuildkiteRegistration[];
+  let registrations: Registration[];
   try {
     const [overview, queueRegistrations] = await Promise.all([
       deps.bunny.getOverview(appId),
-      deps.buildkite.listAgents(state.pool.queueId),
+      step.routing.listRegistrations(deps, state.pool.queueId),
     ]);
     identity = {
       repository: repositoryOf(app.containers[0]!.image),
@@ -2259,15 +2247,16 @@ type RunnerHealth = "working" | "not-working" | { error: string };
 async function readRunnerHealth(
   deps: EngineDependencies, state: EngineState, apps: ReadonlySet<string>, firstMatchOnly: boolean,
 ): Promise<RunnerHealth> {
+  const routing = routingBackendFor(state.pool);
   if (!apps.size) return "not-working";
   try {
-    const registrations = await deps.buildkite.listAgents(state.pool.queueId);
+    const registrations = await routing.listRegistrations(deps, state.pool.queueId);
     let unavailable: { error: string } | null = null;
     for (const registration of registrations) {
       if (!registration.bunnyAppId || !apps.has(registration.bunnyAppId) || registration.queue !== state.pool.queueKey ||
           registration.connectionState !== "connected") continue;
       try {
-        const status = await deps.buildkite.getAgentStatus(registration);
+        const status = await routing.status(deps, registration);
         if (status.connectionState === "connected" && !status.paused) return "working";
       } catch (error) {
         unavailable ??= { error: errorKind(error) };
@@ -2561,9 +2550,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       if (dispatchAt >= decision.sendBefore) return skip("dispatch-skipped");
       try {
         if (command.kind === "pause-agent") {
-          await deps.buildkiteWrite.pauseAgent(command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });
+          await step.routing.holdIntake(deps, command.agentId, { note: command.note, timeoutInMinutes: command.timeoutMinutes });
         } else if (command.kind === "resume-agent") {
-          await deps.buildkiteWrite.resumeAgent(command.agentId);
+          await step.routing.releaseIntake(deps, command.agentId);
         } else {
           await deps.bunnyWrite.deleteApp(command.appId);
         }
