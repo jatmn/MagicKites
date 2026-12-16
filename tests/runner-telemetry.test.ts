@@ -445,3 +445,38 @@ test("reports unenforced limit status when configured limits could not be enforc
   const [payload] = f.payloads();
   expect(payload.sample.limitEnforcement).toBe("none");
 });
+
+test("the supervisor rotates before reporting and keeps both credentials out of curl arguments and disk", () => {
+  const f = fixture();
+  const original = "a".repeat(43);
+  const replacement = "b".repeat(43);
+  writeFileSync(join(f.bin, "curl"), `#!/bin/sh
+args="$*"
+input=$(cat)
+case "$args $(env)" in *"${original}"*|*"${replacement}"*) exit 1 ;; esac
+case "$input" in *"X-MagicKites-Runner-Id: runner-a"*"X-MagicKites-App-Id: app-a"*) ;; *) exit 1 ;; esac
+case "$args" in
+    *https://ci.example.test/v1/runner/renew)
+        case $input in *"Bearer ${original}"*) printf 'renew\\n' >> "${f.posts}/requests"; printf %s '${replacement}' ;; esac ;;
+    *https://ci.example.test/v1/runner/telemetry)
+        case $input in *"Bearer ${replacement}"*) printf 'report\\n' >> "${f.posts}/requests"; printf 204 ;; esac ;;
+esac
+`, { mode: 0o755 });
+  const env = {
+    MAGICKITES_MANAGER_URL: "https://ci.example.test", MAGICKITES_RUNNER_ID: "runner-a",
+    MAGICKITES_RUNNER_TOKEN: original, BUNNYNET_MC_APPID: "app-a", BK_BUNNY_TELEMETRY_ROUNDS: "2",
+    BK_BUNNY_TELEMETRY_URL: "", BK_BUNNY_TELEMETRY_TOKEN: "",
+  };
+  expect(f.run({ ...env, MAGICKITES_MANAGER_URL: "http://ci.example.test" }).exitCode).toBe(0);
+  expect(existsSync(join(f.posts, "requests"))).toBe(false);
+  const result = f.run(env);
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString()).toBe("");
+  // The hooks use this file as their telemetry-enabled marker. It must never hold a supervisor token.
+  expect(Bun.spawnSync(["sh", mark, "job-start"], {
+    env: { PATH: process.env.PATH, BK_BUNNY_TELEMETRY_STATE: f.state, BUILDKITE_JOB_ID: job },
+  }).exitCode).toBe(0);
+  expect(readFileSync(join(f.state, "current"), "utf8")).toBe(`${job}\n`);
+  expect(readFileSync(join(f.state, "curl.conf"), "utf8")).toBe("");
+  expect(readFileSync(join(f.posts, "requests"), "utf8")).toBe("renew\nreport\nreport\n");
+});

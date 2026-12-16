@@ -1,4 +1,5 @@
 import { providerErrorKind } from "../../../packages/providers/http.ts";
+import { authenticateRunner, rotateRunnerCredential } from "../../../packages/control/store/runner-credentials.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
 import {
   findTelemetryRunner, podInApp, recordJobResources, type JobResources, type TelemetryRunner,
@@ -201,21 +202,39 @@ export function createTelemetryRoute(options: {
       const authorization = request.headers.get("Authorization") ?? "";
       const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
       if (!tokenPattern.test(token)) throw new Refused(401, "invalid-token");
-      if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
-      const text = await readBody(request);
+      const path = new URL(request.url).pathname;
+      const renew = path === "/v1/runner/renew";
+      if (!renew && !request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json")) throw new Refused(415, "json-required");
+      const text = renew ? "" : await readBody(request);
       const hash = new Uint8Array(new Bun.CryptoHasher("sha256").update(textEncoder.encode(token)).digest());
-      const key = Buffer.from(hash).toString("hex");
-      let runner = options.telemetry.known(key);
-      if (!runner) {
-        if (!options.telemetry.lookup()) {
-          return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "5" } });
+      const proof = {
+        runnerId: request.headers.get("X-MagicKites-Runner-Id") ?? "",
+        appId: request.headers.get("X-MagicKites-App-Id") ?? "",
+        hash,
+      };
+      let runner: TelemetryRunner | null;
+      if (path.startsWith("/v1/runner/")) {
+        if (!podPattern.test(proof.runnerId) || !podPattern.test(proof.appId)) throw new Refused(401, "invalid-token");
+        runner = await authenticateRunner(options.store, proof, "telemetry:write");
+      } else {
+        const key = Buffer.from(hash).toString("hex");
+        runner = options.telemetry.known(key);
+        if (!runner) {
+          if (!options.telemetry.lookup()) {
+            return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "5" } });
+          }
+          runner = await findTelemetryRunner(options.store, hash);
+          if (runner) options.telemetry.remember(key, runner);
         }
-        runner = await findTelemetryRunner(options.store, hash);
-        if (runner) options.telemetry.remember(key, runner);
       }
       if (!runner || !runner.appId) throw new Refused(401, "invalid-token");
       if (!options.telemetry.allow(runner.runnerId)) {
         return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": "5" } });
+      }
+      if (renew) {
+        const next = await rotateRunnerCredential(options.store, proof);
+        if (!next) throw new Refused(401, "invalid-token");
+        return new Response(next);
       }
       let body: Record<string, unknown>;
       try {

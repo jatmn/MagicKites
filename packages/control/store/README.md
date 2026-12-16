@@ -46,6 +46,12 @@ any manager eligible for takeover or rollback requires a queue and token
 for every pool. Switch to GitHub-only routing only after upgrading those
 managers.
 
+`runner_credentials` stores one SHA-256 digest per supervisor runner plus
+its scopes, issue, expiry and revocation times and the preceding digest.
+The database clock determines expiry. Rotation atomically replaces the current
+digest. Runner teardown, app reassignment and pool archival revoke it in the
+same transaction. Buildkite telemetry continues using `telemetry_token_hash`.
+
 Migration 10 adds pool archival. New archives are off by default while a
 pre-archive manager is still eligible for rollback or takeover. Enable
 `BK_BUNNY_POOL_ARCHIVE=on` once every eligible image supports archival. After

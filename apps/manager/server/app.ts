@@ -16,6 +16,8 @@ export interface StaticAsset {
 export interface ManagerAppOptions {
   publicUrl: string;
   extraHosts?: readonly string[];
+  runnerHttpsProxyIps?: readonly string[];
+  runnerFailure?(status: number): void;
   /** GitHub sign-in, logout and `GET /v1/session`. */
   auth(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/fleet`, `GET /v1/pools` and `GET /v1/pools/{id}`. */
@@ -30,7 +32,7 @@ export interface ManagerAppOptions {
   usage: Handler;
   /** `GET /v1/budgets`, budget edits and hold release. */
   budgets: Handler;
-  /** `POST /v1/telemetry`, from runners with their own bearer token. */
+  /** Legacy telemetry and supervisor telemetry/renewal, with runner bearer tokens. */
   telemetry: Handler;
   queueEvent?(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`. */
@@ -193,6 +195,7 @@ function domainRouter(publicUrl: string, extraHosts: readonly string[] = []) {
     const url = new URL(origin);
     url.pathname = incoming.pathname;
     url.search = incoming.search;
+    if (host !== origin.host && url.pathname.startsWith("/v1/runner/")) return json(421, "invalid-host", headers);
     if (host !== origin.host && !url.pathname.startsWith("/v1/") && url.pathname !== "/readyz") {
       const redirect = new Response(null, { status: 307, headers });
       redirect.headers.set("Location", url.href);
@@ -321,10 +324,20 @@ export async function bootstrapWithBackoff<T>(
  */
 export function createManagerApp(options: ManagerAppOptions) {
   const resolve = domainRouter(options.publicUrl, options.extraHosts);
+  const supervisorRequests = new RateLimiter(1200, 60_000);
 
   async function route(request: Request, peer: string): Promise<{ response: Response; cacheable: boolean }> {
     const url = resolve(request);
     if (url instanceof Response) return { response: url, cacheable: false };
+    if (url.pathname.startsWith("/v1/runner/")) {
+      // Check transport before canonicalization. Only an explicitly configured TLS terminator
+      // may assert the original scheme on the private HTTP hop.
+      const proxiedHttps = options.runnerHttpsProxyIps?.includes(peer) && request.headers.get("X-Forwarded-Proto") === "https";
+      if (new URL(request.url).protocol !== "https:" && !proxiedHttps) return { response: json(400, "https-required"), cacheable: false };
+      const wait = supervisorRequests.blockedFor(peer);
+      if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
+      supervisorRequests.hit(peer);
+    }
     const canonical = new Request(url, request);
     // The browser's Origin remains intact for CSRF checks.
     canonical.headers.set("Host", url.host);
@@ -340,7 +353,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card" || path === "/v1/rate-card/retire";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isQueueEvent = path === "/v1/buildkite/events" && options.queueEvent;
-    const isTelemetry = path === "/v1/telemetry";
+    const isTelemetry = path === "/v1/telemetry" || path === "/v1/runner/telemetry" || path === "/v1/runner/renew";
     const isActivity = path === "/v1/activity" || path === "/v1/alerts" ||
       path === "/v1/alerts/acknowledge" || path === "/v1/alerts/dismiss" ||
       /^\/v1\/runners\/[^/]+\/logs$/.test(path);
@@ -419,6 +432,7 @@ export function createManagerApp(options: ManagerAppOptions) {
     // Rebuild the response so every route gets the same headers, including
     // redirects whose own headers may be immutable.
     const { response, cacheable } = result;
+    if (response.status >= 400 && new URL(request.url).pathname.startsWith("/v1/runner/")) options.runnerFailure?.(response.status);
     const headers = new Headers(response.headers);
     headers.set("Cache-Control", cacheable ? "public, max-age=31536000, immutable" : "private, no-store");
     headers.set("X-Content-Type-Options", "nosniff");

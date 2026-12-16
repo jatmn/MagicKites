@@ -18,7 +18,7 @@ type TemplateKind = "runner" | "manager";
 
 const webhookKey = "BK_BUNNY_WEBHOOK_SECRET";
 const sessionKeys = ["SESSION_IDLE_TIMEOUT_SECONDS", "SESSION_MAX_LIFETIME_SECONDS"];
-const domainKeys = ["PUBLIC_EXTRA_HOSTS", "BUNNY_CNAME_TARGET"];
+const domainKeys = ["PUBLIC_EXTRA_HOSTS", "BUNNY_CNAME_TARGET", "RUNNER_HTTPS_PROXY_IPS"];
 const zoneKeys = ["BUNNY_DNS_API_KEY", "BUNNY_DNS_ZONE_ID", "BUNNY_PULLZONE_API_KEY", "BUNNY_PULLZONE_ID"];
 const managerExtensions = [...zoneKeys, ...domainKeys, "BK_BUNNY_TRIM_IDLE", "BK_BUNNY_PARALLEL_STARTS", webhookKey, ...sessionKeys];
 const environmentKeys = {

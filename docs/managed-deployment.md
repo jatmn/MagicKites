@@ -373,8 +373,10 @@ Extra hosts are distinct, comma-separated DNS names without schemes, paths,
 ports, wildcards or the canonical host. Include the provider's default host
 only if you want it accepted. Dashboard and sign-in requests on an extra
 host receive a temporary redirect to the canonical URL. Sign in again on
-that origin. API calls, including telemetry, keep their ordinary authentication
-checks and run directly on either name.
+that origin. Dashboard API calls and Buildkite telemetry keep their ordinary
+authentication checks and run directly on either name. Supervisor calls under
+`/v1/runner/` require the canonical host. During a move, shared runners on the
+old host stop reporting until replaced.
 
 Keep the old DNS record, TLS and alias active while runners still report
 there. The manager stores the telemetry URL it assigns to each new runner.
@@ -396,7 +398,8 @@ endpoint. Wait for zero rows and confirm fresh reports on the new host.
 
 ```sql
 SELECT pool_id, runner_id FROM runners
-WHERE deleted_at IS NULL AND telemetry_token_hash IS NOT NULL
+WHERE deleted_at IS NULL AND (telemetry_token_hash IS NOT NULL
+  OR EXISTS (SELECT 1 FROM runner_credentials c WHERE c.runner_id = runners.runner_id))
   AND telemetry_url IS NOT 'https://ci.example.org/v1/telemetry';
 ```
 
@@ -857,17 +860,26 @@ has no update call for scoped keys). To add a missing permission such as
 
 ## Troubleshoot runner telemetry
 
-Managed runners automatically send optional in-pod metrics (memory, memory
+Buildkite runners automatically send optional in-pod metrics (memory, memory
 pressure, OOM kills, CPU throttling, builds-directory size, leftover
 executables, and recent job summaries) to `PUBLIC_URL/v1/telemetry` using a
 per-runner bearer token. Telemetry is runner-reported only: scaling, drains,
 budgets, and cost estimates rely on Bunny and Buildkite observations rather than
 runner reports.
 
+For new shared runners, allow `POST /v1/runner/telemetry` and
+`POST /v1/runner/renew` on the HTTPS host in `PUBLIC_URL`. Forward
+`Authorization`, `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` unchanged.
+If your CDN terminates TLS and uses HTTP to the manager, restrict origin access
+to the proxy and have it overwrite `X-Forwarded-Proto` with the actual client
+scheme. Set `RUNNER_HTTPS_PROXY_IPS` on the manager to the comma-separated
+connecting addresses of those trusted proxies. An empty list accepts only
+direct HTTPS. Check `runner-request-failed` logs for the HTTP status.
+
 If runner-reported details are missing in a container's detail dialog:
 
 - Confirm the runner container can reach `PUBLIC_URL` and that any IP
-  allowlist or Pull Zone rule permits `POST /v1/telemetry` from runner pods.
+  allowlist or Pull Zone rule permits the relevant POST routes from runner pods.
 - Confirm the CDN forwards `Authorization` and `Content-Type: application/json`
   unchanged and does not inject a `Cookie` header.
 - Check manager logs for `telemetry-live-pods-error` (returned as `503` while

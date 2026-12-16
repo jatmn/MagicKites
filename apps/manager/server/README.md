@@ -18,7 +18,7 @@ Follow the [Bunny API key guide](../../../docs/bunny-api-key.md) for `BUNNY_API_
 
 ## Requests
 
-- The Bunny CDN endpoint terminates TLS and connects to the container over HTTP. The manager checks `Host` against `PUBLIC_URL` and the optional comma-separated `PUBLIC_EXTRA_HOSTS`. Extra hosts redirect dashboard and auth traffic to the canonical origin and accept API requests directly. Other hosts get `421`. See [custom domains](../../../docs/managed-deployment.md#configure-a-custom-domain) for DNS, `BUNNY_CNAME_TARGET`, TLS, and domain moves. The handler rebuilds the request URL on `PUBLIC_URL` before sign-in and the fleet routes read it. Confirm during the deployment pilot that the endpoint forwards the public `Host` header.
+- The Bunny CDN endpoint terminates TLS and connects to the container over HTTP. The manager checks `Host` against `PUBLIC_URL` and the optional comma-separated `PUBLIC_EXTRA_HOSTS`. Extra hosts redirect dashboard and auth traffic to the canonical origin and accept API requests directly except under `/v1/runner/`, which requires the canonical host. Other hosts get `421`. See [custom domains](../../../docs/managed-deployment.md#configure-a-custom-domain) for DNS, `BUNNY_CNAME_TARGET`, TLS, and domain moves. The handler rebuilds the request URL on `PUBLIC_URL` before sign-in and the fleet routes read it. Confirm during the deployment pilot that the endpoint forwards the public `Host` header.
 - Only `/`, the content-hashed UI files, `/auth/github/start`, `/auth/github/callback`, `/auth/logout`, `/v1/session`, `/v1/fleet`, `/v1/pools`, `/v1/pools/{id}`, `/v1/pools/{id}/operations`, `/v1/operations/{id}`, `/v1/policies/fleet` and the additional API routes documented below are routed. Everything else returns `404`.
 - At the manager origin, every response except a content-hashed UI file carries `Cache-Control: private, no-store`. The UI files are immutable. Verify that clients receive the private response policy through the CDN. Responses also set `nosniff`, `no-referrer` and `X-Frame-Options: DENY`, and the page sets a same-origin Content Security Policy. [CDN response check](../../../docs/managed-deployment.md#check-responses-through-the-cdn)
 - Per connecting address, sign-in starts and callbacks are limited to 30 a minute. After 120 denied (`401` or `403`) API requests carrying cookies, subsequent cookie-bearing requests to the browser API routes get `429` for the rest of the minute. Behind the CDN the connecting address is the edge server, so one client flooding an edge can lock out API access for signed-in users that edge serves for up to a minute. These limits only protect the session store and GitHub. Add per-client limits with [Bunny Shield rate limiting](https://bunny.net/docs/shield/rate-limiting) on the endpoint. Bodies are capped at 64 KiB.
@@ -231,11 +231,27 @@ five seconds. An in-flight step can delay pickup further.
 
 ## Runner telemetry
 
-Managed runners receive `PUBLIC_URL/v1/telemetry` and a per-runner bearer token
+Buildkite-only runners receive `PUBLIC_URL/v1/telemetry` and a per-runner bearer token
 at creation and report in-pod metrics and job summaries to `POST /v1/telemetry`.
 The route caches live Bunny pod lookups per app for 60 seconds and verified
 `(app, pod)` pairs for 10 minutes so periodic reports avoid unnecessary database
 and provider reads.
+
+New shared runners receive `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID`
+and a 15-minute `MAGICKITES_RUNNER_TOKEN`. One container runs per app because
+replicas would share the same rotating secret. The reporter sends the bearer
+token, `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` (from
+`BUNNYNET_MC_APPID`) to `POST /v1/runner/telemetry` with the same JSON as
+Buildkite telemetry. It calls `POST /v1/runner/renew` on startup and every
+ten minutes. The plain-text response contains only the replacement token.
+The old token immediately stops working. Replace the runner if it loses its
+current token, including on container restart after rotation.
+
+Both routes require HTTPS on the canonical host and share the per-runner
+rate limit. The manager accepts up to 1,200 requests per minute from each
+connecting address. For an HTTP origin behind the CDN, configure
+[`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
+before using shared runners. GitHub-only pools remain inactive until job dispatch is available.
 
 Telemetry is strictly runner-reported and informational: nothing that decides
 scaling, drains, budgets, or Bunny cost accounting reads it, and missing

@@ -1,4 +1,5 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
+import { issueRunnerCredential } from "./runner-credentials.ts";
 import type { LeaseIdentity, RoutingBackendId } from "./contracts";
 import {
   deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder, runnerCapacityFromLimits,
@@ -111,6 +112,7 @@ export type OperationPhase =
   | "inspect" | "drain" | "apply" | "verify" | "release" | "done" | "deferred" | "needs_attention";
 
 export interface EnginePool {
+  routingBackend: RoutingBackendId;
   poolId: string;
   revision: number;
   clusterId: string;
@@ -257,7 +259,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
   const [operations, pools, runners, limits] = await store.runBatch([
     { sql: `SELECT ${operationColumns} FROM operations WHERE id = $id`, args },
     {
-      sql: `SELECT pools.pool_id AS poolId, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, routing_backend AS routingBackend, revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           registry_id AS registryId, name_pattern AS namePattern, encrypted_agent_token AS token,
           EXISTS (
             SELECT 1 FROM runners WHERE pool_id = pools.pool_id AND app_missing = 1
@@ -307,6 +309,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
     operationRunnerAppMissing: pool.operationRunnerAppMissing === 1,
     pool: {
       poolId: text(pool.poolId),
+      routingBackend: pool.routingBackend as RoutingBackendId,
       revision: integer(pool.revision),
       clusterId: text(pool.clusterId),
       queueId: text(pool.queueId),
@@ -392,7 +395,8 @@ export interface NewRunner {
   /** Apps in the Bunny account when the step listed them. */
   accountApps: number;
   listedIds?: string[];
-  /** SHA-256 of the runner's telemetry token, when it reports telemetry. */
+  /** Only one digest is populated: the rotating supervisor token or the Buildkite telemetry token. */
+  credentialHash?: Uint8Array;
   telemetryTokenHash?: Uint8Array;
   telemetryUrl?: string;
   resourceLimits?: StoredRunnerLimits;
@@ -555,6 +559,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
         $sizeLabel: runner.sizeLabel ?? deriveSizeLabel(runner.resourceLimits),
       },
     });
+    if (runner.credentialHash) statements.push(issueRunnerCredential(runner.runnerId, runner.credentialHash));
   }
   if (step.budget) statements.push(...budgetStatements(step.operationId, step.now, step.budget));
   const change = step.updateRunner;

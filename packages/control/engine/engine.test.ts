@@ -4083,3 +4083,38 @@ test("domain moves skip runners without telemetry or pools without a configured 
   expect(f.calls.remove).toEqual([]);
   expect(f.calls.create).toHaveLength(1);
 });
+
+test("shared runners get distinct supervisor credentials and retire them with the app", async () => {
+  const f = await fixture();
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.deps.telemetryUrl = "https://ci-admin.example.test/v1/telemetry";
+  await run(f, await f.submit("pool-a", "scale", {
+    runners: 2, packing: [{ appIndex: 1, role: "primary", containersPerPod: 2, replicas: 1 }],
+  }));
+  const ready = f.runners().filter(runner => runner.state === "ready");
+  expect(ready).toHaveLength(2);
+  const tokens = new Set<string>();
+  for (const [index, runner] of ready.entries()) {
+    const { environment } = f.calls.create[index]!;
+    expect(environment.MAGICKITES_RUNNER_ID).toBe(runner.id);
+    expect(environment.MAGICKITES_MANAGER_URL).toBe("https://ci-admin.example.test");
+    expect(environment.BUILDKITE_AGENT_TOKEN).toBe("agent-token-pool-a");
+    expect(environment).not.toHaveProperty("BK_BUNNY_TELEMETRY_TOKEN");
+    const token = environment.MAGICKITES_RUNNER_TOKEN!;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    tokens.add(token);
+    const row = f.observe.query(`SELECT hex(token_hash) AS digest, scopes, expires_at - issued_at AS ttl,
+      revoked_at, telemetry_token_hash FROM runner_credentials JOIN runners USING(runner_id) WHERE runner_id = ?`).get(runner.id);
+    expect(row).toEqual({
+      digest: new Bun.CryptoHasher("sha256").update(token).digest("hex").toUpperCase(),
+      scopes: JSON.stringify(["work-order:claim", "work-order:report", "telemetry:write"]),
+      ttl: 900_000, revoked_at: null, telemetry_token_hash: null,
+    });
+  }
+  expect(tokens.size).toBe(2);
+  await poolOf(f, 1);
+  const remaining = f.runners().find(runner => runner.state === "ready")!;
+  expect(f.observe.query("SELECT runner_id FROM runner_credentials WHERE revoked_at IS NULL").all()).toEqual([{ runner_id: remaining.id }]);
+  await markRunnerAppMissing(f.store, f.deps.lease()!, remaining.id, remaining.appId!, f.now);
+  expect(f.observe.query("SELECT runner_id FROM runner_credentials WHERE revoked_at IS NULL").all()).toEqual([]);
+});

@@ -976,7 +976,8 @@ async function passPool(
       }
       const hasMultiRunnerPod = [...podCounts.values()].some((count) => count > 1) ||
         pool.runners.some((r) => r.containersPerPod > 1 || r.replicas > 1);
-      const hasPackingConfig = Boolean(podPackingLimits && pool.runnerResources &&
+      // New supervisor apps have one rotating credential and cannot share a container template.
+      const hasPackingConfig = Boolean(pool.routingBackend === "buildkite" && podPackingLimits && pool.runnerResources &&
         pool.runnerResources.overrides.length === 0 && (
           pool.runnerResources.limits.cpuMillis !== undefined ||
           pool.runnerResources.limits.memoryMiB !== undefined ||

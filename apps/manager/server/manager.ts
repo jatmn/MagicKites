@@ -53,7 +53,7 @@ import { GitHubReleaseClient } from "../../../packages/providers/releases.ts";
 import { providerFailure, type ProviderFailure } from "../../../packages/providers/http.ts";
 
 export interface ManagerParts {
-  config: Partial<Pick<ManagerConfig, "webhookSecret" | "extraHosts" | "bunnyCnameTarget">> & Pick<ManagerConfig,
+  config: Partial<Pick<ManagerConfig, "webhookSecret" | "runnerHttpsProxyIps" | "extraHosts" | "bunnyCnameTarget">> & Pick<ManagerConfig,
     "publicUrl" | "githubClientId" | "githubClientSecret" | "sessionKey" | "secretsKey" | "grants" |
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
@@ -745,6 +745,8 @@ export function createManager(parts: ManagerParts) {
   invalidateActivity = activity.invalidate;
   const app = createManagerApp({
     extraHosts: config.extraHosts,
+    runnerHttpsProxyIps: config.runnerHttpsProxyIps,
+    runnerFailure: status => parts.log?.("runner-request-failed", { status }),
     publicUrl: config.publicUrl,
     access: request => access.handle(request, auth),
     auth: (request, peer) => auth.handle(request, () => {

@@ -1,5 +1,5 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
-import { startupReadback, type LeaseIdentity } from "./contracts";
+import { startupReadback, type LeaseIdentity, type RoutingBackendId } from "./contracts";
 import { occupyingStates, runnerCapacitySql, type RegistrationTimeout } from "./operations";
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
@@ -47,6 +47,7 @@ export interface LoopRunner {
 }
 
 export interface LoopPool {
+  routingBackend: RoutingBackendId;
   poolId: string;
   revision: number;
   clusterId: string;
@@ -104,7 +105,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0) AS fleetOccupied`,
     },
     {
-      sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, pools.routing_backend AS routingBackend, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           count(*) OVER (PARTITION BY cluster_id COLLATE NOCASE, queue_id COLLATE NOCASE) AS queueUsers,
           desired_version AS desiredVersion, pools.image_variant AS imageVariant, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
@@ -207,6 +208,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     fleetOccupied: int(fleet![0]!.fleetOccupied),
     pools: pools!.map((row: BatchRow) => ({
       poolId: String(row.poolId),
+      routingBackend: row.routingBackend as RoutingBackendId,
       revision: int(row.revision),
       clusterId: String(row.clusterId),
       queueId: String(row.queueId),

@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 
+# Only the reporter needs this credential. Keep it out of startup helpers and the job environment.
+supervisor_token=${MAGICKITES_RUNNER_TOKEN-}
+unset MAGICKITES_RUNNER_TOKEN
+
 fail() {
     printf 'bunny runner: %s\n' "$1" >&2
     exit 64
@@ -237,15 +241,18 @@ limit_native_jobs() {
 # environment. The reporter never holds up the agent, and the agent still
 # receives the container's signals first.
 start_telemetry() {
-    if [[ -n ${BK_BUNNY_TELEMETRY_URL-} && -n ${BK_BUNNY_TELEMETRY_TOKEN-} && -n ${BUNNYNET_MC_PODID-} ]]; then
+    if [[ -n ${BUNNYNET_MC_PODID-} && ( -n $supervisor_token ||
+          ( -n ${BK_BUNNY_TELEMETRY_URL-} && -n ${BK_BUNNY_TELEMETRY_TOKEN-} ) ) ]]; then
+        if [[ -n $supervisor_token ]]; then export MAGICKITES_RUNNER_TOKEN=$supervisor_token; fi
         nice -n 19 /usr/local/bin/bunny-telemetry-reporter < /dev/null > /dev/null 2>&1 &
     fi
-    unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN
+    unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN MAGICKITES_RUNNER_TOKEN supervisor_token
 }
 
 case ${RUNNER_MODE:-buildkite} in
     buildkite) ;;
     github-actions)
+        if [[ -n $supervisor_token ]]; then start_telemetry; fi
         exec "${BUNNY_GITHUB_ACTIONS_ENTRYPOINT:-/usr/local/bin/bunny-github-actions-entrypoint}" "$@"
         ;;
     *)

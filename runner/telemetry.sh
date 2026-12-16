@@ -18,6 +18,20 @@ set -u
 url=${BK_BUNNY_TELEMETRY_URL-}
 token=${BK_BUNNY_TELEMETRY_TOKEN-}
 pod=${BUNNYNET_MC_PODID-}
+manager=
+if [ -n "${MAGICKITES_RUNNER_TOKEN-}" ]; then
+    manager=${MAGICKITES_MANAGER_URL-}
+    case $manager in https://?*) ;; *) exit 0 ;; esac
+    app=${BUNNYNET_MC_APPID-}
+    runner=${MAGICKITES_RUNNER_ID-}
+    token=$MAGICKITES_RUNNER_TOKEN
+    unset MAGICKITES_RUNNER_TOKEN
+    case $app in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+    case $runner in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
+    case $token in *[!A-Za-z0-9_-]*) exit 0 ;; esac
+    url=$manager/v1/runner/telemetry
+    renew_at=0
+fi
 state=${BK_BUNNY_TELEMETRY_STATE:-/var/lib/buildkite-agent/telemetry}
 limit_file=${BK_BUNNY_TELEMETRY_LIMIT_FILE:-$state/supervisor.state}
 cleanup_file=${BK_BUNNY_CLEANUP_STATE:-$state/cleanup.state}
@@ -39,11 +53,21 @@ trap 'exit 0' TERM INT
 trap ':' USR1
 printf '%s\n' "$$" > "$state/reporter.pid"
 
-# The token goes in a curl config file, so it never appears on a command line,
-# and leaves the environment of everything the reporter starts.
-config=$state/curl.conf
-printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" > "$config" || exit 0
-unset BK_BUNNY_TELEMETRY_TOKEN token
+# Keep the supervisor credential out of the job's state directory, curl argv and child environments.
+supervisor_post() {
+    printf 'header = "Authorization: Bearer %s"\nheader = "X-MagicKites-Runner-Id: %s"\nheader = "X-MagicKites-App-Id: %s"\n' \
+        "$token" "$runner" "$app" | curl -q --silent --proto '=https' --config - --max-time 3 --connect-timeout 2 \
+            --header 'Content-Type: application/json' "$@" 2>/dev/null
+}
+
+if [ -z "$manager" ]; then
+    config=$state/curl.conf
+    printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$token" > "$config" || exit 0
+    unset BK_BUNNY_TELEMETRY_TOKEN token
+else
+    # The job hooks use this file as the telemetry-enabled marker. No supervisor secret goes here.
+    : > "$state/curl.conf" || exit 0
+fi
 
 # Set _ret to a whole number as JSON: digits only, at most 15 of them, no leading zeros, or null.
 whole_val() {
@@ -450,8 +474,22 @@ while :; do
 
     # Short timeouts, and no ~/.curlrc (-q), which job code could write. Accepted: the records are
     # done. Refused as malformed: they never will be, so drop them. Otherwise keep them for later.
-    status=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --connect-timeout 2 \
-        --config "$config" --data-binary "@$state/report.json" "$url" 2>/dev/null) || status=000
+    if [ -n "$manager" ]; then
+        # Rotate on first contact, then ten minutes into each fifteen-minute lifetime.
+        # A transient failure leaves the current token in use and retries on the next report.
+        now=$(date +%s)
+        if [ "$now" -ge "$renew_at" ]; then
+            next=$(supervisor_post --fail --data '' "$manager/v1/runner/renew") || next=
+            case $next in
+                *[!A-Za-z0-9_-]*) ;;
+                *) if [ "${#next}" -eq 43 ]; then token=$next; renew_at=$((now + 600)); fi ;;
+            esac
+        fi
+        status=$(supervisor_post --output /dev/null --write-out '%{http_code}' --data-binary "@$state/report.json" "$url") || status=000
+    else
+        status=$(curl -q --silent --output /dev/null --write-out '%{http_code}' --max-time 3 --connect-timeout 2 \
+            --config "$config" --data-binary "@$state/report.json" "$url" 2>/dev/null) || status=000
+    fi
     case $status in
         2[0-9][0-9]) ;;
         [1-5][0-9][0-9]) printf 'Runner telemetry report failed (HTTP %s).\n' "$status" >&2 ;;

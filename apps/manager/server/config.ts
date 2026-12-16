@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { Buffer } from "node:buffer";
 import type { BunnyZoneKeys } from "../../../packages/providers/bunny.ts";
 import { GitHubGrants } from "../auth/grants.ts";
@@ -9,6 +10,7 @@ import {
 export interface ManagerConfig {
   publicUrl: string;
   extraHosts: readonly string[];
+  runnerHttpsProxyIps?: readonly string[];
   bunnyCnameTarget?: string;
   port: number;
   githubClientId: string;
@@ -133,6 +135,8 @@ export function readConfig(environment: Record<string, string | undefined>): Man
       (isOrigin(value("PUBLIC_URL")) && extraHosts.includes(new URL(value("PUBLIC_URL")).hostname))) {
     invalid.push("PUBLIC_EXTRA_HOSTS");
   }
+  const runnerHttpsProxyIps = value("RUNNER_HTTPS_PROXY_IPS").split(",").map(ip => ip.trim()).filter(Boolean);
+  if (runnerHttpsProxyIps.some(ip => !isIP(ip))) invalid.push("RUNNER_HTTPS_PROXY_IPS");
   check("BUNNY_CNAME_TARGET", isHostname);
   check("GITHUB_CLIENT_ID", (id) => printable.test(id));
   check("GITHUB_CLIENT_SECRET", (secret) => printable.test(secret));
@@ -217,6 +221,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   return {
     publicUrl: new URL(value("PUBLIC_URL")).origin,
     extraHosts,
+    ...(runnerHttpsProxyIps.length ? { runnerHttpsProxyIps } : {}),
     bunnyCnameTarget: value("BUNNY_CNAME_TARGET").toLowerCase() || undefined,
     port,
     githubClientId: value("GITHUB_CLIENT_ID"),
