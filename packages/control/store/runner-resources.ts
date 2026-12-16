@@ -288,17 +288,69 @@ export function resolvePoolRunnerImage(
   };
 }
 
-export function variantImageDigests(
+/** Whether a stored release pin is a real SHA-256 image digest (not a synthetic `tag:...` pin). */
+export function isImageDigestPin(pin: string | null | undefined): pin is string {
+  return typeof pin === "string" && pin.startsWith("sha256:");
+}
+
+/**
+ * Compute the durable release pin for a resolved runner image:
+ * - its exact `sha256:...` digest when pinned, or
+ * - `tag:<tag>` for unpinned non-default variants so upgrade smoke, outdated
+ *   detection, and release rollouts track tag changes without inheriting the base digest.
+ */
+export function runnerImageReleasePin(image: Pick<RunnerImageRef, "tag" | "digest">): string {
+  return image.digest ?? `tag:${image.tag}`;
+}
+
+/**
+ * Resolve the durable release pin for a pool given its desired version, base
+ * image digest, optional `imageVariant`, and optional manager-level overrides.
+ */
+export function resolvePoolReleasePin(
+  pool: {
+    desiredVersion: string;
+    imageDigest: string | null;
+    imageVariant?: RunnerImageVariantId | null;
+  },
   variantImages?: RunnerImageVariantMap,
-): Partial<Record<RunnerImageVariantId, string>> | undefined {
+): string | null {
+  if (pool.imageDigest === null) return null;
+  const variant = pool.imageVariant ?? null;
+  if (!variant || variant === DEFAULT_RUNNER_IMAGE_VARIANT) {
+    return pool.imageDigest;
+  }
+  const override = variantImages?.[variant];
+  if (override?.digest !== undefined) return override.digest;
+  const tag = override?.tag ?? (override?.name !== undefined
+    ? pool.desiredVersion
+    : variantImageTag(pool.desiredVersion, variant));
+  return `tag:${tag}`;
+}
+
+/**
+ * Serialized per-variant pin rules passed into SQL queries:
+ * - `"sha256:..."` when the override pins a digest
+ * - `"tag:<tag>"` when the override pins an explicit tag without a digest
+ * - `"bare"` when the override sets an explicit image `name` (so the tag is `desired_version`)
+ * Omitted variants derive `tag:<desired_version>-<variant>` (without double-suffixing).
+ */
+export type VariantPinOverrides = Partial<Record<RunnerImageVariantId, string>>;
+
+export function variantPinOverrides(
+  variantImages?: RunnerImageVariantMap,
+): VariantPinOverrides | undefined {
   if (!variantImages) return undefined;
-  const digests: Partial<Record<RunnerImageVariantId, string>> = {};
+  const overrides: VariantPinOverrides = {};
   for (const id of RUNNER_IMAGE_VARIANT_IDS) {
     if (id === DEFAULT_RUNNER_IMAGE_VARIANT) continue;
-    const digest = variantImages[id]?.digest;
-    if (digest) digests[id] = digest;
+    const override = variantImages[id];
+    if (!override) continue;
+    if (override.digest) overrides[id] = override.digest;
+    else if (override.tag) overrides[id] = `tag:${override.tag}`;
+    else if (override.name) overrides[id] = "bare";
   }
-  return Object.keys(digests).length > 0 ? digests : undefined;
+  return Object.keys(overrides).length > 0 ? overrides : undefined;
 }
 
 export interface RunnerPresetDefinition {

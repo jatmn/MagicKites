@@ -3,6 +3,7 @@ import type { LeaseIdentity } from "./contracts";
 import {
   deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder, runnerCapacityFromLimits,
   type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits, type StoredRunnerLimits,
+  type VariantPinOverrides,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
@@ -14,6 +15,35 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 /** Number of Buildkite runner agents represented by one `runners` row (1 for single-runner apps, containersPerPod * replicas for packed apps). */
 export const runnerCapacitySql =
   "coalesce(CAST(json_extract(resource_limits_json, '$.containersPerPod') AS INTEGER), 1) * coalesce(CAST(json_extract(resource_limits_json, '$.replicas') AS INTEGER), 1)";
+
+/**
+ * SQL expression matching `resolvePoolReleasePin` in `runner-resources.ts`:
+ * - `NULL` when `digestExpr` is `NULL`
+ * - `digestExpr` for base / unset pools
+ * - per-variant override digest or `tag:<override>` when pinned in `$variantPins`
+ * - `'tag:' || versionExpr` when `$variantPins` marks the variant as `'bare'` (explicit image name)
+ * - `'tag:' || versionExpr` (or `'-' || variantCol` when not already suffixed) otherwise.
+ */
+export function effectivePoolPinSql(
+  variantCol: string,
+  versionExpr: string,
+  digestExpr: string,
+  param = "$variantPins",
+): string {
+  const override = `CASE WHEN ${param} IS NOT NULL THEN json_extract(${param}, '$.' || ${variantCol}) END`;
+  return `CASE
+  WHEN ${digestExpr} IS NULL THEN NULL
+  WHEN ${variantCol} IS NOT NULL AND ${variantCol} <> 'base' THEN CASE
+    WHEN (${override}) = 'bare' THEN 'tag:' || (${versionExpr})
+    WHEN (${override}) IS NOT NULL THEN (${override})
+    WHEN length(${versionExpr}) >= length(${variantCol}) + 1
+      AND substr(${versionExpr}, -length(${variantCol}) - 1) = '-' || ${variantCol}
+      THEN 'tag:' || (${versionExpr})
+    ELSE 'tag:' || (${versionExpr}) || '-' || ${variantCol}
+  END
+  ELSE ${digestExpr}
+END`;
+}
 const stoppedPool = `EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND ${fleetStopPredicate})`;
 const poweredOffPool = "EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId AND power_off = 1)";
 const pendingStep = `(finished_at IS NULL OR provider_effect_uncertain = 1
@@ -387,7 +417,7 @@ export interface OperationStep {
   phase: OperationPhase;
   nextAt: number;
   /** Resume an upgrade on the current pin, if no other capacity operation has the pool. */
-  resumeUpgrade?: { digest: string; deadline: number; variantDigests?: Partial<Record<RunnerImageVariantId, string>> };
+  resumeUpgrade?: { digest: string; deadline: number; variantPins?: VariantPinOverrides };
   progress: unknown;
   now: number;
   /** Set when the step finishes the operation. */
@@ -475,9 +505,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id
-      AND (CASE WHEN pools.image_variant IS NOT NULL AND pools.image_variant <> 'base'
-        THEN CASE WHEN $variantDigests IS NOT NULL THEN json_extract($variantDigests, '$.' || pools.image_variant) END
-        ELSE pools.image_digest END) = $digest
+      AND (${effectivePoolPinSql("pools.image_variant", "pools.desired_version", "pools.image_digest")}) = $digest
       AND ((json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1
         AND json_extract(original.progress_json, '$.parkedForPinChange') IS NOT 1) OR NOT (${fleetStopPredicate}))
       AND pools.power_off = 0
@@ -490,7 +518,7 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   )`, {
     $id: step.operationId,
     $digest: step.resumeUpgrade.digest,
-    $variantDigests: step.resumeUpgrade.variantDigests ? JSON.stringify(step.resumeUpgrade.variantDigests) : null,
+    $variantPins: step.resumeUpgrade.variantPins ? JSON.stringify(step.resumeUpgrade.variantPins) : null,
   }));
   const runner = step.insertRunner;
   if (runner) {
@@ -689,11 +717,11 @@ export async function ownsRunnerApp(
 export async function leaseAndShutdownHold(store: BatchRunner, lease: LeaseIdentity, poolId: string): Promise<{ lease: boolean; hold: boolean }>;
 export async function leaseAndShutdownHold(
   store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest: string,
-  variantDigests?: Partial<Record<RunnerImageVariantId, string>>,
+  variantPins?: VariantPinOverrides,
 ): Promise<{ lease: boolean; hold: boolean; pinMatches: boolean }>;
 export async function leaseAndShutdownHold(
   store: BatchRunner, lease: LeaseIdentity, poolId: string, rollbackDigest?: string,
-  variantDigests?: Partial<Record<RunnerImageVariantId, string>>,
+  variantPins?: VariantPinOverrides,
 ) {
   const [rows] = await store.runBatch([{
     sql: `SELECT
@@ -701,12 +729,10 @@ export async function leaseAndShutdownHold(
         ${poweredOffPool} OR EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
         EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId
-          AND (CASE WHEN image_variant IS NOT NULL AND image_variant <> 'base'
-            THEN CASE WHEN $variantDigests IS NOT NULL THEN json_extract($variantDigests, '$.' || image_variant) END
-            ELSE image_digest END) = $digest) AS pinMatches`,
+          AND (${effectivePoolPinSql("image_variant", "desired_version", "image_digest")}) = $digest) AS pinMatches`,
     args: {
       $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $digest: rollbackDigest ?? null,
-      $variantDigests: variantDigests ? JSON.stringify(variantDigests) : null,
+      $variantPins: variantPins ? JSON.stringify(variantPins) : null,
     },
   }]);
   const row = rows![0]!;

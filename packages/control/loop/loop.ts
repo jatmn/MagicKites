@@ -11,11 +11,12 @@ import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import { isShutdownRecovery, type LeaseIdentity, type OperationSubmission, type OperationSubmissionResult } from "../store/contracts.ts";
 import { recordPodEviction } from "../store/activity.ts";
 import {
-  DEFAULT_RUNNER_IMAGE_VARIANT,
   ephemeralStorageCriticalRatio,
   ephemeralStorageLimitBytes,
+  isImageDigestPin,
   planPodScaling,
   planRunnerPacking,
+  resolvePoolReleasePin,
   type PodPackingLimits,
   type PodScalingDecision,
   type RunnerImageVariantMap,
@@ -140,11 +141,7 @@ interface Observed {
 const evictedStatusPattern = /evict/i;
 
 function effectiveLoopPoolDigest(pool: LoopPool, variantImages?: RunnerImageVariantMap): string | null {
-  if (pool.imageDigest === null) return null;
-  if (pool.imageVariant && pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT) {
-    return variantImages?.[pool.imageVariant]?.digest ?? null;
-  }
-  return pool.imageDigest;
+  return resolvePoolReleasePin(pool, variantImages);
 }
 
 type BunnyOverview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
@@ -521,6 +518,7 @@ async function observe(
       }
     }
     const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
+    const expectedRunnerContainerDigest = isImageDigestPin(expectedDigest) ? expectedDigest : undefined;
     if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
       const digestCandidates = observableRunners.filter(
         (runner) => runner.state === "ready" && (expectedDigest === null || runner.releaseDigest === expectedDigest),
@@ -530,7 +528,7 @@ async function observe(
         app: await readApp(runner.appId),
       })));
       for (const { runner, app } of apps) {
-        if (app && !allContainersMatchDigests(app.containers, expectedDigest, pool.extraContainers)) {
+        if (app && !allContainersMatchDigests(app.containers, expectedRunnerContainerDigest, pool.extraContainers)) {
           driftedRunners.add(runner.runnerId);
         }
       }

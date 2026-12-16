@@ -37,15 +37,17 @@ import {
   defaultPodResourceCeiling,
   deriveSizeLabel,
   isAllowedRemoteBuilderCredentialKey,
+  isImageDigestPin,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
   resolvePoolRunnerImage,
   resolveRunnerLimits,
   runnerCapacityFromLimits,
+  runnerImageReleasePin,
   selectPodsToScaleUp,
   validatePodLayout,
   validateRemoteBuilder,
-  variantImageDigests,
+  variantPinOverrides,
   type PodPackingLimits,
   type PodResourceCeiling,
   type PoolExtraContainer,
@@ -211,7 +213,8 @@ function isReleaseUpgrade(operation: EngineOperation): boolean {
 }
 
 function effectivePoolDigest(pool: EngineState["pool"], variantImages?: RunnerImageVariantMap): string | null {
-  return resolvePoolRunnerImage(pool, variantImages)?.digest ?? null;
+  const resolved = resolvePoolRunnerImage(pool, variantImages);
+  return resolved ? runnerImageReleasePin(resolved) : null;
 }
 
 type AgentProgress =
@@ -756,7 +759,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         } catch (error) {
           return retry(`containers-unknown-${errorKind(error)}`);
         }
-        if (!allContainersMatchDigests(app.containers, runner.releaseDigest || undefined, pool.extraContainers)) {
+        const expectedRunnerDigest = isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : undefined;
+        if (!allContainersMatchDigests(app.containers, expectedRunnerDigest, pool.extraContainers)) {
           return step.finish("needs_attention", "container-digest-mismatch");
         }
       }
@@ -993,7 +997,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         uncertain: true,
         outcome: "create-intent",
         insertRunner: {
-          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: resolvedImage.digest ?? "", releaseVersion: pool.desiredVersion,
+          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: runnerImageReleasePin(resolvedImage), releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
           resourceLimits: storedLimits,
@@ -1156,7 +1160,7 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
     target = { ...target, agentId: registered.id, podId: registered.bunnyPodId };
   }
   const digest = runner.releaseDigest;
-  const variantDigests = variantImageDigests(deps.runnerImageVariants);
+  const variantPins = variantPinOverrides(deps.runnerImageVariants);
   const intentAt = deps.now();
   const resumed = operation.finishedAt !== null || (progress.triggerPending && intentAt >= operation.deadline);
   const deadline = resumed ? intentAt + registrationTimeoutMs : operation.deadline;
@@ -1167,10 +1171,10 @@ async function startUpgradeSmoke(step: Stepper, progress: SmokeProgress, runner:
   const nextAt = intentAt + pollMs;
   await step.commit({
     phase: "verify", progress: intended, nextAt, uncertain: true, outcome: "upgrade-smoke-intent",
-    ...(resumed ? { resumeUpgrade: { digest, deadline, ...(variantDigests ? { variantDigests } : {}) } } : {}),
+    ...(resumed ? { resumeUpgrade: { digest, deadline, ...(variantPins ? { variantPins } : {}) } } : {}),
   });
   // A dropped response never resends the build. The operation ID is its durable lookup key.
-  const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, digest, variantDigests).catch(() => null);
+  const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, digest, variantPins).catch(() => null);
   if (check && !check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
   if (!check || check.hold || !check.pinMatches || deps.now() >= Math.min(deadline, intentAt + dispatchWindowMs)) {
     return step.wait("verify", { ...intended, triggerPending: true }, nextAt, "upgrade-smoke-trigger-withheld");
@@ -1275,13 +1279,13 @@ async function verifyUpgradeSmoke(step: Stepper, progress: SmokeProgress): Promi
       if (finished && original?.state !== "ready") {
         return step.later(now + reconcileMs, "upgrade-smoke-original-retiring");
       }
-      const variantDigests = variantImageDigests(deps.runnerImageVariants);
+      const variantPins = variantPinOverrides(deps.runnerImageVariants);
       await step.commit({
         phase: "inspect", progress: { restoreTo: progress.restoreTo, thenRetire: progress.thenRetire,
           successor: progress.thenRetire ? runner.runnerId : progress.successor,
           ...(progress.replacePacking ? { replacePacking: progress.replacePacking } : {}) },
         nextAt: now, outcome: "upgrade-smoke-passed", updateRunner,
-        ...(finished ? { resumeUpgrade: { digest: runner.releaseDigest, deadline: now + retirementWindowMs, ...(variantDigests ? { variantDigests } : {}) } } : {}),
+        ...(finished ? { resumeUpgrade: { digest: runner.releaseDigest, deadline: now + retirementWindowMs, ...(variantPins ? { variantPins } : {}) } } : {}),
       });
       return { nextAt: now, outcome: "upgrade-smoke-passed" };
     }
@@ -2142,9 +2146,10 @@ async function bindRetirement(
   } catch {
     return "unknown";
   }
-  const boundDigest = runner.releaseDigest || identity.digest;
+  const pinnedDigest = isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : null;
+  const boundDigest = pinnedDigest ?? identity.digest;
   if (identity.pods.length !== 1 || registrations.length !== 1 || !boundDigest ||
-      (runner.releaseDigest !== "" && identity.digest !== runner.releaseDigest) ||
+      (pinnedDigest !== null && identity.digest !== pinnedDigest) ||
       !registrations[0]!.runnerRelease) {
     return "unknown";
   }
@@ -2187,7 +2192,7 @@ async function commitRetirement(
   } = {},
 ): Promise<AdvanceResult> {
   const { now, deps } = step;
-  const variantDigests = variantImageDigests(deps.runnerImageVariants);
+  const variantPins = variantPinOverrides(deps.runnerImageVariants);
   await step.commit({
     phase: "drain", progress: {
       step: "retire", runnerId: runner.runnerId, retirement, restoreTo,
@@ -2197,7 +2202,7 @@ async function commitRetirement(
       wasStarting: runner.state === "starting" || undefined,
       manualCleanup,
     },
-    nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline, ...(variantDigests ? { variantDigests } : {}) },
+    nextAt: now, resumeUpgrade: rollback && { digest: rollback.digest, deadline: rollback.deadline, ...(variantPins ? { variantPins } : {}) },
     outcome: "retirement-started", updateRunner: { runnerId: runner.runnerId, state: "draining", expectedState: runner.state },
   });
   return { nextAt: now, outcome: "retirement-started" };
@@ -2396,9 +2401,9 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // The lease check comes last, so no read after it can outlast the lease. A shutdown's resend also needs
       // its hold, read in the same statement; withheld, the resend time goes back to what it was, so the
       // settle window isn't restarted for a delete that never went out.
-      const variantDigests = variantImageDigests(deps.runnerImageVariants);
+      const variantPins = variantPinOverrides(deps.runnerImageVariants);
       const check = progress.rollbackDigest !== undefined
-        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantDigests)
+        ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantPins)
           .then(({ lease, hold, pinMatches }) => ({ lease, hold: !hold && pinMatches })).catch(() => null)
         : shutdown
         ? await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId).catch(() => null)
@@ -2531,7 +2536,7 @@ async function continueRetirement(step: Stepper, progress: RetireProgress): Prom
       // can't land between the two; one that can't be read withholds them. Its own resume still goes out.
       let dispatchDeadline = effectiveDeadline;
       if (progress.rollbackDigest !== undefined && command.kind !== "resume-agent") {
-        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantImageDigests(deps.runnerImageVariants)).catch(() => null);
+        const check = await leaseAndShutdownHold(deps.store, step.lease, state.pool.poolId, progress.rollbackDigest, variantPinOverrides(deps.runnerImageVariants)).catch(() => null);
         if (!check) return skip("budget-unknown");
         if (!check.lease) return { nextAt: null, outcome: "lease-lost-before-dispatch" };
         if (check.hold || !check.pinMatches) return skip("superseded");

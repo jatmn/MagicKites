@@ -5314,15 +5314,17 @@ test("pool imageVariant persists on create/update, rejects unknown variants with
     field: "imageVariant",
   });
 
-  // Create one default pool (omitted imageVariant) and one Rust variant pool.
+  // Create one default pool (omitted imageVariant) and one Rust variant pool (on the manager's release registry).
   expect((await f.send("/v1/pools", write({
     ...newPool,
     id: "pool-default",
+    registryId: "registry",
     namePattern: "def-%02d",
   }))).status).toBe(201);
   expect((await f.send("/v1/pools", write({
     ...newPool,
     id: "pool-rust",
+    registryId: "registry",
     queueId: "22222222-2222-4222-8222-222222222222",
     queueKey: "ci-rust",
     namePattern: "rust-%02d",
@@ -5388,6 +5390,7 @@ test("pool imageVariant persists on create/update, rejects unknown variants with
   expect((await f.send("/v1/pools", write({
     ...newPool,
     id: "pool-switch",
+    registryId: "registry",
     queueId: "33333333-3333-4333-8333-333333333333",
     queueKey: "ci-switch",
     namePattern: "sw-%02d",
@@ -5450,7 +5453,14 @@ test("pool imageVariant persists on create/update, rejects unknown variants with
   const rustRelease = releases.pools.find((p: { poolId: string }) => p.poolId === "pool-rust");
   const bunRelease = releases.pools.find((p: { poolId: string }) => p.poolId === "pool-switch");
   expect(defaultRelease.outdated).toBe(0);
+  expect(defaultRelease.upgradeAvailable).toBe(true);
   expect(rustRelease.outdated).toBe(0);
   expect(rustRelease.upgradeAvailable).toBe(false);
   expect(bunRelease.outdated).toBe(0);
+  expect(bunRelease.upgradeAvailable).toBe(true);
+
+  // Pool detail API never leaks synthetic `tag:...` release pins as a runner digest.
+  const bunPoolDetail = await (await f.send("/v1/pools/pool-switch", { headers: { Cookie: cookie } })).json();
+  expect(bunPoolDetail.pool.runners).toHaveLength(1);
+  expect(bunPoolDetail.pool.runners[0].digest).toBeNull();
 });

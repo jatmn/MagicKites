@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
-import { setPoolRelease } from "../store/releases.ts";
+import { readPoolReleases, setPoolRelease } from "../store/releases.ts";
 import { SqliteControlStore } from "../store/sqlite.ts";
 import { readAnalyticsEvents } from "../store/analytics-events.ts";
 import { createPool, setFleetCapacity } from "../store/operations.ts";
@@ -1876,4 +1876,36 @@ test("multi-replica scale-down never deletes a 3x3 packed app for a partial repl
     runners: 0,
     retireRunnerIds: ["packed-pri", "packed-rem"],
   });
+});
+
+test("a new release on an unpinned non-default variant detects outdated runners and rolls them to the new variant tag", async () => {
+  const f = await fixture({ mode: "fixed", fixedCount: 1, shutdownQuietMinutes: 10, runnerRefreshMinutes: null });
+  f.observe.run("UPDATE pools SET image_variant = 'rust' WHERE pool_id = 'pool-a'");
+  f.addRunner();
+  f.observe.run("UPDATE runners SET release_digest = 'tag:0.2.0-rust' WHERE pool_id = 'pool-a'");
+
+  // On 0.2.0 with runner pinned to `tag:0.2.0-rust`, pool is steady and reports 0 outdated runners.
+  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({ runners: 1, outdated: 0 });
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+
+  // Moving the release from 0.2.0 -> 0.3.0 shifts the expected pin to `tag:0.3.0-rust`,
+  // marking the `tag:0.2.0-rust` runner outdated and queuing an upgrade replacement.
+  await release(f);
+  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({ runners: 1, outdated: 1 });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "submitted", target: 1 });
+  expect(f.operations()).toEqual([expect.objectContaining({
+    kind: "replace-runner",
+    runner: "runner-1",
+    intent: "upgrade:runner-1:tag:0.3.0-rust",
+    target: JSON.stringify({ runnerId: "runner-1", steady: 1, upgrade: true, digest: "tag:0.3.0-rust" }),
+  })]);
+
+  // Once replaced onto `tag:0.3.0-rust`, outdated drops back to 0 and the loop is steady again.
+  f.finishAll();
+  f.observe.run("UPDATE runners SET release_digest = 'tag:0.3.0-rust' WHERE pool_id = 'pool-a'");
+  expect((await readPoolReleases(f.store, ["pool-a"]))[0]).toMatchObject({ runners: 1, outdated: 0 });
+  f.advance(minute);
+  expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
+  expect(f.operations()).toHaveLength(1);
 });
