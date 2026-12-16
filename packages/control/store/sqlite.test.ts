@@ -17,6 +17,7 @@ import {
   submissionStateArgs,
   submissionStateSql,
 } from "./contracts";
+import { createPool, readPoolConfiguration, setEmptyPoolConfiguration } from "./operations";
 import {
   ControlStoreBusyError,
   parameterNames,
@@ -131,7 +132,7 @@ test("only the current fence applies the schema and records each migration once"
     expect(tableExists(observe, "web_sessions")).toBe(true);
     setTime(1_150);
     expect(second.applyMigrations(current)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }, { version: 24, applied_at: 1_100 }, { version: 25, applied_at: 1_100 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_100 }, { version: 2, applied_at: 1_100 }, { version: 3, applied_at: 1_100 }, { version: 4, applied_at: 1_100 }, { version: 5, applied_at: 1_100 }, { version: 6, applied_at: 1_100 }, { version: 7, applied_at: 1_100 }, { version: 8, applied_at: 1_100 }, { version: 9, applied_at: 1_100 }, { version: 10, applied_at: 1_100 }, { version: 11, applied_at: 1_100 }, { version: 12, applied_at: 1_100 }, { version: 13, applied_at: 1_100 }, { version: 14, applied_at: 1_100 }, { version: 15, applied_at: 1_100 }, { version: 16, applied_at: 1_100 }, { version: 17, applied_at: 1_100 }, { version: 18, applied_at: 1_100 }, { version: 19, applied_at: 1_100 }, { version: 20, applied_at: 1_100 }, { version: 21, applied_at: 1_100 }, { version: 22, applied_at: 1_100 }, { version: 23, applied_at: 1_100 }, { version: 24, applied_at: 1_100 }, { version: 25, applied_at: 1_100 }, { version: 26, applied_at: 1_100 }]);
   });
 });
 
@@ -145,7 +146,7 @@ test("rolls back partial DDL and migration history when schema application fails
 
     observe.run("DROP TABLE runners");
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 1_000 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }]);
   });
 });
 
@@ -505,7 +506,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
     addRunner(observe, "existing", "pool-a", 1, "app-a");
 
     expect(first.applyMigrations(lease)).toBe(true);
-    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }]);
+    expect(migrationHistory(observe)).toEqual([{ version: 1, applied_at: 500 }, { version: 2, applied_at: 1_000 }, { version: 3, applied_at: 1_000 }, { version: 4, applied_at: 1_000 }, { version: 5, applied_at: 1_000 }, { version: 6, applied_at: 1_000 }, { version: 7, applied_at: 1_000 }, { version: 8, applied_at: 1_000 }, { version: 9, applied_at: 1_000 }, { version: 10, applied_at: 1_000 }, { version: 11, applied_at: 1_000 }, { version: 12, applied_at: 1_000 }, { version: 13, applied_at: 1_000 }, { version: 14, applied_at: 1_000 }, { version: 15, applied_at: 1_000 }, { version: 16, applied_at: 1_000 }, { version: 17, applied_at: 1_000 }, { version: 18, applied_at: 1_000 }, { version: 19, applied_at: 1_000 }, { version: 20, applied_at: 1_000 }, { version: 21, applied_at: 1_000 }, { version: 22, applied_at: 1_000 }, { version: 23, applied_at: 1_000 }, { version: 24, applied_at: 1_000 }, { version: 25, applied_at: 1_000 }, { version: 26, applied_at: 1_000 }]);
     expect(observe.query("SELECT runner_id, telemetry_token_hash FROM runners").all())
       .toEqual([{ runner_id: "existing", telemetry_token_hash: null }]);
     expect(observe.query("SELECT image_namespace, image_name, image_digest FROM pools WHERE pool_id = 'pool-a'").get())
@@ -974,5 +975,56 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       ["Standard · 2 vCPU / 8 GiB", 1],
       ["Unknown", 1],
     ]);
+  });
+});
+
+test("migration 026 adds nullable pools.image_variant, keeps existing pools NULL, enforces valid variants, and audits changes", () => {
+  return withStore(async ({ first, observe }) => {
+    const lease = first.claimLease("manager", 10_000)!;
+    // Apply migrations 1..25 and seed a pre-existing pool without image_variant.
+    for (const migration of migrations.filter((entry) => entry.version <= 25)) {
+      observe.exec(migration.sql);
+      observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", [migration.version, 1_000]);
+    }
+    const digest = `sha256:${"a".repeat(64)}`;
+    observe.run(`
+      INSERT INTO pools (
+        pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest
+      ) VALUES ('legacy-pool', 'org', 'cluster-1', 'queue-1', 'ci-legacy', 'DE', '1',
+        'legacy-%02d', X'01', '0.2.0', 'jatmn', 'runner', ?)
+    `, [digest]);
+
+    expect(first.applyMigrations(lease)).toBe(true);
+    expect(observe.query("SELECT image_variant FROM pools WHERE pool_id = 'legacy-pool'").get()).toEqual({ image_variant: null });
+    expect(first.listPools(["legacy-pool"])[0]!.imageVariant).toBeUndefined();
+    expect((await readPoolConfiguration(first, "legacy-pool"))?.imageVariant).toBeUndefined();
+
+    // Creating a pool with an explicit variant persists it.
+    expect(await createPool(first, {
+      poolId: "rust-pool", orgSlug: "org", clusterId: "cluster-1", queueId: "queue-2", queueKey: "ci-rust",
+      region: "DE", registryId: "1", namePattern: "rust-%02d", encryptedAgentToken: new Uint8Array([1]),
+      desiredVersion: "0.2.0", imageVariant: "rust",
+      image: { namespace: "jatmn", name: "runner", digest },
+      adminCeiling: 2, actorId: "1234", now: 1_000, namePrefix: "rust-",
+    })).toBe("created");
+    expect(first.listPools(["rust-pool"])[0]!.imageVariant).toBe("rust");
+    expect((await readPoolConfiguration(first, "rust-pool"))?.imageVariant).toBe("rust");
+
+    // Updating imageVariant persists and writes an audit operation; resetting to null restores default.
+    expect(await setEmptyPoolConfiguration(first, {
+      poolId: "rust-pool", revision: 0, actor: "1234", now: 2_000, imageVariant: "bun",
+    })).toBe("saved");
+    expect((await readPoolConfiguration(first, "rust-pool"))?.imageVariant).toBe("bun");
+    const audit = observe.query("SELECT target_json FROM operations WHERE pool_id = 'rust-pool' AND kind = 'pool-configuration'").get() as { target_json: string };
+    expect(JSON.parse(audit.target_json)).toMatchObject({ imageVariant: "bun" });
+
+    expect(await setEmptyPoolConfiguration(first, {
+      poolId: "rust-pool", revision: 1, actor: "1234", now: 3_000, imageVariant: null,
+    })).toBe("saved");
+    expect((await readPoolConfiguration(first, "rust-pool"))?.imageVariant).toBeUndefined();
+
+    // SQL CHECK constraint rejects unknown variant IDs.
+    expect(() => observe.run("UPDATE pools SET image_variant = 'python' WHERE pool_id = 'rust-pool'")).toThrow();
   });
 });

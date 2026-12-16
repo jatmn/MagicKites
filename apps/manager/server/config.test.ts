@@ -141,3 +141,29 @@ test("reads BK_BUNNY_MAX_REPLICAS_PER_APP with default 10", () => {
   expect(readConfig(environment).maxReplicasPerAppPerRegion).toBe(10);
   expect(readConfig({ ...environment, BK_BUNNY_MAX_REPLICAS_PER_APP: "25" }).maxReplicasPerAppPerRegion).toBe(25);
 });
+
+test("parses optional BK_BUNNY_VARIANT_IMAGES_JSON and rejects invalid variant maps without echoing values", () => {
+  const digest = `sha256:${"a".repeat(64)}`;
+  expect(readConfig(environment).runnerImageVariants).toBeUndefined();
+  const parsed = readConfig({
+    ...environment,
+    BK_BUNNY_VARIANT_IMAGES_JSON: JSON.stringify({
+      rust: { name: "runner-rust", tag: "0.2.0-rust", digest },
+      bun: { tag: "0.2.0-bun" },
+    }),
+  });
+  expect(parsed.runnerImageVariants).toEqual({
+    rust: { name: "runner-rust", tag: "0.2.0-rust", digest },
+    bun: { tag: "0.2.0-bun" },
+  });
+  for (const bad of [
+    "not-json",
+    JSON.stringify({ python: { tag: "0.2.0-python" } }),
+    JSON.stringify({ rust: { digest: "sha256:short" } }),
+    JSON.stringify({ rust: {} }),
+  ]) {
+    const error = failure({ BK_BUNNY_VARIANT_IMAGES_JSON: bad });
+    expect(error.invalid).toEqual(["BK_BUNNY_VARIANT_IMAGES_JSON"]);
+    expect(error.message).not.toContain(bad);
+  }
+});

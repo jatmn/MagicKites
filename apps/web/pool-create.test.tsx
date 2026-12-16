@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { GitHubGrants } from "../manager/auth/grants.ts";
 import { createOperationRoutes } from "../manager/server/operations.ts";
 import { SecretBox } from "../../packages/control/engine/secrets.ts";
-import { defaultPodResourceCeiling, minimumPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
+import { defaultPodResourceCeiling, minimumPodResourceCeiling, RUNNER_IMAGE_VARIANTS } from "../../packages/control/store/runner-resources.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import { describeBunnyRegionCode, formatBunnyRegion, groupBunnyRegions } from "./bunny-regions.ts";
 import {
@@ -652,4 +652,78 @@ test("RunnerPackingPreview shows apps, scale step, remainder, maxRunnersPerPod c
     overrides: [],
     maxRunnersPerPod: 2,
   });
+});
+
+test("CreatePool renders the runner image variant picker with Base default, workload summaries, and submits variant selections", async () => {
+  const html = renderToStaticMarkup(
+    <CreatePool
+      dialog={fakeDialog}
+      session={session}
+      refresh={() => {}}
+      active={() => true}
+      dismiss={() => {}}
+      initialChoices={sampleChoices}
+    />,
+  );
+
+  expect(html).toContain('name="imageVariant"');
+  expect(html).toMatch(/<option value="base" selected="">Base \(default\) — Standard Linux runner image<\/option>/);
+  for (const variant of RUNNER_IMAGE_VARIANTS) {
+    expect(html).toContain(`<option value="${variant.id}"`);
+    expect(html).toContain(variant.workload);
+  }
+  expect(html).toContain("<dt>Image variant</dt><dd>Base (default)</dd>");
+
+  // buildCreatePoolPayload omits default base variant and sends non-default variants.
+  const digest = `sha256:${"a".repeat(64)}`;
+  const clusterId = "11111111-1111-4111-8111-111111111111";
+  const basePayload = buildCreatePoolPayload({
+    id: "ci-base", clusterId, queueId: "44444444-4444-4444-8444-444444444444", queueKey: "ci-base",
+    generateAgentToken: false, agentToken: "bkua_base", namePattern: "base-%02d", region: "DE", registryId: "42",
+    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest }, imageVariant: "base",
+    adminCeiling: 2, limits: { cpuMillis: 1_000, memoryMiB: 5_120 },
+  });
+  expect(basePayload).not.toHaveProperty("imageVariant");
+
+  const rustPayload = buildCreatePoolPayload({
+    id: "ci-rust", clusterId, queueId: "55555555-5555-4555-8555-555555555555", queueKey: "ci-rust",
+    generateAgentToken: false, agentToken: "bkua_rust", namePattern: "rust-%02d", region: "DE", registryId: "42",
+    image: { namespace: "jatmn", name: "runner", tag: "0.4.0", digest }, imageVariant: "rust",
+    adminCeiling: 2, limits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+  });
+  expect(rustPayload.imageVariant).toBe("rust");
+
+  // Submitting through createOperationRoutes persists the chosen variant.
+  const directory = mkdtempSync(join(tmpdir(), "pool-create-variant-"));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const store = new SqliteControlStore(join(directory, "store.sqlite"), undefined, { synchronous: "OFF" });
+  cleanup.push(() => store.close());
+  store.applyMigrations(store.claimLease("pool-create-variant-test", 60_000)!);
+  const routes = createOperationRoutes({
+    readPrincipal: async () => admin, grants, store, writesEnabled: true, verified: new Set(), organization: "org",
+    secrets: new SecretBox(Buffer.alloc(32, 8).toString("base64url")),
+    listApps: async () => [],
+    preflightAgentToken: async () => ({ status: "verified", warnings: [], warningDetails: [] }),
+    queueKey: async () => "ci-rust",
+    readPodCeiling: async () => defaultPodResourceCeiling,
+  });
+
+  const res = await routes(new Request("https://example.invalid/v1/pools", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(rustPayload),
+  }));
+  expect(res.status).toBe(201);
+  expect(store.listPools(["ci-rust"])[0]!.imageVariant).toBe("rust");
+
+  // Pre-create summary reflects the selected variant name.
+  const summary = summarizePoolCreate({
+    poolId: "ci-rust", namePattern: "rust-%02d", queueKey: "ci-rust", hasQueue: true,
+    generateToken: false, hasAgentToken: true, registryLabel: "Registry",
+    imageRepository: { namespace: "jatmn", name: "runner" }, imageVariant: "rust",
+    tag: "0.4.0", digest, digestLoading: false, region: "DE", regions: sampleChoices.regions,
+    size: "standard", customCpu: "", customMemory: "", podCeiling: defaultPodResourceCeiling,
+    maxRunners: 2, initialPolicy: true, scalingMode: "queue", fixedCount: "1", idleMin: "1", busyTarget: "1", poolIdleMinutes: "2",
+  });
+  expect(summary.variantText).toBe("Rust");
 });

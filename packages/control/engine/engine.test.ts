@@ -3851,3 +3851,137 @@ test("replace-runner refreshing a 1x1 remainder in a 10-runner packed pool (3x3 
     { id: newRemainder.id, state: "ready" },
   ]);
 });
+
+test("pool imageVariant resolves the runner image on create and replace while default pools stay unchanged", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 5, poolCeiling: 3 });
+
+  // Default pool (image_variant IS NULL) keeps its configured base image unchanged.
+  const defaultOp = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, defaultOp)).outcome).toBe("created");
+  expect(f.calls.create[0]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0",
+    digest,
+  });
+
+  // Pool configured with imageVariant "rust" without BK_BUNNY_VARIANT_IMAGES_JSON derives `0.2.0-rust`
+  // and omits digest (NEVER inheriting the base image's digest!).
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-b", revision: 1, actor: "1234", now: f.deps.now(), imageVariant: "rust",
+  })).toBe("saved");
+  const rustOp = await f.submit("pool-b", "scale", { runners: 1 });
+  expect((await advance(f.deps, rustOp)).outcome).toBe("created");
+  expect(f.calls.create[1]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0-rust",
+  });
+  expect(f.calls.create[1]!.image.digest).toBeUndefined();
+
+  // Register the created rust runner so we can replace it, and verify explicit per-variant overrides apply on replace.
+  const rustRunner = f.runners("pool-b")[0]!;
+  expect(f.store.listPools(["pool-b"])[0]!.runners[0]!.releaseDigest).toBe("tag:0.2.0-rust");
+  f.registrations.push({
+    id: "agent-rust-1", graphqlId: "gql-rust-1", name: rustRunner.name, queue: "queue-pool-b",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: rustRunner.appId!, bunnyPodId: `pod-${rustRunner.appId!}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, rustOp)).outcome).toBe("registered");
+  expect((await advance(f.deps, rustOp)).outcome).toBe("done");
+
+  const rustDigest = `sha256:${"e".repeat(64)}`;
+  f.deps.runnerImageVariants = {
+    rust: { namespace: "jatmn", name: "runner-rust", tag: "0.2.0-rust", digest: rustDigest },
+  };
+  const replaceOp = await f.submit("pool-b", "replace-runner", { runnerId: rustRunner.id }, rustRunner.id);
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("replacement-first");
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("created");
+  expect(f.calls.create[2]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner-rust",
+    tag: "0.2.0-rust",
+    digest: rustDigest,
+  });
+  const replacementRunner = f.store.listPools(["pool-b"])[0]!.runners.find((r) => r.runnerId !== rustRunner.id)!;
+  expect(replacementRunner.releaseDigest).toBe(rustDigest);
+
+  // Register the replacement runner and confirm the unpinned original can still bind retirement using Bunny's live digest.
+  f.registrations.push({
+    id: "agent-rust-2", graphqlId: "gql-rust-2", name: replacementRunner.plannedName, queue: "queue-pool-b",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: replacementRunner.appId!, bunnyPodId: `pod-${replacementRunner.appId!}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("registered");
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("retirement-started");
+});
+
+test("unpinned non-default variant runs upgrade smoke to completion without pin-changed stalls", async () => {
+  const f = await fixture({ quota: 10, fleetCeiling: 5, poolCeiling: 3 });
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a", revision: 1, actor: "1234", now: f.deps.now(), imageVariant: "rust",
+  })).toBe("saved");
+
+  // Create and register an initial unpinned `0.2.0-rust` runner.
+  const [original] = await poolOf(f, 1);
+  expect(f.calls.create[0]!.image).toEqual({
+    namespace: "jatmn",
+    name: "runner",
+    tag: "0.2.0-rust",
+  });
+  expect(f.calls.create[0]!.image.digest).toBeUndefined();
+  expect(f.store.listPools(["pool-a"])[0]!.runners[0]!.releaseDigest).toBe("tag:0.2.0-rust");
+
+  // Move pool-a to release 0.3.0 (still unpinned rust -> derived tag `0.3.0-rust`).
+  const nextBaseDigest = `sha256:${"f".repeat(64)}`;
+  f.observe.run("UPDATE pools SET desired_version = '0.3.0', image_digest = ?, revision = revision + 1 WHERE pool_id = 'pool-a'", [nextBaseDigest]);
+
+  const smokeStarts: import("../../providers/upgrade-smoke.ts").UpgradeSmokeTarget[] = [];
+  f.deps.upgradeSmoke = {
+    matchesCluster: async () => true,
+    start: async (target) => { smokeStarts.push(target); },
+    read: async () => "passed",
+  };
+
+  const upgradeId = await store_submit_system(f, original!.id, {
+    upgrade: true,
+    digest: "tag:0.3.0-rust",
+    steady: 1,
+  });
+
+  const outcomes: string[] = [];
+  for (let i = 0; i < 30; i++) {
+    const result = await advance(f.deps, upgradeId);
+    outcomes.push(result.outcome);
+    if (result.outcome === "created") {
+      const successor = f.runners("pool-a").find(({ id }) => id !== original!.id)!;
+      expect(f.calls.create[1]!.image).toEqual({
+        namespace: "jatmn",
+        name: "runner",
+        tag: "0.3.0-rust",
+      });
+      expect(f.calls.create[1]!.image.digest).toBeUndefined();
+      expect(f.store.listPools(["pool-a"])[0]!.runners.find((r) => r.runnerId === successor.id)!.releaseDigest).toBe("tag:0.3.0-rust");
+      f.registrations.push({
+        id: `agent-${successor.appId}`, graphqlId: `gql-${successor.appId}`, name: successor.name, queue: "queue-pool-a",
+        connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+        bunnyAppId: successor.appId!, bunnyPodId: `pod-${successor.appId!}`, bunnyRegion: "DE", runnerRelease: "0.3.0",
+      });
+    }
+    if (result.nextAt === null) break;
+    if (result.nextAt > f.now) f.advanceTime(result.nextAt - f.now);
+  }
+
+  expect(outcomes).not.toContain("upgrade-smoke-pin-changed");
+  expect(outcomes).toContain("upgrade-smoke-intent");
+  expect(outcomes).toContain("upgrade-smoke-passed");
+  expect(outcomes.at(-1)).toBe("done");
+  expect(smokeStarts).toHaveLength(1);
+  // Original `0.2.0-rust` runner was retired and only the `0.3.0-rust` successor remains ready.
+  const remaining = f.store.listPools(["pool-a"])[0]!.runners.filter((r) => r.state === "ready");
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0]!.runnerId).not.toBe(original!.id);
+  expect(remaining[0]!.releaseDigest).toBe("tag:0.3.0-rust");
+});

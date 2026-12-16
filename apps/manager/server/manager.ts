@@ -57,6 +57,7 @@ export interface ManagerParts {
     "writesEnabled" | "buildkiteOrg" | "verified"> &
     Partial<Pick<ManagerConfig,
       "releaseRepository" | "releaseChannel" | "managerRelease" | "releaseRegistryId" |
+      "runnerImageVariants" |
       "parallelStarts" | "maxReplicasPerAppPerRegion" | "trimIdleRunners" | "poolArchiveEnabled" |
       "sessionIdleTimeoutSeconds" | "sessionMaxLifetimeSeconds">>;
   store: SessionStore & LeaseStore & FleetSources["store"] & OperationRoutesOptions["store"];
@@ -512,6 +513,7 @@ export function createManager(parts: ManagerParts) {
       readPodCeiling,
       readPodPackingLimits,
       maxReplicasPerAppPerRegion,
+      runnerImageVariants: config.runnerImageVariants,
       now,
       newId: () => crypto.randomUUID(),
     },
@@ -530,6 +532,7 @@ export function createManager(parts: ManagerParts) {
       trimIdleRunners: config.trimIdleRunners,
       readPodPackingLimits,
       writesEnabled: config.writesEnabled, verified: config.verified,
+      runnerImageVariants: config.runnerImageVariants,
     },
     metrics: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
     usage: { store: parts.store, lease: () => lease.lease, bunny: parts.bunny, now },
@@ -752,7 +755,8 @@ export function createManager(parts: ManagerParts) {
     }),
     releases: createReleaseRoutes({
       readPrincipal: (request) => auth.readPrincipal(request), grants: config.grants, store: parts.store,
-      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId, now,
+      watcher: releaseWatcher, managerRelease: config.managerRelease ?? "dev", releaseRegistryId: config.releaseRegistryId,
+      runnerImageVariants: config.runnerImageVariants, now,
       upgradeSmoke: parts.upgradeSmoke,
       onChanged: () => { invalidateActivity(); loop.kick(); },
     }),

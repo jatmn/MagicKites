@@ -452,12 +452,12 @@ test("createRunnerApp adds extra containers and persistent volumes when configur
   expect(seen).toHaveLength(1);
 
   expect(allContainersMatchDigests(
-    [{ name: "runner", imageDigest: runner.image.digest }, { name: "postgres", imageDigest: pgDigest }],
+    [{ name: "runner", imageDigest: runner.image.digest! }, { name: "postgres", imageDigest: pgDigest }],
     runner.image.digest,
     [{ name: "postgres", image: { digest: pgDigest } }],
   )).toBe(true);
   expect(allContainersMatchDigests(
-    [{ name: "runner", imageDigest: runner.image.digest }, { name: "postgres", imageDigest: "sha256:" + "c".repeat(64) }],
+    [{ name: "runner", imageDigest: runner.image.digest! }, { name: "postgres", imageDigest: "sha256:" + "c".repeat(64) }],
     runner.image.digest,
     [{ name: "postgres", image: { digest: pgDigest } }],
   )).toBe(false);
@@ -526,12 +526,33 @@ test("createRunnerApp packs multiple runner containers and replicas while preser
   // allContainersMatchDigests handles packed runner-1..runner-3 + sidecars.
   expect(allContainersMatchDigests(
     [
-      { name: "runner-1", imageDigest: runner.image.digest },
-      { name: "runner-2", imageDigest: runner.image.digest },
-      { name: "runner-3", imageDigest: runner.image.digest },
+      { name: "runner-1", imageDigest: runner.image.digest! },
+      { name: "runner-2", imageDigest: runner.image.digest! },
+      { name: "runner-3", imageDigest: runner.image.digest! },
       { name: "postgres", imageDigest: pgDigest },
     ],
     runner.image.digest,
+    [{ name: "postgres", image: { digest: pgDigest } }],
+  )).toBe(true);
+});
+
+test("createRunnerApp omits imageDigest for tag-derived non-default variants without a pinned digest", async () => {
+  const { seen, fetch } = fixture(() => Response.json({ id: "app-rust" }, { status: 201 }));
+  const client = new BunnyWriteClient({ accessKey: "fixture-access-key", fetch });
+  expect(await client.createRunnerApp({
+    ...runner,
+    image: { namespace: runner.image.namespace, name: runner.image.name, tag: "0.1.0-rust" },
+  })).toEqual({ id: "app-rust" });
+  expect(seen).toHaveLength(1);
+  const template = (seen[0]!.body as { containerTemplates: Array<Record<string, unknown>> }).containerTemplates[0]!;
+  expect(template.imageTag).toBe("0.1.0-rust");
+  expect(template).not.toHaveProperty("imageDigest");
+
+  // Unpinned runner digests still verify sidecar digests cleanly when runnerDigest is omitted.
+  const pgDigest = `sha256:${"b".repeat(64)}`;
+  expect(allContainersMatchDigests(
+    [{ name: "runner", imageDigest: "sha256:" + "d".repeat(64) }, { name: "postgres", imageDigest: pgDigest }],
+    undefined,
     [{ name: "postgres", image: { digest: pgDigest } }],
   )).toBe(true);
 });

@@ -1,7 +1,7 @@
 import type { BunnyImageRepository, BunnyRegionChoice } from "../../packages/providers/bunny.ts";
 import {
-  bytesPerMiB, invalidRunnerLimit, maxRunnerSlot, validatePodLayout,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolVolume, type RunnerResourceLimits,
+  bytesPerMiB, DEFAULT_RUNNER_IMAGE_VARIANT, invalidRunnerLimit, maxRunnerSlot, runnerImageVariantDefinition, validatePodLayout,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolVolume, type RunnerImageVariantId, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { describeBunnyRegionCode } from "./bunny-regions.ts";
 import {
@@ -271,6 +271,7 @@ export function buildCreatePoolPayload(input: {
   region: string;
   registryId: string;
   image: BunnyImageRepository & { tag: string; digest: string };
+  imageVariant?: RunnerImageVariantId;
   adminCeiling: number;
   limits: RunnerResourceLimits;
   maxRunnersPerPod?: number;
@@ -294,6 +295,7 @@ export function buildCreatePoolPayload(input: {
       tag: input.image.tag.trim(),
       digest: input.image.digest.trim(),
     },
+    ...(input.imageVariant && input.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT ? { imageVariant: input.imageVariant } : {}),
     adminCeiling: input.adminCeiling,
     runnerResources: {
       limits: input.limits,
@@ -316,6 +318,7 @@ export interface PoolCreateSummaryInput {
   hasAgentToken: boolean;
   registryLabel: string;
   imageRepository: BunnyImageRepository | null;
+  imageVariant?: RunnerImageVariantId;
   tag: string;
   digest: string;
   digestLoading: boolean;
@@ -340,6 +343,7 @@ export interface PoolCreateSummary {
   poolText: string;
   queueText: string;
   imageText: string;
+  variantText: string;
   digestText: string;
   regionText: string;
   sizeText: string;
@@ -396,6 +400,8 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
     ? `${repoText}${tagText ? `:${tagText}` : ""}${input.registryLabel ? ` · ${input.registryLabel}` : ""}`
     : input.registryLabel ? `${input.registryLabel} · choose repository` : "Not selected";
 
+  const variantText = runnerImageVariantDefinition(input.imageVariant).name;
+
   const digestText = digestPattern.test(input.digest)
     ? `Verified (${input.digest.slice(0, 19)}…)`
     : input.digestLoading ? "Looking up exact Linux AMD64 image version…" : "Pending image selection";
@@ -429,6 +435,7 @@ export function summarizePoolCreate(input: PoolCreateSummaryInput): PoolCreateSu
     poolText,
     queueText,
     imageText,
+    variantText,
     digestText,
     regionText,
     sizeText,

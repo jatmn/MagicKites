@@ -136,6 +136,223 @@ export interface PodResourceCeiling {
 
 export type RunnerPresetId = "slim" | "standard" | "large" | "xl";
 
+export const RUNNER_IMAGE_VARIANT_IDS = ["base", "bun", "rust", "node", "lua", "cpp"] as const;
+export type RunnerImageVariantId = (typeof RUNNER_IMAGE_VARIANT_IDS)[number];
+
+export interface RunnerImageVariantDefinition {
+  readonly id: RunnerImageVariantId;
+  readonly name: string;
+  readonly summary: string;
+  readonly workload: string;
+  readonly isDefault?: true;
+}
+
+export interface RunnerImageRef {
+  registryId: string;
+  namespace: string;
+  name: string;
+  tag: string;
+  /** Exact Linux AMD64 digest when pinned for this image; omitted for unpinned non-default variants. */
+  digest?: string;
+}
+
+export interface RunnerImageVariantOverride {
+  registryId?: string;
+  namespace?: string;
+  name?: string;
+  tag?: string;
+  digest?: string;
+}
+
+export type RunnerImageVariantMap = Partial<Record<RunnerImageVariantId, RunnerImageVariantOverride>>;
+
+export const DEFAULT_RUNNER_IMAGE_VARIANT: RunnerImageVariantId = "base";
+
+/**
+ * Canonical runner image variants selectable per pool.
+ * Zero external dependencies so both manager and web dashboard can share it.
+ */
+export const RUNNER_IMAGE_VARIANTS: ReadonlyArray<RunnerImageVariantDefinition> = [
+  {
+    id: "base",
+    name: "Base (default)",
+    summary: "Standard Linux runner image",
+    workload: "General shell scripts, Git checkouts, and lightweight CI jobs.",
+    isDefault: true,
+  },
+  {
+    id: "bun",
+    name: "Bun",
+    summary: "Base image with Bun preinstalled",
+    workload: "TypeScript, JavaScript, and Bun builds, tests, and web bundles.",
+  },
+  {
+    id: "rust",
+    name: "Rust",
+    summary: "Base image with Rust and Cargo preinstalled",
+    workload: "Rust crates, Cargo builds, Clippy checks, and workspace test suites.",
+  },
+  {
+    id: "node",
+    name: "Node.js",
+    summary: "Base image with Node.js and npm preinstalled",
+    workload: "Node.js services, npm or pnpm builds, and frontend test suites.",
+  },
+  {
+    id: "lua",
+    name: "Lua",
+    summary: "Base image with Lua and LuaRocks preinstalled",
+    workload: "Lua scripts, embedded runtime libraries, and LuaRocks packages.",
+  },
+  {
+    id: "cpp",
+    name: "C/C++",
+    summary: "Base image with C and C++ compilers and CMake preinstalled",
+    workload: "C and C++ builds with GCC or Clang, CMake, Make, and Ninja.",
+  },
+];
+
+export function isRunnerImageVariant(value: unknown): value is RunnerImageVariantId {
+  return typeof value === "string" && (RUNNER_IMAGE_VARIANT_IDS as readonly string[]).includes(value);
+}
+
+export function runnerImageVariantDefinition(
+  variant: RunnerImageVariantId | null | undefined,
+): RunnerImageVariantDefinition {
+  if (variant && isRunnerImageVariant(variant)) {
+    return RUNNER_IMAGE_VARIANTS.find((entry) => entry.id === variant) ?? RUNNER_IMAGE_VARIANTS[0]!;
+  }
+  return RUNNER_IMAGE_VARIANTS[0]!;
+}
+
+export function parseRunnerImageVariant(
+  value: unknown,
+): { ok: true; value: RunnerImageVariantId | null } | { ok: false; code: "invalid-image-variant"; message: string } {
+  if (value === null || value === undefined) {
+    return { ok: true, value: null };
+  }
+  if (isRunnerImageVariant(value)) {
+    return { ok: true, value };
+  }
+  return {
+    ok: false,
+    code: "invalid-image-variant",
+    message: `Choose a supported runner image variant: ${RUNNER_IMAGE_VARIANT_IDS.join(", ")}.`,
+  };
+}
+
+/**
+ * Derive the canonical tag for a non-default runner image variant when no explicit
+ * per-variant override is configured (e.g. `0.2.0` + `rust` -> `0.2.0-rust`).
+ * Tags that already end with `-<variant>` are kept as-is.
+ */
+export function variantImageTag(baseTag: string, variant: RunnerImageVariantId | null | undefined): string {
+  if (!variant || variant === DEFAULT_RUNNER_IMAGE_VARIANT) return baseTag;
+  const suffix = `-${variant}`;
+  return baseTag.endsWith(suffix) ? baseTag : `${baseTag}${suffix}`;
+}
+
+/**
+ * Resolve the effective Bunny runner image reference for a pool given its
+ * configured base image, optional `imageVariant`, and optional manager-level
+ * per-variant overrides.
+ */
+export function resolvePoolRunnerImage(
+  pool: {
+    registryId: string;
+    desiredVersion: string;
+    image: { namespace: string; name: string; digest: string } | null;
+    imageVariant?: RunnerImageVariantId | null;
+  },
+  variantImages?: RunnerImageVariantMap,
+): RunnerImageRef | null {
+  if (!pool.image) return null;
+  const variant = pool.imageVariant ?? null;
+  if (!variant || variant === DEFAULT_RUNNER_IMAGE_VARIANT) {
+    return {
+      registryId: pool.registryId,
+      namespace: pool.image.namespace,
+      name: pool.image.name,
+      tag: pool.desiredVersion,
+      digest: pool.image.digest,
+    };
+  }
+  const override = variantImages?.[variant];
+  const hasExplicitName = override?.name !== undefined;
+  return {
+    registryId: override?.registryId ?? pool.registryId,
+    namespace: override?.namespace ?? pool.image.namespace,
+    name: override?.name ?? pool.image.name,
+    tag: override?.tag ?? (hasExplicitName ? pool.desiredVersion : variantImageTag(pool.desiredVersion, variant)),
+    ...(override?.digest !== undefined ? { digest: override.digest } : {}),
+  };
+}
+
+/** Whether a stored release pin is a real SHA-256 image digest (not a synthetic `tag:...` pin). */
+export function isImageDigestPin(pin: string | null | undefined): pin is string {
+  return typeof pin === "string" && pin.startsWith("sha256:");
+}
+
+/**
+ * Compute the durable release pin for a resolved runner image:
+ * - its exact `sha256:...` digest when pinned, or
+ * - `tag:<tag>` for unpinned non-default variants so upgrade smoke, outdated
+ *   detection, and release rollouts track tag changes without inheriting the base digest.
+ */
+export function runnerImageReleasePin(image: Pick<RunnerImageRef, "tag" | "digest">): string {
+  return image.digest ?? `tag:${image.tag}`;
+}
+
+/**
+ * Resolve the durable release pin for a pool given its desired version, base
+ * image digest, optional `imageVariant`, and optional manager-level overrides.
+ */
+export function resolvePoolReleasePin(
+  pool: {
+    desiredVersion: string;
+    imageDigest: string | null;
+    imageVariant?: RunnerImageVariantId | null;
+  },
+  variantImages?: RunnerImageVariantMap,
+): string | null {
+  if (pool.imageDigest === null) return null;
+  const variant = pool.imageVariant ?? null;
+  if (!variant || variant === DEFAULT_RUNNER_IMAGE_VARIANT) {
+    return pool.imageDigest;
+  }
+  const override = variantImages?.[variant];
+  if (override?.digest !== undefined) return override.digest;
+  const tag = override?.tag ?? (override?.name !== undefined
+    ? pool.desiredVersion
+    : variantImageTag(pool.desiredVersion, variant));
+  return `tag:${tag}`;
+}
+
+/**
+ * Serialized per-variant pin rules passed into SQL queries:
+ * - `"sha256:..."` when the override pins a digest
+ * - `"tag:<tag>"` when the override pins an explicit tag without a digest
+ * - `"bare"` when the override sets an explicit image `name` (so the tag is `desired_version`)
+ * Omitted variants derive `tag:<desired_version>-<variant>` (without double-suffixing).
+ */
+export type VariantPinOverrides = Partial<Record<RunnerImageVariantId, string>>;
+
+export function variantPinOverrides(
+  variantImages?: RunnerImageVariantMap,
+): VariantPinOverrides | undefined {
+  if (!variantImages) return undefined;
+  const overrides: VariantPinOverrides = {};
+  for (const id of RUNNER_IMAGE_VARIANT_IDS) {
+    if (id === DEFAULT_RUNNER_IMAGE_VARIANT) continue;
+    const override = variantImages[id];
+    if (!override) continue;
+    if (override.digest) overrides[id] = override.digest;
+    else if (override.tag) overrides[id] = `tag:${override.tag}`;
+    else if (override.name) overrides[id] = "bare";
+  }
+  return Object.keys(overrides).length > 0 ? overrides : undefined;
+}
+
 export interface RunnerPresetDefinition {
   id: RunnerPresetId;
   name: string;
@@ -595,6 +812,53 @@ const imageTagPattern = /^[a-zA-Z0-9]+(?:[._-]{1,2}[a-zA-Z0-9]+)*$/;
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const mountPathPattern = /^\/[^\0]*$/;
+const variantRegistryIdPattern = /^[\x21-\x7e]{1,128}$/;
+const variantOverrideKeys = new Set(["registryId", "namespace", "name", "tag", "digest"]);
+
+/**
+ * Parse and validate a JSON-encoded map of per-variant runner image overrides
+ * (used for `BK_BUNNY_VARIANT_IMAGES_JSON`). Returns null when invalid.
+ */
+export function parseRunnerImageVariantMap(raw: string): RunnerImageVariantMap | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const result: RunnerImageVariantMap = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!isRunnerImageVariant(key)) return null;
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+    const entry = value as Record<string, unknown>;
+    const keys = Object.keys(entry);
+    if (keys.length === 0 || keys.some((field) => !variantOverrideKeys.has(field))) return null;
+    const override: RunnerImageVariantOverride = {};
+    if (Object.hasOwn(entry, "registryId")) {
+      if (typeof entry.registryId !== "string" || !variantRegistryIdPattern.test(entry.registryId)) return null;
+      override.registryId = entry.registryId;
+    }
+    if (Object.hasOwn(entry, "namespace")) {
+      if (typeof entry.namespace !== "string" || entry.namespace.length > 100 || !imagePartPattern.test(entry.namespace)) return null;
+      override.namespace = entry.namespace;
+    }
+    if (Object.hasOwn(entry, "name")) {
+      if (typeof entry.name !== "string" || entry.name.length > 100 || !imagePartPattern.test(entry.name)) return null;
+      override.name = entry.name;
+    }
+    if (Object.hasOwn(entry, "tag")) {
+      if (typeof entry.tag !== "string" || entry.tag.length > 128 || !imageTagPattern.test(entry.tag)) return null;
+      override.tag = entry.tag;
+    }
+    if (Object.hasOwn(entry, "digest")) {
+      if (typeof entry.digest !== "string" || !digestPattern.test(entry.digest)) return null;
+      override.digest = entry.digest;
+    }
+    result[key] = override;
+  }
+  return result;
+}
 
 function validMountPath(path: unknown): path is string {
   if (typeof path !== "string" || path.length < 2 || path.length > 256 || !mountPathPattern.test(path)) return false;

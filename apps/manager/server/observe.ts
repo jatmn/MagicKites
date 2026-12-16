@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ObservationStaleInfo, PoolSnapshot, ProviderAuthIssue, QueueAgentSnapshot } from "../fleet/routes.ts";
 import type { PoolRecord, PoolSelection, RunnerRecord } from "../../../packages/control/store/contracts.ts";
-import { deriveSizeLabel } from "../../../packages/control/store/runner-resources.ts";
+import { deriveSizeLabel, isImageDigestPin } from "../../../packages/control/store/runner-resources.ts";
 import { isBunnyContainerReady, type BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError } from "../../../packages/providers/http.ts";
 import type {
@@ -365,7 +365,7 @@ export function createFleetReader(sources: FleetSources) {
         state: runner.state,
         ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
         release: "",
-        digest: runner.releaseDigest,
+        digest: isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : null,
         ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
         ...(sizeLabel ? { sizeLabel } : {}),
         pods,
@@ -566,7 +566,7 @@ export function createFleetReader(sources: FleetSources) {
                 state: runner.state,
                 ...(runner.upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true as const } : {}),
                 release: sameApp ? prev.release : "",
-                digest: runner.releaseDigest,
+                digest: isImageDigestPin(runner.releaseDigest) ? runner.releaseDigest : null,
                 ...(runner.resourceLimits ? { resourceLimits: runner.resourceLimits } : {}),
                 ...(sizeLabel ? { sizeLabel } : {}),
                 pods: sameApp ? prev.pods : [],
@@ -848,6 +848,7 @@ export function createFleetReader(sources: FleetSources) {
         name: pool.poolId,
         queue: pool.queueKey,
         region: pool.region,
+        ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
         ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits, runnerResources: pool.runnerResources } : {}),
         ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
         ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),

@@ -9,9 +9,9 @@ import {
 } from "./pool-token-warnings.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
-  maxRunnerSlot, validatePoolResources,
+  DEFAULT_RUNNER_IMAGE_VARIANT, maxRunnerSlot, validatePoolResources,
   type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume,
-  type RunnerResourceLimits, type RunnerResourceOverride,
+  type RunnerImageVariantId, type RunnerResourceLimits, type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
 import {
@@ -19,15 +19,17 @@ import {
   RemoteBuilderFields, validateRemoteBuilderDraft, type RemoteBuilderDraft,
 } from "./remote-builder-fields.tsx";
 import { parseMaxRunnersPerPodText, RunnerPackingPreview } from "./runner-packing-preview.tsx";
+import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
-interface Configuration {
+export interface Configuration {
   revision: number;
   namePattern: string;
   region: string;
   clusterId: string;
   queueId: string;
   queueKey: string;
+  imageVariant?: RunnerImageVariantId | null;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
@@ -43,26 +45,40 @@ const fieldLabels: Record<string, string> = {
   "remoteBuilder.buildkitHost": "BuildKit builder endpoint",
   "remoteBuilder.credentials": "builder credentials",
   "remoteBuilder.keepCredentialKeys": "saved builder credentials",
+  imageVariant: "runner image variant",
 };
 
-function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
+export function RunnerConfiguration({ poolId, session, onSaved, active, dismiss, initialLoaded }: {
   poolId: string; session: EditorSession; onSaved: () => void; active: () => boolean; dismiss: () => void;
+  /** Optional preloaded configuration for deterministic tests. */
+  initialLoaded?: { configuration: Configuration; podCeiling: PodResourceCeiling };
 }) {
   const [loaded, setLoaded] = useState<{
     configuration: Configuration;
     podCeiling: PodResourceCeiling;
     maxReplicasPerAppPerRegion?: number;
-  }>();
+  } | undefined>(initialLoaded);
   const [maxRunners, setMaxRunners] = useState<number | null>(null);
-  const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>({});
-  const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState("");
-  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
-  const [volumes, setVolumes] = useState<PoolVolume[]>([]);
-  const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
+  const [imageVariant, setImageVariant] = useState<RunnerImageVariantId>(
+    () => initialLoaded?.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT,
+  );
+  const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>(() => initialLoaded?.configuration.runnerResources?.limits ?? {});
+  const [maxRunnersPerPodText, setMaxRunnersPerPodText] = useState(() =>
+    initialLoaded?.configuration.runnerResources?.maxRunnersPerPod != null
+      ? String(initialLoaded.configuration.runnerResources.maxRunnersPerPod)
+      : "",
+  );
+  const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>(() => initialLoaded?.configuration.extraContainers ?? []);
+  const [volumes, setVolumes] = useState<PoolVolume[]>(() => initialLoaded?.configuration.volumes ?? []);
+  const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() =>
+    initialLoaded?.configuration.remoteBuilder ? remoteBuilderDraftFromConfig(initialLoaded.configuration.remoteBuilder) : emptyRemoteBuilderDraft(),
+  );
   const current = loaded?.configuration;
-  const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>([]);
-  const nextRow = useRef(0);
-  const [status, setStatus] = useState("Loading runner setup…");
+  const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>(
+    () => (initialLoaded?.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })),
+  );
+  const nextRow = useRef(initialLoaded?.configuration.runnerResources?.overrides.length ?? 0);
+  const [status, setStatus] = useState(() => initialLoaded ? "" : "Loading runner setup…");
   const [pending, setPending] = useState(false);
   const [savedWarnings, setSavedWarnings] = useState<PoolTokenWarningDetail[]>([]);
   const [confirmed, setConfirmed] = useState(false);
@@ -77,9 +93,11 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
 
   const canViewPolicy = can("view-policy");
   useEffect(() => {
+    if (initialLoaded) return;
     void readJson<NonNullable<typeof loaded>>(path).then((data) => {
       if (!active()) return;
       setLoaded(data);
+      setImageVariant(data.configuration.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT);
       setPoolLimits(data.configuration.runnerResources?.limits ?? {});
       setMaxRunnersPerPodText(data.configuration.runnerResources?.maxRunnersPerPod !== undefined
         ? String(data.configuration.runnerResources.maxRunnersPerPod) : "");
@@ -102,7 +120,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         setMaxRunners(typeof limit === "number" && limit > 0 ? limit : null);
       }, () => {});
     }
-  }, [active, canViewPolicy, path, poolId]);
+  }, [active, canViewPolicy, initialLoaded, path, poolId]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -121,6 +139,10 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
       change.queue = queue;
     }
     if (can("set-runner-resources")) {
+      const savedVariant = current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
+      if (imageVariant !== savedVariant) {
+        change.imageVariant = imageVariant === DEFAULT_RUNNER_IMAGE_VARIANT ? null : imageVariant;
+      }
       try {
         const { podCeiling } = loaded;
         const limits = readResourceLimits(fields, "poolLimit", podCeiling, current.runnerResources?.limits);
@@ -235,7 +257,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     }
   }
 
-  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder">, allowed: boolean, resetConfirm = false) {
+  function input(label: string, name: keyof Omit<Configuration, "revision" | "imageVariant" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder">, allowed: boolean, resetConfirm = false) {
     const error = errors[name];
     return <label className="field">{label}
       <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
@@ -285,6 +307,19 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           {input("Runner name template", "namePattern", can("set-runner-name-pattern"))}
           {input("Region", "region", can("set-pool-region"))}
         </div>
+      </fieldset>
+      <fieldset className="form-group" disabled={pending}>
+        <legend>Runner image</legend>
+        <RunnerImageVariantPicker
+          id="runner-configuration-imageVariant"
+          value={imageVariant}
+          disabled={!can("set-runner-resources") || pending}
+          error={errors.imageVariant}
+          onChange={(nextVariant) => {
+            markFormDirty();
+            setImageVariant(nextVariant);
+          }}
+        />
       </fieldset>
       {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
         <legend>Runner size limits</legend>

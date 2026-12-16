@@ -668,7 +668,7 @@ export interface RunnerAppRequest {
   region: string;
   /** Registry ID from Bunny's dashboard. The manager's key can't list registries. */
   registryId: string;
-  image: { namespace: string; name: string; tag: string; digest: string };
+  image: { namespace: string; name: string; tag: string; digest?: string };
   environment: Readonly<Record<string, string>>;
   terminationGracePeriodSeconds: number;
   /** Optional sidecar containers deployed alongside the primary `runner` container. */
@@ -684,7 +684,7 @@ export interface RunnerAppRequest {
 /** Check whether an app's containers match the expected runner and extra container digests. */
 export function allContainersMatchDigests(
   appContainers: readonly { name: string; imageDigest: string | null }[],
-  runnerDigest: string,
+  runnerDigest: string | null | undefined,
   extraContainers: readonly { name: string; image: { digest: string } }[] = [],
 ): boolean {
   const byName = new Map(appContainers.map((container) => [container.name, container.imageDigest]));
@@ -692,11 +692,12 @@ export function allContainersMatchDigests(
   if (!extraContainers.every((extra) => byName.get(extra.name) === extra.image.digest)) return false;
   const runnerEntries = [...byName.entries()].filter(([name]) => !extraNames.has(name));
   if (runnerEntries.length === 0) return false;
+  const matchesRunnerDigest = (digest: string | null) => !runnerDigest || digest === runnerDigest;
   if (runnerEntries.length === 1) {
-    return runnerEntries[0]![0] === "runner" && runnerEntries[0]![1] === runnerDigest;
+    return runnerEntries[0]![0] === "runner" && matchesRunnerDigest(runnerEntries[0]![1]);
   }
   const expectedNames = new Set(Array.from({ length: runnerEntries.length }, (_, i) => `runner-${i + 1}`));
-  return runnerEntries.every(([name, digest]) => expectedNames.has(name) && digest === runnerDigest);
+  return runnerEntries.every(([name, digest]) => expectedNames.has(name) && matchesRunnerDigest(digest));
 }
 
 const appNamePattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -734,7 +735,7 @@ function validateRunnerApp(request: RunnerAppRequest): void {
     typeof image.namespace === "string" && imagePartPattern.test(image.namespace) &&
     typeof image.name === "string" && imagePartPattern.test(image.name) &&
     typeof image.tag === "string" && image.tag.length <= 128 && imageTagPattern.test(image.tag) &&
-    typeof image.digest === "string" && digestPattern.test(image.digest) &&
+    (image.digest === undefined || (typeof image.digest === "string" && digestPattern.test(image.digest))) &&
     Number.isSafeInteger(request.terminationGracePeriodSeconds) &&
     // Bunny's schema caps the grace period at 300 seconds.
     request.terminationGracePeriodSeconds >= 1 && request.terminationGracePeriodSeconds <= 300 &&
@@ -854,7 +855,7 @@ export class BunnyWriteClient {
         imageNamespace: image.namespace,
         imageName: image.name,
         imageTag: image.tag,
-        imageDigest: image.digest,
+        ...(image.digest !== undefined ? { imageDigest: image.digest } : {}),
         imageRegistryId: request.registryId,
         imagePullPolicy: "ifNotPresent",
         environmentVariables: Object.entries(request.environment).map(([name, value]) => ({ name, value })),
@@ -873,7 +874,7 @@ export class BunnyWriteClient {
           imageNamespace: image.namespace,
           imageName: image.name,
           imageTag: image.tag,
-          imageDigest: image.digest,
+          ...(image.digest !== undefined ? { imageDigest: image.digest } : {}),
           imageRegistryId: request.registryId,
           imagePullPolicy: "ifNotPresent",
           environmentVariables: Object.entries(containerEnv).map(([name, value]) => ({ name, value })),

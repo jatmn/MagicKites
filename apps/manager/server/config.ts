@@ -1,6 +1,9 @@
 import { Buffer } from "node:buffer";
 import { GitHubGrants } from "../auth/grants.ts";
 import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
+import {
+  parseRunnerImageVariantMap, type RunnerImageVariantMap,
+} from "../../../packages/control/store/runner-resources.ts";
 
 export interface ManagerConfig {
   publicUrl: string;
@@ -37,6 +40,8 @@ export interface ManagerConfig {
   managerRelease: string;
   /** BK_BUNNY_RELEASE_REGISTRY_ID: the Bunny registry that pulls the project's published images, if any. */
   releaseRegistryId?: string;
+  /** BK_BUNNY_VARIANT_IMAGES_JSON: optional per-variant runner image overrides. */
+  runnerImageVariants?: RunnerImageVariantMap;
   upgradeSmokePipeline?: string;
 }
 
@@ -143,6 +148,14 @@ export function readConfig(environment: Record<string, string | undefined>): Man
   const releaseRegistryId = environment.BK_BUNNY_RELEASE_REGISTRY_ID?.trim() || undefined;
   if (releaseRegistryId !== undefined && !/^[\x21-\x7e]{1,128}$/.test(releaseRegistryId)) invalid.push("BK_BUNNY_RELEASE_REGISTRY_ID");
 
+  const rawVariantImages = environment.BK_BUNNY_VARIANT_IMAGES_JSON?.trim() || "";
+  let runnerImageVariants: RunnerImageVariantMap | undefined;
+  if (rawVariantImages !== "") {
+    const parsed = parseRunnerImageVariantMap(rawVariantImages);
+    if (!parsed) invalid.push("BK_BUNNY_VARIANT_IMAGES_JSON");
+    else if (Object.keys(parsed).length > 0) runnerImageVariants = parsed;
+  }
+
   const rawPort = environment.PORT?.trim() || "3000";
   const port = Number(rawPort);
   if (!/^\d+$/.test(rawPort) || !Number.isSafeInteger(port) || port < 1 || port > 65_535) invalid.push("PORT");
@@ -198,6 +211,7 @@ export function readConfig(environment: Record<string, string | undefined>): Man
     releaseChannel: releaseChannel as "stable" | "prerelease",
     managerRelease: environment.BK_BUNNY_MANAGER_RELEASE?.trim() || "dev",
     ...(releaseRegistryId ? { releaseRegistryId } : {}),
+    ...(runnerImageVariants ? { runnerImageVariants } : {}),
     upgradeSmokePipeline: value("BK_BUNNY_UPGRADE_SMOKE_PIPELINE") || undefined,
   };
 }

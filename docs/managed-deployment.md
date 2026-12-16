@@ -713,6 +713,33 @@ For published release discovery, configure the release registry as described
 in the [manager server reference](../apps/manager/server/README.md). That
 reference also covers [empty-pool archival](../apps/manager/server/README.md#pools-and-operations).
 
+## Choose a pool's runner image variant
+
+Each pool can choose a canonical runner image variant (`imageVariant`) when created (`POST /v1/pools`) or updated while empty (`PUT /v1/pools/{id}/configuration`), or in the dashboard under **Create pool**, **Pool settings → Image**, and **Runner setup**. Existing pools with `imageVariant` unset keep using their configured default runner image unchanged.
+
+| `imageVariant` | Name | Best for |
+| --- | --- | --- |
+| `base` (default / unset) | Base (default) | General shell scripts, Git checkouts, and lightweight CI jobs. |
+| `bun` | Bun | TypeScript, JavaScript, and Bun builds, tests, and web bundles. |
+| `rust` | Rust | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
+| `node` | Node.js | Node.js services, npm or pnpm builds, and frontend test suites. |
+| `lua` | Lua | Lua scripts, embedded runtime libraries, and LuaRocks packages. |
+| `cpp` | C/C++ | C and C++ builds with GCC or Clang, CMake, Make, and Ninja. |
+
+Unknown variant IDs are rejected with HTTP 400 (`invalid-image-variant`).
+
+When creating or replacing a runner app:
+
+- Pools with `imageVariant` unset or `"base"` use the pool's configured registry, repository, tag, and digest unchanged.
+- Pools with a non-default variant (such as `"rust"`) resolve to that variant's image reference:
+  - Without a per-variant digest override in `BK_BUNNY_VARIANT_IMAGES_JSON`, the manager appends `-<variant>` to the pool's version tag (for example `0.2.0` → `0.2.0-rust`, without double-suffixing tags that already end in `-<variant>`) and omits `imageDigest` when creating Bunny apps so Bunny pulls the derived variant tag rather than the base image's digest.
+  - To pin distinct repositories, registries, tags, or Linux AMD64 digests per variant, set the optional `BK_BUNNY_VARIANT_IMAGES_JSON` manager environment variable to a JSON object keyed by variant ID (each entry may override any subset of `registryId`, `namespace`, `name`, `tag`, and `digest`; non-default variants never inherit the base image's digest).
+  - Pools pinned via a per-variant `digest` in `BK_BUNNY_VARIANT_IMAGES_JSON` stay pinned to that configured override digest—and do not follow automatic base-image release upgrades in **Releases**—until `BK_BUNNY_VARIANT_IMAGES_JSON` is updated and the manager is redeployed:
+
+```dotenv
+BK_BUNNY_VARIANT_IMAGES_JSON={"rust":{"name":"runner-rust","tag":"0.2.0-rust","digest":"sha256:..."}}
+```
+
 ## Wake the manager on scheduled jobs
 
 Leave the optional secret `BK_BUNNY_WEBHOOK_SECRET` empty to use polling alone.

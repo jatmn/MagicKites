@@ -3,26 +3,39 @@ import {
   computePodHeadroom,
   defaultMaxReplicasPerAppPerRegion,
   defaultMultiRunnerHeadroomMiB,
+  DEFAULT_RUNNER_IMAGE_VARIANT,
   defaultPodResourceCeiling,
   ephemeralStorageLimitGiB,
   estimatePersistentVolumeMonthlyMicrodollars,
   estimatePersistentVolumeMonthlyUsd,
   invalidRunnerLimit,
+  isImageDigestPin,
   isPodIdle,
+  isRunnerImageVariant,
   maxPersistentVolumeSizeGb,
   maxPersistentVolumesPerApp,
   minimumPodResourceCeiling,
+  parseRunnerImageVariant,
+  parseRunnerImageVariantMap,
   parseStoredRunnerResources,
   planPodScaling,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
   redactExtraContainers,
   redactRemoteBuilder,
+  resolvePoolReleasePin,
+  resolvePoolRunnerImage,
+  RUNNER_IMAGE_VARIANT_IDS,
+  RUNNER_IMAGE_VARIANTS,
+  runnerImageReleasePin,
+  runnerImageVariantDefinition,
   selectPodsToScaleDown,
   selectPodsToScaleUp,
   validatePodLayout,
   validatePoolResources,
   validateRemoteBuilder,
+  variantImageTag,
+  variantPinOverrides,
   type PoolExtraContainer,
   type RunningPodState,
 } from "./runner-resources.ts";
@@ -685,4 +698,99 @@ test("planPodScaling enforces pod-unit busy-sibling safety, remainder-first-up, 
     scaleDown: [{ podId: "pri-old", appIndex: 1, role: "primary", runnersRemoved: 3 }],
     blockedByBusySibling: 1,
   });
+});
+
+test("runner image variant catalog defines canonical IDs, validates inputs, and resolves variant images cleanly", () => {
+  expect(RUNNER_IMAGE_VARIANT_IDS).toEqual(["base", "bun", "rust", "node", "lua", "cpp"]);
+  expect(RUNNER_IMAGE_VARIANTS.map((v) => v.id)).toEqual([...RUNNER_IMAGE_VARIANT_IDS]);
+  expect(DEFAULT_RUNNER_IMAGE_VARIANT).toBe("base");
+  expect(runnerImageVariantDefinition(undefined).id).toBe("base");
+  expect(runnerImageVariantDefinition(null).id).toBe("base");
+  expect(runnerImageVariantDefinition("rust").name).toBe("Rust");
+
+  for (const id of RUNNER_IMAGE_VARIANT_IDS) {
+    expect(isRunnerImageVariant(id)).toBe(true);
+    expect(parseRunnerImageVariant(id)).toEqual({ ok: true, value: id });
+  }
+  expect(parseRunnerImageVariant(undefined)).toEqual({ ok: true, value: null });
+  expect(parseRunnerImageVariant(null)).toEqual({ ok: true, value: null });
+  for (const invalid of ["", "python", "RUST", 42, {}]) {
+    expect(isRunnerImageVariant(invalid)).toBe(false);
+    expect(parseRunnerImageVariant(invalid)).toMatchObject({ ok: false, code: "invalid-image-variant" });
+  }
+
+  const pool = {
+    registryId: "4821",
+    desiredVersion: "0.2.0",
+    image: { namespace: "jatmn", name: "runner", digest },
+  };
+  // Default / unset / base keeps the configured image unchanged.
+  expect(resolvePoolRunnerImage(pool)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+  });
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "base" })).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
+  });
+
+  // Non-default variant derives `<tag>-<variant>` and omits digest (never inheriting the base image's digest!).
+  expect(variantImageTag("0.2.0", "rust")).toBe("0.2.0-rust");
+  expect(variantImageTag("0.2.0-rust", "rust")).toBe("0.2.0-rust");
+  const unpinnedRust = resolvePoolRunnerImage({ ...pool, imageVariant: "rust" });
+  expect(unpinnedRust).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-rust",
+  });
+  expect(unpinnedRust?.digest).toBeUndefined();
+
+  // Explicit per-variant overrides replace specified fields while inheriting registry/namespace;
+  // an override without a digest still omits digest rather than falling back to the base digest.
+  const rustDigest = `sha256:${"c".repeat(64)}`;
+  const overrides = parseRunnerImageVariantMap(JSON.stringify({
+    rust: { name: "runner-rust", digest: rustDigest },
+    bun: { tag: "0.2.0-bun", digest: rustDigest },
+    node: { name: "runner-node" },
+  }));
+  expect(overrides).not.toBeNull();
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" }, overrides!)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner-rust", tag: "0.2.0", digest: rustDigest,
+  });
+  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "bun" }, overrides!)).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-bun", digest: rustDigest,
+  });
+  const unpinnedNode = resolvePoolRunnerImage({ ...pool, imageVariant: "node" }, overrides!);
+  expect(unpinnedNode).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner-node", tag: "0.2.0",
+  });
+  expect(unpinnedNode?.digest).toBeUndefined();
+
+  // Durable release pins: real sha256 digests when pinned, `tag:<resolvedTag>` when unpinned.
+  expect(isImageDigestPin(digest)).toBe(true);
+  expect(isImageDigestPin("tag:0.2.0-rust")).toBe(false);
+  expect(isImageDigestPin("")).toBe(false);
+  expect(isImageDigestPin(null)).toBe(false);
+  expect(runnerImageReleasePin(resolvePoolRunnerImage(pool)!)).toBe(digest);
+  expect(runnerImageReleasePin(unpinnedRust!)).toBe("tag:0.2.0-rust");
+  expect(runnerImageReleasePin(unpinnedNode!)).toBe("tag:0.2.0");
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest })).toBe(digest);
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "base" })).toBe(digest);
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "rust" })).toBe("tag:0.2.0-rust");
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0-rust", imageDigest: digest, imageVariant: "rust" })).toBe("tag:0.2.0-rust");
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "rust" }, overrides!)).toBe(rustDigest);
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: digest, imageVariant: "node" }, overrides!)).toBe("tag:0.2.0");
+  expect(resolvePoolReleasePin({ desiredVersion: "0.2.0", imageDigest: null, imageVariant: "rust" })).toBeNull();
+  expect(variantPinOverrides({
+    rust: { name: "runner-rust", digest: rustDigest },
+    bun: { tag: "custom-bun" },
+    node: { name: "runner-node" },
+    lua: { namespace: "alt" },
+  })).toEqual({
+    rust: rustDigest,
+    bun: "tag:custom-bun",
+    node: "bare",
+  });
+
+  // Invalid variant maps are rejected cleanly.
+  expect(parseRunnerImageVariantMap("not-json")).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ python: { tag: "1.0" } }))).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ rust: {} }))).toBeNull();
+  expect(parseRunnerImageVariantMap(JSON.stringify({ rust: { digest: "bad" } }))).toBeNull();
 });

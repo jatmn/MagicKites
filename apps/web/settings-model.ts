@@ -1,3 +1,4 @@
+import type { RunnerImageVariantId } from "../../packages/control/store/runner-resources.ts";
 import type { AnalyticsResponse } from "../../packages/metrics/analytics.ts";
 
 /** What `GET /v1/pools/{id}/settings` returns. */
@@ -8,6 +9,7 @@ export interface SettingsView {
   settingsVersion: string;
   policyRevision: number;
   powerOff?: boolean;
+  imageVariant?: RunnerImageVariantId | null;
   schedule: {
     timeZone: string; weekdays: number[]; startMinute: number; endMinute: number; openingTarget: number;
   } | null;

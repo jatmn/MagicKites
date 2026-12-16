@@ -4,7 +4,8 @@ import { occupyingStates, runnerCapacitySql, type RegistrationTimeout } from "./
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
 import {
-  deriveSizeLabel, parseStoredRunnerResources, type PoolRunnerResources, type StoredRunnerLimits,
+  deriveSizeLabel, isRunnerImageVariant, parseStoredRunnerResources,
+  type PoolRunnerResources, type RunnerImageVariantId, type StoredRunnerLimits,
 } from "./runner-resources.ts";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
@@ -52,6 +53,7 @@ export interface LoopPool {
   sharedQueue: boolean;
   region: string;
   desiredVersion: string;
+  imageVariant?: RunnerImageVariantId;
   scheduleJson: string | null;
   override: { kind: "open" | "stop"; count: number | null; until: number | null } | null;
   fleetStop: boolean;
@@ -102,7 +104,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     {
       sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           count(*) OVER (PARTITION BY cluster_id COLLATE NOCASE, queue_id COLLATE NOCASE) AS queueUsers,
-          desired_version AS desiredVersion, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
+          desired_version AS desiredVersion, pools.image_variant AS imageVariant, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
           ${latestPolicy("scaling_json", "pool", "pools.pool_id")} AS scalingJson,
           ${latestPolicy("admin_ceiling", "pool", "pools.pool_id")} AS poolCeiling,
@@ -207,6 +209,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       sharedQueue: int(row.queueUsers) > 1,
       region: String(row.region),
       desiredVersion: String(row.desiredVersion),
+      ...(isRunnerImageVariant(row.imageVariant) ? { imageVariant: row.imageVariant } : {}),
       scheduleJson: optionalText(row.scheduleJson),
       override: row.overrideKind === "open" || row.overrideKind === "stop"
         ? { kind: row.overrideKind, count: optionalInt(row.overrideCount), until: optionalInt(row.overrideUntil) }

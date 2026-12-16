@@ -327,6 +327,21 @@ if a previous checkout used shallow mirrors. Use `full` to keep
 custom flags. Avoid conflicting CLI or job-level flags. Mirrors do not
 isolate jobs or repositories. Keep unrelated trust domains on separate runners. See [Buildkite agent start](https://buildkite.com/docs/agent/cli/reference/start).
 
+### Pool runner image variants
+
+In managed deployments, each pool can select a runner image variant (`imageVariant`) in **Create pool**, **Pool settings → Image**, or **Runner setup** instead of installing large toolchains on every job. Existing pools with no variant set stay on their default runner image unchanged.
+
+| Variant (`imageVariant`) | Preinstalled toolchain | Best for |
+| --- | --- | --- |
+| `base` (default) | Standard Linux runner image | General shell scripts, Git checkouts, and lightweight CI jobs. |
+| `bun` | Base image with Bun | TypeScript, JavaScript, and Bun builds, tests, and web bundles. |
+| `rust` | Base image with Rust and Cargo | Rust crates, Cargo builds, Clippy checks, and workspace test suites. |
+| `node` | Base image with Node.js and npm | Node.js services, npm or pnpm builds, and frontend test suites. |
+| `lua` | Base image with Lua and LuaRocks | Lua scripts, embedded runtime libraries, and LuaRocks packages. |
+| `cpp` | Base image with C and C++ compilers and CMake | C and C++ builds with GCC or Clang, CMake, Make, and Ninja. |
+
+See [Choose a pool's runner image variant](managed-deployment.md#choose-a-pools-runner-image-variant) for API fields, tag conventions, and per-variant image overrides.
+
 ### Bun image and cache example
 
 The optional `bun-runner` build target adds the same pinned Bun toolchain used by
