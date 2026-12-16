@@ -99,8 +99,10 @@ SELECT j.id, j.received_seq, j.pool_id, j.source, j.external_id, j.repository_id
        CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_order_at ELSE j.arrived_at END AS order_at,
        CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_order_seq ELSE j.received_seq END AS order_seq,
        CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.manual_offset ELSE 0 END AS order_offset,
+       -- Age the chosen position once. Keep arrived_at for actual wait measurements.
        CASE WHEN p.priority_enabled AND j.state = 'waiting'
-         THEN j.arrived_at + p.priority_aging_minutes * 60000 END AS age_at,
+         THEN (CASE WHEN q.manual_pool_id = j.pool_id THEN q.manual_order_at ELSE j.arrived_at END)
+              + p.priority_aging_minutes * 60000 END AS age_at,
        CASE WHEN p.priority_enabled AND q.manual_pool_id = j.pool_id THEN q.priority_set_by END AS priority_set_by,
        CASE WHEN NOT p.priority_enabled THEN 0
          WHEN q.manual_pool_id = j.pool_id THEN q.manual_priority

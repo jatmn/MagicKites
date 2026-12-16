@@ -118,8 +118,10 @@ Equal priorities still use arrival and receipt order.
 With writes enabled, pool Managers and Admins can move a waiting job up,
 down or to the top in **Jobs**. Manual priorities override automatic values
 in that pool and survive provider refreshes. A move places the selected job
-beside its target at the same effective priority. Other jobs keep their
-priorities and arrival times. These moves change only MagicKites dispatch.
+beside its target and copies the target’s base priority and aging time.
+Both jobs receive the same one-time increase, even if it already applied
+before the move. Jobs still shows each job’s actual wait. Other jobs keep
+their priorities. These moves change only MagicKites dispatch.
 Moving a job in a Buildkite-only pool continues to
 change its priority in Buildkite. [Strict FIFO](../../docs/supervised-runner.md#choosing-a-job)
 still requires unique labels when priority is on.

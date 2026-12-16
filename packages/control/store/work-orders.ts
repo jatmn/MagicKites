@@ -80,7 +80,7 @@ export async function moveWaitingOrder(store: BatchRunner, poolId: string, recei
   const [rows] = await store.runBatch([{ sql: queue, args: { $pool: poolId } }]);
   const snapshot = String(rows![0]!.snapshot);
   const jobs = (JSON.parse(snapshot) as number[][]).map(([id, priority, base, at, seq, offset]) => ({
-    id: id!, priority: priority!, age: priority! - base!, at: at!, seq: seq!, offset: offset!,
+    id: id!, priority: priority!, base: base!, at: at!, seq: seq!, offset: offset!,
   }));
   const index = jobs.findIndex(job => job.id === receiptId);
   if (index < 0) return null;
@@ -93,7 +93,8 @@ export async function moveWaitingOrder(store: BatchRunner, poolId: string, recei
 
   // Natural receipts occupy offset zero at their own FIFO position. Insert
   // beside the target, moving only existing manual offsets away from zero.
-  // No other job inherits a manual priority or loses its automatic source.
+  // Copy the unaged priority and order time together so the two positions
+  // age at the same instant, even if the target already has its increment.
   const neighbor = jobs[target]!;
   const side = Math.sign(neighbor.offset) || step;
   const offset = neighbor.offset + (side === step ? step : 0);
@@ -108,7 +109,7 @@ export async function moveWaitingOrder(store: BatchRunner, poolId: string, recei
       { sql: `UPDATE queue_receipts SET manual_priority = $base, priority_set_by = $actor, manual_pool_id = $pool,
                 manual_order_at = $at, manual_order_seq = $seq, manual_offset = $offset
               WHERE id = $id`,
-        args: { ...position, $base: neighbor.priority - current.age, $actor: actor, $id: receiptId } },
+        args: { ...position, $base: neighbor.base, $actor: actor, $id: receiptId } },
     ]);
   } catch (error) {
     if (error instanceof GuardFailedError && error.guard === "queue") return null;

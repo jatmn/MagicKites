@@ -7074,6 +7074,36 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   expect((await queue("?pool=pool-b")).map((row: { id: string }) => row.id)).toEqual([jobId]);
 });
 
+for (const targetAge of [59_000, 61_000]) {
+  test(`GitHub manual priority stays beside a target aged ${targetAge}ms across both aging thresholds`, async () => {
+    const f = await dispatchFixture();
+    f.observe.run("UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'");
+    const edit = await sessionWithCsrf(f.send);
+    const queue = async () => (await (await f.send("/v1/jobs?pool=pool-a", { headers: edit({}).headers })).json()).waiting;
+    const now = f.parts.now!();
+    const movedAt = now - 57_000;
+    await f.postJob(110, "queued", { created_at: new Date(now - targetAge).toISOString() });
+    await f.postJob(111, "queued", { created_at: new Date(movedAt).toISOString(),
+      labels: [...f.labels, "magickites-priority-low"] });
+    const receiptId = (await queue())[1].receiptId;
+    const move = await f.send("/v1/jobs/reorder", edit({ poolId: "pool-a", receiptId, direction: "up" }));
+    expect(move.status).toBe(200);
+    const check = async (priority: number) => {
+      expect(await queue()).toMatchObject([
+        { id: "111", priority, prioritySource: "manual", queuedAt: movedAt },
+        { id: "110", priority, prioritySource: "default", queuedAt: now - targetAge },
+      ]);
+    };
+    await check(targetAge > 60_000 ? 1 : 0);
+    f.advance(1500);
+    await check(1);
+    f.advance(2000);
+    await check(1);
+    expect((await f.a()).status).toBe(200);
+    expect(f.registrations[0]?.labels).toContain("magickites-priority-low");
+  });
+}
+
 test("GitHub priority ages once, keeps ordinary jobs eligible, and preserves JIT labels", async () => {
   const f = await dispatchFixture();
   f.observe.run("UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'");
