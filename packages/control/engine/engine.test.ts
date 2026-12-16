@@ -4225,7 +4225,7 @@ test("existing shared Buildkite agents migrate after idle behind a checked-in su
   expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
 });
 
-test("a supervised shutdown closes intake while an active order finishes, then deletes its app", async () => {
+test.each([false, true])("supervised shutdown waits for active work and honors hold cancellation (cancel=%s)", async cancel => {
   const f = await fixture();
   f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
   f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
@@ -4242,6 +4242,7 @@ test("a supervised shutdown closes intake while an active order finishes, then d
       expect(f.calls.remove).toEqual([]);
       expect(f.runners()[0]!.state).toBe("draining");
       waited = true;
+      if (cancel) f.observe.run("UPDATE budget_state SET hold_json = NULL, version = version + 1");
       f.observe.run("UPDATE runner_claims SET finished_at = ?, released = 1", [f.now]);
     }
     if (result.nextAt === null) break;
@@ -4249,5 +4250,9 @@ test("a supervised shutdown closes intake while an active order finishes, then d
   }
   expect(waited).toBe(true);
   expect(f.calls.pause).toEqual([]);
-  expect(f.calls.remove).toEqual([runner!.appId!]);
+  expect(f.calls.remove).toEqual(cancel ? [] : [runner!.appId!]);
+  if (cancel) {
+    expect(f.runners()[0]!.state).toBe("ready");
+    expect(f.observe.query("SELECT supervisor_paused_at FROM runners").get()).toEqual({ supervisor_paused_at: null });
+  }
 });

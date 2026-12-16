@@ -11,6 +11,7 @@ import { runnerSetDigest } from "../fleet/maintenance-preview.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.ts";
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
+import { releaseOrder } from "../../../packages/control/store/work-orders.ts";
 import { githubRegistration } from "../../../packages/control/store/github-routes.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
@@ -841,6 +842,49 @@ test("the startup loop reports incompatible migration history and releases the l
   expect(await Promise.race([failure.promise, Bun.sleep(250).then(() => false)])).toBe(true);
   expect(lease.schemaReady).toBe(false);
   expect(store.claimLease("replacement", 30_000)?.fence).toBe(2);
+});
+
+test.each(["github", "shared"])("fleet shows supervised %s agents per pool and only binds a single pod", async backend => {
+  const f = await fixture({ grants: "1234:admin:*" });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run(backend === "github" ?
+    `UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+      queue_key = NULL, encrypted_agent_token = NULL` : "UPDATE pools SET routing_backend = 'shared'");
+  f.observe.run(`INSERT INTO runners (runner_id, pool_id, slot, planned_name, app_id, release_digest, state,
+    create_request_key, created_at) VALUES ('runner-b', 'pool-b', 1, 'ci-02', 'app-b', 'sha256:b', 'ready', 'request-b', 1)`);
+  f.observe.run("UPDATE runners SET supervised = 1, release_version = '0.2.0'");
+  await f.store.runBatch(["runner-a", "runner-b"].map(id => issueRunnerCredential(id, mintRunnerToken().hash)));
+  const session = await signIn(f.send);
+  const fleet = async () => (await f.send("/v1/fleet", { headers: { Cookie: session } })).json();
+  expect((await fleet()).totals.connectedAgents).toBe(0);
+  f.observe.run("UPDATE runner_credentials SET token_hash = randomblob(32)");
+  f.observe.run("UPDATE runners SET supervisor_paused_at = ?, supervisor_pause_minutes = 5 WHERE runner_id = 'runner-b'", [f.parts.now!()]);
+  f.observe.run("INSERT INTO queue_receipts(buildkite_id, pool_id) VALUES ('active-job', 'pool-a')");
+  f.observe.run(`INSERT INTO runner_claims(claim_id, runner_id, pool_id, job_id, claimed_at, expires_at)
+    VALUES ('order-a', 'runner-a', 'pool-a', 1, ?, ?)`, [f.parts.now!(), f.parts.now!() + 60_000]);
+  f.advance(10_001);
+  const data = await fleet();
+  expect(data.totals.connectedAgents).toBe(2);
+  for (const [index, id] of ["a", "b"].entries()) {
+    const expected = { id: "supervisor-runner-" + id, activity: index ? "idle" : "busy", paused: index === 1 };
+    expect(data.pools[index].queueAgents).toMatchObject([{ ...expected, podId: "pod-1", managed: true }]);
+    expect(data.pools[index].runners[0].pods[0].agent).toMatchObject(expected);
+  }
+  f.providers.overview = async () => {
+    const app = overview();
+    app.regions[0]!.pods.push(overview("pod-2").regions[0]!.pods[0]!);
+    return app;
+  };
+  f.observe.run("UPDATE runner_credentials SET revoked_at = 1 WHERE runner_id = 'runner-b'");
+  f.advance(10_001);
+  const ambiguous = await fleet();
+  expect(ambiguous.pools[0].queueAgents[0].podId).toBeNull();
+  expect(ambiguous.pools[0].runners[0].pods.map((pod: { agent: unknown }) => pod.agent)).toEqual(["unknown", "unknown"]);
+  expect(ambiguous.pools[1].queueAgents).toEqual([]);
+  f.advance(900_000);
+  expect((await fleet()).totals.connectedAgents).toBe(0);
+  expect(f.calls).toMatchObject({ agents: 0, direct: 0, status: 0 });
 });
 
 test("uses detailed agent status and keeps the matched container identity during a status outage", async () => {
@@ -7249,15 +7293,23 @@ test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at 
 
 test("a JIT response crossing a lease change leaves cleanup evidence but cannot release or dispatch", async () => {
   const f = await dispatchFixture(() => f.advance(60_001));
+  const previous = f.lease.lease!;
   await f.postJob(125);
   expect((await f.a()).status).toBe(503);
+  const row = f.observe.query<{ claim_id: string }, []>("SELECT claim_id FROM runner_claims").get()!;
+  await expect(releaseOrder(f.store, previous, row.claim_id, 2, false)).rejects.toMatchObject({ guard: "lease" });
   expect(f.observe.query("SELECT jit_runner_id, dispatched_at, released FROM runner_claims").get())
     .toEqual({ jit_runner_id: 1, dispatched_at: null, released: 0 });
   expect(f.deletions).toEqual([]);
   await f.lease.step();
   await f.lease.step();
+  const cleanup = f.githubApp.cleanupJit;
+  let pending: Promise<void> | undefined;
+  f.githubApp.cleanupJit = lease => pending = cleanup(lease);
   await f.loop.pass();
-  await f.githubApp.cleanupJit(f.lease.lease!);
+  await pending;
   expect(f.observe.query("SELECT released FROM runner_claims").get()).toEqual({ released: 1 });
   expect(f.deletions).toEqual(["https://api.github.com/repos/team/app/actions/runners/1"]);
+  await expect(releaseOrder(f.store, previous, row.claim_id, 1, false)).rejects.toMatchObject({ guard: "lease" });
+  expect(f.observe.query("SELECT jit_runner_id FROM runner_claims").get()).toEqual({ jit_runner_id: null });
 });

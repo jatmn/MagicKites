@@ -168,6 +168,7 @@ test("createFleetReader caps concurrent Bunny getOverview calls at 6 across over
   let secondWave: Promise<Awaited<ReturnType<typeof readPools>>> | undefined;
   const readPools = createFleetReader({
     store: {
+      runBatch: async () => { throw new Error("unexpected supervisor read"); },
       listPools: (selection) => selection === "*"
         ? [poolA, poolB]
         : [poolA, poolB].filter(({ poolId }) => selection.includes(poolId)),
@@ -311,7 +312,7 @@ test("createFleetReader settles promptly even when provider reads reject asynchr
     }],
   };
   const readPools = createFleetReader({
-    store: { listPools: () => [pool] },
+    store: { listPools: () => [pool], runBatch: async () => { throw new Error("unexpected supervisor read"); } },
     bunny: { getOverview: async () => { throw new Error("unexpected bunny crash"); } },
     buildkite: {
       listAgents: async () => { throw new Error("unexpected buildkite crash"); },

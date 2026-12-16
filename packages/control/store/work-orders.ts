@@ -122,10 +122,12 @@ export async function releaseOrder(store: BatchRunner, lease: LeaseIdentity, cla
     if (jitId !== null && error instanceof GuardFailedError && error.guard === "lease") {
       // The old holder is no longer allowed to release or dispatch anything.
       // Preserve only the immutable provider receipt against the exact intent.
+      // A cleanup timestamp survives deletion, so replay cannot restore the ID.
       // The next holder expires the reservation and owns provider cleanup.
       await store.runBatch([{
         sql: `UPDATE runner_claims SET jit_runner_id = $jit WHERE claim_id = $claim
-                AND jit_runner_name = 'mk-' || $claim AND jit_runner_id IS NULL AND dispatched_at IS NULL`,
+                AND jit_runner_name = 'mk-' || $claim AND jit_runner_id IS NULL
+                AND jit_cleanup_after IS NULL AND dispatched_at IS NULL`,
         args: { $claim: claim, $jit: jitId },
       }]);
     }

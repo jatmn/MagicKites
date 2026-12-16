@@ -108,8 +108,9 @@ export class BuildkiteBackend implements RoutingBackend {
 }
 
 type RoutePool = { poolId: string; routingBackend?: string; queueKey?: string | null };
-type Control = { store: BatchRunner; lease?: LeaseIdentity };
+type Control = { store: BatchRunner; lease?: LeaseIdentity; fleet?: boolean };
 const supervisorPrefix = "supervisor-";
+export const supervisorId = (runnerId: string) => supervisorPrefix + runnerId;
 export const isSupervisor = (id: string) => id.startsWith(supervisorPrefix);
 type Supervisor = Registration & { supervisorStatus: RegistrationStatus; checkedIn: boolean };
 
@@ -131,7 +132,7 @@ class SupervisedBackend extends BuildkiteBackend {
       sql: `SELECT r.runner_id, r.planned_name, r.app_id, r.release_version, p.region, r.supervised,
               r.supervisor_seen_at, r.supervisor_pause_note, r.supervisor_paused_at, r.supervisor_pause_minutes,
               r.supervisor_paused_at + r.supervisor_pause_minutes * 60000 > {{now}} AS paused,
-              rc.expires_at <= {{now}} AS expired, c.claim_id,
+              rc.expires_at <= {{now}} AS expired, rc.revoked_at, c.claim_id,
               (SELECT max(finished_at) FROM runner_claims WHERE runner_id = r.runner_id) AS last_finish
             FROM runners r JOIN pools p USING (pool_id)
             LEFT JOIN runner_credentials rc USING (runner_id)
@@ -146,10 +147,12 @@ class SupervisedBackend extends BuildkiteBackend {
         legacy.add(String(row.app_id));
         continue;
       }
-      const id = supervisorPrefix + row.runner_id;
+      const id = supervisorId(String(row.runner_id));
       const jobId = row.claim_id ? String(row.claim_id) : null;
       // An expired bootstrap can still be retired safely. It cannot verify a create.
-      const checkedIn = row.supervisor_seen_at !== null && !row.expired;
+      const checkedIn = row.supervisor_seen_at !== null && row.expired === 0 && row.revoked_at === null;
+      // The engine needs retirement evidence for stale apps. Fleet only lists active supervisors.
+      if (this.control.fleet && !checkedIn) continue;
       const connectionState = checkedIn || row.expired ? "connected" : "never_connected";
       registrations.push({
         id, graphqlId: id, name: String(row.planned_name), queue: this.pool.queueKey ?? this.pool.poolId,
@@ -170,8 +173,11 @@ class SupervisedBackend extends BuildkiteBackend {
   override async listRegistrations(source: Source<RoutingReads>, queueId: string, options?: RegistrationListOptions) {
     const { registrations, legacy } = await this.snapshot();
     if (this.pool.routingBackend === "github" || !legacy.size) return registrations;
-    const agents = await super.listRegistrations(source, queueId, options);
-    return [...registrations, ...agents.filter(agent => agent.bunnyAppId && legacy.has(agent.bunnyAppId))];
+    const legacyAgents = (agents: Registration[]) => agents.filter(agent => agent.bunnyAppId && legacy.has(agent.bunnyAppId));
+    const notify = options?.onBackgroundComplete;
+    const agents = await super.listRegistrations(source, queueId, notify
+      ? { ...options, onBackgroundComplete: all => notify(legacyAgents(all)) } : options);
+    return [...registrations, ...legacyAgents(agents)];
   }
 
   override async readRegistration(source: Source<RoutingLookup>, id: string) {

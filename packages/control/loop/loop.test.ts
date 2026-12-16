@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { issueRunnerCredential, mintRunnerToken } from "../store/runner-credentials.ts";
 import { setPoolCapacity, setPoolPower } from "../store/policy.ts";
 import { setBudgetPolicy } from "../store/budget.ts";
 import { retireRateCard, saveRateCard } from "../store/usage.ts";
@@ -1953,8 +1954,10 @@ test.each(["shared", "github"])("%s ledger wakes from zero and waits for both qu
   job(2, "push");
   expect(await pass()).toMatchObject({ outcome: "submitted", target: 1 });
   f.finishAll();
-  f.addRunner();
-  f.observe.run("UPDATE runners SET supervised = 1, supervisor_seen_at = 1, release_version = '0.2.0'");
+  const { runnerId } = f.addRunner();
+  f.observe.run("UPDATE runners SET supervised = 1, release_version = '0.2.0'");
+  await f.store.runBatch([issueRunnerCredential(runnerId, mintRunnerToken().hash)]);
+  f.observe.run("UPDATE runner_credentials SET token_hash = randomblob(32)");
   if (shared) {
     f.observe.run(`INSERT INTO queue_receipts(buildkite_id, queue_key, pool_id, state)
       VALUES ('bk-job', 'ci-linux', 'pool-a', 'running')`);
