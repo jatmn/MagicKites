@@ -128,7 +128,28 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
     return { attempt, createdAt, event: data.event, actor: login(data.actor), triggeringActor: login(data.triggering_actor) };
   }
 
-  return { inventory, repositoryToken, jobRun };
+  async function jit(bearer: string, repository: string, name: string, labels: string[]) {
+    check(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+$/.test(repository) && !/\/\.{1,2}$/.test(repository));
+    const { status, data } = await sendProviderWrite({
+      fetch, signal: AbortSignal.timeout(8000), method: "POST", headers: headers(bearer),
+      url: new URL(api + "/repos/" + repository + "/actions/runners/generate-jitconfig"),
+      body: { name, runner_group_id: 1, labels, work_folder: "/var/lib/buildkite-agent/builds" },
+    });
+    const result = data as { runner: { id: number; name: string }; encoded_jit_config: string };
+    check(status === 201 && result?.runner?.name === name && positive(result.runner.id)
+      && typeof result.encoded_jit_config === "string" && /^[a-zA-Z0-9_+/-]+=*$/.test(result.encoded_jit_config));
+    return { id: result.runner.id, config: result.encoded_jit_config };
+  }
+
+  return { inventory, repositoryToken, jobRun, jit };
+}
+
+/** Keep a small, typed subset of the job identity shared by deliveries and polling. */
+export function workflowIdentity(row: Record<string, unknown>) {
+  const text = (value: unknown) => typeof value === "string" ? value : null;
+  const start = Date.parse(text(row.started_at) ?? "");
+  return { startedAt: Number.isFinite(start) ? start : null, workflow: text(row.workflow_name),
+    branch: text(row.head_branch), label: text(row.name) };
 }
 
 interface Run {
@@ -166,7 +187,7 @@ function parseJob(value: unknown, run?: Run) {
   check(typeof row.created_at === "string" && Number.isFinite(createdAt));
   check(statusAt === null || (typeof timestamp === "string" && Number.isFinite(statusAt)));
   return {
-    id: row.id, run: row.run_id, attempt: row.run_attempt, labels: row.labels, status, statusAt, createdAt,
+    ...workflowIdentity(row), id: row.id, run: row.run_id, attempt: row.run_attempt, labels: row.labels, status, statusAt, createdAt,
     conclusion: row.conclusion ?? null, runnerName: row.runner_name ?? null, metadata: run?.metadata,
   };
 }

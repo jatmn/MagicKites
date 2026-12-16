@@ -6,7 +6,7 @@ import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
 import { routeChanges, unroutedJobs } from "../../../packages/control/store/github-routes.ts";
 import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
-import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
+import { githubAppProvider, workflowIdentity, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
 import { createGitHubReconciler } from "./github-reconcile.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -284,7 +284,7 @@ export function createGitHubApp(options: {
           (job.conclusion != null && typeof job.conclusion !== "string") ||
           (job.runner_name != null && typeof job.runner_name !== "string")) return reply(400);
         const result = await store.runBatch([sameApp, ...receipt(delivery, event), recordJob({
-          id: job.id, repository, installation, run: job.run_id, attempt: job.run_attempt ?? null,
+          ...workflowIdentity(job), id: job.id, repository, installation, run: job.run_id, attempt: job.run_attempt ?? null,
           createdAt, statusAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
         })]);
         if (result.at(-1)![0]?.lookup_at != null) void processPending();
@@ -332,5 +332,8 @@ export function createGitHubApp(options: {
       return reply(error instanceof SyntaxError ? 400 : 503);
     }
   }
-  return { settings, events, repositoryToken, processPending, resumePending, reconcile };
+  async function jit(repositoryId: number, repository: string, name: string, labels: string[]) {
+    return provider.jit(await repositoryToken(repositoryId, "repo-jit"), repository, name, labels);
+  }
+  return { settings, events, repositoryToken, processPending, resumePending, reconcile, jit };
 }

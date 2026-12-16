@@ -32,7 +32,7 @@ export interface ManagerAppOptions {
   usage: Handler;
   /** `GET /v1/budgets`, budget edits and hold release. */
   budgets: Handler;
-  /** Legacy telemetry and supervisor telemetry/renewal, with runner bearer tokens. */
+  /** Legacy telemetry and supervisor telemetry, renewal and work orders, with runner bearer tokens. */
   telemetry(request: Request, peer: string): Promise<Response>;
   queueEvent?(request: Request, peer: string): Promise<Response>;
   /** `GET /v1/activity`, `GET /v1/alerts` and `GET /v1/runners/{id}/logs`. */
@@ -365,7 +365,8 @@ export function createManagerApp(options: ManagerAppOptions) {
     const isUsage = path === "/v1/usage" || path === "/v1/rate-card" || path === "/v1/rate-card/retire";
     const isBudget = path === "/v1/budgets" || path.startsWith("/v1/budgets/");
     const isQueueEvent = path === "/v1/buildkite/events" && options.queueEvent;
-    const isTelemetry = path === "/v1/telemetry" || path === "/v1/runner/telemetry" || path === "/v1/runner/renew";
+    const isTelemetry = path === "/v1/telemetry" || path === "/v1/runner/telemetry" || path === "/v1/runner/renew" ||
+      path === "/v1/runner/claim" || path === "/v1/runner/report";
     const isActivity = path === "/v1/activity" || path === "/v1/alerts" ||
       path === "/v1/alerts/acknowledge" || path === "/v1/alerts/dismiss" ||
       /^\/v1\/runners\/[^/]+\/logs$/.test(path);

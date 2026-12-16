@@ -1,9 +1,80 @@
 # Supervised runner
 
 `RUNNER_MODE=supervised` runs one manager-issued order at a time. The runner
-image supports this opt-in mode. The [dispatcher in #225](https://github.com/jatmn/MagicKites/issues/225)
-must implement the claim and report endpoints before enabling it for
-`github` or `shared` pools. Existing pool launch settings stay unchanged.
+image and manager support this opt-in protocol. Managed launches still use
+Buildkite registration for readiness. [Supervised startup and scaling](https://github.com/jatmn/MagicKites/issues/226)
+must switch readiness and draining together before managed dispatch can be enabled.
+
+## Choosing a job
+
+A GitHub pool serves jobs from its enabled repositories. A shared pool also
+includes Buildkite jobs from the Jobs page’s live snapshot. Use a dedicated
+queue key. The manager considers scheduled commands with that queue alone
+or an empty list of rules for the default queue. An ambiguous queue or an
+extra agent tag constraint prevents direct acquisition. The Buildkite API
+token needs `read_builds` and `write_clusters` to read jobs and create
+[queue-restricted tokens](https://buildkite.com/docs/apis/rest-api/clusters/agent-tokens).
+The manager gives each order its own token expiring in five minutes.
+
+The manager chooses the oldest eligible job by GitHub creation time or
+Buildkite runnable time (creation time if absent), then first receipt, source
+and job ID. The receipt survives retries. Only the lease holder can assign
+work with writes enabled. It checks the runner and job again after contacting
+the provider. If token creation or JIT registration fails, the manager skips
+that receipt for 30 seconds. Other eligible jobs can proceed. The failed
+job keeps its arrival time when the delay ends.
+
+An unanswered order expires after 60 seconds. The supervisor’s launch
+report starts the Buildkite heartbeat. For GitHub, the first launch report
+allows 120 seconds for pickup and confirmation by workflow event or polling.
+Repeated launch reports and heartbeats cannot extend this deadline until
+GitHub confirms which job started. If confirmation never arrives, the
+supervisor stops the listener when the manager refuses its next report.
+The manager matches its runner name and returns a displaced job to its
+original place. A late completion can still populate job history.
+
+**Best-effort FIFO** is the default. GitHub may select a different job
+matching the same runner in the same repository. **Strict FIFO** requires
+all workflows targeting these runners to include one unique label per job.
+In **Settings → GitHub App → Pool routing**, turn on **Strict FIFO** for
+the pool and save. Include the ordinary configured labels plus a unique
+label in each workflow. For a single test job, use this pattern.
+
+```yaml
+runs-on: [self-hosted, linux, x64, magickites, "magickites-job-${{ github.run_id }}-${{ github.run_attempt }}-test"]
+```
+
+Use a distinct suffix for every job and matrix entry. Leave room for this
+label within GitHub’s 100-label limit. The manager withholds ambiguous
+registrations, including a strict job that another known queued job could
+take. GitHub matches any workflow asking for a subset of the offered labels,
+so an unlabelled workflow arriving later can still interfere. Restrict these
+runners to trusted repositories and workflows. Pending the
+[contributor policy](https://github.com/jatmn/MagicKites/issues/227),
+only private repositories with confirmed `push`, `schedule` or
+`workflow_dispatch` triggers are eligible. Unknown or stale jobs stay held.
+
+### When a queued workflow blocks a runner
+
+GitHub chooses the job for each registration. A queued `pull_request` job
+can take a runner whose labels satisfy all of its requirements, even when
+the manager intended it for a push. Until the contributor policy is available,
+the manager withholds those registrations in the same repository. A job
+asking only for `self-hosted` can therefore idle every matching GitHub
+runner until that job leaves the queue. The manager does not cancel it.
+Other repositories, disjoint label sets and eligible Buildkite jobs can
+still run.
+
+Check the repository’s Actions queue for overlapping requirements. Cancel
+the held workflow in GitHub if appropriate, or let it finish on another
+eligible runner. The next completion event or polling update clears the
+hold. For future runs, give pull requests a distinct required label that
+these runners do not offer. A strict label alone cannot exclude a workflow
+asking only for the ordinary labels.
+
+Best-effort pools also hold jobs requesting a reserved `magickites-job-*`
+label. Remove it from those workflows or enable strict mode after every
+matching workflow has adopted a unique per-job label.
 
 ## Launch contract
 
@@ -33,7 +104,7 @@ heartbeat. While idle it checks before each poll. If the reporter exits,
 the supervisor restarts it at the next check, with at least five seconds
 between launches.
 
-## Manager protocol for #225
+## Manager protocol
 
 Use JSON POSTs and the existing `work-order:claim` and `work-order:report`
 scopes. Bind each claim to the authenticated runner and pool. Keep claim

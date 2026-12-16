@@ -4,6 +4,8 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError, ddlStatements } from "./bunny";
 import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
+import { issueRunnerCredential, mintRunnerToken } from "./runner-credentials";
+import { reserveOrder, dispatchOrder, reportOrder } from "./work-orders";
 import { githubRegistration, routeChanges, routeDirectory } from "./github-routes";
 import { nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
@@ -286,6 +288,17 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
   await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'" }]);
   expect(await githubRegistration(second, "pool-b", 13)).toMatchObject({ repositoryId: 5, labels: ["Linux"] });
+  // A job can be observed on a different adapter from the worker that claims it.
+  const proof = { runnerId: "runner-b", appId: "app-b", hash: mintRunnerToken().hash };
+  await first.runBatch([issueRunnerCredential(proof.runnerId, proof.hash),
+    recordJob({ ...job, metadata: { event: "push", actor: "test", triggeringActor: null } })]);
+  await expect(reserveOrder(first, initialLease, proof, "shared")).rejects.toMatchObject({ guard: "lease" });
+  const order = await reserveOrder(second, takeover, proof, "shared");
+  expect(order).toMatchObject({ labels_json: '["Linux"]', repository_id: 5 });
+  expect(await reserveOrder(first, takeover, proof, "shared")).toBeUndefined();
+  expect(await dispatchOrder(first, takeover, proof, order!, 42)).toBe(true);
+  expect(await reportOrder(second, takeover, proof, String(order!.claim_id), "started")).toBe(true);
+  expect(await reportOrder(second, takeover, proof, String(order!.claim_id), "finished")).toBe(true);
   await first.runBatch([recordJob({ ...job, labels: ["linux", "gpu"] })]);
   expect(await githubRegistration(second, "pool-b", 13)).toBeNull();
   await first.runBatch([{ sql: "UPDATE pools SET routing_backend = 'buildkite' WHERE pool_id = 'pool-b'" }]);

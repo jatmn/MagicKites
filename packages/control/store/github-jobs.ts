@@ -23,6 +23,7 @@ export interface RunMetadata {
 }
 
 export interface WorkflowJob {
+  startedAt?: number | null; workflow?: string | null; branch?: string | null; label?: string | null;
   statusAt: number | null; metadata?: RunMetadata;
   id: number; repository: number; installation: number; run: number; attempt: number | null;
   createdAt: number | null; labels: string[]; status: string; conclusion: string | null; runnerName: string | null;
@@ -33,8 +34,9 @@ export function recordJob(job: WorkflowJob): BatchStatement {
   const keys = labelKeys(job.labels);
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
-          SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created, $labels, $keys, $status, $conclusion, $runner,
+             started_at, completed_at, workflow, branch, label, labels, label_keys, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
+          SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created,
+                 $started, $completed, $workflow, $branch, $label, $labels, $keys, $status, $conclusion, $runner,
                  $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
                  {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
@@ -45,6 +47,8 @@ export function recordJob(job: WorkflowJob): BatchStatement {
           ON CONFLICT(job_id) DO UPDATE SET
             received_at = excluded.received_at, status = excluded.status, direct_after = NULL,
             conclusion = CASE WHEN conclusion = 'expired' THEN excluded.conclusion ELSE coalesce(excluded.conclusion, conclusion) END,
+            started_at = coalesce(excluded.started_at, started_at), completed_at = coalesce(excluded.completed_at, completed_at),
+            workflow = coalesce(excluded.workflow, workflow), branch = coalesce(excluded.branch, branch), label = coalesce(excluded.label, label),
             status_at = coalesce(excluded.status_at, status_at),
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
             triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
@@ -58,6 +62,10 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             AND (status = excluded.status OR status = 'waiting' OR excluded.status = 'completed'
                  OR ((status = 'queued' OR conclusion = 'expired') AND excluded.status = 'in_progress'))
             AND (status <> excluded.status OR status_at IS NOT excluded.status_at OR labels <> excluded.labels
+                 OR (started_at IS NULL AND excluded.started_at IS NOT NULL)
+                 OR (completed_at IS NULL AND excluded.completed_at IS NOT NULL)
+                 OR (workflow IS NULL AND excluded.workflow IS NOT NULL)
+                 OR (branch IS NULL AND excluded.branch IS NOT NULL) OR (label IS NULL AND excluded.label IS NOT NULL)
                  OR label_keys IS NOT excluded.label_keys
                  OR (direct_after IS NOT NULL AND excluded.status IN ('queued', 'in_progress'))
                  OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
@@ -69,6 +77,8 @@ export function recordJob(job: WorkflowJob): BatchStatement {
                  OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at`,
     args: {
       $job: job.id, $repository: job.repository, $installation: job.installation, $run: job.run, $attempt: job.attempt,
+      $started: job.startedAt ?? null, $completed: job.status === "completed" ? job.statusAt : null,
+      $workflow: job.workflow ?? null, $branch: job.branch ?? null, $label: job.label ?? null,
       $created: job.createdAt, $labels: JSON.stringify(job.labels), $keys: keys ? JSON.stringify(keys) : null, $status: job.status,
       $conclusion: job.conclusion, $runner: job.runnerName, $at: job.statusAt,
       $event: job.metadata?.event ?? null, $actor: job.metadata?.actor ?? null, $trigger: job.metadata?.triggeringActor ?? null,

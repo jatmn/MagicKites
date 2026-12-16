@@ -45,6 +45,7 @@ export function Repositories({ data, busy, toggle }: {
 interface Route {
   poolId: string;
   poolRevision: number;
+  strictFifo?: boolean;
   position: number;
   labelSets: string[][];
   repositories: number[];
@@ -63,7 +64,7 @@ export function RouteEditor({ route, repositories, busy, save }: {
     const values = new FormData(event.currentTarget);
     const labelSets = String(values.get("sets")).split("\n").filter(line => line.trim())
       .map(line => line.split(",").map(label => label.trim()));
-    save({ ...route, position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
+    save({ ...route, strictFifo: values.has("strictFifo"), position: Number(values.get("position")), labelSets, repositories: all ? [] : selection });
   }}>
     <label className="field">Label sets
       <textarea className="github-label-sets" required name="sets" rows={3} defaultValue={route.labelSets.map(set => set.join(", ")).join("\n")} />
@@ -73,6 +74,12 @@ export function RouteEditor({ route, repositories, busy, save }: {
       <input name="position" type="number" min="0" step="1" required defaultValue={route.position} />
       <span>For equally specific sets, lower numbers come first. Equal numbers use pool ID order.</span>
     </label>
+    <label className="choice">
+      <input name="strictFifo" type="checkbox" defaultChecked={route.strictFifo} /> Strict FIFO
+      <small>Strict mode requires a unique magickites-job-* label on every job. Best-effort pools hold jobs with that label.</small>
+    </label>
+    <p className="muted">A queued pull_request job can block matching runners in the same repository until it leaves
+      the GitHub queue. Use separate labels for pull requests or cancel the held pull request workflow in GitHub.</p>
     <fieldset className="choice">
       <legend>Allowed repositories</legend>
       <label><input type="checkbox" checked={all} onChange={event => setAll(event.target.checked)} />

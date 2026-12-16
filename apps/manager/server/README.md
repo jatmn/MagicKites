@@ -61,7 +61,9 @@ Check App access and provider availability. Refresh installation settings manual
 retries ran out. Missing run details can remain unknown for that job. A later revocation or
 replacement can cancel an inventory refresh, logged as `github-inventory-superseded` when
 it interrupts a request.
-Queued workflow jobs are matched against current pool routes. They do not change pool capacity or dispatch runners.
+Queued workflow jobs are matched against current pool routes. Only authenticated
+[supervisor claims](../../../docs/supervised-runner.md#choosing-a-job) can request work.
+Webhook ingestion alone does not change pool capacity.
 
 Install the App on the intended accounts and select the repositories it may access.
 An installation Admin supplies the numeric App ID, downloaded PEM private key and webhook secret.
@@ -79,9 +81,10 @@ The directory also includes `routes` for GitHub and shared pools. Save one pool 
 `POST /v1/settings/github-app` and the current App and pool revisions. This request selects the light pool.
 
 ```json
-{"action":"routing","revision":7,"poolId":"light","poolRevision":1,"position":10,"labelSets":[["self-hosted","linux","x64","magickites-light"]],"repositories":[123]}
+{"action":"routing","revision":7,"poolId":"light","poolRevision":1,"position":10,"strictFifo":false,"labelSets":[["self-hosted","linux","x64","magickites-light"]],"repositories":[123]}
 ```
 
+`strictFifo` defaults to false. Omitting it on edits preserves the current setting.
 An empty `repositories` array allows every enabled repository. Removed IDs stay on
 the list until an Admin changes it. An unknown new ID returns 400.
 A stale revision returns 409. Installation Admins
@@ -120,7 +123,7 @@ currently run Buildkite jobs only.
 
 For `github`, omit `clusterId`, `queueId`, `queueKey`, `agentToken` and
 `generateAgentToken` on creation. GitHub-only pools are saved for setup.
-Until GitHub dispatch is available they stay out of reconciliation, and
+Until supervised launches are enabled they stay out of reconciliation, and
 new runner operations return `409 conflict-routing_unavailable`. The
 manager still uses its existing installation environment.
 
@@ -340,7 +343,13 @@ release their slots. Established runners behind that proxy can still renew.
 The manager rechecks their current scopes, expiry and revocation every time.
 For an HTTP origin behind the CDN, configure
 [`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
-before using shared runners. GitHub-only pools remain inactive until job dispatch is available.
+before using shared runners. GitHub-only pools remain inactive until supervised launches are enabled.
+
+`POST /v1/runner/claim` and `POST /v1/runner/report` use the same transport
+and bearer headers with separate work-order scopes and a combined limit
+of 60 requests per minute per credential. Idle claims return 204 immediately.
+A report for a different runner or an expired start returns 409. See the
+[order and report payloads](../../../docs/supervised-runner.md#manager-protocol).
 
 Telemetry is strictly runner-reported and informational: nothing that decides
 scaling, drains, budgets, or Bunny cost accounting reads it, and missing

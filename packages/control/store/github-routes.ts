@@ -1,7 +1,7 @@
 import { guard, type BatchRunner, type BatchStatement } from "./batch.ts";
 
 export const routeDirectory: BatchStatement = {
-  sql: `SELECT p.pool_id AS poolId, p.revision AS poolRevision, l.position,
+  sql: `SELECT p.pool_id AS poolId, p.revision AS poolRevision, p.strict_fifo AS strictFifo, l.position,
           (SELECT json_group_array(json(labels_json)) FROM
             (SELECT labels_json FROM pool_label_routes WHERE pool_id = p.pool_id ORDER BY ordinal)) AS sets,
           (SELECT json_group_array(repository_id) FROM pool_repositories WHERE pool_id = p.pool_id) AS repos
@@ -19,6 +19,7 @@ const reserved = /^(?:ubuntu|windows|macos|xcode|magickites-job)-/i;
 
 export function routeChanges(body: Record<string, unknown>): BatchStatement[] | null {
   const { poolId, poolRevision, position, labelSets, repositories } = body;
+  if (body.strictFifo !== undefined && typeof body.strictFifo !== "boolean") return null;
   if (typeof poolId !== "string" || !poolId || !Number.isSafeInteger(poolRevision)
       || typeof position !== "number" || !Number.isSafeInteger(position) || position < 0
       || !Array.isArray(repositories) || !repositories.every(id => Number.isSafeInteger(id) && id > 0)
@@ -38,6 +39,9 @@ export function routeChanges(body: Record<string, unknown>): BatchStatement[] | 
     guard("github-route-repositories", `NOT EXISTS (
       SELECT 1 FROM json_each($repositories) WHERE value NOT IN (SELECT repository_id FROM github_repositories)
       AND value NOT IN (SELECT repository_id FROM pool_repositories WHERE pool_id = $pool))`, selection),
+    ...(body.strictFifo === undefined ? [] : [{
+      sql: "UPDATE pools SET strict_fifo = $strict WHERE pool_id = $pool", args: { ...args, $strict: Number(body.strictFifo) },
+    }]),
     { sql: "DELETE FROM pool_label_route_settings WHERE pool_id = $pool", args },
     { sql: `INSERT INTO pool_label_route_settings (pool_id, position, ordinal, labels_json, label_keys)
             SELECT $pool, $position, key, value -> '$.labels', value ->> '$.keys' FROM json_each($sets)`,
