@@ -140,8 +140,8 @@ interface Observed {
   unhealthySidecarRunners: Array<{ runnerId: string; podId: string; containerName: string; reason: string }>;
   /** First-seen timestamps of currently unready extra containers (for grace-window tracking). */
   unhealthyContainers: Record<string, number>;
-  /** Ready runners with outdated container digests or a previous telemetry endpoint. */
-  driftedRunners: Map<string, "release" | "telemetry">;
+  /** Ready runners needing a release, telemetry URL or supervisor credential replacement. */
+  driftedRunners: Map<string, "release" | "telemetry" | "credential">;
 }
 
 const evictedStatusPattern = /evict/i;
@@ -417,6 +417,18 @@ async function observe(
   const unhealthySidecarRunners: Observed["unhealthySidecarRunners"] = [];
   const unhealthyContainers: Record<string, number> = {};
   const driftedRunners: Observed["driftedRunners"] = new Map();
+  // A restarted reporter or a lost renewal response can leave only a superseded
+  // bootstrap token. Expiry on the store clock is definitive even without pod metrics.
+  const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
+  if (deps.telemetryUrl && expectedDigest !== null) {
+    for (const runner of pool.runners) {
+      if (runner.state !== "ready" || !runner.appId || runner.releaseDigest !== expectedDigest) continue;
+      const stale = runner.telemetryUrl ? runner.telemetryUrl !== deps.telemetryUrl
+        : runner.legacyTelemetry && deps.refreshLegacyTelemetry;
+      if (stale) driftedRunners.set(runner.runnerId, "telemetry");
+      else if (pool.routingBackend === "shared" && runner.supervisorExpired) driftedRunners.set(runner.runnerId, "credential");
+    }
+  }
   const previousUnhealthy = previous?.unhealthyContainers ?? {};
   if (deps.bunny) {
     const bunny = deps.bunny;
@@ -525,16 +537,7 @@ async function observe(
         }
       }
     }
-    const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
     const expectedRunnerContainerDigest = isImageDigestPin(expectedDigest) ? expectedDigest : undefined;
-    if (deps.telemetryUrl && expectedDigest !== null) {
-      for (const runner of observableRunners) {
-        if (runner.state !== "ready" || runner.releaseDigest !== expectedDigest) continue;
-        const stale = runner.telemetryUrl ? runner.telemetryUrl !== deps.telemetryUrl
-          : runner.legacyTelemetry && deps.refreshLegacyTelemetry;
-        if (stale) driftedRunners.set(runner.runnerId, "telemetry");
-      }
-    }
     // A simultaneous sidecar change still needs the full release checks.
     if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
       const digestCandidates = observableRunners.filter(
@@ -976,7 +979,8 @@ async function passPool(
       }
       const hasMultiRunnerPod = [...podCounts.values()].some((count) => count > 1) ||
         pool.runners.some((r) => r.containersPerPod > 1 || r.replicas > 1);
-      const hasPackingConfig = Boolean(podPackingLimits && pool.runnerResources &&
+      // New supervisor apps have one rotating credential and cannot share a container template.
+      const hasPackingConfig = Boolean(pool.routingBackend === "buildkite" && podPackingLimits && pool.runnerResources &&
         pool.runnerResources.overrides.length === 0 && (
           pool.runnerResources.limits.cpuMillis !== undefined ||
           pool.runnerResources.limits.memoryMiB !== undefined ||
@@ -1405,11 +1409,13 @@ async function upgrade(
   const candidateCapacity = candidate.containersPerPod * candidate.replicas;
   const room = steady + candidateCapacity <= Math.min(pool.poolCeiling!, pool.operatingMaximum ?? pool.poolCeiling!) &&
     fleetOccupied + candidateCapacity <= fleetCeiling;
-  // A domain-only refresh keeps the image pin. Require space to register its successor first.
-  if (observed.driftedRunners.get(candidate.runnerId) === "telemetry") {
+  // Keep the image pin and register the successor before retiring a reporting runner.
+  const drift = observed.driftedRunners.get(candidate.runnerId);
+  if (drift === "telemetry" || drift === "credential") {
     if (!room) return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
-    return submit(deps, lease, pool, `telemetry:${candidate.runnerId}`, "replace-runner",
-      { runnerId: candidate.runnerId, steady }, candidate.runnerId, now, "telemetry-migration");
+    return submit(deps, lease, pool, `${drift}:${candidate.runnerId}`, "replace-runner",
+      { runnerId: candidate.runnerId, steady }, candidate.runnerId, now,
+      drift === "credential" ? "supervisor-credential-expired" : "telemetry-migration");
   }
   // Retiring first is allowed only with another runner left working (connected and not paused), so a
   // successor that never registers can't leave the pool with none. The approval goes to the engine even with

@@ -198,3 +198,9 @@ test("validates bare, distinct DNS names and an HTTPS origin before listening", 
   }
   expect(failure({ BUNNY_CNAME_TARGET: "bad.org/path" }).invalid).toEqual(["BUNNY_CNAME_TARGET"]);
 });
+
+test("runner HTTPS proxy trust requires explicitly configured IPs", () => {
+  expect(readConfig(environment).runnerHttpsProxyIps).toBeUndefined();
+  expect(readConfig({ ...environment, RUNNER_HTTPS_PROXY_IPS: "203.0.113.1, ::1" }).runnerHttpsProxyIps).toEqual(["203.0.113.1", "::1"]);
+  expect(failure({ RUNNER_HTTPS_PROXY_IPS: "*" }).invalid).toEqual(["RUNNER_HTTPS_PROXY_IPS"]);
+});

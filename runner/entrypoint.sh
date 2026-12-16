@@ -1,6 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
+# Re-exec with a clean environment before starting any long-lived processes.
+# FD 9 carries just the bootstrap line and is closed before launching helpers.
+unset supervisor_token
+supervisor_token=
+if [[ -n ${MAGICKITES_RUNNER_TOKEN-} ]]; then
+    supervisor_token=$MAGICKITES_RUNNER_TOKEN
+    unset MAGICKITES_RUNNER_TOKEN
+    export MAGICKITES_RUNNER_FD=9
+    exec /bin/bash "$0" "$@" 9<<<"$supervisor_token"
+elif [[ ${MAGICKITES_RUNNER_FD-} == 9 ]]; then
+    IFS= read -r supervisor_token <&9
+    exec 9<&-
+    unset MAGICKITES_RUNNER_FD
+fi
+
 fail() {
     printf 'bunny runner: %s\n' "$1" >&2
     exit 64
@@ -237,15 +252,21 @@ limit_native_jobs() {
 # environment. The reporter never holds up the agent, and the agent still
 # receives the container's signals first.
 start_telemetry() {
-    if [[ -n ${BK_BUNNY_TELEMETRY_URL-} && -n ${BK_BUNNY_TELEMETRY_TOKEN-} && -n ${BUNNYNET_MC_PODID-} ]]; then
-        nice -n 19 /usr/local/bin/bunny-telemetry-reporter < /dev/null > /dev/null 2>&1 &
+    local reporter=/usr/local/bin/bunny-telemetry-reporter
+    if [[ -n ${BUNNYNET_MC_PODID-} ]]; then
+        if [[ -n $supervisor_token ]]; then
+            nice -n 19 "$reporter" --supervisor <<<"$supervisor_token" > /dev/null 2>&1 &
+        elif [[ -n ${BK_BUNNY_TELEMETRY_URL-} && -n ${BK_BUNNY_TELEMETRY_TOKEN-} ]]; then
+            nice -n 19 "$reporter" < /dev/null > /dev/null 2>&1 &
+        fi
     fi
-    unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN
+    unset BK_BUNNY_TELEMETRY_URL BK_BUNNY_TELEMETRY_TOKEN supervisor_token
 }
 
 case ${RUNNER_MODE:-buildkite} in
     buildkite) ;;
     github-actions)
+        if [[ -n $supervisor_token ]]; then start_telemetry; fi
         exec "${BUNNY_GITHUB_ACTIONS_ENTRYPOINT:-/usr/local/bin/bunny-github-actions-entrypoint}" "$@"
         ;;
     *)

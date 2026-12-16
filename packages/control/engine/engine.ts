@@ -1,5 +1,6 @@
 import { GuardFailedError, type BatchRunner } from "../store/batch.ts";
 import type { LeaseIdentity } from "../store/contracts.ts";
+import { mintRunnerToken } from "../store/runner-credentials.ts";
 import { readBudgets } from "../store/budget.ts";
 import { admitRunner, budgetStateOf, budgetUsageMaxAgeMs } from "../budget/admission.ts";
 import { evaluatePoolBudgets } from "../budget/budget.ts";
@@ -125,12 +126,6 @@ export interface EngineDependencies {
   runnerImageVariants?: RunnerImageVariantMap;
   now(): number;
   newId(): string;
-}
-
-/** A new random telemetry token and the SHA-256 digest stored in its place. */
-async function telemetryToken(): Promise<{ token: string; hash: Uint8Array }> {
-  const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
-  return { token, hash: new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))) };
 }
 
 /** Operator-recorded pilot checks that retirement depends on. */
@@ -499,6 +494,8 @@ async function resolveNextPackingStep(
 }> {
   const { deps, state } = step;
   const { pool, limits } = state;
+  // Replicas and packed containers share an environment. Only one supervisor can own a rotating token.
+  if (pool.routingBackend !== "buildkite") return { containersPerPod: 1, replicas: 1 };
   const progress = state.operation.progress as ScaleProgress;
   if ("replacePacking" in progress && progress.replacePacking) {
     return {
@@ -975,7 +972,10 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
   // checks the same budget states and reserves the allowance.
   const runnerId = deps.newId();
   // A fresh token per runner, so replacing a runner rotates it and a deleted runner's stops working.
-  const telemetry = deps.telemetryUrl ? await telemetryToken() : null;
+  const supervisor = pool.routingBackend !== "buildkite";
+  const manager = supervisor && deps.telemetryUrl ? new URL(deps.telemetryUrl) : null;
+  if (supervisor && manager?.protocol !== "https:") return step.finish("needs_attention", "runner-manager-url-required");
+  const telemetry = deps.telemetryUrl ? mintRunnerToken() : null;
   // A concurrent control-loop evaluation can bump a budget's version between our read and the commit.
   // The commit is atomic, so re-read and re-admit at once instead of delaying the scale-up a full poll.
   let intentAt = 0;
@@ -998,7 +998,8 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         insertRunner: {
           runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: runnerImageReleasePin(resolvedImage), releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
-          target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
+          target, accountApps: apps.length, listedIds: apps.map(app => app.id),
+          ...(supervisor ? { credentialHash: telemetry!.hash } : { telemetryTokenHash: telemetry?.hash }),
           telemetryUrl: deps.telemetryUrl,
           resourceLimits: storedLimits,
           sizeLabel: deriveSizeLabel(resourceLimits) ?? undefined,
@@ -1090,7 +1091,9 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         ...step.routing.bootstrapEnvironment(agentToken, pool.queueKey, plannedName),
         ...(jobCpuMillis === undefined ? {} : { BK_BUNNY_JOB_CPU_MILLIS: String(jobCpuMillis) }),
         ...(jobMemoryMiB === undefined ? {} : { BK_BUNNY_JOB_MEMORY_MIB: String(jobMemoryMiB) }),
-        ...(telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
+        ...(manager ? {
+          MAGICKITES_MANAGER_URL: manager.origin, MAGICKITES_RUNNER_ID: runnerId, MAGICKITES_RUNNER_TOKEN: telemetry!.token,
+        } : telemetry ? { BK_BUNNY_TELEMETRY_URL: deps.telemetryUrl!, BK_BUNNY_TELEMETRY_TOKEN: telemetry.token } : {}),
       },
       terminationGracePeriodSeconds: deps.terminationGracePeriodSeconds,
       ...(containersPerPod > 1 ? { runnerContainers: containersPerPod } : {}),

@@ -11,6 +11,7 @@ import { collectAnalyticsJobs } from "../../../packages/control/loop/analytics.t
 import { minimumPodResourceCeiling } from "../../../packages/control/store/runner-resources.ts";
 import { migrations } from "../../../packages/control/store/contracts.ts";
 import { SqliteControlStore } from "../../../packages/control/store/sqlite.ts";
+import { authenticateRunner, issueRunnerCredential, mintRunnerToken } from "../../../packages/control/store/runner-credentials.ts";
 import { BuildkiteReadClient, BuildkiteWriteClient, type BuildkiteAgentStatus, type BuildkiteRegistration } from "../../../packages/providers/buildkite.ts";
 import { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError, type ProviderFetch } from "../../../packages/providers/http.ts";
@@ -56,6 +57,7 @@ async function fixture(options: {
   grants?: string;
   identity?: { id: number; login: string };
   extraHosts?: string[];
+  runnerHttpsProxyIps?: string[];
   bunnyCnameTarget?: string;
   writes?: boolean;
   verified?: PilotGate[];
@@ -121,6 +123,7 @@ async function fixture(options: {
     config: {
       publicUrl,
       extraHosts: options.extraHosts,
+      runnerHttpsProxyIps: options.runnerHttpsProxyIps,
       bunnyCnameTarget: options.bunnyCnameTarget,
       githubClientId: "fixture-client",
       githubClientSecret: "fixture-secret",
@@ -5947,4 +5950,132 @@ test("an installation Admin added in Users sees the domain checklist", async () 
   const policy = await send("/v1/policies/fleet", { headers: { Cookie: await signIn(send) } });
   expect(policy.status).toBe(200);
   expect((await policy.json()).domains).toMatchObject({ publicUrl, callbackUrl: publicUrl + "/auth/github/callback" });
+});
+
+test("supervisor requests bind the live runner, app, scope and canonical HTTPS origin across rotation", async () => {
+  const logs: unknown[] = [];
+  const f = await fixture({
+    extraHosts: ["old.example.org"], runnerHttpsProxyIps: ["203.0.113.1"],
+    log: (event, detail) => logs.push([event, detail]),
+  });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const first = mintRunnerToken();
+  const proof = { hash: first.hash, runnerId: "runner-a", appId: "app-a" };
+  await f.store.runBatch([issueRunnerCredential(proof.runnerId, first.hash)]);
+  const post = (path: string, token: string, headers: Record<string, string> = {}, host?: string, peer?: string) =>
+    f.send("/v1/runner/" + path, {
+      method: "POST", host, peer, headers: {
+        Authorization: "Bearer " + token, "Content-Type": "application/json", "X-Forwarded-Proto": "https",
+        "X-MagicKites-Runner-Id": proof.runnerId, "X-MagicKites-App-Id": proof.appId, ...headers,
+      }, body: JSON.stringify({ pod: "pod-1" }),
+    });
+  expect((await post("renew", first.token, {}, "old.example.org")).status).toBe(421);
+  expect((await post("telemetry", first.token, {}, "unknown.example.org")).status).toBe(421);
+  expect((await post("renew", first.token, { "X-Forwarded-Proto": "http" })).status).toBe(400);
+  expect((await post("renew", first.token, {}, undefined, "198.51.100.1")).status).toBe(400);
+  expect((await post("renew", first.token, { Cookie: "browser=1" })).status).toBe(400);
+  expect((await post("renew", first.token, { "X-MagicKites-App-Id": "app-b" })).status).toBe(401);
+  expect((await post("telemetry", first.token, { "X-MagicKites-Runner-Id": "runner-b" })).status).toBe(401);
+  expect(await authenticateRunner(f.store, proof, "work-order:claim")).toMatchObject({ runnerId: proof.runnerId });
+  f.observe.run("UPDATE runner_credentials SET scopes = json_array('telemetry:write')");
+  expect(await authenticateRunner(f.store, proof, "work-order:report")).toBeNull();
+  expect((await post("telemetry", first.token)).status).toBe(204);
+  const race = await Promise.all([post("renew", first.token), post("renew", first.token)]);
+  expect(race.map(response => response.status).sort()).toEqual([200, 401]);
+  const renewed = race.find(response => response.ok)!;
+  expect(renewed.headers.get("Cache-Control")).toContain("no-store");
+  const next = await renewed.text();
+  expect(next).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(next).not.toBe(first.token);
+  expect(f.observe.query("SELECT scopes, hex(rotated_from) AS previous FROM runner_credentials").get())
+    .toEqual({ scopes: '["telemetry:write"]', previous: Buffer.from(first.hash).toString("hex").toUpperCase() });
+  expect((await post("renew", first.token)).status).toBe(401);
+  expect((await post("telemetry", first.token)).status).toBe(401);
+  f.advance(15_000);
+  for (let i = 0; i < 3; i++) expect((await post("telemetry", next)).status).toBe(204);
+  expect((await post("telemetry", next)).status).toBe(429);
+  f.advance(885_000);
+  expect((await post("telemetry", next)).status).toBe(401);
+  expect((await post("renew", next)).status).toBe(401);
+  expect(logs).toContainEqual(["runner-request-failed", { status: 401 }]);
+  expect(JSON.stringify(logs)).not.toContain(first.token);
+  expect(JSON.stringify(logs)).not.toContain(next);
+});
+
+test("GitHub runner authorization does not survive pool archive or app reassignment", async () => {
+  for (const change of ["UPDATE pools SET archived_at = 2, archived_by = 'owner'", "UPDATE runners SET app_id = 'another'"]) {
+    const f = await fixture();
+    await f.lease.step();
+    seed(f.observe);
+    f.observe.run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL,
+      queue_id = NULL, queue_key = NULL, encrypted_agent_token = NULL`);
+    const { hash } = mintRunnerToken();
+    const proof = { runnerId: "runner-a", appId: "app-a", hash };
+    await f.store.runBatch([issueRunnerCredential(proof.runnerId, hash)]);
+    expect(await authenticateRunner(f.store, proof, "work-order:report")).toMatchObject({ poolId: "pool-a" });
+    f.observe.run(change);
+    expect(f.observe.query("SELECT revoked_at FROM runner_credentials WHERE revoked_at IS NULL").all()).toEqual([]);
+    expect(await authenticateRunner(f.store, proof, "work-order:report")).toBeNull();
+    expect(await authenticateRunner(f.store, { ...proof, appId: "another" }, "work-order:claim")).toBeNull();
+  }
+});
+
+test("repeated rejected supervisor requests at a shared proxy do not consume a different runner's renewal", async () => {
+  const f = await fixture({ runnerHttpsProxyIps: ["203.0.113.1"] });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const first = mintRunnerToken();
+  await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
+  const renew = (token: string) => f.send("/v1/runner/renew", {
+    method: "POST", headers: {
+      Authorization: "Bearer " + token, "X-Forwarded-Proto": "https",
+      "X-MagicKites-Runner-Id": "runner-a", "X-MagicKites-App-Id": "app-a",
+    },
+  });
+  const unknown = mintRunnerToken();
+  for (let n = 0; n < 30; n++) expect((await renew(unknown.token)).status).toBe(401);
+  expect((await renew(unknown.token)).status).toBe(429);
+  expect((await renew(first.token)).status).toBe(200);
+});
+
+test("supervisor lookup failures share a peer budget while known runners still renew and revalidate", async () => {
+  const peers = ["203.0.113.1", "203.0.113.2"];
+  const f = await fixture({ runnerHttpsProxyIps: peers });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const first = mintRunnerToken();
+  await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
+  const renew = (token: string, peer = peers[0]!) => f.send("/v1/runner/renew", {
+    method: "POST", peer, headers: {
+      Authorization: "Bearer " + token, "X-Forwarded-Proto": "https",
+      "X-MagicKites-Runner-Id": "runner-a", "X-MagicKites-App-Id": "app-a",
+    },
+  });
+  const current = await renew(first.token);
+  expect(current.status).toBe(200);
+  const unknown = [mintRunnerToken(), mintRunnerToken()];
+  for (const fixture of unknown) {
+    for (let n = 0; n < 30; n++) expect((await renew(fixture.token)).status).toBe(401);
+  }
+  const other = mintRunnerToken();
+  const limited = await renew(other.token);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get("Retry-After")).toBe("60");
+  expect((await renew(other.token, peers[1])).status).toBe(401);
+  const second = await renew(await current.text());
+  expect(second.status).toBe(200);
+  const third = await renew(await second.text());
+  expect(third.status).toBe(200);
+  const active = await third.text();
+  // All rotations still use the same authenticated runner allowance.
+  expect((await renew(active)).status).toBe(429);
+  f.advance(5_000);
+  f.observe.run("UPDATE runner_credentials SET revoked_at = 1");
+  expect((await renew(active)).status).toBe(401);
+  f.advance(55_000);
+  expect((await renew(other.token)).status).toBe(401);
 });

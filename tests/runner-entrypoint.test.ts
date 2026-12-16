@@ -51,7 +51,13 @@ beforeAll(() => {
   writeFileSync(join(fixtureDir, "membership"), "0::/\n");
   writeFileSync(join(fixtureDir, "runner-release"), "0.1.0-pilot.1\n");
   // The fake reporter records that it started and whether it received the token.
-  writeFileSync(join(fixtureDir, "reporter"), '#!/bin/sh\nprintf "token=%s\\n" "${BK_BUNNY_TELEMETRY_TOKEN-}" > "$TEST_REPORTER_LOG"\n', { mode: 0o755 });
+  writeFileSync(join(fixtureDir, "reporter"), [
+    "#!/bin/sh",
+    'test -z "${MAGICKITES_RUNNER_TOKEN-}${MAGICKITES_RUNNER_FD-}" || exit 99',
+    'token=${BK_BUNNY_TELEMETRY_TOKEN-}',
+    'if [ "${1-}" = --supervisor ]; then IFS= read -r token || exit 98; fi',
+    'printf "token=%s\\n" "$token" > "$TEST_REPORTER_LOG"',
+  ].join("\n"), { mode: 0o755 });
   writeFileSync(
     join(fixtureDir, "upstream"),
     [
@@ -61,6 +67,7 @@ beforeAll(() => {
       'printf "spawn=%s\\n" "${BUILDKITE_AGENT_SPAWN-}"',
       'printf "spawn-per-cpu=%s\\n" "${BUILDKITE_AGENT_SPAWN_PER_CPU-}"',
       'printf "telemetry-token=%s\\n" "${BK_BUNNY_TELEMETRY_TOKEN-}"',
+      'if [[ -n ${MAGICKITES_RUNNER_TOKEN-} ]]; then exit 99; fi',
       'if [[ -n ${BK_BUNNY_LIMIT_ENFORCEMENT-} ]]; then printf "limit-enforcement=%s\\n" "$BK_BUNNY_LIMIT_ENFORCEMENT"; fi',
       'if [[ -n ${TEST_PRINT_BOOTSTRAP-} ]]; then printf "bootstrap=%s\\n" "${BUILDKITE_BOOTSTRAP_SCRIPT_PATH-}"; fi',
       'printf "arg=%s\\n" "$@"',
@@ -644,4 +651,14 @@ test("bootstrap clears leftover read-only directories from previous jobs before 
   expect(result.stderr.toString()).toBe("");
   expect(result.stdout.toString()).toContain("job-arg=bootstrap\njob-arg=fixture-arg\n");
   expect(existsSync(readonlyDir)).toBe(false);
+});
+
+
+test("shared runners pass the supervisor token only to the reporter", async () => {
+  const log = join(fixtureDir, "reporter.log");
+  rmSync(log, { force: true });
+  const started = run(["start"], { ...credentials, BUNNYNET_MC_PODID: "pod-1", MAGICKITES_RUNNER_TOKEN: "supervisor-fixture" });
+  expect(started.code).toBe(0);
+  for (let n = 0; n < 100 && (!existsSync(log) || !readFileSync(log, "utf8").endsWith("\n")); n++) await Bun.sleep(10);
+  expect(readFileSync(log, "utf8")).toBe("token=supervisor-fixture\n");
 });

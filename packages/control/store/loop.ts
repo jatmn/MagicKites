@@ -1,5 +1,5 @@
 import { leaseGuard, type BatchRow, type BatchRunner } from "./batch";
-import { startupReadback, type LeaseIdentity } from "./contracts";
+import { startupReadback, type LeaseIdentity, type RoutingBackendId } from "./contracts";
 import { occupyingStates, runnerCapacitySql, type RegistrationTimeout } from "./operations";
 import type { AnalyticsRunnerSample } from "./analytics-collection.ts";
 import { fleetStopPredicate } from "./policy.ts";
@@ -22,6 +22,7 @@ export interface LoopRunner {
   releaseDigest: string;
   telemetryUrl?: string | null;
   legacyTelemetry?: boolean;
+  supervisorExpired?: boolean;
   releaseVersion: string | null;
   sizeLabel: string | null;
   /** Number of runner containers inside each pod of this app (1 for single-runner apps). */
@@ -47,6 +48,7 @@ export interface LoopRunner {
 }
 
 export interface LoopPool {
+  routingBackend: RoutingBackendId;
   poolId: string;
   revision: number;
   clusterId: string;
@@ -104,7 +106,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
         coalesce((SELECT sum(${runnerCapacitySql}) FROM runners WHERE deleted_at IS NULL AND state IN (${occupying})), 0) AS fleetOccupied`,
     },
     {
-      sql: `SELECT pools.pool_id AS poolId, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
+      sql: `SELECT pools.pool_id AS poolId, pools.routing_backend AS routingBackend, pools.revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey, region,
           count(*) OVER (PARTITION BY cluster_id COLLATE NOCASE, queue_id COLLATE NOCASE) AS queueUsers,
           desired_version AS desiredVersion, pools.image_variant AS imageVariant, schedule_json AS scheduleJson, override_kind AS overrideKind, override_count AS overrideCount,
           override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop, power_off AS powerOff,
@@ -142,6 +144,8 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       sql: `SELECT runners.pool_id AS poolId, runners.runner_id AS runnerId, runners.planned_name AS plannedName, app_id AS appId, state,
           release_digest AS releaseDigest, release_version AS releaseVersion, registration_timeout AS registrationTimeout,
           telemetry_url AS telemetryUrl, telemetry_url IS NULL AND telemetry_token_hash IS NOT NULL AS legacyTelemetry,
+          EXISTS (SELECT 1 FROM runner_credentials c WHERE c.runner_id = runners.runner_id
+            AND c.revoked_at IS NULL AND c.expires_at <= {{now}}) AS supervisorExpired,
           power_drain_retry_at AS powerDrainRetryAt, size_label AS sizeLabel, resource_limits_json AS resourceLimitsJson,
           state = 'starting' AND EXISTS (
             SELECT 1 FROM operations o WHERE o.id = substr(runners.create_request_key, 1, instr(runners.create_request_key, ':') - 1)
@@ -181,6 +185,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
       releaseDigest: String(row.releaseDigest),
       telemetryUrl: optionalText(row.telemetryUrl),
       legacyTelemetry: int(row.legacyTelemetry) === 1,
+      supervisorExpired: int(row.supervisorExpired) === 1,
       releaseVersion: optionalText(row.releaseVersion),
       sizeLabel: optionalText(row.sizeLabel) ?? (parsedLimits ? deriveSizeLabel(parsedLimits) : null),
       containersPerPod,
@@ -207,6 +212,7 @@ export async function loadLoopState(store: BatchRunner): Promise<LoopState> {
     fleetOccupied: int(fleet![0]!.fleetOccupied),
     pools: pools!.map((row: BatchRow) => ({
       poolId: String(row.poolId),
+      routingBackend: row.routingBackend as RoutingBackendId,
       revision: int(row.revision),
       clusterId: String(row.clusterId),
       queueId: String(row.queueId),

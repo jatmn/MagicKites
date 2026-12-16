@@ -1,6 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
+# Re-exec with a clean environment before starting any long-lived processes.
+# FD 9 carries just the bootstrap line and is closed before launching helpers.
+unset supervisor_token
+supervisor_token=
+if [[ -n ${MAGICKITES_RUNNER_TOKEN-} ]]; then
+    supervisor_token=$MAGICKITES_RUNNER_TOKEN
+    unset MAGICKITES_RUNNER_TOKEN
+    export MAGICKITES_RUNNER_FD=9
+    exec /bin/bash "$0" "$@" 9<<<"$supervisor_token"
+elif [[ ${MAGICKITES_RUNNER_FD-} == 9 ]]; then
+    IFS= read -r supervisor_token <&9
+    exec 9<&-
+    unset MAGICKITES_RUNNER_FD
+fi
+
 fail() {
     printf 'bunny builder: %s\n' "$1" >&2
     exit "${2:-1}"
@@ -365,8 +380,13 @@ if [[ $dropped_uid == 0 ]]; then
     fail "refusing to execute Buildkite agent as root (uid 0)"
 fi
 
-(exec_as_builder_job "$agent_entrypoint" "$@") &
+if [[ -n $supervisor_token ]]; then
+    (export MAGICKITES_RUNNER_FD=9; exec_as_builder_job "$agent_entrypoint" "$@") 9<<<"$supervisor_token" &
+else
+    (exec_as_builder_job "$agent_entrypoint" "$@") &
+fi
 agent_pid=$!
+unset supervisor_token
 agent_status=0
 wait "$agent_pid" || agent_status=$?
 agent_pid=

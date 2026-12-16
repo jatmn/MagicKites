@@ -1909,3 +1909,18 @@ test("a new release on an unpinned non-default variant detects outdated runners 
   expect((await runPass(f.deps))[0]).toMatchObject({ outcome: "steady" });
   expect(f.operations()).toHaveLength(1);
 });
+
+test("a shared pool scales by supervisor instead of rounding one queued job to a packed pod", async () => {
+  const f = await fixture(
+    { mode: "queue", busyTarget: 3, poolIdleMinutes: 2, shutdownQuietMinutes: 0, runnerRefreshMinutes: null },
+    { ceiling: 3 },
+  );
+  f.observe.run("UPDATE pools SET routing_backend = 'shared', runner_resources_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({ limits: { cpuMillis: 2_000, memoryMiB: 8_192 }, overrides: [] }),
+  ]);
+  f.deps.podPackingLimits = podPackingLimitsFromCeiling(defaultPodResourceCeiling, 10);
+  f.deps.buildkite.getQueueDemand = async () => ({ jobs: 1, at: f.now });
+  const [up] = await runPass(f.deps);
+  expect(up).toMatchObject({ poolId: "pool-a", outcome: "submitted", target: 1 });
+  expect(up?.podScaling).toBeUndefined();
+});
