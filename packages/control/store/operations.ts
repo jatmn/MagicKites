@@ -475,8 +475,9 @@ export async function commitOperationStep(store: BatchRunner, lease: LeaseIdenti
   if (step.resumeUpgrade) statements.push(guard("resume-upgrade", `EXISTS (
     SELECT 1 FROM operations AS original JOIN pools USING (pool_id)
     WHERE original.id = $id
-      AND coalesce(CASE WHEN pools.image_variant IS NOT NULL AND $variantDigests IS NOT NULL
-        THEN json_extract($variantDigests, '$.' || pools.image_variant) END, pools.image_digest) = $digest
+      AND (CASE WHEN pools.image_variant IS NOT NULL AND pools.image_variant <> 'base'
+        THEN CASE WHEN $variantDigests IS NOT NULL THEN json_extract($variantDigests, '$.' || pools.image_variant) END
+        ELSE pools.image_digest END) = $digest
       AND ((json_extract(original.progress_json, '$.pausedForShutdown') IS NOT 1
         AND json_extract(original.progress_json, '$.parkedForPinChange') IS NOT 1) OR NOT (${fleetStopPredicate}))
       AND pools.power_off = 0
@@ -700,8 +701,9 @@ export async function leaseAndShutdownHold(
         ${poweredOffPool} OR EXISTS (SELECT 1 FROM budget_state WHERE ((scope_kind = 'fleet' AND scope_id = '*') OR (scope_kind = 'pool' AND scope_id = $poolId))
           AND json_extract(hold_json, '$.mode') = 'shutdown') AS hold,
         EXISTS (SELECT 1 FROM pools WHERE pool_id = $poolId
-          AND coalesce(CASE WHEN image_variant IS NOT NULL AND $variantDigests IS NOT NULL
-            THEN json_extract($variantDigests, '$.' || image_variant) END, image_digest) = $digest) AS pinMatches`,
+          AND (CASE WHEN image_variant IS NOT NULL AND image_variant <> 'base'
+            THEN CASE WHEN $variantDigests IS NOT NULL THEN json_extract($variantDigests, '$.' || image_variant) END
+            ELSE image_digest END) = $digest) AS pinMatches`,
     args: {
       $holder: lease.holderId, $fence: lease.fence, $poolId: poolId, $digest: rollbackDigest ?? null,
       $variantDigests: variantDigests ? JSON.stringify(variantDigests) : null,

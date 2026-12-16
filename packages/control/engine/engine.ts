@@ -756,7 +756,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         } catch (error) {
           return retry(`containers-unknown-${errorKind(error)}`);
         }
-        if (!allContainersMatchDigests(app.containers, runner.releaseDigest, pool.extraContainers)) {
+        if (!allContainersMatchDigests(app.containers, runner.releaseDigest || undefined, pool.extraContainers)) {
           return step.finish("needs_attention", "container-digest-mismatch");
         }
       }
@@ -993,7 +993,7 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
         uncertain: true,
         outcome: "create-intent",
         insertRunner: {
-          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: resolvedImage.digest, releaseVersion: pool.desiredVersion,
+          runnerId, poolId: pool.poolId, slot, plannedName, releaseDigest: resolvedImage.digest ?? "", releaseVersion: pool.desiredVersion,
           createRequestKey: `${state.operation.id}:${slot}`, createdAt: now,
           target, accountApps: apps.length, listedIds: apps.map(app => app.id), telemetryTokenHash: telemetry?.hash,
           resourceLimits: storedLimits,
@@ -1075,7 +1075,12 @@ async function scale(step: Stepper, restoreTo?: number): Promise<AdvanceResult> 
       name: plannedName,
       region: pool.region,
       registryId: resolvedImage.registryId,
-      image: { namespace: resolvedImage.namespace, name: resolvedImage.name, tag: resolvedImage.tag, digest: resolvedImage.digest },
+      image: {
+        namespace: resolvedImage.namespace,
+        name: resolvedImage.name,
+        tag: resolvedImage.tag,
+        ...(resolvedImage.digest !== undefined ? { digest: resolvedImage.digest } : {}),
+      },
       environment: {
         ...remoteBuilderEnv,
         BUILDKITE_AGENT_TOKEN: agentToken,
@@ -2137,7 +2142,9 @@ async function bindRetirement(
   } catch {
     return "unknown";
   }
-  if (identity.pods.length !== 1 || registrations.length !== 1 || identity.digest !== runner.releaseDigest ||
+  const boundDigest = runner.releaseDigest || identity.digest;
+  if (identity.pods.length !== 1 || registrations.length !== 1 || !boundDigest ||
+      (runner.releaseDigest !== "" && identity.digest !== runner.releaseDigest) ||
       !registrations[0]!.runnerRelease) {
     return "unknown";
   }
@@ -2151,7 +2158,7 @@ async function bindRetirement(
       appName: runner.plannedName,
       appNamePrefix: namePrefix(state.pool.namePattern),
       imageRepository: identity.repository,
-      imageDigest: runner.releaseDigest,
+      imageDigest: boundDigest,
       release: registration.runnerRelease!,
       podId: identity.pods[0]!,
       agentId: registration.id,

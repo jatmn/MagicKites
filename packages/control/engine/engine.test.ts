@@ -3865,7 +3865,8 @@ test("pool imageVariant resolves the runner image on create and replace while de
     digest,
   });
 
-  // Pool configured with imageVariant "rust" derives canonical tag `0.2.0-rust` when no explicit override map is set.
+  // Pool configured with imageVariant "rust" without BK_BUNNY_VARIANT_IMAGES_JSON derives `0.2.0-rust`
+  // and omits digest (NEVER inheriting the base image's digest!).
   expect(await setEmptyPoolConfiguration(f.store, {
     poolId: "pool-b", revision: 1, actor: "1234", now: f.deps.now(), imageVariant: "rust",
   })).toBe("saved");
@@ -3875,11 +3876,12 @@ test("pool imageVariant resolves the runner image on create and replace while de
     namespace: "jatmn",
     name: "runner",
     tag: "0.2.0-rust",
-    digest,
   });
+  expect(f.calls.create[1]!.image.digest).toBeUndefined();
 
   // Register the created rust runner so we can replace it, and verify explicit per-variant overrides apply on replace.
   const rustRunner = f.runners("pool-b")[0]!;
+  expect(f.store.listPools(["pool-b"])[0]!.runners[0]!.releaseDigest).toBe("");
   f.registrations.push({
     id: "agent-rust-1", graphqlId: "gql-rust-1", name: rustRunner.name, queue: "queue-pool-b",
     connectionState: "connected", jobId: null, lastJobFinishedAt: null,
@@ -3904,4 +3906,14 @@ test("pool imageVariant resolves the runner image on create and replace while de
   });
   const replacementRunner = f.store.listPools(["pool-b"])[0]!.runners.find((r) => r.runnerId !== rustRunner.id)!;
   expect(replacementRunner.releaseDigest).toBe(rustDigest);
+
+  // Register the replacement runner and confirm the unpinned original can still bind retirement using Bunny's live digest.
+  f.registrations.push({
+    id: "agent-rust-2", graphqlId: "gql-rust-2", name: replacementRunner.plannedName, queue: "queue-pool-b",
+    connectionState: "connected", jobId: null, lastJobFinishedAt: null,
+    bunnyAppId: replacementRunner.appId!, bunnyPodId: `pod-${replacementRunner.appId!}`, bunnyRegion: "DE", runnerRelease: "0.2.0",
+  });
+  f.advanceTime(15_000);
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("registered");
+  expect((await advance(f.deps, replaceOp)).outcome).toBe("retirement-started");
 });

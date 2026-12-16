@@ -20,7 +20,8 @@ import { MaintenanceImpactPanel, MaintenanceSummaryStrip } from "./fleet-mainten
 import type { FleetResponse, Pool } from "./fleet-model.ts";
 import { PoolsPanel, powerChangeMessage, type PoolPowerState, type PoolPowerTarget, type PowerControls } from "./fleet-view.tsx";
 import {
-  ImageVariantSection, Override, PoolBurstinessCard, PoolSettingsHeader, refusal, SaveStatus, Scaling, ScalingLimits, submitScalingPolicy,
+  ImageVariantSection, Override, PoolBurstinessCard, PoolSettingsHeader, refusal, resolveSelectedImageVariant,
+  SaveStatus, Scaling, ScalingLimits, submitScalingPolicy,
   type PoolPowerBridge, type PoolPowerSnapshot,
 } from "./pool-settings.tsx";
 import { RunnerConfiguration } from "./pool-configuration.tsx";
@@ -812,6 +813,21 @@ test("PoolSettings ImageVariantSection and RunnerConfiguration render all image 
     <ImageVariantSection current={refreshed} enabled save={async () => {}} status={null} />,
   );
   expect(updatedHtml).toMatch(/<option value="cpp" selected="">C\/C\+\+ — Base image with C and C\+\+ compilers and CMake preinstalled<\/option>/);
+
+  // Concurrent admin revision update resets any stale local draft so saving cannot overwrite the newer server variant.
+  const localDraft = { revision: 1, saved: "cpp" as const, value: "lua" as const };
+  expect(resolveSelectedImageVariant(localDraft, { revision: 1, imageVariant: "cpp" })).toEqual({
+    saved: "cpp",
+    selected: "lua",
+  });
+  expect(resolveSelectedImageVariant(localDraft, { revision: 2, imageVariant: "rust" })).toEqual({
+    saved: "rust",
+    selected: "rust",
+  });
+  expect(resolveSelectedImageVariant(localDraft, { revision: 2, imageVariant: null })).toEqual({
+    saved: "base",
+    selected: "base",
+  });
 
   // PoolCard surfaces non-default imageVariant as a badge.
   const route = createFleetRoutes({

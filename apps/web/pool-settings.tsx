@@ -493,6 +493,17 @@ export function Scaling({
   </Section>;
 }
 
+export function resolveSelectedImageVariant(
+  draft: { revision: number; saved: RunnerImageVariantId; value: RunnerImageVariantId } | null,
+  current: Pick<SettingsView, "revision" | "imageVariant">,
+): { saved: RunnerImageVariantId; selected: RunnerImageVariantId } {
+  const saved: RunnerImageVariantId = current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
+  const selected = draft && draft.revision === current.revision && draft.saved === saved
+    ? draft.value
+    : saved;
+  return { saved, selected };
+}
+
 export function ImageVariantSection({
   current,
   enabled,
@@ -506,13 +517,16 @@ export function ImageVariantSection({
   status: ReactNode;
   invalid?: string;
 }) {
-  const saved: RunnerImageVariantId = current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
-  const [selected, setSelected] = useState<RunnerImageVariantId>(saved);
+  const [draft, setDraft] = useState<{ revision: number; saved: RunnerImageVariantId; value: RunnerImageVariantId } | null>(null);
+  const { saved, selected } = resolveSelectedImageVariant(draft, current);
+  useEffect(() => {
+    setDraft((prev) => (prev && (prev.revision !== current.revision || prev.saved !== saved) ? null : prev));
+  }, [current.revision, saved]);
   return <Section title="Runner image">
     <p className="muted">Choose which toolchain image new runners start from. Stop the pool and wait for all runners to finish before saving a different variant.</p>
     <form className="settings-form" onSubmit={(event) => {
       event.preventDefault();
-      if (!enabled) return;
+      if (!enabled || selected === saved) return;
       void save("configuration", {
         imageVariant: selected === DEFAULT_RUNNER_IMAGE_VARIANT ? null : selected,
       }, { revision: current.revision });
@@ -522,7 +536,7 @@ export function ImageVariantSection({
         value={selected}
         disabled={!enabled}
         error={invalid === "imageVariant" ? "Choose a supported runner image variant." : undefined}
-        onChange={setSelected}
+        onChange={(value) => setDraft({ revision: current.revision, saved, value })}
       />
       {enabled && <div className="form-footer">
         <ActionButton icon="save" type="submit" variant="default" disabled={selected === saved}>Save image variant</ActionButton>

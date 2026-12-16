@@ -152,7 +152,8 @@ export interface RunnerImageRef {
   namespace: string;
   name: string;
   tag: string;
-  digest: string;
+  /** Exact Linux AMD64 digest when pinned for this image; omitted for unpinned non-default variants. */
+  digest?: string;
 }
 
 export interface RunnerImageVariantOverride {
@@ -283,7 +284,7 @@ export function resolvePoolRunnerImage(
     namespace: override?.namespace ?? pool.image.namespace,
     name: override?.name ?? pool.image.name,
     tag: override?.tag ?? (hasExplicitName ? pool.desiredVersion : variantImageTag(pool.desiredVersion, variant)),
-    digest: override?.digest ?? pool.image.digest,
+    ...(override?.digest !== undefined ? { digest: override.digest } : {}),
   };
 }
 

@@ -7,11 +7,11 @@ const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 const replacementNeeded = `EXISTS (SELECT 1 FROM runners WHERE pool_id = $poolId
   AND deleted_at IS NULL AND state IN (${occupying}) AND release_digest IS NOT $digest)`;
 
-const effectiveDigestExpr = `coalesce(
-  CASE WHEN p2.image_variant IS NOT NULL AND $variantDigests IS NOT NULL
-    THEN json_extract($variantDigests, '$.' || p2.image_variant) END,
-  p2.image_digest
-)`;
+const effectiveDigestExpr = `CASE
+  WHEN p2.image_variant IS NOT NULL AND p2.image_variant <> 'base'
+    THEN CASE WHEN $variantDigests IS NOT NULL THEN json_extract($variantDigests, '$.' || p2.image_variant) END
+  ELSE p2.image_digest
+END`;
 
 function poolReleasesSql(filterP: string, filterP2: string, extraRunnerSelect = "", extraOuterSelect = ""): string {
   return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
@@ -27,7 +27,7 @@ function poolReleasesSql(filterP: string, filterP2: string, extraRunnerSelect = 
       LEFT JOIN (
         SELECT rn.pool_id,
           count(*) AS runners,
-          sum(CASE WHEN rn.release_digest IS NOT ${effectiveDigestExpr} THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
+          sum(CASE WHEN (${effectiveDigestExpr}) IS NOT NULL AND rn.release_digest IS NOT (${effectiveDigestExpr}) THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
         FROM runners AS rn
         JOIN pools AS p2 ON p2.pool_id = rn.pool_id
         WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying})

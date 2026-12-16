@@ -5416,10 +5416,41 @@ test("pool imageVariant persists on create/update, rejects unknown variants with
   });
   expect(scaleBun.status).toBe(202);
   await f.pump.pass();
-  expect(f.createdRequests.find((req) => req.name === "sw-01")?.image).toEqual({
+  const bunReq = f.createdRequests.find((req) => req.name === "sw-01");
+  expect(bunReq?.image).toEqual({
     namespace: newPool.image.namespace,
     name: newPool.image.name,
     tag: `${newPool.image.tag}-bun`,
-    digest: newPool.image.digest,
   });
+  // Tag-derived non-default variant without override NEVER inherits the base image's digest.
+  expect(bunReq?.image.digest).toBeUndefined();
+
+  // Releases view never marks unpinned variant runners as outdated against the base digest,
+  // and does not offer automatic base-image upgrades for pools pinned via BK_BUNNY_VARIANT_IMAGES_JSON.
+  f.providers.release = async () => ({
+    tag: "v0.3.0",
+    prerelease: false,
+    publishedAt: "2026-12-15T00:00:00Z",
+    url: "https://github.com/jatmn/MagicKites/releases/tag/v0.3.0",
+    notes: "Release 0.3.0",
+    manifest: {
+      schemaVersion: 1,
+      version: "0.3.0",
+      repository: `ghcr.io/${newPool.image.namespace}/${newPool.image.name}`,
+      platform: "linux/amd64",
+      digest: `sha256:${"f".repeat(64)}`,
+      agentVersion: "4.13.0",
+      sourceCommit: "a".repeat(40),
+      templateAsset: "runner.json",
+    },
+  });
+  await f.releaseWatcher.check();
+  const releases = await (await f.send("/v1/releases", { headers: { Cookie: cookie } })).json();
+  const defaultRelease = releases.pools.find((p: { poolId: string }) => p.poolId === "pool-default");
+  const rustRelease = releases.pools.find((p: { poolId: string }) => p.poolId === "pool-rust");
+  const bunRelease = releases.pools.find((p: { poolId: string }) => p.poolId === "pool-switch");
+  expect(defaultRelease.outdated).toBe(0);
+  expect(rustRelease.outdated).toBe(0);
+  expect(rustRelease.upgradeAvailable).toBe(false);
+  expect(bunRelease.outdated).toBe(0);
 });

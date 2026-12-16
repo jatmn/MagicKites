@@ -180,7 +180,17 @@ function sameImage(pool: PoolRelease, release: PublishedRelease, registryId: str
     release.manifest.repository.endsWith(`/${pool.image}`);
 }
 
-function presentPool(pool: PoolRelease, latest: PublishedRelease | null, registryId: string | undefined) {
+function presentPool(
+  pool: PoolRelease,
+  latest: PublishedRelease | null,
+  registryId: string | undefined,
+  variantDigests?: ReturnType<typeof variantImageDigests>,
+) {
+  // Pools pinned via a per-variant digest in BK_BUNNY_VARIANT_IMAGES_JSON stay on that override
+  // until the env var is updated, so automatic base-image release upgrades are not offered for them.
+  const pinnedByVariantOverride = Boolean(
+    pool.imageVariant && pool.imageVariant !== "base" && variantDigests?.[pool.imageVariant],
+  );
   return {
     poolId: pool.poolId,
     revision: pool.revision,
@@ -192,7 +202,7 @@ function presentPool(pool: PoolRelease, latest: PublishedRelease | null, registr
     changedAt: pool.changedAt,
     runners: pool.runners,
     outdated: pool.outdated,
-    upgradeAvailable: latest !== null && sameImage(pool, latest, registryId) && latest.manifest.digest !== pool.digest && !latest.manifest.version.includes("+") &&
+    upgradeAvailable: !pinnedByVariantOverride && latest !== null && sameImage(pool, latest, registryId) && latest.manifest.digest !== pool.digest && !latest.manifest.version.includes("+") &&
       (!versionPattern.test(pool.version) || compareVersions(latest.manifest.version, pool.version) >= 0),
   };
 }
@@ -228,7 +238,7 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
       // Whether published releases can be offered to pools at all.
       registryConfigured: options.releaseRegistryId !== undefined,
       upgradeSmokeConfigured: options.upgradeSmoke !== undefined,
-      pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId)),
+      pools: pools.map((pool) => presentPool(pool, release, options.releaseRegistryId, variantDigests)),
     });
   }
 
@@ -255,10 +265,10 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     const published = options.watcher.state.release;
     if (current.image === null ||
         (!rollingBack && published !== null && digest === published.manifest.digest && !sameImage(current, published, options.releaseRegistryId))) {
-      return reply({ error: "release-not-pullable", pool: presentPool(current, published, options.releaseRegistryId) }, 409);
+      return reply({ error: "release-not-pullable", pool: presentPool(current, published, options.releaseRegistryId, variantDigests) }, 409);
     }
     if (current.digest === digest && current.version === version) {
-      return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId) }, 409);
+      return reply({ error: "unchanged", pool: presentPool(current, options.watcher.state.release, options.releaseRegistryId, variantDigests) }, 409);
     }
     if (needsReplacement) {
       if (!options.upgradeSmoke) return reply({ error: "upgrade-smoke-not-configured" }, 409);
@@ -272,10 +282,10 @@ export function createReleaseRoutes(options: ReleaseRoutesOptions) {
     }, variantDigests);
     if (applied.status !== "saved") {
       const [latest] = await readPoolReleases(options.store, [poolId], variantDigests);
-      return reply({ error: applied.status, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId) }, 409);
+      return reply({ error: applied.status, pool: latest && presentPool(latest, options.watcher.state.release, options.releaseRegistryId, variantDigests) }, 409);
     }
     options.onChanged?.();
-    return reply({ pool: presentPool(applied.pool, options.watcher.state.release, options.releaseRegistryId) });
+    return reply({ pool: presentPool(applied.pool, options.watcher.state.release, options.releaseRegistryId, variantDigests) });
   }
 
   return async function route(request: Request): Promise<Response> {

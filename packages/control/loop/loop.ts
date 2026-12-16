@@ -142,7 +142,7 @@ const evictedStatusPattern = /evict/i;
 function effectiveLoopPoolDigest(pool: LoopPool, variantImages?: RunnerImageVariantMap): string | null {
   if (pool.imageDigest === null) return null;
   if (pool.imageVariant && pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT) {
-    return variantImages?.[pool.imageVariant]?.digest ?? pool.imageDigest;
+    return variantImages?.[pool.imageVariant]?.digest ?? null;
   }
   return pool.imageDigest;
 }
@@ -521,9 +521,9 @@ async function observe(
       }
     }
     const expectedDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
-    if (bunny.getApp && pool.extraContainers?.length && expectedDigest) {
+    if (bunny.getApp && pool.extraContainers?.length && pool.imageDigest) {
       const digestCandidates = observableRunners.filter(
-        (runner) => runner.state === "ready" && runner.releaseDigest === expectedDigest,
+        (runner) => runner.state === "ready" && (expectedDigest === null || runner.releaseDigest === expectedDigest),
       );
       const apps = await Promise.all(digestCandidates.map(async (runner) => ({
         runner,
@@ -1360,8 +1360,9 @@ async function replaceUnhealthySidecarRunner(
 /** Ready runners created from a release or sidecar digest other than the pool's current pin. */
 function outdatedRunners(pool: LoopPool, observed?: Observed, variantImages?: RunnerImageVariantMap) {
   const expectedDigest = effectiveLoopPoolDigest(pool, variantImages);
-  return expectedDigest === null ? [] : pool.runners.filter(
-    ({ runnerId, releaseDigest }) => releaseDigest !== expectedDigest || (observed?.driftedRunners.has(runnerId) ?? false),
+  return pool.imageDigest === null ? [] : pool.runners.filter(
+    ({ runnerId, releaseDigest }) =>
+      (expectedDigest !== null && releaseDigest !== expectedDigest) || (observed?.driftedRunners.has(runnerId) ?? false),
   );
 }
 

@@ -728,18 +728,22 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
     registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0", digest,
   });
 
-  // Non-default variant derives `<tag>-<variant>` without double-suffixing when no override map is provided.
+  // Non-default variant derives `<tag>-<variant>` and omits digest (never inheriting the base image's digest!).
   expect(variantImageTag("0.2.0", "rust")).toBe("0.2.0-rust");
   expect(variantImageTag("0.2.0-rust", "rust")).toBe("0.2.0-rust");
-  expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" })).toEqual({
-    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-rust", digest,
+  const unpinnedRust = resolvePoolRunnerImage({ ...pool, imageVariant: "rust" });
+  expect(unpinnedRust).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-rust",
   });
+  expect(unpinnedRust?.digest).toBeUndefined();
 
-  // Explicit per-variant overrides replace specified fields while inheriting defaults.
+  // Explicit per-variant overrides replace specified fields while inheriting registry/namespace;
+  // an override without a digest still omits digest rather than falling back to the base digest.
   const rustDigest = `sha256:${"c".repeat(64)}`;
   const overrides = parseRunnerImageVariantMap(JSON.stringify({
     rust: { name: "runner-rust", digest: rustDigest },
     bun: { tag: "0.2.0-bun", digest: rustDigest },
+    node: { name: "runner-node" },
   }));
   expect(overrides).not.toBeNull();
   expect(resolvePoolRunnerImage({ ...pool, imageVariant: "rust" }, overrides!)).toEqual({
@@ -748,6 +752,11 @@ test("runner image variant catalog defines canonical IDs, validates inputs, and 
   expect(resolvePoolRunnerImage({ ...pool, imageVariant: "bun" }, overrides!)).toEqual({
     registryId: "4821", namespace: "jatmn", name: "runner", tag: "0.2.0-bun", digest: rustDigest,
   });
+  const unpinnedNode = resolvePoolRunnerImage({ ...pool, imageVariant: "node" }, overrides!);
+  expect(unpinnedNode).toEqual({
+    registryId: "4821", namespace: "jatmn", name: "runner-node", tag: "0.2.0",
+  });
+  expect(unpinnedNode?.digest).toBeUndefined();
 
   // Invalid variant maps are rejected cleanly.
   expect(parseRunnerImageVariantMap("not-json")).toBeNull();
