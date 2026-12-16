@@ -18,6 +18,8 @@ export interface LeaseKeeperOptions {
   /** Delay between renewals while holding, and between claims while waiting. */
   intervalMs?: number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
+  /** Signal background work after each successful claim or renewal. Never delay the next renewal. */
+  onHeld?: (lease: ManagerLease, acquired: boolean) => void;
   /** Called once right after migrations finish and schemaReady becomes true. */
   onSchemaReady?: (lease: ManagerLease) => void | Promise<void>;
 }
@@ -33,6 +35,7 @@ export class LeaseKeeper {
   readonly #ttlMs: number;
   readonly #intervalMs: number;
   readonly #log?: LeaseKeeperOptions["log"];
+  readonly #onHeld?: LeaseKeeperOptions["onHeld"];
   readonly #onSchemaReady?: LeaseKeeperOptions["onSchemaReady"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
@@ -42,7 +45,7 @@ export class LeaseKeeper {
   #running: Promise<void> | null = null;
   #releasing: Promise<void> | null = null;
 
-  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady }: LeaseKeeperOptions) {
+  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady, onHeld }: LeaseKeeperOptions) {
     if (!holderId.trim() || !(intervalMs > 0 && intervalMs * 2 < ttlMs)) {
       throw new RangeError("The lease must outlive two renewal intervals");
     }
@@ -52,6 +55,7 @@ export class LeaseKeeper {
     this.#intervalMs = intervalMs;
     this.#log = log;
     this.#onSchemaReady = onSchemaReady;
+    this.#onHeld = onHeld;
   }
 
   get schemaReady(): boolean {
@@ -80,6 +84,7 @@ export class LeaseKeeper {
       const renewed = await this.#store.renewLease(current, this.#ttlMs);
       if (renewed) {
         this.#lease = renewed;
+        if (!this.#stopped && this.#schemaReady) this.#onHeld?.(renewed, false);
         return;
       }
       this.#log?.("lease-lost", { fence: current.fence });
@@ -102,6 +107,7 @@ export class LeaseKeeper {
         this.#log?.("lease-lost", { fence: claimed.fence });
       }
     }
+    if (!this.#stopped && this.#lease === claimed && this.#schemaReady) this.#onHeld?.(claimed, true);
   }
 
   #schedule(delay: number, onIncompatibleHistory: () => void): void {

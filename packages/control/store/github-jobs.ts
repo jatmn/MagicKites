@@ -17,36 +17,58 @@ export function receipt(delivery: string, event: string, refresh?: number): Batc
   ];
 }
 
+export interface RunMetadata {
+  event: string; actor: string | null; triggeringActor: string | null;
+}
+
 export interface WorkflowJob {
+  statusAt: number | null; metadata?: RunMetadata;
   id: number; repository: number; installation: number; run: number; attempt: number | null;
   createdAt: number | null; labels: string[]; status: string; conclusion: string | null; runnerName: string | null;
 }
 
-/** Eligibility and delivery uniqueness are checked in the same transaction as the job. */
+/** Both sources use the same attempt, timestamp and lifecycle guards. Ignore unchanged poll snapshots. */
 export function recordJob(job: WorkflowJob): BatchStatement {
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             labels, status, conclusion, runner_name, event, actor, triggering_actor, received_at, lookup_at)
+             labels, status, conclusion, runner_name, status_at, event, actor, triggering_actor, received_at, lookup_at)
           SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created, $labels, $status, $conclusion, $runner,
-                 prior.event, prior.actor, prior.triggering_actor, {{now}},
-                 CASE WHEN prior.event IS NULL OR $created IS NULL THEN {{now}} END
+                 $at, coalesce($event, prior.event), coalesce($actor, prior.actor), coalesce($trigger, prior.triggering_actor),
+                 {{now}}, CASE WHEN coalesce($event, prior.event) IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
           LEFT JOIN github_jobs prior ON prior.job_id = (
             SELECT job_id FROM github_jobs WHERE repository_id = $repository AND installation_id = $installation
               AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
-            received_at = excluded.received_at, status = excluded.status, conclusion = coalesce(excluded.conclusion, conclusion),
+            received_at = excluded.received_at, status = excluded.status, direct_after = NULL,
+            conclusion = CASE WHEN conclusion = 'expired' THEN excluded.conclusion ELSE coalesce(excluded.conclusion, conclusion) END,
+            status_at = coalesce(excluded.status_at, status_at),
+            event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
+            triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
+            lookup_at = CASE WHEN excluded.lookup_at IS NULL THEN NULL ELSE lookup_at END,
             runner_name = coalesce(excluded.runner_name, runner_name), labels = excluded.labels,
             run_attempt = coalesce(run_attempt, excluded.run_attempt), created_at = coalesce(created_at, excluded.created_at)
           WHERE repository_id = excluded.repository_id AND installation_id = excluded.installation_id
             AND run_id = excluded.run_id AND (run_attempt IS NULL OR excluded.run_attempt IS NULL OR run_attempt = excluded.run_attempt)
+            AND (status_at IS NULL OR excluded.status_at >= status_at
+                 OR (excluded.status_at IS NULL AND (status <> excluded.status OR conclusion = 'expired')))
             AND (status = excluded.status OR status = 'waiting' OR excluded.status = 'completed'
-                 OR (status = 'queued' AND excluded.status = 'in_progress')) RETURNING lookup_at`,
+                 OR ((status = 'queued' OR conclusion = 'expired') AND excluded.status = 'in_progress'))
+            AND (status <> excluded.status OR status_at IS NOT excluded.status_at OR labels <> excluded.labels
+                 OR (direct_after IS NOT NULL AND excluded.status IN ('queued', 'in_progress'))
+                 OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
+                 OR runner_name IS NOT coalesce(excluded.runner_name, runner_name)
+                 OR (run_attempt IS NULL AND excluded.run_attempt IS NOT NULL)
+                 OR (created_at IS NULL AND excluded.created_at IS NOT NULL)
+                 OR (event IS NULL AND excluded.event IS NOT NULL)
+                 OR (actor IS NULL AND excluded.actor IS NOT NULL)
+                 OR (triggering_actor IS NULL AND excluded.triggering_actor IS NOT NULL)) RETURNING lookup_at`,
     args: {
       $job: job.id, $repository: job.repository, $installation: job.installation, $run: job.run, $attempt: job.attempt,
       $created: job.createdAt, $labels: JSON.stringify(job.labels), $status: job.status,
-      $conclusion: job.conclusion, $runner: job.runnerName,
+      $conclusion: job.conclusion, $runner: job.runnerName, $at: job.statusAt,
+      $event: job.metadata?.event ?? null, $actor: job.metadata?.actor ?? null, $trigger: job.metadata?.triggeringActor ?? null,
     },
   };
 }

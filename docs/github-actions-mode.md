@@ -11,6 +11,39 @@ Choose the execution mode with `RUNNER_MODE`.
 
 Any unrecognized `RUNNER_MODE` value is rejected immediately with exit code `64`.
 
+## Manager job reconciliation
+
+The manager holding the lease polls repositories enabled in the GitHub App
+settings when it acquires the lease. It checks active repositories about once
+a minute and idle ones every five minutes. No additional environment variables
+are required. Buildkite polling runs independently.
+
+The manager revalidates queued and in-progress run lists and reads each
+attempt's jobs even when the run list is unchanged. When a job disappears
+from both lists, the manager checks it directly. If only that job returns
+404, the manager keeps its last status and delays the next direct check by
+15 minutes. The repository scan can still succeed. Jobs waiting for approval
+use a five-minute interval and do not keep an otherwise idle repository active.
+
+The manager expires jobs still queued after 24 hours at the end of the poll
+cycle, even if a scan failed or GitHub throttled the installation. A late
+start can correct a local expiry. A confirmed completion stays terminal.
+The queue timeout does not apply to [approval waits](https://docs.github.com/en/actions/reference/limits).
+Polling uses the same ledger as signed webhooks and does not dispatch jobs.
+
+Each installation has a local budget of 60 units, replenished at one unit
+per second. Requests cost one unit, except for [authenticated conditional
+reads](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#use-conditional-requests)
+that return 304. Those cost a quarter unit to limit bursts. GitHub retry and
+reset times take precedence.
+
+A five-minute interval provides 300 units in steady state. Two run-list
+reads per idle repository allow up to 150 repositories with full responses
+or 600 with only 304s, before token requests, job reads and network delays.
+A fleet warning appears after 15 minutes without a successful scan. Check
+how many repositories share the installation, App access and API limits.
+A successful scan clears the warning.
+
 ## `github-actions-runner` image target
 
 The multi-stage [`runner/Dockerfile`](../runner/Dockerfile) includes a

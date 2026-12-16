@@ -231,6 +231,16 @@ export function computeAlerts(input: {
     return found?.power?.off === true && found.inFlight === 0 && (found.power.remaining ?? 0) === 0;
   };
 
+  if (facts.githubStale) {
+    alerts.push({
+      key: "github-reconcile-stale",
+      kind: "github-reconcile-stale",
+      severity: "warning",
+      link: "#/settings",
+      eventFingerprint: String(facts.githubStale),
+      message: `GitHub job reconciliation is over 15 minutes behind for ${facts.githubStale} enabled ${facts.githubStale === 1 ? "repository" : "repositories"}. Check App access, API limits and the number of enabled repositories per installation.`,
+    });
+  }
   const startupFailure = input.inventoryStartupFailure;
   if (startupFailure) {
     const { kind, status, providerCode } = startupFailure;

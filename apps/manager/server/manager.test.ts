@@ -17,6 +17,8 @@ import { BuildkiteReadClient, BuildkiteWriteClient, type BuildkiteAgentStatus, t
 import { BunnyClient } from "../../../packages/providers/bunny.ts";
 import { ProviderError, type ProviderFetch } from "../../../packages/providers/http.ts";
 import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
+import { readAlertFacts } from "../../../packages/control/store/activity.ts";
+import { computeAlerts } from "./activity.ts";
 import { loadAssets } from "./app.ts";
 import { createManager, type ManagerParts } from "./manager.ts";
 import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
@@ -6296,7 +6298,7 @@ async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: Manager
   const sealed = await new SecretBox(f.parts.config.secretsKey).sealGitHubApp(JSON.stringify(config));
   f.observe.run("UPDATE github_app_config SET encrypted_config = ?", [sealed]);
   f.observe.run("INSERT INTO github_installations VALUES (20, 'team', 'Organization', NULL)");
-  f.observe.run("INSERT INTO github_repositories VALUES (2, 20, 'team/app', 1, 1, NULL)");
+  f.observe.run("INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled, fork_policy_override) VALUES (2, 20, 'team/app', 1, 1, NULL)");
   const post = (event: string, payload: object, delivery = String(crypto.randomUUID()), peer?: string, host?: string) => {
     const body = JSON.stringify(payload);
     return f.send("/github/events", { method: "POST", body, peer, host, headers: {
@@ -6509,4 +6511,271 @@ test("GitHub webhook preserves a forwarded revocation on redelivery and reports 
   }
   expect(logs).toContain("github-inventory-superseded");
   expect(logs).not.toContain("github-inventory-retry");
+});
+
+const pollToken = () => Response.json({ token: "read-jobs", expires_at: "2030-01-01T00:00:00Z" });
+const pollRun = { id: 456, run_attempt: 2, event: "push", actor: { login: "octo" } };
+const arrival = new Date(1_800_000_000_000 - 120_000).toISOString();
+const pollJob = jobPayload("queued", { created_at: arrival }).workflow_job;
+
+async function renewFor(f: Awaited<ReturnType<typeof webhookFixture>>, seconds: number) {
+  for (let elapsed = 0; elapsed < seconds; elapsed += 10) {
+    f.advance(10_000);
+    await f.lease.step();
+    await f.githubApp.reconcile(f.lease.lease!, false);
+  }
+}
+
+test("GitHub poll repairs dropped deliveries and revisits jobs behind unchanged run listings", async () => {
+  const urls: string[] = [];
+  const tags: (string | null)[] = [];
+  let cycle = 0;
+  const f = await webhookFixture(async (url, init) => {
+    const path = new URL(url);
+    urls.push(path.pathname);
+    if (path.pathname.endsWith("/access_tokens")) return pollToken();
+    const tag = new Headers(init.headers).get("If-None-Match");
+    tags.push(tag);
+    if (path.pathname.endsWith("/runs")) {
+      const status = path.searchParams.get("status")!;
+      if (cycle === 1) return new Response(null, { status: 304 });
+      return Response.json({ workflow_runs: !cycle && status === "in_progress" ? [pollRun] : [] }, { headers: { ETag: status } });
+    }
+    if (path.pathname.endsWith("/jobs/123")) {
+      return Response.json({ ...pollJob, status: "completed", conclusion: "cancelled", completed_at: "2027-01-15T08:01:00Z" });
+    }
+    const rows = cycle === 0 ? [pollJob] : [
+      { ...pollJob, status: "in_progress", runner_name: "new", started_at: "2027-01-15T08:00:00Z" },
+      { ...pollJob, id: 124, created_at: new Date(1_800_000_000_000 - 86_400_001).toISOString() },
+    ];
+    return Response.json({ jobs: rows });
+  });
+  const rows = () => f.observe.query("SELECT * FROM github_jobs ORDER BY job_id").all();
+  await renewFor(f, 60);
+  expect(rows()).toEqual([expect.objectContaining({ job_id: 123, event: "push", actor: "octo", lookup_at: null,
+    run_attempt: 2, status: "queued", created_at: Date.parse(arrival) })]);
+  expect(urls).toEqual(["/app/installations/20/access_tokens", "/repos/team/app/actions/runs",
+    "/repos/team/app/actions/runs", "/repos/team/app/actions/runs/456/attempts/2/jobs"]);
+  await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
+  cycle++;
+  await renewFor(f, 60);
+  expect(tags).toEqual([null, null, null, "queued", "in_progress", null]);
+  // The two conditional 304s cost a quarter each. Reading jobs still costs one.
+  expect(f.observe.query("SELECT next_at FROM github_poll_budget").get())
+    .toEqual({ next_at: f.parts.now!() - 60_000 + 1500 });
+  await f.post("workflow_job", jobPayload("in_progress", { started_at: "2027-01-15T07:59:00Z", runner_name: "stale" }));
+  await f.post("workflow_job", jobPayload("completed", { run_attempt: 1, conclusion: "failure" }));
+  expect(rows()).toEqual([
+    expect.objectContaining({ job_id: 123, status: "in_progress", runner_name: "new" }),
+    expect.objectContaining({ job_id: 124, status: "completed", conclusion: "expired" }),
+  ]);
+  cycle++;
+  await renewFor(f, 60);
+  expect(urls.at(-1)).toBe("/repos/team/app/actions/jobs/123");
+  await f.post("workflow_job", jobPayload("completed", { completed_at: "2027-01-15T08:00:44Z", conclusion: "failure" }));
+  await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
+  expect(rows()[0]).toMatchObject({ job_id: 123, status: "completed", conclusion: "cancelled" });
+});
+
+test("GitHub poll runs on claim, honors idle cadence and skips disabled and suspended repositories", async () => {
+  let requests = 0;
+  const f = await webhookFixture(async url => {
+    requests++;
+    if (url.endsWith("/access_tokens")) return pollToken();
+    return Response.json({ workflow_runs: [] });
+  });
+  f.observe.run("UPDATE github_repositories SET enabled = 0");
+  await renewFor(f, 60);
+  f.observe.run("UPDATE github_repositories SET enabled = 1");
+  f.observe.run("UPDATE github_installations SET suspended_at = 1");
+  await renewFor(f, 60);
+  expect(requests).toBe(0);
+  f.observe.run("UPDATE github_installations SET suspended_at = NULL");
+  await renewFor(f, 60);
+  expect(requests).toBe(3);
+  await renewFor(f, 240);
+  expect(requests).toBe(3);
+  await renewFor(f, 60);
+  expect(requests).toBe(5);
+  await f.lease.stop();
+  const replacement = createManager({ ...f.parts, holderId: "takeover" });
+  cleanup.push(() => replacement.lease.stop());
+  await replacement.lease.step();
+  await replacement.githubApp.reconcile(replacement.lease.lease!, false);
+  expect(requests).toBe(8);
+  f.advance(31_000);
+  await replacement.lease.step();
+  await replacement.githubApp.reconcile(replacement.lease.lease!, false);
+  expect(requests).toBe(10);
+});
+
+test("GitHub poll respects installation-wide secondary and primary limits through takeover and alerts on stale repair", async () => {
+  const errors: string[] = [];
+  let requests = 0;
+  let mode = "secondary";
+  const f = await webhookFixture(async url => {
+    requests++;
+    if (mode === "secondary") return new Response(null, { status: 429, headers: { "Retry-After": "120" } });
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (mode === "primary") return Response.json({ workflow_runs: [] }, { headers: {
+      "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800001200",
+    } });
+    return Response.json({ workflow_runs: [] });
+  }, event => { if (event.includes("error")) errors.push(event); });
+  f.observe.run("INSERT INTO github_repositories (repository_id,installation_id,full_name,private,enabled) VALUES (3,20,'team/other',1,1)");
+  await renewFor(f, 60);
+  const state = () => f.observe.query("SELECT last_reconciled_at,rate_limited_until FROM github_repositories").all();
+  expect(state()).toEqual(Array(2).fill({ last_reconciled_at: null, rate_limited_until: 1_800_000_180_000 }));
+  mode = "primary";
+  f.advance(60_000);
+  await f.lease.step();
+  await f.githubApp.reconcile(f.lease.lease!, false);
+  expect(requests).toBe(1);
+  await renewFor(f, 60);
+  expect(requests).toBe(3);
+  expect(state()).toEqual(Array(2).fill({ last_reconciled_at: null, rate_limited_until: 1_800_001_200_000 }));
+  f.advance(900_000);
+  const facts = await readAlertFacts(f.store, "*", f.parts.now!());
+  expect(facts.githubStale).toBe(2);
+  expect(computeAlerts({ pools: [], budgets: null, now: f.parts.now!(), facts }).map(a => a.kind)).toContain("github-reconcile-stale");
+  expect((await readAlertFacts(f.store, ["pool-a"], f.parts.now!())).githubStale).toBe(0);
+  mode = "ok";
+  f.advance(120_000);
+  await f.lease.step();
+  await f.githubApp.reconcile(f.lease.lease!, false);
+  expect(state()).toEqual(Array(2).fill({ last_reconciled_at: 1_800_001_200_000, rate_limited_until: null }));
+  expect((await readAlertFacts(f.store, "*", f.parts.now!())).githubStale).toBe(0);
+  expect(errors).toEqual([]);
+});
+
+test("GitHub poll follows local pagination and drops in-flight results after a lease loss", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const urls: string[] = [];
+  const next = { Link: '<https://example.test/other>; rel="next"', ETag: "first" };
+  const f = await webhookFixture(async url => {
+    urls.push(url);
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("status=queued")) {
+      return url.endsWith("page=1") ? Response.json({ workflow_runs: [] }, { headers: next }) : Response.json({ workflow_runs: [pollRun] });
+    }
+    if (url.endsWith("page=1")) return Response.json({ jobs: [pollJob] }, { headers: next });
+    started.resolve();
+    await finish.promise;
+    return Response.json({ jobs: [{ ...pollJob, id: 124 }] });
+  });
+  const task = f.githubApp.reconcile(f.lease.lease!, true);
+  try {
+    await started.promise;
+    expect(urls).toHaveLength(5);
+    expect(urls.every(url => url.startsWith("https://api.github.com/"))).toBe(true);
+    await f.lease.stop();
+  } finally {
+    finish.resolve();
+    await task;
+  }
+  expect(f.observe.query("SELECT job_id FROM github_jobs").all()).toEqual([{ job_id: 123 }]);
+  expect(f.observe.query("SELECT last_reconciled_at FROM github_repositories").get()).toEqual({ last_reconciled_at: null });
+});
+
+test("GitHub poll distinguishes a missing job from a repository permission failure", async () => {
+  let first = true;
+  let lookups = 0;
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/team/other/")) return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: first && url.includes("status=queued") ? [pollRun] : [] });
+    if (url.endsWith("/jobs/123")) {
+      if (++lookups === 1) return new Response(null, { status: 404 });
+      return Response.json({ ...pollJob, status: "completed", conclusion: "success" });
+    }
+    if (url.endsWith("/jobs/124")) return Response.json({ ...pollJob, id: 124, status: "completed", conclusion: "success" });
+    return Response.json({ jobs: [
+      { ...pollJob, status: "in_progress", started_at: arrival }, { ...pollJob, id: 124 },
+    ] });
+  });
+  f.observe.run("INSERT INTO github_repositories (repository_id,installation_id,full_name,private,enabled) VALUES (1,20,'team/other',1,1)");
+  await renewFor(f, 60);
+  const firstScan = f.parts.now!();
+  await renewFor(f, 60);
+  expect(f.observe.query("SELECT DISTINCT received_at FROM github_jobs").all()).toEqual([{ received_at: firstScan }]);
+  first = false;
+  await renewFor(f, 60);
+  expect(f.observe.query("SELECT status FROM github_jobs ORDER BY job_id").all()).toEqual([{ status: "in_progress" }, { status: "completed" }]);
+  expect(f.observe.query("SELECT last_reconciled_at FROM github_repositories ORDER BY repository_id").all())
+    .toEqual([{ last_reconciled_at: null }, { last_reconciled_at: firstScan + 120_000 }]);
+  await renewFor(f, 14 * 60);
+  expect(lookups).toBe(1);
+  await renewFor(f, 60);
+  expect(lookups).toBe(2);
+  expect(f.observe.query("SELECT conclusion FROM github_jobs WHERE job_id = 123").get()).toEqual({ conclusion: "success" });
+});
+
+test("GitHub poll checks overdue jobs before expiry and accepts delayed starts only for local expirations", async () => {
+  const created_at = new Date(1_800_000_000_000 - 86_400_000 + 90_000).toISOString();
+  const started_at = new Date(1_800_000_000_000 + 80_000).toISOString();
+  let queued = true;
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: queued && url.includes("status=queued") ? [pollRun] : [] });
+    if (url.endsWith("/jobs/123")) return Response.json({ ...pollJob, created_at, status: "completed", conclusion: "cancelled", completed_at: started_at });
+    if (url.endsWith("/jobs/124")) return Response.json({ ...pollJob, id: 124, created_at });
+    return Response.json({ jobs: [{ ...pollJob, created_at }, { ...pollJob, id: 124, created_at }] });
+  });
+  await renewFor(f, 60);
+  queued = false;
+  await renewFor(f, 60);
+  const rows = () => f.observe.query("SELECT status, conclusion FROM github_jobs ORDER BY job_id").all();
+  expect(rows()).toEqual([{ status: "completed", conclusion: "cancelled" }, { status: "completed", conclusion: "expired" }]);
+  await f.post("workflow_job", jobPayload("queued", { id: 124, created_at }));
+  expect(rows()[1]).toEqual({ status: "completed", conclusion: "expired" });
+  for (const id of [123, 124]) await f.post("workflow_job", jobPayload("in_progress", { id, created_at, started_at }));
+  expect(rows()).toEqual([{ status: "completed", conclusion: "cancelled" }, { status: "in_progress", conclusion: null }]);
+});
+
+test("GitHub poll keeps approval waits on idle cadence and wakes for a queued delivery", async () => {
+  let lists = 0;
+  let direct = 0;
+  const waiting = { ...pollJob, status: "waiting", created_at: new Date(1_800_000_000_000 - 2 * 86_400_000).toISOString() };
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) {
+      lists++;
+      return Response.json({ workflow_runs: lists === 1 ? [pollRun] : [] });
+    }
+    if (url.endsWith("/jobs/123")) {
+      direct++;
+      return Response.json(waiting);
+    }
+    return Response.json({ jobs: [waiting] });
+  });
+  await renewFor(f, 120);
+  expect(lists).toBe(4);
+  expect(direct).toBe(1);
+  // Even a takeover scan during the delay skips the direct lookup.
+  await renewFor(f, 60);
+  await f.githubApp.reconcile(f.lease.lease!, true);
+  expect(lists).toBe(6);
+  expect(direct).toBe(1);
+  await renewFor(f, 240);
+  expect(lists).toBe(6);
+  expect(direct).toBe(1);
+  expect(f.observe.query("SELECT status FROM github_jobs").get()).toEqual({ status: "waiting" });
+  await renewFor(f, 60);
+  expect(direct).toBe(2);
+  await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
+  await renewFor(f, 60);
+  expect(direct).toBe(3);
+});
+
+test("a throttled scan still expires an overdue queue entry", async () => {
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: [pollRun] });
+    return Response.json({ jobs: [{ ...pollJob, created_at: new Date(1_800_000_000_000 - 86_400_000 + 90_000).toISOString() }] });
+  });
+  await renewFor(f, 60);
+  f.observe.run("UPDATE github_repositories SET rate_limited_until = ?", [f.parts.now!() + 120_000]);
+  await renewFor(f, 60);
+  expect(f.observe.query("SELECT conclusion FROM github_jobs").get()).toEqual({ conclusion: "expired" });
 });
