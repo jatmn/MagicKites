@@ -16,7 +16,7 @@ export interface TriggerRun {
   actor?: { login?: string };
   triggering_actor?: { login?: string };
   repository?: { id?: number };
-  head_repository?: { id?: number };
+  head_repository?: { id?: number; owner?: { login?: string } };
   head_sha?: string;
   head_branch?: string;
   pull_requests?: Pull[];
@@ -58,12 +58,18 @@ export async function triggerEvidence(run: TriggerRun, repository: number, url: 
       && (linked?.base?.repo?.id === undefined || linked.base.repo.id === repository)
       && (head === undefined || linkedHead === undefined || head === linkedHead);
     // Fork runs can omit the link. A branch name or a run actor alone
-    // cannot identify the author. Reject ambiguous commit associations.
+    // cannot identify the author. Require an exact commit and repository match.
     const sha = run.head_sha;
-    const lookupCommit = run.event === "pull_request" && !run.pull_requests?.length && fromHead(head) !== null
+    const lookupHead = run.event === "pull_request" && !run.pull_requests?.length && fromHead(head) !== null
       && typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
-    if (lookupNumber || lookupCommit) {
-      const path = lookupNumber ? "/pulls/" + number : "/commits/" + sha + "/pulls?per_page=2";
+    if (lookupNumber || lookupHead) {
+      // The base repository's commit API can omit open PRs from forks.
+      // Ask for two results to detect ambiguity without walking the full list.
+      const owner = login(run.head_repository?.owner);
+      const path = lookupNumber ? "/pulls/" + number
+        : owner && run.head_branch
+          ? "/pulls?" + new URLSearchParams({ head: owner + ":" + run.head_branch, state: "all", per_page: "2" })
+          : "/commits/" + sha + "/pulls?per_page=2";
       try {
         const result = await readProviderResponse({
           fetch, signal, headers: await pullHeaders(), retry: false, url: new URL(url + path),

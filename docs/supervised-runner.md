@@ -104,15 +104,19 @@ The manager looks up the [workflow run attempt](https://docs.github.com/en/rest/
 with Actions read access. For pull requests it uses the linked PR author and
 head repository. Grant the App **Pull requests → Read-only** so it can look up
 the author when the run includes only the PR number. If GitHub omits the link
-on a `pull_request` run, the manager checks [pull requests associated with the
+on a `pull_request` run, the manager [filters the base repository's pull requests
+by head owner and branch](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests).
+If either field is unavailable, it checks [pull requests associated with the
 commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit).
-It accepts a single match with the same base and head repositories, head SHA
+It accepts only a single match with the same base and head repositories, head SHA
 and, when supplied, head branch. Missing or conflicting evidence leaves the
-author unknown. **Contributors only** blocks unknown authors. **Require approval**
-holds every fork for a decision, including forks from known members.
+author unknown. **Contributors only** allows verified owners, members and
+collaborators. It blocks everyone else, including known outside contributors
+and unknown authors. **Require approval** holds every fork for a decision,
+including forks from known members.
 
-For comments and
-reviews it uses the author and association when supplied, or the original
+For comments and reviews the manager uses the author and association when
+supplied, or the original
 [run actor](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts)
 when GitHub omits the comment or review. A rerun does not promote the person
 who requested it to original author. For an identified actor without an

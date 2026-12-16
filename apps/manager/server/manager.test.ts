@@ -7590,3 +7590,35 @@ test("GitHub policy retries a temporary fork lookup outage without persisting an
   expect(result()).toEqual({ policy_result: "allowed", trigger_actor: "member" });
   expect([tokens, reads]).toEqual([2, 2]);
 });
+
+test("GitHub policy resolves an unlinked fork by owner and branch only with one exact head commit", async () => {
+  const sha = "d".repeat(40);
+  const branch = "fix/queue+urgent";
+  const pull = { number: 19, base: { repo: { id: 2 } }, head: { repo: { id: 99 }, ref: branch, sha },
+    user: { login: "member" }, author_association: "MEMBER" };
+  const results = [[pull], [{ ...pull, head: { ...pull.head, sha: "e".repeat(40) } }], [pull, { ...pull, number: 20 }]];
+  const paths: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) return JSON.parse(String(init.body)).permissions.pull_requests
+      ? Response.json({ token: "read-pulls", expires_at: "2030-01-01T00:00:00Z" }) : pollToken();
+    if (url.includes("/attempts/")) return Response.json({ id: Number(url.split("/").at(-3)), run_attempt: 2,
+      event: "pull_request", head_repository: { id: 99, owner: { login: "fork-owner" } },
+      head_sha: sha, head_branch: branch, pull_requests: [] });
+    paths.push(url + " " + new Headers(init.headers).get("Authorization"));
+    return Response.json(url.includes("/commits/") ? [] : results[paths.length - 1]);
+  });
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  for (let i = 0; i < results.length; i++) {
+    const fields = { id: 200 + i, run_id: 100 + i, labels: ["self-hosted", "linux", "x64", "magickites"] };
+    await f.post("workflow_job", jobPayload("queued", fields));
+    await f.githubApp.processPending();
+  }
+  expect(f.observe.query("SELECT trigger_actor, policy_result FROM github_policy ORDER BY job_id").all()).toEqual([
+    { trigger_actor: "member", policy_result: "allowed" },
+    { trigger_actor: null, policy_result: "blocked-actor" },
+    { trigger_actor: null, policy_result: "blocked-actor" },
+  ]);
+  expect(paths).toEqual(results.map(() =>
+    "https://api.github.com/repos/team/app/pulls?head=fork-owner%3Afix%2Fqueue%2Burgent&state=all&per_page=2 Bearer read-pulls"));
+});
