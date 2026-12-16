@@ -13,6 +13,7 @@ import { applyFleetMaintenance } from "../store/fleet-maintenance.ts";
 import { setPoolPower } from "../store/policy.ts";
 import { utcBudgetPeriod } from "../budget/budget.ts";
 import { runPass } from "../loop/loop.ts";
+import { rotateRunnerCredential } from "../store/runner-credentials.ts";
 import { collectAnalyticsJobs } from "../loop/analytics.ts";
 import type { BuildkiteRegistration } from "../../providers/buildkite.ts";
 import { BunnyWriteClient, type RunnerAppRequest } from "../../providers/bunny.ts";
@@ -4117,4 +4118,54 @@ test("shared runners get distinct supervisor credentials and retire them with th
   expect(f.observe.query("SELECT runner_id FROM runner_credentials WHERE revoked_at IS NULL").all()).toEqual([{ runner_id: remaining.id }]);
   await markRunnerAppMissing(f.store, f.deps.lease()!, remaining.id, remaining.appId!, f.now);
   expect(f.observe.query("SELECT runner_id FROM runner_credentials WHERE revoked_at IS NULL").all()).toEqual([]);
+});
+
+test("a shared runner that loses its rotated credential is replaced only after expiry and idle", async () => {
+  const f = await fixture();
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  await poolOf(f, 1);
+  const loop = { ...f.deps, store: f.store };
+  const agent = f.agentState(f.registrations[0]!.id);
+  const old = f.calls.create[0]!.environment;
+  const proof = {
+    runnerId: old.MAGICKITES_RUNNER_ID!, appId: f.registrations[0]!.bunnyAppId!,
+    hash: new Uint8Array(new Bun.CryptoHasher("sha256").update(old.MAGICKITES_RUNNER_TOKEN!).digest()),
+  };
+  // Simulate the response being lost or a restart restoring only the initial environment.
+  expect(await rotateRunnerCredential(f.store, proof)).toBeTruthy();
+  expect(await rotateRunnerCredential(f.store, proof)).toBeNull();
+  f.advanceTime(15 * 60_000 - 1);
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+  f.advanceTime(1);
+  agent.busy = true;
+  expect((await runPass(loop))[0]?.outcome).toBe("upgrade-waiting-for-idle");
+  expect(f.calls.remove).toEqual([]);
+  agent.busy = false;
+  f.advanceTime(60_000);
+  const [replacement] = await runPass(loop);
+  expect(replacement?.outcome).toBe("submitted");
+  expect(f.observe.query("SELECT reason FROM operations WHERE id = ?").get(replacement!.operationId!))
+    .toEqual({ reason: "supervisor-credential-expired" });
+  await run(f, replacement!.operationId!);
+  expect(f.calls.remove).toEqual([proof.appId]);
+  expect(f.calls.create[1]!.environment.MAGICKITES_RUNNER_TOKEN).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(f.calls.create[1]!.environment.MAGICKITES_RUNNER_TOKEN).not.toBe(old.MAGICKITES_RUNNER_TOKEN);
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
+});
+
+test("a shared runner moves to the new canonical host before credential expiry", async () => {
+  const f = await fixture();
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  f.deps.telemetryUrl = "https://old.example.org/v1/telemetry";
+  await poolOf(f, 1);
+  f.deps.telemetryUrl = "https://ci.example.org/v1/telemetry";
+  const loop = { ...f.deps, store: f.store };
+  const [move] = await runPass(loop);
+  expect(move?.outcome).toBe("submitted");
+  await run(f, move!.operationId!);
+  expect(f.calls.create.map(c => c.environment.MAGICKITES_MANAGER_URL)).toEqual([
+    "https://old.example.org", "https://ci.example.org",
+  ]);
+  expect((await runPass(loop))[0]?.outcome).toBe("no-policy");
 });

@@ -1,3 +1,4 @@
+import { RateLimiter } from "./app.ts";
 import { providerErrorKind } from "../../../packages/providers/http.ts";
 import { authenticateRunner, rotateRunnerCredential } from "../../../packages/control/store/runner-credentials.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -176,6 +177,9 @@ export function createTelemetryRoute(options: {
   now?: () => number;
 }) {
   const now = options.now ?? Date.now;
+  // A proxy may serve the entire fleet. Limit repeated proofs before lookup,
+  // then use the stable runner budget across successful rotations.
+  const proofs = new RateLimiter(30, 60_000, now);
   // Share in-flight reads and keep successful lists for a minute. An unavailable list is not evidence of absence.
   const live = new Map<string, { at: number; pods: Promise<readonly string[]> }>();
   // Once a pod is verified to belong to an app, that pairing is immutable; cache it to skip DB lookups on 10s reports.
@@ -215,6 +219,10 @@ export function createTelemetryRoute(options: {
       let runner: TelemetryRunner | null;
       if (path.startsWith("/v1/runner/")) {
         if (!podPattern.test(proof.runnerId) || !podPattern.test(proof.appId)) throw new Refused(401, "invalid-token");
+        const key = Buffer.from(hash).toString("hex");
+        const wait = proofs.blockedFor(key);
+        if (wait) return Response.json({ error: "rate-limited" }, { status: 429, headers: { "Retry-After": String(wait) } });
+        proofs.hit(key);
         runner = await authenticateRunner(options.store, proof, "telemetry:write");
       } else {
         const key = Buffer.from(hash).toString("hex");

@@ -6021,3 +6021,22 @@ test("GitHub runner authorization does not survive pool archive or app reassignm
     expect(await authenticateRunner(f.store, { ...proof, appId: "another" }, "work-order:claim")).toBeNull();
   }
 });
+
+test("repeated rejected supervisor requests at a shared proxy do not consume a different runner's renewal", async () => {
+  const f = await fixture({ runnerHttpsProxyIps: ["203.0.113.1"] });
+  await f.lease.step();
+  seed(f.observe);
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-a'");
+  const first = mintRunnerToken();
+  await f.store.runBatch([issueRunnerCredential("runner-a", first.hash)]);
+  const renew = (token: string) => f.send("/v1/runner/renew", {
+    method: "POST", headers: {
+      Authorization: "Bearer " + token, "X-Forwarded-Proto": "https",
+      "X-MagicKites-Runner-Id": "runner-a", "X-MagicKites-App-Id": "app-a",
+    },
+  });
+  const unknown = mintRunnerToken();
+  for (let n = 0; n < 30; n++) expect((await renew(unknown.token)).status).toBe(401);
+  expect((await renew(unknown.token)).status).toBe(429);
+  expect((await renew(first.token)).status).toBe(200);
+});

@@ -375,8 +375,9 @@ only if you want it accepted. Dashboard and sign-in requests on an extra
 host receive a temporary redirect to the canonical URL. Sign in again on
 that origin. Dashboard API calls and Buildkite telemetry keep their ordinary
 authentication checks and run directly on either name. Supervisor calls under
-`/v1/runner/` require the canonical host. During a move, shared runners on the
-old host stop reporting until replaced.
+`/v1/runner/` require the canonical host. Shared runners cannot renew on
+the old host. The manager schedules their replacement as soon as it sees
+the changed URL, even before the current credential expires.
 
 Keep the old DNS record, TLS and alias active while runners still report
 there. The manager stores the telemetry URL it assigns to each new runner.
@@ -875,6 +876,15 @@ to the proxy and have it overwrite `X-Forwarded-Proto` with the actual client
 scheme. Set `RUNNER_HTTPS_PROXY_IPS` on the manager to the comma-separated
 connecting addresses of those trusted proxies. An empty list accepts only
 direct HTTPS. Check `runner-request-failed` logs for the HTTP status.
+
+After a restart or lost renewal response, a reporter may only have an old
+credential. The manager never reactivates it. Once the current credential
+expires (at most 15 minutes after rotation), the control loop replaces the
+idle runner with a fresh one. Check Activity for `supervisor-credential-expired`.
+The loop waits for complete observations, enabled writes, retirement checks,
+a valid image pin, budget and room to start the successor. If a pool has no
+spare capacity, allow headroom for one runner. Repeated expiry on new runners
+warrants checking the proxy configuration before adding more capacity.
 
 If runner-reported details are missing in a container's detail dialog:
 

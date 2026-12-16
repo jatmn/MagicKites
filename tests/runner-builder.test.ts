@@ -95,6 +95,7 @@ exec "$@"
     join(binDir, "mock-rootlesskit"),
     `#!/bin/bash
 set -euo pipefail
+test -z "\${MAGICKITES_RUNNER_TOKEN-}\${MAGICKITES_RUNNER_FD-}" || exit 97
 printf '%s\\n' "$*" >> "${logDir}/rootlesskit.log"
 # Detect probe invocation (/bin/sh -c ...) vs buildkitd invocation.
 for arg in "$@"; do
@@ -192,6 +193,12 @@ exec "$@"
     join(binDir, "mock-agent-entrypoint"),
     `#!/bin/bash
 set -euo pipefail
+test -z "\${MAGICKITES_RUNNER_TOKEN-}" || exit 98
+if [[ \${MAGICKITES_RUNNER_FD-} == 9 ]]; then
+  IFS= read -r bootstrap <&9
+  [[ $bootstrap == shared-fixture ]] || exit 99
+  touch "${logDir}/bootstrap-read"
+fi
 printf '%s\\n' "$*" > "${logDir}/agent.args"
 printf 'BUILDKIT_HOST=%s\\nDOCKER_CONFIG=%s\\nBUILDX_BUILDER=%s\\nBK_BUNNY_JOB_CPU_MILLIS=%s\\nBK_BUNNY_JOB_MEMORY_MIB=%s\\n' \\
   "\${BUILDKIT_HOST-}" "\${DOCKER_CONFIG-}" "\${BUILDX_BUILDER-}" "\${BK_BUNNY_JOB_CPU_MILLIS-}" "\${BK_BUNNY_JOB_MEMORY_MIB-}" \\
@@ -332,6 +339,15 @@ test("builder-entrypoint.sh fails clearly without starting buildkitd when subord
   // Critical invariant: buildkitd and agent must never have been started.
   expect(existsSync(join(fixture.logDir, "buildkitd.pid"))).toBe(false);
   expect(existsSync(join(fixture.logDir, "agent.args"))).toBe(false);
+});
+
+test("the builder hands the supervisor bootstrap only to the agent wrapper over a descriptor", () => {
+  const fixture = createBuilderMocks();
+  const result = Bun.spawnSync(["bash", builderEntrypointPath, "start"], {
+    env: { ...fixture.env, MAGICKITES_RUNNER_TOKEN: "shared-fixture" },
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(existsSync(join(fixture.logDir, "bootstrap-read"))).toBe(true);
 });
 
 test("builder-entrypoint.sh starts rootless buildkitd, configures buildx remote driver, drops to non-root, and tears down cleanly", () => {

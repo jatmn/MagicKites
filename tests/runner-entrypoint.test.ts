@@ -51,7 +51,13 @@ beforeAll(() => {
   writeFileSync(join(fixtureDir, "membership"), "0::/\n");
   writeFileSync(join(fixtureDir, "runner-release"), "0.1.0-pilot.1\n");
   // The fake reporter records that it started and whether it received the token.
-  writeFileSync(join(fixtureDir, "reporter"), '#!/bin/sh\nprintf "token=%s\\n" "${MAGICKITES_RUNNER_TOKEN:-${BK_BUNNY_TELEMETRY_TOKEN-}}" > "$TEST_REPORTER_LOG"\n', { mode: 0o755 });
+  writeFileSync(join(fixtureDir, "reporter"), [
+    "#!/bin/sh",
+    'test -z "${MAGICKITES_RUNNER_TOKEN-}${MAGICKITES_RUNNER_FD-}" || exit 99',
+    'token=${BK_BUNNY_TELEMETRY_TOKEN-}',
+    'if [ "${1-}" = --supervisor ]; then IFS= read -r token || exit 98; fi',
+    'printf "token=%s\\n" "$token" > "$TEST_REPORTER_LOG"',
+  ].join("\n"), { mode: 0o755 });
   writeFileSync(
     join(fixtureDir, "upstream"),
     [

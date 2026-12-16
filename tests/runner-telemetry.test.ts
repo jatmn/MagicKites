@@ -44,7 +44,8 @@ case " \${FAIL_CALLS-} " in *" $n "*) printf 503; exit 0 ;; esac
 case " \${REFUSE_CALLS-} " in *" $n "*) printf 400; exit 0 ;; esac
 printf 204
 `, { mode: 0o755 });
-  const run = (env: Record<string, string> = {}) => Bun.spawnSync(["sh", reporter], {
+  const run = (env: Record<string, string> = {}, bootstrap?: string) => Bun.spawnSync(["sh", reporter, ...(bootstrap ? ["--supervisor"] : [])], {
+    ...(bootstrap ? { stdin: Buffer.from(bootstrap + "\n") } : {}),
     env: {
       PATH: `${dirs.bin}:${process.env.PATH}`,
       BK_BUNNY_TELEMETRY_URL: "https://ci-admin.example.test/v1/telemetry", BK_BUNNY_TELEMETRY_TOKEN: token, BUNNYNET_MC_PODID: "pod-1",
@@ -464,12 +465,12 @@ esac
 `, { mode: 0o755 });
   const env = {
     MAGICKITES_MANAGER_URL: "https://ci.example.test", MAGICKITES_RUNNER_ID: "runner-a",
-    MAGICKITES_RUNNER_TOKEN: original, BUNNYNET_MC_APPID: "app-a", BK_BUNNY_TELEMETRY_ROUNDS: "2",
+    BUNNYNET_MC_APPID: "app-a", BK_BUNNY_TELEMETRY_ROUNDS: "2",
     BK_BUNNY_TELEMETRY_URL: "", BK_BUNNY_TELEMETRY_TOKEN: "",
   };
-  expect(f.run({ ...env, MAGICKITES_MANAGER_URL: "http://ci.example.test" }).exitCode).toBe(0);
+  expect(f.run({ ...env, MAGICKITES_MANAGER_URL: "http://ci.example.test" }, original).exitCode).toBe(0);
   expect(existsSync(join(f.posts, "requests"))).toBe(false);
-  const result = f.run(env);
+  const result = f.run(env, original);
   expect(result.exitCode).toBe(0);
   expect(result.stderr.toString()).toBe("");
   // The hooks use this file as their telemetry-enabled marker. It must never hold a supervisor token.

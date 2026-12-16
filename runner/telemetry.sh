@@ -15,17 +15,18 @@
 # BUNNYNET_MC_PODID. The rest are test seams with image defaults.
 set -u
 
+unset token next
 url=${BK_BUNNY_TELEMETRY_URL-}
 token=${BK_BUNNY_TELEMETRY_TOKEN-}
 pod=${BUNNYNET_MC_PODID-}
 manager=
-if [ -n "${MAGICKITES_RUNNER_TOKEN-}" ]; then
+if [ "${1-}" = --supervisor ]; then
     manager=${MAGICKITES_MANAGER_URL-}
     case $manager in https://?*) ;; *) exit 0 ;; esac
     app=${BUNNYNET_MC_APPID-}
     runner=${MAGICKITES_RUNNER_ID-}
-    token=$MAGICKITES_RUNNER_TOKEN
-    unset MAGICKITES_RUNNER_TOKEN
+    IFS= read -r token || exit 0
+    exec 0</dev/null
     case $app in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
     case $runner in ''|*[!A-Za-z0-9._-]*) exit 0 ;; esac
     case $token in *[!A-Za-z0-9_-]*) exit 0 ;; esac

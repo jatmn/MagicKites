@@ -324,7 +324,6 @@ export async function bootstrapWithBackoff<T>(
  */
 export function createManagerApp(options: ManagerAppOptions) {
   const resolve = domainRouter(options.publicUrl, options.extraHosts);
-  const supervisorRequests = new RateLimiter(1200, 60_000);
 
   async function route(request: Request, peer: string): Promise<{ response: Response; cacheable: boolean }> {
     const url = resolve(request);
@@ -334,9 +333,6 @@ export function createManagerApp(options: ManagerAppOptions) {
       // may assert the original scheme on the private HTTP hop.
       const proxiedHttps = options.runnerHttpsProxyIps?.includes(peer) && request.headers.get("X-Forwarded-Proto") === "https";
       if (new URL(request.url).protocol !== "https:" && !proxiedHttps) return { response: json(400, "https-required"), cacheable: false };
-      const wait = supervisorRequests.blockedFor(peer);
-      if (wait) return { response: json(429, "rate-limited", { "Retry-After": String(wait) }), cacheable: false };
-      supervisorRequests.hit(peer);
     }
     const canonical = new Request(url, request);
     // The browser's Origin remains intact for CSRF checks.

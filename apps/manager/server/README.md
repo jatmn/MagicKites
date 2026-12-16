@@ -244,12 +244,17 @@ token, `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` (from
 `BUNNYNET_MC_APPID`) to `POST /v1/runner/telemetry` with the same JSON as
 Buildkite telemetry. It calls `POST /v1/runner/renew` on startup and every
 ten minutes. The plain-text response contains only the replacement token.
-The old token immediately stops working. Replace the runner if it loses its
-current token, including on container restart after rotation.
+The old token immediately stops working. The reporter receives the bootstrap
+value on standard input. No rotated value is written to the job directory.
+If a restart or a lost renewal response leaves the reporter without the
+current value, the manager detects expiry on the database clock. It replaces
+the idle runner through the same guarded rollout used for domain changes.
+The operation reason is `supervisor-credential-expired`.
 
 Both routes require HTTPS on the canonical host and share the per-runner
-rate limit. The manager accepts up to 1,200 requests per minute from each
-connecting address. For an HTTP origin behind the CDN, configure
+rate limit. Before lookup the manager allows 30 requests per minute per
+credential digest, so runners behind one proxy have separate allowances.
+For an HTTP origin behind the CDN, configure
 [`RUNNER_HTTPS_PROXY_IPS`](../../../docs/managed-deployment.md#troubleshoot-runner-telemetry)
 before using shared runners. GitHub-only pools remain inactive until job dispatch is available.
 
