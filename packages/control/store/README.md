@@ -36,7 +36,10 @@ Migration 033 adds `github_webhook_deliveries` and `github_jobs`. A unique deliv
 the entire batch, including revocation and job status changes. The manager retains normalized
 job data and schedules missing run details using the database clock. Removing a repository
 also removes these interim job rows. Repeated job events cannot move a completed job back
-into the queue.
+into the queue. Each new delivery prunes up to 64 settled receipts older than seven days and
+64 jobs with no accepted update for 400 days. Pending inventory receipts are exempt. The
+eighth reservation preserves a one-minute window to finish. After expiry the next pass clears
+the due time and records `refresh_failed_at` or `lookup_failed_at` without another provider call.
 
 Migrations must be additive: new tables, nullable or defaulted columns, and
 indexes. A manager accepts a history that extends its own list, so an image

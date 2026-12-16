@@ -6285,8 +6285,8 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });
 
-async function webhookFixture(fetch?: ManagerParts["githubFetch"]) {
-  const f = await fixture({ webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
+async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"]) {
+  const f = await fixture({ log, webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
   await f.lease.step();
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const config = {
@@ -6432,4 +6432,81 @@ test("GitHub webhook ignores unavailable repositories and recovers missing attem
   expect(rows()).toEqual([expect.objectContaining({
     job_id: 123, created_at: Date.parse("2026-12-01T00:00:00Z"), run_attempt: 3, event: "pull_request_review", actor: "author",
   })]);
+});
+
+test("GitHub webhook backs off both queues, protects pending receipts and stops after eight attempts", async () => {
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const f = await webhookFixture(async url => {
+    calls.push(new URL(url).pathname);
+    return new Response(null, { status: 403 });
+  }, event => logs.push(event));
+  const install = { action: "created", installation: { id: 20, app_id: 456 } };
+  await f.post("installation", install, "pending");
+  await f.post("workflow_job", jobPayload("queued"), "job");
+  await f.githubApp.processPending();
+  expect(calls).toHaveLength(2);
+  f.advance(60_000);
+  await f.githubApp.processPending();
+  expect(calls).toHaveLength(4);
+  f.advance(60_000);
+  const runBatch = f.store.runBatch.bind(f.store);
+  let batches = 0;
+  f.store.runBatch = statements => { batches++; return runBatch(statements); };
+  f.githubApp.resumePending();
+  expect(batches).toBe(0);
+  f.store.runBatch = runBatch;
+  await f.githubApp.processPending();
+  expect(calls).toHaveLength(4);
+  f.advance(8 * 86_400_000);
+  await f.post("ping", {}, "prune");
+  expect(f.observe.query("SELECT delivery_id FROM github_webhook_deliveries ORDER BY delivery_id").all())
+    .toEqual([{ delivery_id: "pending" }, { delivery_id: "prune" }]);
+  const replacement = createManager(f.parts);
+  for (let attempt = 3; attempt <= 8; attempt++) {
+    await replacement.githubApp.processPending();
+    expect(calls).toHaveLength(2 * attempt);
+    f.advance(64 * 60_000);
+  }
+  // Even losing the worker after the last reservation cannot start a ninth provider request.
+  await createManager(f.parts).githubApp.processPending();
+  expect(calls).toHaveLength(16);
+  expect(f.observe.query("SELECT refresh_at, refresh_attempts, refresh_failed_at FROM github_webhook_deliveries WHERE delivery_id = 'pending'").get())
+    .toEqual({ refresh_at: null, refresh_attempts: 8, refresh_failed_at: expect.any(Number) });
+  expect(f.observe.query("SELECT lookup_at, lookup_attempts, lookup_failed_at FROM github_jobs").get())
+    .toEqual({ lookup_at: null, lookup_attempts: 8, lookup_failed_at: expect.any(Number) });
+  expect(logs).toContain("github-inventory-exhausted");
+  expect(logs).toContain("github-job-exhausted");
+  f.advance(401 * 86_400_000);
+  await f.post("ping", {}, "prune-again");
+  expect(f.observe.query("SELECT job_id FROM github_jobs").all()).toEqual([]);
+});
+
+test("GitHub webhook preserves a forwarded revocation on redelivery and reports cancelled refreshes separately", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const logs: string[] = [];
+  const f = await webhookFixture(async () => {
+    entered.resolve();
+    await release.promise;
+    return Response.json({ id: 20, account: { login: "team", type: "Organization" }, suspended_at: "2026-12-01T00:00:00Z" });
+  }, event => logs.push(event));
+  const installation = { id: 20, app_id: 456 };
+  const revoke = (delivery: string) => f.post("installation", { action: "suspend", installation }, delivery);
+  try {
+    await f.post("installation", { action: "created", installation }, "discovery");
+    await entered.promise;
+    expect((await revoke("")).status).toBe(400);
+    expect(f.observe.query("SELECT enabled FROM github_repositories").get()).toEqual({ enabled: 1 });
+    expect((await revoke("preserved")).status).toBe(204);
+    const revision = f.observe.query("SELECT revision FROM github_app_config").get();
+    expect((await revoke("preserved")).status).toBe(204);
+    expect(f.observe.query("SELECT revision FROM github_app_config").get()).toEqual(revision);
+    expect(f.observe.query("SELECT enabled FROM github_repositories").get()).toEqual({ enabled: 0 });
+  } finally {
+    release.resolve();
+    await f.githubApp.processPending();
+  }
+  expect(logs).toContain("github-inventory-superseded");
+  expect(logs).not.toContain("github-inventory-retry");
 });

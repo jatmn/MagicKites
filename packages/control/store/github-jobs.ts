@@ -1,9 +1,15 @@
 import { guard, type BatchStatement } from "./batch.ts";
 
+const day = 86_400_000;
+export const maxAttempts = 8;
+
 export function receipt(delivery: string, event: string, refresh?: number): BatchStatement[] {
   return [
     { sql: `DELETE FROM github_webhook_deliveries WHERE delivery_id IN (
-              SELECT delivery_id FROM github_webhook_deliveries WHERE received_at < {{now}} - 604800000 LIMIT 64)` },
+              SELECT delivery_id FROM github_webhook_deliveries
+              WHERE refresh_at IS NULL AND received_at < {{now}} - ${7 * day} ORDER BY received_at LIMIT 64)` },
+    { sql: `DELETE FROM github_jobs WHERE job_id IN (
+              SELECT job_id FROM github_jobs WHERE received_at < {{now}} - ${400 * day} ORDER BY received_at LIMIT 64)` },
     { sql: `INSERT INTO github_webhook_deliveries (delivery_id, event, received_at, installation_id, refresh_at)
             VALUES ($id, $event, {{now}}, $installation, CASE WHEN $installation IS NOT NULL THEN {{now}} END)
             ON CONFLICT DO NOTHING`, args: { $id: delivery, $event: event, $installation: refresh ?? null } },
@@ -20,9 +26,9 @@ export interface WorkflowJob {
 export function recordJob(job: WorkflowJob): BatchStatement {
   return {
     sql: `INSERT INTO github_jobs (job_id, repository_id, installation_id, run_id, run_attempt, created_at,
-             labels, status, conclusion, runner_name, event, actor, triggering_actor, lookup_at)
+             labels, status, conclusion, runner_name, event, actor, triggering_actor, received_at, lookup_at)
           SELECT $job, r.repository_id, r.installation_id, $run, $attempt, $created, $labels, $status, $conclusion, $runner,
-                 prior.event, prior.actor, prior.triggering_actor,
+                 prior.event, prior.actor, prior.triggering_actor, {{now}},
                  CASE WHEN prior.event IS NULL OR $created IS NULL THEN {{now}} END
           FROM github_repositories r JOIN github_installations USING (installation_id)
           LEFT JOIN github_jobs prior ON prior.job_id = (
@@ -30,7 +36,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
               AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
-            status = excluded.status, conclusion = coalesce(excluded.conclusion, conclusion),
+            received_at = excluded.received_at, status = excluded.status, conclusion = coalesce(excluded.conclusion, conclusion),
             runner_name = coalesce(excluded.runner_name, runner_name), labels = excluded.labels,
             run_attempt = coalesce(run_attempt, excluded.run_attempt), created_at = coalesce(created_at, excluded.created_at)
           WHERE repository_id = excluded.repository_id AND installation_id = excluded.installation_id
@@ -45,27 +51,47 @@ export function recordJob(job: WorkflowJob): BatchStatement {
   };
 }
 
-// Reserve work before provider I/O. A crash or timeout leaves it eligible on a later manager pass.
+// Keep the final reservation live until it expires, even if its manager crashes.
+// The next pass records exhaustion without starting another provider request.
+function reserve(kind: "lookup" | "refresh") {
+  const attempts = kind + "_attempts";
+  return `${kind}_at = CASE
+            WHEN ${attempts} < ${maxAttempts - 1} THEN {{now}} + (60000 << ${attempts})
+            WHEN ${attempts} = ${maxAttempts - 1} THEN {{now}} + 60000 END,
+          ${kind}_failed_at = CASE WHEN ${attempts} >= ${maxAttempts} THEN {{now}} END,
+          ${attempts} = min(${attempts} + 1, ${maxAttempts})`;
+}
+
 export const nextRefresh: BatchStatement = {
-  sql: `UPDATE github_webhook_deliveries SET refresh_at = {{now}} + 60000
+  sql: `UPDATE github_webhook_deliveries SET ${reserve("refresh")}
         WHERE delivery_id = (SELECT delivery_id FROM github_webhook_deliveries
           WHERE refresh_at <= {{now}} ORDER BY refresh_at LIMIT 1)
-        RETURNING delivery_id, installation_id`,
+        RETURNING delivery_id, installation_id, refresh_at, refresh_attempts`,
 };
 
+const eligibleJobs = `FROM github_jobs j JOIN github_repositories r USING (repository_id, installation_id)
+          JOIN github_installations USING (installation_id) WHERE enabled = 1 AND suspended_at IS NULL`;
+
 export const nextJob: BatchStatement = {
-  sql: `UPDATE github_jobs SET lookup_at = {{now}} + (60000 << min(lookup_attempts, 6)), lookup_attempts = lookup_attempts + 1
-        WHERE job_id = (SELECT job_id FROM github_jobs j JOIN github_repositories r USING (repository_id, installation_id)
-          JOIN github_installations USING (installation_id)
-          WHERE lookup_at <= {{now}} AND enabled = 1 AND suspended_at IS NULL ORDER BY lookup_at LIMIT 1)
-        RETURNING job_id, repository_id, installation_id, run_id, run_attempt, created_at,
+  sql: `UPDATE github_jobs SET ${reserve("lookup")}
+        WHERE job_id = (SELECT job_id ${eligibleJobs} AND lookup_at <= {{now}} ORDER BY lookup_at LIMIT 1)
+        RETURNING job_id, repository_id, installation_id, run_id, run_attempt, created_at, lookup_at, lookup_attempts,
           (SELECT full_name FROM github_repositories WHERE repository_id = github_jobs.repository_id) AS repository`,
 };
 
 export const pendingWork: BatchStatement = {
-  sql: `SELECT EXISTS (SELECT 1 FROM github_webhook_deliveries WHERE refresh_at IS NOT NULL)
-           OR EXISTS (SELECT 1 FROM github_jobs WHERE lookup_at IS NOT NULL) AS pending`,
+  sql: `SELECT min(due) - {{now}} AS delay FROM (
+          SELECT min(refresh_at) AS due FROM github_webhook_deliveries WHERE refresh_at IS NOT NULL
+          UNION ALL SELECT min(lookup_at) AS due ${eligibleJobs} AND lookup_at IS NOT NULL)`,
 };
+
+export function refreshPending(delivery: string, attempt: number): BatchStatement {
+  return {
+    sql: `SELECT 1 FROM github_webhook_deliveries
+          WHERE delivery_id = $id AND refresh_attempts = $attempt AND refresh_at IS NOT NULL`,
+    args: { $id: delivery, $attempt: attempt },
+  };
+}
 
 export function completeRun(repository: number, installation: number, job: number, run: number,
   details: { attempt: number; createdAt: number; event: string; actor: string | null; triggeringActor: string | null }): BatchStatement {

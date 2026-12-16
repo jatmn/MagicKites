@@ -4,7 +4,7 @@ import type { GitHubAuth } from "../auth/github.ts";
 import type { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "../../../packages/control/store/batch.ts";
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
-import { completeRun, nextJob, nextRefresh, pendingWork, receipt, recordJob } from "../../../packages/control/store/github-jobs.ts";
+import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
 import { RateLimiter } from "./app.ts";
 
@@ -99,6 +99,7 @@ export function createGitHubApp(options: {
       } else return failure(400, "Unknown GitHub App change.");
       await changeApp(store, revisionGuard(body.revision), changes, body.action === "repository" ? "selection" : "inventory");
       tokens.clear();
+      if (body.action === "repository" && body.enabled) void processPending();
       return Response.json(await appDirectory(store));
     } catch (error) {
       if (error instanceof GuardFailedError) return failure(409, "Settings changed. Reload and try again.");
@@ -109,7 +110,7 @@ export function createGitHubApp(options: {
   // A pass after restart picks up unfinished work. Coalesce simultaneous deliveries while draining it.
   let running: Promise<void> | undefined;
   let again = false;
-  let recover = true;
+  let resumeAt = 0;
   function processPending(): Promise<void> {
     again = true;
     return running ??= drain();
@@ -120,13 +121,24 @@ export function createGitHubApp(options: {
       while (again) {
         again = false;
         const [refreshes, jobs, outstanding] = await store.runBatch([nextRefresh, nextJob, pendingWork]);
-        recover = !!outstanding![0]!.pending;
+        const wait = outstanding![0]!.delay;
+        resumeAt = wait === null ? Infinity : now() + Number(wait);
         const refresh = refreshes![0], job = jobs![0];
-        if (refresh) {
-          await refreshInstallation(String(refresh.delivery_id), Number(refresh.installation_id))
-            .catch(() => options.log?.("github-inventory-retry"));
+        if (refresh?.refresh_at === null) {
+          options.log?.("github-inventory-exhausted");
+        } else if (refresh) {
+          const delivery = String(refresh.delivery_id), attempt = Number(refresh.refresh_attempts);
+          try {
+            await refreshInstallation(delivery, Number(refresh.installation_id), attempt);
+          } catch {
+            if (!(await store.runBatch([refreshPending(delivery, attempt)]))[0]!.length) {
+              options.log?.("github-inventory-superseded");
+            } else if (attempt < maxAttempts) options.log?.("github-inventory-retry");
+          }
         }
-        if (job) {
+        if (job?.lookup_at === null) {
+          options.log?.("github-job-exhausted");
+        } else if (job) {
           try {
             const repo = Number(job.repository_id);
             const bearer = await repositoryToken(repo, "jobs");
@@ -134,13 +146,13 @@ export function createGitHubApp(options: {
               job.run_attempt === null ? null : Number(job.run_attempt), job.created_at === null ? null : Number(job.created_at));
             await store.runBatch([completeRun(repo, Number(job.installation_id), Number(job.job_id), Number(job.run_id), details)]);
           } catch {
-            options.log?.("github-job-retry");
+            if (Number(job.lookup_attempts) < maxAttempts) options.log?.("github-job-retry");
           }
         }
         if (job || refresh) again = true;
       }
     } catch {
-      recover = true;
+      resumeAt = 0;
       options.log?.("github-processing-retry");
     } finally {
       running = undefined;
@@ -149,10 +161,10 @@ export function createGitHubApp(options: {
 
   // Check once after startup, then only while there is durable retry work.
   function resumePending() {
-    if (recover) void processPending();
+    if (now() >= resumeAt) void processPending();
   }
 
-  async function refreshInstallation(delivery: string, installation: number) {
+  async function refreshInstallation(delivery: string, installation: number, attempt: number) {
     const app = await readApp(store);
     if (!app) return;
     const config = await open(app.sealed);
@@ -164,8 +176,9 @@ export function createGitHubApp(options: {
       signal.throwIfAborted();
       try {
         await changeApp(store, inventoryGuard(refreshAt), [
-          { sql: "UPDATE github_webhook_deliveries SET refresh_at = NULL WHERE delivery_id = $id AND refresh_at IS NOT NULL",
-            args: { $id: delivery } },
+          { sql: `UPDATE github_webhook_deliveries SET refresh_at = NULL
+                  WHERE delivery_id = $id AND refresh_attempts = $attempt AND refresh_at IS NOT NULL`,
+            args: { $id: delivery, $attempt: attempt } },
           guard("github-refresh", "changes() = 1"),
           ...syncInventory(installations, repositories, installation),
         ]);
@@ -176,6 +189,7 @@ export function createGitHubApp(options: {
         // Competing membership writes require a fresh snapshot. Share one deadline across all attempts.
         await delay(backoff, undefined, { signal });
         backoff = Math.min(backoff * 2, 2000);
+        if (!(await store.runBatch([refreshPending(delivery, attempt)]))[0]!.length) throw error;
         const current = await readApp(store);
         if (!current || !Buffer.from(current.sealed).equals(app.sealed)) throw error;
         refreshAt = current.inventoryRevision;

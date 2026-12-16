@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { BunnyControlStore, BunnyControlStoreError, ddlStatements } from "./bunny";
 import { migrations, type OperationSubmission } from "./contracts";
 import { GuardFailedError } from "./batch";
-import { nextJob, receipt, recordJob } from "./github-jobs";
+import { nextJob, nextRefresh, pendingWork, receipt, recordJob } from "./github-jobs";
 import { archivePool, commitOperationStep, createPool, leaseAndShutdownHold, loadEngineState, markRunnerAppMissing, setFleetCapacity } from "./operations";
 import { readPodMinutes, recordPodMinutes } from "./metrics";
 import { readPoolReleases, setPoolRelease } from "./releases";
@@ -239,7 +239,12 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   await expect(second.runBatch([...delivery, recordJob({ ...job, status: "completed" })]))
     .rejects.toMatchObject({ guard: "github-duplicate" });
   expect((await second.runBatch([nextJob]))[0]![0]).toMatchObject({ job_id: 13, repository: "test/app" });
-  expect((await first.runBatch([nextJob]))[0]).toEqual([]);
+  const [reserved, pending] = await first.runBatch([nextJob, pendingWork]);
+  expect(reserved).toEqual([]);
+  expect(Number(pending![0]!.delay)).toBeGreaterThan(0);
+  await first.runBatch([...receipt("installation-1", "installation", 3)]);
+  expect((await second.runBatch([nextRefresh]))[0]![0]).toMatchObject({ refresh_attempts: 1, installation_id: 3 });
+  expect((await first.runBatch([nextRefresh]))[0]).toEqual([]);
   expect(await observer.prepare("SELECT status FROM github_jobs WHERE job_id = 13").first("status")).toBe("queued");
 
   // A newer manager's additive version doesn't stop this one.
