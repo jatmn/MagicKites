@@ -120,14 +120,14 @@ function resolveChartPalette(host: HTMLElement): ChartPalette {
     resolveCssColor(style.getPropertyValue(name) || rootStyle.getPropertyValue(name), dark, fallback);
   const fallbackSeries = dark ? darkSeriesFallback : lightSeriesFallback;
   const series = fallbackSeries.map((fallback, index) => readVar(`--analytics-series-${index + 1}`, fallback));
-  const muted = readVar("--muted", dark ? "#b4c4dc" : "#43536a");
+  const muted = readVar("--muted", dark ? "#b9c0ca" : "#43536a");
   return {
     text: resolveCssColor(style.color, dark, muted),
-    ink: readVar("--ink", dark ? "#f1f6ff" : "#101b2e"),
-    paper: readVar("--paper", dark ? "#151e2c" : "#ffffff"),
-    surface: readVar("--surface", dark ? "#223045" : "#e6ecf5"),
-    border: readVar("--border", dark ? "#788cac" : "#6a7a91"),
-    fieldBorder: readVar("--field-border", dark ? "#92a7c7" : "#52627a"),
+    ink: readVar("--ink", dark ? "#edf0f4" : "#101b2e"),
+    paper: readVar("--paper", dark ? "#2a2e34" : "#ffffff"),
+    surface: readVar("--surface", dark ? "#3b4048" : "#e6ecf5"),
+    border: readVar("--border", dark ? "#454b54" : "#c1ccda"),
+    fieldBorder: readVar("--field-border", dark ? "#8b949e" : "#52627a"),
     brush: readVar("--analytics-brush", dark ? "#60a5fa44" : "#2563eb38"),
     series,
     events: {

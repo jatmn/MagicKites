@@ -140,16 +140,17 @@ const contrastChecks: ReadonlyArray<{
   { fg: "--error", bg: "--surface", min: 4.5, label: "Critical/error text on inset" },
   { fg: "--error", bg: "--error-soft", min: 4.5, label: "Critical badge/notice text" },
 
-  // Structural & control borders (WCAG 1.4.11 >= 3.0:1)
-  { fg: "--border", bg: "--page", min: 3.0, label: "Card/panel border on page" },
-  { fg: "--border", bg: "--paper", min: 3.0, label: "Card/table border on card" },
-  { fg: "--border", bg: "--surface", min: 3.0, label: "Inset border on inset surface" },
+  // Notices and digest pills can contain secondary text or links.
+  ...["--warn-soft", "--error-soft", "--info-soft", "--quiet-soft"].flatMap((bg) =>
+    ["--muted", "--accent"].map((fg) => ({ fg, bg, min: 4.5, label: "Secondary text or link on a tinted surface" })),
+  ),
+
+  // Meaningful control boundaries (WCAG 1.4.11 >= 3.0:1). Decorative
+  // separators do not identify a control or convey a state.
   { fg: "--field-border", bg: "--page", min: 3.0, label: "Control border on page" },
   { fg: "--field-border", bg: "--paper", min: 3.0, label: "Control/input border on card" },
   { fg: "--field-border", bg: "--surface", min: 3.0, label: "Control/input border on inset" },
   { fg: "--field-border", bg: "--input-bg", min: 3.0, label: "Input border on input background" },
-  { fg: "--sidebar-border", bg: "--sidebar", min: 3.0, label: "Sidebar divider/chip border on sidebar" },
-  { fg: "--sidebar-border", bg: "--page", min: 3.0, label: "Sidebar edge border on page" },
   { fg: "--sidebar-control-border", bg: "--sidebar", min: 3.0, label: "Sidebar select border on sidebar" },
   { fg: "--sidebar-control-border", bg: "--sidebar-control-bg", min: 3.0, label: "Sidebar select border on select bg" },
   { fg: "--sidebar-active-border", bg: "--sidebar", min: 3.0, label: "Sidebar active item border on sidebar" },
@@ -162,29 +163,19 @@ const contrastChecks: ReadonlyArray<{
   { fg: "--focus", bg: "--sidebar", min: 3.0, label: "Focus ring on sidebar" },
   { fg: "--focus", bg: "--input-bg", min: 3.0, label: "Focus ring on input" },
 
-  // Status borders (WCAG 1.4.11 >= 3.0:1 against surrounding surfaces and own fill)
+  // Selection indicators and switch tracks (WCAG 1.4.11 >= 3.0:1)
   { fg: "--accent-border", bg: "--page", min: 3.0, label: "Good border on page" },
   { fg: "--accent-border", bg: "--paper", min: 3.0, label: "Good border on card" },
   { fg: "--accent-border", bg: "--surface", min: 3.0, label: "Good border on inset" },
   { fg: "--accent-border", bg: "--accent-soft", min: 3.0, label: "Good border on good fill" },
-  { fg: "--info-border", bg: "--page", min: 3.0, label: "Active border on page" },
-  { fg: "--info-border", bg: "--paper", min: 3.0, label: "Active border on card" },
-  { fg: "--info-border", bg: "--surface", min: 3.0, label: "Active border on inset" },
-  { fg: "--info-border", bg: "--info-soft", min: 3.0, label: "Active border on active fill" },
   { fg: "--warn-border", bg: "--page", min: 3.0, label: "Attention border on page" },
   { fg: "--warn-border", bg: "--paper", min: 3.0, label: "Attention border on card" },
   { fg: "--warn-border", bg: "--surface", min: 3.0, label: "Attention border on inset" },
-  { fg: "--warn-border", bg: "--sidebar", min: 3.0, label: "Attention nav badge border on sidebar" },
   { fg: "--warn-border", bg: "--warn-soft", min: 3.0, label: "Attention border on attention fill" },
   { fg: "--quiet-border", bg: "--page", min: 3.0, label: "Inactive border on page" },
   { fg: "--quiet-border", bg: "--paper", min: 3.0, label: "Inactive border on card" },
   { fg: "--quiet-border", bg: "--surface", min: 3.0, label: "Inactive border on inset" },
   { fg: "--quiet-border", bg: "--quiet-soft", min: 3.0, label: "Inactive border on inactive fill" },
-  { fg: "--error-border", bg: "--page", min: 3.0, label: "Critical border on page" },
-  { fg: "--error-border", bg: "--paper", min: 3.0, label: "Critical border on card" },
-  { fg: "--error-border", bg: "--surface", min: 3.0, label: "Critical border on inset" },
-  { fg: "--error-border", bg: "--sidebar", min: 3.0, label: "Critical nav badge border on sidebar" },
-  { fg: "--error-border", bg: "--error-soft", min: 3.0, label: "Critical border on critical fill" },
 
   // Meters, power switch thumbs, and analytics chart series (WCAG 1.4.11 >= 3.0:1)
   { fg: "--accent", bg: "--meter-track", min: 3.0, label: "CPU meter bar on meter track" },
@@ -227,13 +218,17 @@ test("light and dark surface hierarchies are clearly separated and sidebar follo
   const inputBg = requireToken("--input-bg");
   const sidebar = requireToken("--sidebar");
 
-  // Dark theme: deep page < lifted card (--paper) < elevated inset (--surface), with recessed input well.
+  // Dark theme: gray canvas, lifted cards and inset surfaces, with recessed inputs.
   const darkPageL = cieLightness(page.dark);
   const darkPaperL = cieLightness(paper.dark);
   const darkSurfaceL = cieLightness(surface.dark);
   const darkInputL = cieLightness(inputBg.dark);
   const darkSidebarL = cieLightness(sidebar.dark);
 
+  expect(darkPageL).toBeGreaterThanOrEqual(10);
+  for (const background of [page.dark, paper.dark, surface.dark, sidebar.dark]) {
+    expect(contrastRatio(requireToken("--border").dark, background)).toBeLessThan(2);
+  }
   expect(darkPaperL - darkPageL).toBeGreaterThanOrEqual(7);
   expect(darkSurfaceL - darkPaperL).toBeGreaterThanOrEqual(7);
   expect(darkPaperL - darkInputL).toBeGreaterThanOrEqual(5);
@@ -274,6 +269,16 @@ test("statuses and actions use distinct hue families in both light and dark them
   }
 });
 
+test.each([".icon-button", "#shortcuts-trigger", ".pool-power-switch"])("%s keeps a visible control boundary", (selector) => {
+  const rule = stylesCss.split(selector + " {")[1]?.split("}")[0] ?? "";
+  const border = requireToken(/border:\s*[^;]*var\((--[\w-]+)\)/.exec(rule)?.[1] ?? "");
+  for (const mode of ["light", "dark"] as const) {
+    for (const surface of ["--page", "--paper", "--surface"]) {
+      expect(contrastRatio(border[mode], requireToken(surface)[mode])).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
 test("sidebar, theme picker, pills, and layout rules use theme tokens instead of hard-coded colors", () => {
   const stripCommentsAndCustomProps = (css: string) =>
     css
@@ -291,10 +296,10 @@ test("sidebar, theme picker, pills, and layout rules use theme tokens instead of
   const themeSelectRule = /\.theme-control\s+select\s*\{[^}]*\}/.exec(stylesCss)?.[0] ?? "";
   expect(themeSelectRule).not.toContain("color-scheme: dark");
 
-  // Badges and stream pills must carry explicit visible borders rather than transparent edges.
-  const badgeRule = /^\.badge\s*\{[^}]*\}/m.exec(stylesCss)?.[0] ?? "";
-  expect(badgeRule).toContain("border:");
-  expect(stylesCss).not.toMatch(/\.stream-pill-(?:sse|polling|stale)[^{]*\{[^}]*border-color:\s*transparent/);
+  // Text and tint distinguish statuses without bright outlines.
+  for (const name of ["accent", "info", "warn", "error"]) {
+    expect(hsl(requireToken(`--${name}-soft`).dark).s).toBeLessThan(0.35);
+  }
 
   // Brand logo SVG and HTML theme-color meta must adapt to light and dark themes.
   expect(shellTsx).not.toMatch(/(?:fill|stroke)="#[0-9a-fA-F]{3,6}"/);
@@ -308,7 +313,7 @@ test("analytics chart fallback colors stay aligned with CSS theme tokens", () =>
     expect(analyticsChartTsx).toContain(pair.light);
     expect(analyticsChartTsx).toContain(pair.dark);
   }
-  for (const tokenName of ["--muted", "--ink", "--paper", "--border", "--field-border"]) {
+  for (const tokenName of ["--muted", "--ink", "--paper", "--surface", "--border", "--field-border"]) {
     const pair = requireToken(tokenName);
     expect(analyticsChartTsx).toContain(pair.light);
     expect(analyticsChartTsx).toContain(pair.dark);
