@@ -168,6 +168,9 @@ if [[ -z $_gh_jit_config ]]; then
 
     if [[ -n ${GITHUB_ACTIONS_RUNNER_NAME-} ]]; then
         runner_name=$GITHUB_ACTIONS_RUNNER_NAME
+        if (( ${#runner_name} > 64 )); then
+            fail "GITHUB_ACTIONS_RUNNER_NAME must be at most 64 characters"
+        fi
     else
         default_host=${BUNNYNET_MC_PODID:-$(hostname 2>/dev/null || printf 'runner')}
         runner_name="magickites-${default_host}"
@@ -201,6 +204,7 @@ fi
 
 runner_pid=
 caught_signal=
+forwarded_signal=false
 deregistered=false
 cleaned_up=false
 
@@ -211,6 +215,7 @@ on_signal() {
         caught_signal=$sig
     fi
     if [[ -n $runner_pid ]]; then
+        forwarded_signal=true
         kill "-$sig" "$runner_pid" 2>/dev/null || true
     fi
 }
@@ -455,6 +460,12 @@ if [[ -n $cpu_limit || -n $memory_limit ]]; then
     fi
 fi
 
+# Enable upstream actions/runner's manual signal trap (runWithManualTrap in run.sh)
+# so SIGTERM/SIGINT sent to run.sh is forwarded via kill -INT -$PID to run-helper.sh
+# and bin/Runner.Listener, and run.sh waits for the listener process tree to exit
+# before returning.
+export RUNNER_MANUALLY_TRAP_SIG=1
+
 # Non-interactive bash sets SIGINT/SIGQUIT to SIG_IGN for background jobs; restore
 # default dispositions before exec so actions/runner receives forwarded SIGINT cleanly.
 python3 -I -c '
@@ -465,6 +476,12 @@ os.execvp(sys.argv[1], sys.argv[1:])
 ' "${runner_cmd[@]}" &
 runner_pid=$!
 unset _gh_jit_config runner_cmd
+
+# Close the race window if a signal arrived between the pre-launch check and runner_pid=$!.
+if [[ -n $caught_signal ]] && ! $forwarded_signal; then
+    forwarded_signal=true
+    kill "-$caught_signal" "$runner_pid" 2>/dev/null || true
+fi
 
 runner_rc=0
 while kill -0 "$runner_pid" 2>/dev/null; do

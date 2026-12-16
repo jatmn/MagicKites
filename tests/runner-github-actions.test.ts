@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -37,6 +38,7 @@ type FakeServerMode =
 let server: ReturnType<typeof Bun.serve>;
 let apiBaseUrl: string;
 let serverMode: FakeServerMode = { kind: "ok" };
+let onDeleteRequest: (() => void) | null = null;
 let recordedRequests: RecordedRequest[] = [];
 const tempDirs: string[] = [];
 
@@ -102,6 +104,7 @@ beforeAll(() => {
       }
 
       if (req.method === "DELETE" && /\/actions\/runners\/\d+$/.test(url.pathname)) {
+        onDeleteRequest?.();
         return new Response(null, { status: 204 });
       }
 
@@ -113,6 +116,7 @@ beforeAll(() => {
 
 afterEach(() => {
   serverMode = { kind: "ok" };
+  onDeleteRequest = null;
   recordedRequests = [];
   for (const dir of tempDirs.splice(0).reverse()) {
     rmSync(dir, { recursive: true, force: true });
@@ -135,17 +139,21 @@ interface Sandbox {
   runnerEnvLog: string;
   signalLog: string;
   readyFile: string;
+  timelineLog: string;
+  listenerPidFile: string;
+  cleanupWrapper: string;
 }
 
 function createRunnerSandbox(opts: { waitForSignal?: boolean; exitCode?: number } = {}): Sandbox {
   const root = createTempDir("gha-runner-test-");
   const runnerDir = join(root, "actions-runner");
+  const runnerBinDir = join(runnerDir, "bin");
   const workDir = join(root, "work");
   const tmpDir = join(root, "tmp");
   const sysTmpDir = join(root, "sys-tmp");
   const homeDir = join(root, "home");
   const stateDir = join(root, "telemetry");
-  for (const d of [runnerDir, workDir, join(tmpDir, "job"), sysTmpDir, homeDir, stateDir]) {
+  for (const d of [runnerDir, runnerBinDir, workDir, join(tmpDir, "job"), sysTmpDir, homeDir, stateDir]) {
     mkdirSync(d, { recursive: true });
   }
 
@@ -153,27 +161,107 @@ function createRunnerSandbox(opts: { waitForSignal?: boolean; exitCode?: number 
   const runnerEnvLog = join(root, "runner-env.log");
   const signalLog = join(root, "runner-signal.log");
   const readyFile = join(root, "runner.ready");
+  const timelineLog = join(root, "timeline.log");
+  const listenerPidFile = join(root, "listener.pid");
+  const cleanupWrapper = join(root, "cleanup-wrapper.sh");
 
-  const script = opts.waitForSignal
-    ? `#!/bin/bash
+  writeFileSync(
+    cleanupWrapper,
+    `#!/bin/sh
+printf 'cleanup-start\\n' >> "${timelineLog}"
+exec "${cleanupScript}" "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  if (opts.waitForSignal) {
+    // Realistic 3-process stub mirroring upstream actions/runner v2.339.0:
+    // run.sh -> run-helper.sh -> bin/Runner.Listener.
+    // Just like upstream v2.339.0, run.sh ONLY traps TERM/INT and forwards
+    // kill -INT -$PID to the run-helper.sh + Runner.Listener process group when
+    // RUNNER_MANUALLY_TRAP_SIG is non-empty.
+    writeFileSync(
+      join(runnerDir, "run.sh"),
+      `#!/bin/bash
+DIR="$( cd -P "$( dirname "\${BASH_SOURCE[0]}" )" && pwd )"
+
+run() {
+    while :; do
+        cp -f "$DIR"/run-helper.sh.template "$DIR"/run-helper.sh
+        "$DIR"/run-helper.sh "$@"
+        exit 0
+    done
+}
+
+runWithManualTrap() {
+    set -m
+    trap 'kill -INT -$PID' INT TERM
+    while :; do
+        cp -f "$DIR"/run-helper.sh.template "$DIR"/run-helper.sh
+        "$DIR"/run-helper.sh "$@" &
+        PID=$!
+        wait $PID
+        returnCode=$?
+        trap - INT TERM
+        wait $PID
+        exit $returnCode
+    done
+}
+
+if [[ -z "\${RUNNER_MANUALLY_TRAP_SIG-}" ]]; then
+    run "$@"
+else
+    runWithManualTrap "$@"
+fi
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(runnerDir, "run-helper.sh.template"),
+      `#!/bin/bash
+DIR="$( cd -P "$( dirname "\${BASH_SOURCE[0]}" )" && pwd )"
+"$DIR"/bin/Runner.Listener run "$@"
+exit $?
+`,
+      { mode: 0o755 },
+    );
+
+    writeFileSync(
+      join(runnerBinDir, "Runner.Listener"),
+      `#!/bin/bash
 set -euo pipefail
+printf '%s\\n' "$$" > "${listenerPidFile}"
 printf '%s\\n' "$@" >> "${runnerLog}"
 env > "${runnerEnvLog}"
 mkdir -p "${workDir}/job-checkout"
 printf 'ephemeral-data' > "${workDir}/job-checkout/file.txt"
 on_sig() {
     printf 'caught=%s\\n' "$1" > "${signalLog}"
+    printf 'listener-signal:%s\\n' "$1" >> "${timelineLog}"
+    sleep 0.15
+    if [[ -f "${workDir}/job-checkout/file.txt" ]]; then
+        printf 'work-intact-during-shutdown\\n' >> "${timelineLog}"
+    else
+        printf 'work-wiped-early\\n' >> "${timelineLog}"
+    fi
+    printf 'listener-exited\\n' >> "${timelineLog}"
     exit 0
 }
-trap 'on_sig TERM' TERM
 trap 'on_sig INT' INT
+trap 'on_sig TERM' TERM
 printf 'ready\\n' > "${readyFile}"
 while true; do
     sleep 0.1 &
     wait $! || true
 done
-`
-    : `#!/bin/bash
+`,
+      { mode: 0o755 },
+    );
+  } else {
+    writeFileSync(
+      join(runnerDir, "run.sh"),
+      `#!/bin/bash
 set -euo pipefail
 if [[ "\${1-}" == --version ]]; then
     printf '2.339.0\\n'
@@ -187,9 +275,11 @@ chmod 0444 "${workDir}/job-checkout/locked/artifact.bin"
 chmod 0555 "${workDir}/job-checkout/locked"
 printf 'scratch' > "${tmpDir}/job/scratch.tmp"
 exit ${opts.exitCode ?? 0}
-`;
+`,
+      { mode: 0o755 },
+    );
+  }
 
-  writeFileSync(join(runnerDir, "run.sh"), script, { mode: 0o755 });
   return {
     root,
     runnerDir,
@@ -202,6 +292,9 @@ exit ${opts.exitCode ?? 0}
     runnerEnvLog,
     signalLog,
     readyFile,
+    timelineLog,
+    listenerPidFile,
+    cleanupWrapper,
   };
 }
 
@@ -482,6 +575,19 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
   expect(badRepo.stderr.toString()).toContain("GITHUB_ACTIONS_REPO must be in owner/repo format");
   expect(existsSync(box.runnerLog)).toBe(false);
 
+  const longName = Bun.spawnSync(["bash", entrypointScript, "start"], {
+    env: baseEnv(box, {
+      GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+      GITHUB_ACTIONS_SCOPE: "org",
+      GITHUB_ACTIONS_ORG: "example-org",
+      GITHUB_ACTIONS_RUNNER_NAME: "r".repeat(65),
+    }),
+  });
+  expect(longName.exitCode).toBe(64);
+  expect(longName.stderr.toString()).toContain("GITHUB_ACTIONS_RUNNER_NAME must be at most 64 characters");
+  assertNoSecretsLeaked(longName.stdout.toString(), longName.stderr.toString());
+  expect(existsSync(box.runnerLog)).toBe(false);
+
   const unknownMode = Bun.spawnSync(["bash", entrypointScript, "start"], {
     env: baseEnv(box, {
       RUNNER_MODE: "unknown-ci-mode",
@@ -495,11 +601,14 @@ test("rejects missing or invalid GitHub Actions config and unknown RUNNER_MODE w
 });
 
 test.each([
-  { signal: "SIGTERM" as const, expectedCaught: "TERM", scope: "org" as const, target: "signal-org", expectedDelete: "/orgs/signal-org/actions/runners/42" },
-  { signal: "SIGINT" as const, expectedCaught: "INT", scope: "repo" as const, target: "octocat/signal-repo", expectedDelete: "/repos/octocat/signal-repo/actions/runners/42" },
-])("forwards $signal to runner, removes registration via DELETE, and runs cleanup ($scope scope)", async ({ signal, expectedCaught, scope, target, expectedDelete }) => {
+  { signal: "SIGTERM" as const, scope: "org" as const, target: "signal-org", expectedDelete: "/orgs/signal-org/actions/runners/42" },
+  { signal: "SIGINT" as const, scope: "repo" as const, target: "octocat/signal-repo", expectedDelete: "/repos/octocat/signal-repo/actions/runners/42" },
+])("forwards $signal through run.sh -> run-helper.sh -> Runner.Listener, waits for listener exit, then DELETEs registration and cleans up ($scope scope)", async ({ signal, scope, target, expectedDelete }) => {
   const box = createRunnerSandbox({ waitForSignal: true });
-  const scopeEnv =
+  onDeleteRequest = () => {
+    appendFileSync(box.timelineLog, "api-delete\n");
+  };
+  const scopeEnv: Record<string, string> =
     scope === "org"
       ? { GITHUB_ACTIONS_SCOPE: "org", GITHUB_ACTIONS_ORG: target }
       : { GITHUB_ACTIONS_SCOPE: "repo", GITHUB_ACTIONS_REPO: target };
@@ -507,6 +616,7 @@ test.each([
   const proc = Bun.spawn(["bash", entrypointScript, "start"], {
     env: baseEnv(box, {
       GITHUB_ACTIONS_TOKEN: SECRET_TOKEN,
+      BUNNY_CLEANUP_SCRIPT: box.cleanupWrapper,
       ...scopeEnv,
     }),
     stdout: "pipe",
@@ -519,6 +629,9 @@ test.each([
     }
     expect(existsSync(box.readyFile)).toBe(true);
 
+    const listenerPid = Number(readFileSync(box.listenerPidFile, "utf8").trim());
+    expect(listenerPid).toBeGreaterThan(0);
+
     proc.kill(signal);
     const exitCode = await proc.exited;
     const stdout = await new Response(proc.stdout).text();
@@ -527,14 +640,37 @@ test.each([
     expect(exitCode, stderr).toBe(0);
     assertNoSecretsLeaked(stdout, stderr);
 
-    expect(readFileSync(box.signalLog, "utf8").trim()).toBe(`caught=${expectedCaught}`);
+    // Upstream run.sh (RUNNER_MANUALLY_TRAP_SIG=1) translates both TERM and INT
+    // into kill -INT -$PID for run-helper.sh + Runner.Listener.
+    expect(readFileSync(box.signalLog, "utf8").trim()).toBe("caught=INT");
+
+    // Verify exact ordering: Runner.Listener receives signal and finishes graceful
+    // shutdown with workDir intact BEFORE DELETE deregistration and cleanup run.
+    expect(readFileSync(box.timelineLog, "utf8").trim().split("\n")).toEqual([
+      "listener-signal:INT",
+      "work-intact-during-shutdown",
+      "listener-exited",
+      "api-delete",
+      "cleanup-start",
+    ]);
+
+    // Confirm Runner.Listener process is no longer alive.
+    let listenerAlive = false;
+    try {
+      process.kill(listenerPid, 0);
+      listenerAlive = true;
+    } catch {
+      listenerAlive = false;
+    }
+    expect(listenerAlive).toBe(false);
+
     expect(recordedRequests.map((r) => `${r.method} ${r.path}`)).toEqual([
       `POST ${expectedDelete.replace(/\/42$/, "/generate-jitconfig")}`,
       `DELETE ${expectedDelete}`,
     ]);
     expect(recordedRequests[1]!.authorization).toBe(`Bearer ${SECRET_TOKEN}`);
 
-    // Post-job cleanup wiped the work checkout after signal shutdown.
+    // Post-job cleanup wiped the work checkout after listener exited.
     expect(existsSync(join(box.workDir, "job-checkout"))).toBe(false);
     expect(readFileSync(join(box.stateDir, "cleanup.state"), "utf8")).toContain("outcome=ok");
   } finally {
@@ -542,6 +678,16 @@ test.each([
       proc.kill("SIGKILL");
     } catch {
       // Already exited
+    }
+    if (existsSync(box.listenerPidFile)) {
+      const pid = Number(readFileSync(box.listenerPidFile, "utf8").trim());
+      if (pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // Already exited
+        }
+      }
     }
   }
 });

@@ -18,8 +18,9 @@ wrapper, post-job disk cleanup, and job resource limit supervisor, and adds:
 
 - **Pinned `actions/runner`:** `2.339.0` (Linux x64, SHA256-verified from
   [`runner/versions.env`](../runner/versions.env)) installed read-only under
-  `/opt/actions-runner` with writable `/opt/actions-runner/_diag`,
-  `/opt/actions-runner/_work`, and `/var/lib/buildkite-agent/builds`
+  `/opt/actions-runner` with writable `/opt/actions-runner/run-helper.sh`,
+  `/opt/actions-runner/_diag`, `/opt/actions-runner/_work`, and
+  `/var/lib/buildkite-agent/builds`
 - **Ubuntu 24.04 `.NET` runtime dependencies:** `libicu74`, `libkrb5-3`,
   `libssl3t64`, `libstdc++6`, `zlib1g`
 - **Default environment:** `RUNNER_MODE=github-actions`,
@@ -126,10 +127,13 @@ container a GitHub API token:
 When the container receives `SIGTERM` or `SIGINT` (for example during a Bunny
 Magic Containers scale-down or replacement):
 
-1. The entrypoint forwards the signal to the running `actions/runner` child
-   process and waits for it to stop.
-2. If the entrypoint registered the runner (or received a runner ID alongside
-   credentials), it removes the registration via:
+1. The entrypoint exports `RUNNER_MANUALLY_TRAP_SIG=1` when launching
+   `run.sh` so upstream `run.sh` traps `SIGTERM`/`SIGINT`, forwards `SIGINT` to
+   the `run-helper.sh` and `bin/Runner.Listener` process group (`kill -INT -$PID`),
+   and waits for the listener process tree to stop before exiting.
+2. Only after the entire runner process tree has exited, if the entrypoint
+   registered the runner (or received a runner ID alongside credentials), it
+   removes the registration via:
    - `DELETE ${GITHUB_API_URL}/orgs/${GITHUB_ACTIONS_ORG}/actions/runners/${RUNNER_ID}`
    - `DELETE ${GITHUB_API_URL}/repos/${GITHUB_ACTIONS_REPO}/actions/runners/${RUNNER_ID}`
    (`404 Not Found` is treated as already removed.)
@@ -140,11 +144,15 @@ Magic Containers scale-down or replacement):
 - **Non-root execution:** `actions/runner` and all workflow steps execute as the
   unprivileged `buildkite-agent` user (`uid 10001`). Runner binaries under
   `/opt/actions-runner` and `/usr/local/bin/bunny-*` stay read-only.
-- **No secrets in job environment or disk:** `GITHUB_ACTIONS_TOKEN`,
-  `GITHUB_ACTIONS_TOKEN_FILE`, `GITHUB_ACTIONS_JIT_CONFIG`, and
-  `GITHUB_ACTIONS_JIT_CONFIG_FILE` are scrubbed from the environment before
-  starting `actions/runner`. API tokens pass to the Python HTTP helper over an
-  in-memory stdin pipe rather than command-line arguments or temporary files.
+- **Registration token isolation vs. upstream `--jitconfig` argv:**
+  `GITHUB_ACTIONS_TOKEN`, `GITHUB_ACTIONS_TOKEN_FILE`,
+  `GITHUB_ACTIONS_JIT_CONFIG`, and `GITHUB_ACTIONS_JIT_CONFIG_FILE` are
+  scrubbed from the environment before starting `actions/runner`, and API
+  tokens pass to the Python HTTP helper over an in-memory stdin pipe rather
+  than command-line arguments or temporary files. However, upstream
+  `actions/runner` receives its short-lived single-job `encoded_jit_config` on
+  argv (`run.sh --jitconfig <encoded_jit_config>`), so same-UID workflow steps
+  can read it from `/proc/<pid>/cmdline` while the runner process is alive.
 - **Redacted diagnostics:** Tokens, `Authorization` / `Bearer` headers, and
   `encoded_jit_config` values are never logged to stdout or stderr on success or
   failure; API error messages are scrubbed before output.

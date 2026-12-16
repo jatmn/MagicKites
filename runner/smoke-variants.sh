@@ -283,6 +283,9 @@ for variant in "${variants[@]}"; do
                 test ! -w /usr/local/bin/bunny-github-actions-entrypoint
                 test -x /opt/actions-runner/run.sh
                 test ! -w /opt/actions-runner/run.sh
+                test -x /opt/actions-runner/run-helper.sh
+                test -w /opt/actions-runner/run-helper.sh
+                cp -f /opt/actions-runner/run-helper.sh.template /opt/actions-runner/run-helper.sh
                 test -w /opt/actions-runner/_diag
                 test -w /opt/actions-runner/_work
                 test -w "$GITHUB_ACTIONS_WORK_DIR"

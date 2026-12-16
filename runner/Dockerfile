@@ -349,8 +349,10 @@ RUN set -eu; \
     curl -fsSL "https://github.com/actions/runner/releases/download/v${GITHUB_ACTIONS_RUNNER_VERSION}/actions-runner-linux-x64-${GITHUB_ACTIONS_RUNNER_VERSION}.tar.gz" -o "$tmp/actions-runner.tar.gz"; \
     printf '%s  %s\n' "${GITHUB_ACTIONS_RUNNER_SHA256}" "$tmp/actions-runner.tar.gz" | sha256sum -c -; \
     install -d -m 0755 /opt/actions-runner; \
-    tar -xzf "$tmp/actions-runner.tar.gz" -C /opt/actions-runner; \
+    tar --no-same-owner -xzf "$tmp/actions-runner.tar.gz" -C /opt/actions-runner; \
     chmod -R a+rX /opt/actions-runner; \
+    install -m 0755 -o buildkite-agent -g buildkite-agent \
+        /opt/actions-runner/run-helper.sh.template /opt/actions-runner/run-helper.sh; \
     install -d -m 0750 -o buildkite-agent -g buildkite-agent \
         /opt/actions-runner/_diag \
         /opt/actions-runner/_work
