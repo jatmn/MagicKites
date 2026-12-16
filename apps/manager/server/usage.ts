@@ -22,7 +22,8 @@ export interface UsageRoutesOptions {
   onChanged?: () => void;
 }
 
-/** Hourly buckets are kept 400 days, so a month older than this can't be estimated. */
+/** Default picker window. History also includes the retained tail of older months. */
+const historyRetentionMs = 400 * 86_400_000;
 const oldestMonths = 13;
 /** A rate in microdollars may not exceed $1,000 per unit. */
 const maxRate = 1_000_000_000;
@@ -83,12 +84,16 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
     const current = utcBudgetPeriod(time);
     let period = current;
     const month = params.get("month");
+    const history = params.get("history") === "1";
+    if (params.has("history") && !history) return reply({ error: "invalid-field", field: "history" }, 400);
+    const retainedFrom = Math.max(0, time - historyRetentionMs);
     const oldest = new Date(current.startMs);
     oldest.setUTCMonth(oldest.getUTCMonth() - oldestMonths + 1);
     if (month !== null) {
       const match = /^(\d{4})-(\d{2})$/.exec(month);
       const start = match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, 1) : NaN;
-      if (!match || Number(match[2]) < 1 || Number(match[2]) > 12 || start > current.startMs || start < oldest.getTime()) {
+      const earliest = history ? utcBudgetPeriod(retainedFrom).startMs : oldest.getTime();
+      if (!match || Number(match[2]) < 1 || Number(match[2]) > 12 || start > current.startMs || start < earliest) {
         return reply({ error: "invalid-field", field: "month" }, 400);
       }
       period = utcBudgetPeriod(start);
@@ -103,17 +108,19 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       poolIds = [pool];
     }
 
-    if (params.has("history")) {
-      if (params.get("history") !== "1" || month !== null) return reply({ error: "invalid-field", field: "history" }, 400);
-      const history = await readUsageHistory(options.store, poolIds, oldest.getTime(), time);
-      return reply({ ...history, source: options.verified.has("usage-estimate") ? "validated-estimate" : "unverified" });
+    if (history && month === null) {
+      const report = await readUsageHistory(options.store, poolIds, retainedFrom, time);
+      return reply({ ...report, source: options.verified.has("usage-estimate") ? "validated-estimate" : "unverified" });
     }
 
+    // Keep calendar boundaries for the picker and rate editor. Only read
+    // retained observations when drilling into the oldest partial month.
+    const from = history ? Math.max(period.startMs, retainedFrom) : period.startMs;
     const insightsTo = Math.min(time, period.endMs);
     const insightsFrom = insightsTo - jobInsightsWindowMs;
     const [{ estimate, measured, lastCollectedAt, rateCards }, snapshots, jobInsightPools, rateCardHistory] = await Promise.all([
-      measurePeriod(options.store, { poolIds, period, now: time }),
-      latestCostSnapshots(options.store, { poolIds, from: period.startMs, to: period.endMs }),
+      measurePeriod(options.store, { poolIds, period: { ...period, startMs: from }, now: time }),
+      latestCostSnapshots(options.store, { poolIds, from, to: period.endMs }),
       readPoolJobInsights(options.store, { poolIds, from: insightsFrom, to: insightsTo }),
       readRateCardHistory(options.store),
     ]);
@@ -122,6 +129,7 @@ export function createUsageRoutes(options: UsageRoutesOptions) {
       pool,
       estimate: {
         ...estimate,
+        complete: estimate.complete && from === period.startMs,
         // Until the operator records the usage-estimate pilot check, the estimate is unverified.
         source: options.verified.has("usage-estimate") ? "validated-estimate" : "unverified",
         measured,

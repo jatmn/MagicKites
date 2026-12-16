@@ -534,7 +534,7 @@ test("history exports the monthly and pool rows, marks the peak and compares adj
   };
   const html = renderToStaticMarkup(<UsageHistoryPanel data={data} open={() => {}} />);
   for (const text of ["2027-01", "12.25", "42", "Peak 4", "2027-01-02 01:00", "+$2.00", "Partial",
-    "Pools in 2027-01", "Open 2027-01 overview", "<circle"]) expect(html).toContain(text);
+    "Pools in 2027-01", "Open 2027-01 overview", "<circle", "<title>2027-01-02 01:00 UTC · 4 running</title>"]) expect(html).toContain(text);
   const csv = buildUsageHistoryCsv(data).trim().split("\r\n");
   expect(csv).toHaveLength(6);
   expect(csv[1]).toBe("2027-01,,12.2500,3,42.0000,4,2027-01-02 01:00,12.000000,2.000000,8.000000,4.000000,Complete");

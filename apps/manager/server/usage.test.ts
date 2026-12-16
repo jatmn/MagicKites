@@ -214,3 +214,37 @@ test("Costs history uses scoped pod lifetimes, monthly prices and completed jobs
   expect(stalled.months[2]).toMatchObject({ month: "2025-12", partial: true, cost: null, peak: null, runnerHours: null });
   expect(stalled.series).toEqual(scoped.series);
 });
+
+test("Costs History includes retained days before the picker and clips the oldest overview", async () => {
+  const { route, store } = await setup();
+  const from = now - 400 * day;
+  const hour = 3_600_000;
+  const request = (params: string) => route(new Request("https://manager.test/v1/usage?" + params,
+    { headers: { "X-Test-User": "2" } }));
+  await store.runBatch([{
+    sql: `INSERT INTO metric_watermarks (name, position) VALUES
+      ('rollup:hourly', $now), ('rollup:five-minute', $now), ('collected:app-pool-a', $now)`,
+    args: { $now: now },
+  }, {
+    sql: `INSERT INTO pods (pod_id, runner_id, app_id, region, first_seen_at, last_seen_at) VALUES
+      ('old', 'runner-pool-a', 'app-pool-a', 'DE', $before, $end),
+      ('carry', 'runner-pool-a', 'app-pool-a', 'DE', $first, $last)`,
+    args: { $before: from - hour, $end: from + hour - 60_000, $first: Date.UTC(2025, 10, 30, 23), $last: Date.UTC(2025, 11, 1, 0, 59) },
+  }, {
+    sql: `INSERT INTO analytics_jobs (job_id, runner_id, pool_id, region, started_at, finished_at, outcome) VALUES
+      ('before', 'runner-pool-a', 'pool-a', 'DE', $before, $before, 'passed'),
+      ('at', 'runner-pool-a', 'pool-a', 'DE', $before, $from, 'passed')`,
+    args: { $before: from - hour, $from: from },
+  }]);
+  const history = await (await request("history=1")).json();
+  expect(history.months).toMatchObject([
+    { month: "2025-12", runnerHours: 1, peakAt: Date.UTC(2025, 11, 1) },
+    { month: "2025-11", jobs: 1, jobMinutes: 60, partial: true, peakAt: from, runnerHours: 2 },
+  ]);
+  expect(history.series.map((p: { at: number }) => p.at)).toEqual([from, Date.UTC(2025, 10, 30, 23), Date.UTC(2025, 11, 1)]);
+  expect((await request("month=2025-11")).status).toBe(400);
+  expect((await request("history=1&month=2025-10")).status).toBe(400);
+  const overview = await request("history=1&month=2025-11");
+  expect(overview.status).toBe(200);
+  expect(await overview.json()).toMatchObject({ period: { start: Date.UTC(2025, 10, 1) }, estimate: { from, complete: false } });
+});

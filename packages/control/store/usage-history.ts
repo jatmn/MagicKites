@@ -32,7 +32,7 @@ export interface UsageHistory {
 // stops before counting. Day boundaries carry the running count across UTC
 // midnight without expanding every lifetime into a row for every minute.
 const concurrency = `WITH RECURSIVE days(at) AS (
-    SELECT $from UNION ALL SELECT at + ${day} FROM days WHERE at + ${day} < $to
+    SELECT $from - ($from % ${day}) UNION ALL SELECT at + ${day} FROM days WHERE at + ${day} < $to
   ), observed AS (
     SELECT r.pool_id AS pool, max(p.first_seen_at, $from) AS first, min(p.last_seen_at + 60000, $to) AS stop
     FROM pods p JOIN runners r ON r.runner_id = p.runner_id
@@ -191,6 +191,9 @@ export async function readUsageHistory(
     }
   }
   const months = [...periods].sort(([a], [b]) => b.localeCompare(a)).map(([month, rows]) => {
+    if (Date.parse(month + "-01T00:00:00Z") < from) {
+      for (const row of rows.values()) row.complete = false;
+    }
     const pools = [...rows.keys()].filter((key): key is string => key !== null).sort()
       .map(poolId => ({ poolId, ...totals(rows.get(poolId)!) }));
     const aggregate = rows.get(null)!;

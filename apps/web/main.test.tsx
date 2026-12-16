@@ -664,6 +664,14 @@ test("Usage tabs persist in the URL across reloads, share Month/Pool filters and
   await waitFor(() => usageRequests.at(-1) === "/v1/usage?month=2026-11&pool=pool-a");
   expect(window.location.hash).toBe("#/usage/overview");
 
+  harness.navigate("#/usage/history");
+  await waitFor(() => harness.html("usage").includes("Peak 3"));
+  const older = findReactElement(harness.rendered.get("usage"), el => typeof el.props.open === "function" && !!el.props.data);
+  const tail = new Date(Date.now() - 400 * 86_400_000).toISOString().slice(0, 7);
+  (older!.props.open as (month: string) => void)(tail);
+  await waitFor(() => usageRequests.at(-1) === `/v1/usage?month=${tail}&history=1&pool=pool-a`);
+  expect(harness.html("usage")).toContain(tail + " · History");
+
   // Navigating away from Usage (and between non-Usage hashes) still focuses the page heading.
   const headingFocusBeforeActivity = harness.elements.get("dashboard-page-heading")!.focusCalls;
   harness.navigate("#/activity");

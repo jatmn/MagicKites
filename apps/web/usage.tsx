@@ -35,6 +35,7 @@ export interface UsageSizeEntry extends UsageTotals {
 export interface UsageResponse {
   period: { start: number; end: number; current: boolean };
   estimate: {
+    from?: number;
     through: number;
     totals: UsageTotals;
     pools: UsagePoolEntry[];
@@ -1105,6 +1106,8 @@ export function UsageDetails({ data, budgets, currentPeriodStart, pool, tab, onS
 
   return <div className="usage-details">
     <div role="tabpanel" id="usage-panel-overview" aria-labelledby="usage-tab-overview" className="usage-tab-panel" hidden={tab !== "overview"}>
+      {data.estimate.from != null && data.estimate.from > data.period.start &&
+        <p className="muted">Partial month. Retained measurements start {dateTime.format(data.estimate.from)}.</p>}
       <SpendAnomalyBanner anomaly={anomaly} />
       <UsageSummary data={data} hasRateCard={Boolean(latest)} />
       {priced && <BudgetRunwayStrip data={data} budget={activeBudget} />}
@@ -1244,7 +1247,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       ? {
         pools,
         billing: {
-          from: report.data.period.start,
+          from: report.data.estimate.from ?? report.data.period.start,
           to: Math.min(Math.floor(Date.now() / 300_000) * 300_000, report.data.period.end),
           pool: report.pool,
           live: report.data.period.current,
@@ -1260,6 +1263,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
         <div className="filters panel-filters">
           {tab !== "history" && <label>Month (UTC)<select value={month} onChange={(event) => { month = event.target.value; void load(); }}>
             {months.map((value) => <option key={value}>{value}</option>)}
+            {month && !months.includes(month) && <option value={month}>{month} · History</option>}
           </select></label>}
           <label>Pool<select value={pool} onChange={(event) => { pool = event.target.value; void load(); }}>
             <option value="">All pools</option>
@@ -1306,6 +1310,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       render();
     }
     const params = new URLSearchParams(isHistory ? { history: "1" } : { month });
+    if (!isHistory && !months.includes(month)) params.set("history", "1");
     if (scope) params.set("pool", scope);
     const queryKey = ["manager-usage", isHistory ? "history" : month, scope] as const;
     try {
@@ -1406,7 +1411,7 @@ export function createUsage(container: HTMLElement, options?: CreateUsageOptions
       session = next;
       pools = choices;
       months = recentMonths(Date.now());
-      if (!months.includes(month)) month = months[0]!;
+      if (!months.includes(month) && !history?.months.some(row => row.month === month)) month = months[0]!;
       if (!pools.some(({ id }) => id === pool)) pool = "";
       container.hidden = false;
       if (active) {

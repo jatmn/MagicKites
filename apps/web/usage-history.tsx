@@ -73,7 +73,7 @@ function Concurrency({ data }: { data: HistoryReport }) {
         {points.map(point => {
           const h = Math.max(1, point.count / peak.count * 110);
           return <rect key={point.at} x={x(point.at) - bar / 2} y={124 - h} height={h} width={bar} fill="var(--accent)">
-            <title>{utc(point.at)} UTC · {point.count} running</title>
+            <title>{`${utc(point.at)} UTC · ${point.count} running`}</title>
           </rect>;
         })}
         <circle cx={x(peak.at)} cy="14" r="5" fill="var(--ink)" stroke="var(--surface)" />
@@ -129,7 +129,7 @@ export function UsageHistoryPanel({ data, open }: { data: HistoryReport; open(mo
           </Fragment>)}</tbody>
         </table>
       </div>
-      <p className="usage-footnote">Partial months have missing measurements. Dashes indicate unavailable values.
+      <p className="usage-footnote">Partial months have missing measurements or start at the 400-day retention cutoff. Dashes indicate unavailable values.
         Idle and busy estimates require recorded activity. The current month covers usage so far.</p>
     </section>
   </>;
