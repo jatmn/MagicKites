@@ -228,7 +228,8 @@ export interface JobsRoutesOptions {
 export const defaultOldestWaitAlertThresholdSeconds = 300;
 const minOldestWaitAlertThresholdSeconds = 30;
 const maxOldestWaitAlertThresholdSeconds = 86_400;
-const liveCacheTtlMs = 5_000;
+// Each GraphQL read costs complexity points from a quota shared with scaling reads.
+const liveCacheTtlMs = 15_000;
 const liveReadTimeoutMs = 5_000;
 /** Retry a failing live jobs read after 15s, doubling up to five minutes. */
 const liveRetryBaseMs = 15_000;
@@ -273,7 +274,7 @@ export function describeLiveJobsFailure(failure: ProviderFailure): string {
     case "not-found":
       return "Couldn't read Buildkite jobs: the manager's API token can't read the organization in BUILDKITE_ORG. Give the token access to that organization.";
     case "rate-limited":
-      return "Couldn't read Buildkite jobs: Buildkite rate-limited the manager. MagicKites will try again.";
+      return "Couldn't read Buildkite jobs: Buildkite's GraphQL quota is nearly used up. MagicKites will try again after it resets.";
     case "unavailable":
       return "Couldn't read Buildkite jobs: Buildkite was temporarily unavailable. MagicKites will try again.";
     default:
@@ -1005,7 +1006,12 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
     if (!force && cachedLiveJobs && time < cachedLiveJobs.expiresAt) {
       return cachedLiveJobs.value;
     }
-    if (liveJobsFailure && time < liveJobsFailure.retryAt)
+    // A job action may still spend the GraphQL reserve that routine reads leave.
+    if (
+      liveJobsFailure &&
+      time < liveJobsFailure.retryAt &&
+      !(force && liveJobsFailure.failure.kind === "rate-limited")
+    )
       throw liveJobsUnavailable(liveJobsFailure.failure);
     let shared = !force ? liveJobsInFlight : null;
     if (!shared) {
@@ -1013,7 +1019,7 @@ export function createJobsRoutes(options: JobsRoutesOptions) {
       // never aborts concurrent viewers sharing the same in-flight read.
       const internalSignal = AbortSignal.timeout(liveReadTimeoutMs);
       const promise = options.buildkite
-        .listLiveJobs({ signal: internalSignal })
+        .listLiveJobs({ signal: internalSignal, force })
         .then(
           (snapshot) => {
             cachedLiveJobs = {

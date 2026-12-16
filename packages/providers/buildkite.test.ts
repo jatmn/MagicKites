@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { BuildkiteReadClient, BuildkiteWriteClient } from "./buildkite.ts";
 import type { ApiMeter, ProviderFetch } from "./http.ts";
 
@@ -1440,6 +1440,7 @@ function liveJob(
       uuid: "00000000-0000-4000-8000-000000000101",
       number: 42,
       url: "https://buildkite.com/runner-pilot/app/builds/42",
+      state: "RUNNING",
     },
     pipeline: {
       slug: "app",
@@ -1473,6 +1474,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
   const failedId = "00000000-0000-4000-8000-000000000204";
   const canceledId = "00000000-0000-4000-8000-000000000205";
   const passedId = "00000000-0000-4000-8000-000000000206";
+  const laterPassedId = "00000000-0000-4000-8000-000000000207";
   const requests: string[] = [];
   const observations: string[] = [];
 
@@ -1531,6 +1533,7 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
             uuid: "00000000-0000-4000-8000-000000000102",
             number: 41,
             url: "https://buildkite.com/runner-pilot/app/builds/41",
+            state: "FAILED",
           },
           pipeline: {
             slug: "app",
@@ -1541,8 +1544,14 @@ test("listLiveJobs reads running, waiting and recent failed jobs over GraphQL in
         liveJob(canceledId, "CANCELED", {
           label: "E2E",
           canceledAt: "2026-12-15T09:55:00Z",
+          build: { ...liveJob(canceledId, "").build, state: "CANCELED" },
         }),
         liveJob(passedId, "FINISHED", { passed: true }),
+        // A failure whose build passed after a retry isn't a recent failure.
+        liveJob(laterPassedId, "FINISHED", {
+          finishedAt: "2026-12-15T09:58:00Z",
+          build: { ...liveJob(laterPassedId, "").build, state: "PASSED" },
+        }),
       ]);
     },
     async (client) => {
@@ -1628,6 +1637,88 @@ test("listLiveJobs reports a token that can't use GraphQL or see the organizatio
       }),
     ),
   );
+});
+
+function at(time: string) {
+  setSystemTime(new Date(`2026-12-15T${time}Z`));
+}
+
+test("listLiveJobs reuses recent failures for a minute and waits near the GraphQL quota reserve unless forced", async () => {
+  const failedId = "00000000-0000-4000-8000-000000000208";
+  const reads: string[] = [];
+  let remaining = "4900";
+  try {
+    at("10:00:00");
+    await withFixture(
+      async (request) => {
+        const { query } = (await request.json()) as { query: string };
+        const failed = query.includes("passed: false");
+        reads.push(
+          failed
+            ? "failed"
+            : query.includes("state: [RUNNING]")
+              ? "running"
+              : "waiting",
+        );
+        const page = await liveJobsPage(
+          failed
+            ? [
+                liveJob(failedId, "FINISHED", {
+                  build: { ...liveJob(failedId, "").build, state: "FAILED" },
+                }),
+              ]
+            : [],
+        ).json();
+        return Response.json(page, {
+          headers: {
+            "RateLimit-User-Remaining": remaining,
+            "RateLimit-User-Reset": "120",
+          },
+        });
+      },
+      async (client) => {
+        const failedReads = () => reads.filter((r) => r === "failed").length;
+        const failedIds = async (options?: { force: boolean }) =>
+          (await client.listLiveJobs(options)).recentFailed.map((j) => j.id);
+
+        expect(await failedIds()).toEqual([failedId]);
+        at("10:00:59");
+        expect(await failedIds()).toEqual([failedId]);
+        expect(failedReads()).toBe(1);
+        at("10:01:00");
+        await client.listLiveJobs();
+        expect(failedReads()).toBe(2);
+
+        // This read leaves 1,000 points, inside the reserve kept for scaling.
+        remaining = "1000";
+        await client.listLiveJobs();
+        const sent = reads.length;
+        const waiting = client.listLiveJobs();
+        await expect(waiting).rejects.toMatchObject({ kind: "rate-limited" });
+        const { retryAfterMs } = (await waiting.catch((e: unknown) => e)) as {
+          retryAfterMs: number;
+        };
+        expect(retryAfterMs).toBeGreaterThan(110_000);
+        expect(retryAfterMs).toBeLessThanOrEqual(120_000);
+        expect(reads).toHaveLength(sent);
+
+        // A job action still reads everything, recent failures included.
+        expect(await failedIds({ force: true })).toEqual([failedId]);
+        expect(reads.slice(sent).toSorted()).toEqual([
+          "failed",
+          "running",
+          "waiting",
+        ]);
+
+        at("10:03:01");
+        remaining = "4900";
+        await client.listLiveJobs();
+        expect(reads).toHaveLength(sent + 6);
+      },
+    );
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("reprioritizeJob succeeds in place, signals unsupported-in-place, and falls back to cancel+requeue when allowed", async () => {

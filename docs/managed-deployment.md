@@ -185,8 +185,8 @@ Require the intended pipeline, trusted branch and queue in the secret policy.
 
    Live jobs don't need `read_builds`. When the token can't use GraphQL or
    read the organization, the dashboard raises one alert naming the missing
-   access, and **Settings → API usage** shows the HTTP status of the failed
-   requests. Set `BUILDKITE_ORG` and
+   access. **Settings → API usage** shows the HTTP status of requests
+   Buildkite refuses. Set `BUILDKITE_ORG` and
    `BUILDKITE_API_TOKEN` on the manager at deployment. The dashboard uses that
    organization and does not ask operators to enter its API access token. [Buildkite API access tokens](https://buildkite.com/docs/apis/managing-api-tokens)
 

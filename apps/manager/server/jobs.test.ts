@@ -179,6 +179,7 @@ async function createTestHarness(
       | false
       | ((opts?: {
           signal?: AbortSignal;
+          force?: boolean;
         }) => Promise<BuildkiteLiveJobsSnapshot>);
     nowMs?: number;
     thresholdSeconds?: number;
@@ -1534,6 +1535,27 @@ test("failing live job reads back off, alert only once they repeat, and recover"
   expect(await poll()).toBe(200);
   expect(reads).toBe(5);
   expect(h.route.liveJobsAlert()).toBeNull();
+});
+
+test("routine live job reads wait out a low GraphQL quota while job actions still read", async () => {
+  const forced: (boolean | undefined)[] = [];
+  const h = await createTestHarness({
+    listLiveJobs: async ({ force } = {}) => {
+      forced.push(force);
+      if (!force) throw new ProviderError("rate-limited", undefined, 120_000);
+      return h.liveSnapshot;
+    },
+  });
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  // Routine polls reuse the failure until the quota resets.
+  h.advance(119_999);
+  expect((await h.get("/v1/jobs", 100)).status).toBe(503);
+  expect(forced).toEqual([false]);
+  expect(await h.route.readLiveJobs(undefined, true)).toBe(h.liveSnapshot);
+  expect(forced).toEqual([false, true]);
+  // The action's fresh snapshot serves the next poll.
+  expect((await h.get("/v1/jobs", 100)).status).toBe(200);
+  expect(forced).toEqual([false, true]);
 });
 
 test("aborting one caller on GET /v1/jobs does not abort a concurrent caller sharing the in-flight live jobs fetch", async () => {

@@ -13169,7 +13169,7 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
     throw new Error("Unexpected provider priority write");
   });
   f.parts.buildkiteWrite.reprioritizeJob = providerWrite;
-  f.advance(6000);
+  f.advance(16_000);
   const queue = async () => (await read("/v1/jobs?pool=pool-a")).waiting;
   const ids = async () => (await queue()).map((job: { id: string }) => job.id);
   const move = async (
@@ -13284,7 +13284,7 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   });
   f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
   await f.postJob(123);
-  f.advance(6000);
+  f.advance(16_000);
   const queue = async (path: string) =>
     (
       await (

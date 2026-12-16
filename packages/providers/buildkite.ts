@@ -18,6 +18,8 @@ const defaultFirstPageTimeoutMs = 2_000;
 const defaultListTotalBudgetMs = 4_000;
 const backgroundListBudgetMs = 20_000;
 const pageSize = 100;
+/** Recent failures change slowly and cost GraphQL complexity on every read. */
+const recentFailedTtlMs = 60_000;
 const tokenReadTimeoutMs = 2_000;
 export const queueKeyPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const organizationPattern = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -433,9 +435,15 @@ const liveJobFields = `... on JobTypeCommand {
   priority { number }
   step { key }
   agent { uuid name }
-  build { uuid number url }
+  build { uuid number url state }
   pipeline { slug name repository { url } }
 }`;
+
+/** Like the old failed and canceled builds list, skip failures in builds that later passed. */
+function inFailedBuild(node: unknown): boolean {
+  const state = optionalObject(optionalObject(node)?.build)?.state;
+  return state === "FAILED" || state === "CANCELED";
+}
 
 function liveJobsQuery(filter: string): string {
   return `query LiveJobs($slug: ID!, $first: Int!, $after: String) {
@@ -780,7 +788,8 @@ export class BuildkiteReadClient {
   readonly #http: ReturnType<typeof providerHttp>;
   readonly #headers: Headers;
   readonly #tokenReadTimeoutMs: number;
-  #analyticsBlockedUntil = 0;
+  #graphQLReserveUntil = 0;
+  #recentFailed: { at: number; nodes: unknown[] } | null = null;
   readonly #queueIds = new Map<
     string,
     { id: string; key: string; expires: number }
@@ -1078,15 +1087,21 @@ export class BuildkiteReadClient {
   /**
    * Read running, waiting and recent failed or canceled command jobs through
    * GraphQL. Bounded cursor pages for waiting jobs still surface the oldest
-   * waiting job when more than one page is queued.
+   * waiting job when more than one page is queued. Recent failures are reused
+   * for a minute. Unless forced, a read waits while the GraphQL quota is near
+   * its reserve so scaling reads keep their budget.
    */
   async listLiveJobs(
     options: {
       signal?: AbortSignal;
       limit?: number;
       maxScheduledPages?: number;
+      force?: boolean;
     } = {},
   ): Promise<BuildkiteLiveJobsSnapshot> {
+    const reserveWaitMs = this.#graphQLReserveUntil - Date.now();
+    if (!options.force && reserveWaitMs > 0)
+      throw new ProviderError("rate-limited", undefined, reserveWaitMs);
     const limit = Math.max(1, Math.min(options.limit ?? pageSize, pageSize));
     const maxScheduledPages = Math.max(
       1,
@@ -1143,12 +1158,22 @@ export class BuildkiteReadClient {
       return nodes;
     };
 
+    const cachedFailed = this.#recentFailed;
     const [runningJobs, waitingJobs, failedJobs] = await Promise.all([
       readJobsPaged(runningJobsQuery, limit, Math.min(maxScheduledPages, 3)),
       readJobsPaged(waitingJobsQuery, limit, maxScheduledPages),
-      readJobsPaged(failedJobsQuery, Math.min(limit, 30), 1).catch(
-        () => [] as unknown[],
-      ),
+      !options.force &&
+      cachedFailed &&
+      Date.now() - cachedFailed.at < recentFailedTtlMs
+        ? cachedFailed.nodes
+        : readJobsPaged(failedJobsQuery, Math.min(limit, 30), 1).then(
+            (nodes) => {
+              const failed = nodes.filter(inFailedBuild);
+              this.#recentFailed = { at: Date.now(), nodes: failed };
+              return failed;
+            },
+            () => [] as unknown[],
+          ),
     ]);
 
     const seen = new Map<string, BuildkiteLiveJob>();
@@ -1676,7 +1701,7 @@ export class BuildkiteReadClient {
     return { listed, directlyChecked };
   }
 
-  // Only optional analytics waits when GraphQL reports that either quota reserve is low.
+  // Optional analytics and routine live jobs reads wait when GraphQL reports that either quota reserve is low.
   #fetchGraphQL: ProviderFetch = async (url, init) => {
     const response = await this.#fetch(url, init);
     let waitMs =
@@ -1705,8 +1730,8 @@ export class BuildkiteReadClient {
       );
     }
     if (waitMs > 0)
-      this.#analyticsBlockedUntil = Math.max(
-        this.#analyticsBlockedUntil,
+      this.#graphQLReserveUntil = Math.max(
+        this.#graphQLReserveUntil,
         Date.now() + waitMs,
       );
     return response;
@@ -1719,7 +1744,7 @@ export class BuildkiteReadClient {
   ): Promise<BuildkiteAgentJobs> {
     if (!uuidPattern.test(registration.id) || !registration.graphqlId)
       throw new ProviderError("invalid-request");
-    if (Date.now() < this.#analyticsBlockedUntil)
+    if (Date.now() < this.#graphQLReserveUntil)
       throw new ProviderError("rate-limited");
     const envelope = object(
       await this.#http.readJson({
