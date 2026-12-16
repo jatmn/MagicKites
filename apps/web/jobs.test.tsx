@@ -482,6 +482,11 @@ test("pool detail matches live Jobs, Fleet counts and filters, including paused 
     expect(filtered).toContain("<strong>paused</strong>");
     expect(filtered).not.toContain("<strong>idle</strong>");
     expect(runnerSegments(pool)).toEqual({ busy: 1, idle: 1, paused: 1, starting: 1, draining: 1, unknown: 0 });
+    const uncertain = structuredClone(pool);
+    const idle = uncertain.runners!.find(runner => runner.id === "idle")!;
+    Object.assign(idle.pods[0]!.agent!, { paused: null });
+    expect(runnerSegments(uncertain)).toMatchObject({ idle: 0, unknown: 1 });
+    expect(containerRows([uncertain]).some(row => matchesQuickStatus(row, "pool-idle"))).toBe(false);
     expect(html).toContain('href="#/jobs?pool=pool-a"><span>Running</span><strong>1');
     expect(html).toContain('href="#/jobs?pool=pool-a"><span>Waiting</span><strong>2');
     expect(html).toContain('href="#/jobs?pool=pool-a"><span>Starting</span><strong>1');

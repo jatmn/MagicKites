@@ -45,7 +45,7 @@ export function runnerSegments(pool: Pool) {
         agent && agent !== "unknown" && agent.connection === "connected" ? [agent] : []);
       if (connected.some(agent => agent.activity === "busy" || agent.job)) segments.busy++;
       else if (connected.some(agent => agent.paused)) segments.paused++;
-      else if (connected.length && connected.every(agent => agent.activity === "idle")) segments.idle++;
+      else if (connected.length && connected.every(agent => agent.activity === "idle" && agent.paused === false)) segments.idle++;
       else segments.unknown++;
     }
   }
