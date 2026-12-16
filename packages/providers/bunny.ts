@@ -141,6 +141,9 @@ function parseOverviewContainer(value: unknown) {
     name: text(container.name),
     status: text(container.status),
     restarts: optionalCount(container.numberOfRestarts),
+    // Expose only recognized status codes, never free-form provider messages.
+    ...(typeof container.reason === "string" && /^(OOMKilled|Error|Completed|CrashLoopBackOff|ContainerCannotRun|Evicted)$/i.test(container.reason)
+      ? { reason: container.reason } : {}),
     exitCode: exitCode ?? null,
     ...(ready === null ? {} : { ready }),
     ...(healthStatus === null ? {} : { healthStatus }),

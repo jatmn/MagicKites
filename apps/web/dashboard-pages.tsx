@@ -105,8 +105,7 @@ export function summarizeFleetHealth(data: FleetResponse, alertData: AlertsPaylo
   const { totals, pools } = data;
   const unavailablePools = Math.max(0, totals.totalPools - totals.observedPools);
   const overLimitPools = pools.filter((pool) => Boolean(pool.podLimitsExceeded?.length)).length;
-  const warningPools = pools.filter((pool) =>
-    pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length)).length;
+  const warningPools = pools.filter(poolNeedsAttention).length;
   const inventoryFailures = pools.filter((pool) => Boolean(pool.control?.inventoryFailure)).length;
   const attentionPools = Math.max(unavailablePools, warningPools);
   const { open, critical } = countOpenAlerts(alertData);
@@ -289,19 +288,21 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
   const { totals } = data;
   const alertState = useAlertsSnapshot();
   const health = summarizeFleetHealth(data, alertState?.data);
-  const runnersAllMissing = totals.busyAgents === null && totals.idleAgents === null && totals.connectedAgents === null;
-  const runnersValue = runnersAllMissing
-    ? "—"
+  const runnersMissing = totals.busyAgents === null || totals.idleAgents === null || totals.connectedAgents === null;
+  const runnersValue = runnersMissing
+    ? totals.connectedAgents === null ? "Buildkite status unavailable" : `${count(totals.connectedAgents)} connected · activity unknown`
     : `${formatDashCount(totals.busyAgents)} / ${formatDashCount(totals.idleAgents)} / ${formatDashCount(totals.connectedAgents)}`;
-  const runnersTitle = runnersAllMissing
+  const runnersTitle = runnersMissing
     ? commandStripLabels.unavailableRunnersTooltip
     : commandStripLabels.runnersTooltip;
   const configuredCpu = totals.configuredCpuCores ?? null;
   const configuredRam = totals.configuredRamBytes ?? null;
   const cpuUsed = configuredCpu !== null ? (totals.configuredUsedCpuCores ?? totals.cpuCores) : totals.cpuCores;
   const ramUsed = configuredRam !== null ? (totals.configuredUsedRamBytes ?? totals.ramBytes) : totals.ramBytes;
-  const cpuText = formatPercent(cpuUsed, configuredCpu);
-  const ramText = formatPercent(ramUsed, configuredRam);
+  const cpuText = cpuUsed === null ? "Waiting for CPU data"
+    : configuredCpu ? formatPercent(cpuUsed, configuredCpu) : cores(cpuUsed);
+  const ramText = ramUsed === null ? "Waiting for memory data"
+    : configuredRam ? formatPercent(ramUsed, configuredRam) : bytes(ramUsed);
   const formatLimitCoverage = (configuredCount?: number, unconfiguredCount?: number): string | null => {
     if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0) return null;
     const total = configuredCount + unconfiguredCount;
@@ -319,14 +320,14 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.runners} <InfoTip text={commandStripLabels.runnersTooltip} /></span>
-      <strong className={`command-kpi-value${runnersAllMissing ? " command-kpi-empty" : ""}`} title={runnersTitle}>
+      <strong className={`command-kpi-value${runnersMissing ? " command-kpi-empty" : ""}`} title={runnersTitle}>
         {runnersValue}
       </strong>
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetCpu} <InfoTip text={commandStripLabels.fleetCpuTooltip} /></span>
-      <strong className={`command-kpi-value${cpuText === "—" ? " command-kpi-empty" : ""}`}
-        title={cpuText === "—" ? commandStripLabels.unavailableCpuTooltip : (cpuCoverage ?? undefined)}>
+      <strong className={`command-kpi-value${cpuUsed === null ? " command-kpi-empty" : ""}`}
+        title={cpuUsed === null ? commandStripLabels.unavailableCpuTooltip : (cpuCoverage ?? undefined)}>
         {cpuText}
       </strong>
       {cpuCoverage && <small className="muted">{cpuCoverage}</small>}
@@ -334,8 +335,8 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
     </div>
     <div className="command-kpi">
       <span className="command-kpi-label">{commandStripLabels.fleetRam} <InfoTip text={commandStripLabels.fleetRamTooltip} /></span>
-      <strong className={`command-kpi-value${ramText === "—" ? " command-kpi-empty" : ""}`}
-        title={ramText === "—" ? commandStripLabels.unavailableRamTooltip : (ramCoverage ?? undefined)}>
+      <strong className={`command-kpi-value${ramUsed === null ? " command-kpi-empty" : ""}`}
+        title={ramUsed === null ? commandStripLabels.unavailableRamTooltip : (ramCoverage ?? undefined)}>
         {ramText}
       </strong>
       {ramCoverage && <small className="muted">{ramCoverage}</small>}
@@ -345,7 +346,7 @@ export function CommandStrip({ data }: { data: FleetResponse }) {
       <span className="command-kpi-label">{commandStripLabels.shuttingDown} <InfoTip text={commandStripLabels.shuttingDownTooltip} /></span>
       <strong className={`command-kpi-value${(totals.drainingRunners ?? 0) > 0 ? " kpi-attention" : shuttingDownValue === "—" ? " command-kpi-empty" : ""}`}
         title={shuttingDownValue === "—" ? commandStripLabels.unavailableShuttingDownTooltip : commandStripLabels.shuttingDownTooltip}>
-        {shuttingDownValue}
+        {totals.drainingRunners === null ? "No pools reporting" : shuttingDownValue}
       </strong>
     </div>
     {unreporting > 0 && <div className="command-kpi">
@@ -458,7 +459,7 @@ function poolCountSummary(pool: Pool): string {
 type PoolStatusFilter = "all" | "active" | "off" | "attention";
 
 function poolNeedsAttention(pool: Pool): boolean {
-  return pool.status !== "observed" || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
+  return pool.status !== "observed" || pool.agentsReadable === false || Boolean(pool.control?.policyNotice || pool.control?.inventoryFailure || pool.capped || pool.providerAuthErrors?.length || pool.podLimitsExceeded?.length);
 }
 
 export function PoolDirectory({ pools, settings, power, canCreate = false, title, queueSummaries, period = "24h", onPeriodChange }: {

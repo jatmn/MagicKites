@@ -394,13 +394,15 @@ export interface RunnerRecord {
   plannedName: string;
   appId: string | null;
   releaseDigest: string;
+  releaseVersion?: string;
   state: string;
   upgradeRegistrationTimedOut?: true;
   resourceLimits?: RunnerResourceLimits;
   sizeLabel?: string;
 }
 
-export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits" | "sizeLabel"> & {
+export type RunnerRecordRow = Omit<RunnerRecord, "upgradeRegistrationTimedOut" | "resourceLimits" | "sizeLabel" | "releaseVersion"> & {
+  releaseVersion: string | null;
   poolId: string;
   upgradeRegistrationTimedOut: number | null;
   resourceLimitsJson: string | null;
@@ -454,7 +456,7 @@ export const listPoolsSql = `
 
 export const listRunnersSql = `
   SELECT pool_id AS poolId, runner_id AS runnerId, slot, planned_name AS plannedName,
-    app_id AS appId, release_digest AS releaseDigest, state, resource_limits_json AS resourceLimitsJson,
+    app_id AS appId, release_digest AS releaseDigest, release_version AS releaseVersion, state, resource_limits_json AS resourceLimitsJson,
     size_label AS sizeLabel,
     CASE WHEN state = 'starting' AND registration_timeout = 'upgrade' THEN 1 END AS upgradeRegistrationTimedOut
   FROM runners WHERE deleted_at IS NULL AND ${selectedPool}
@@ -481,9 +483,10 @@ export function assemblePools(
     ...(remoteBuilderJson ? { remoteBuilder: redactRemoteBuilder(JSON.parse(remoteBuilderJson) as PoolRemoteBuilder) } : {}),
     runners: [] as RunnerRecord[],
   }]));
-  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, sizeLabel, ...runner } of runners) {
+  for (const { poolId, upgradeRegistrationTimedOut, resourceLimitsJson, sizeLabel, releaseVersion, ...runner } of runners) {
     byPool.get(poolId)?.runners.push({
       ...runner,
+      ...(releaseVersion ? { releaseVersion } : {}),
       ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut: true } : {}),
       ...(resourceLimitsJson ? { resourceLimits: JSON.parse(resourceLimitsJson) as RunnerResourceLimits } : {}),
       ...(sizeLabel ? { sizeLabel } : {}),

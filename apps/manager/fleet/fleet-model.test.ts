@@ -160,8 +160,8 @@ test("retains the runner name and pod measurements while Buildkite connection is
   }]);
   expect(rows[0]).toMatchObject({
     worker: "ci-1",
-    state: "Connecting to Buildkite",
-    lifecycle: { detail: "Couldn't reach Buildkite", stale: false },
+    state: "Status unavailable",
+    lifecycle: { detail: "MagicKites couldn't read Buildkite agents", stale: false },
     pod: { cpuCores: 0 },
   });
 
@@ -481,7 +481,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
       tone: "attention",
       stale: true,
       lastSeenAt: now - 40_000,
-      detail: "Buildkite temporarily unreachable",
+      detail: "MagicKites couldn't read Buildkite agents",
     },
   });
   expect(rowNeedsAttention(bkOutageRows[0]!)).toBe(true);
@@ -505,7 +505,7 @@ test("preserves stale last-known lifecycle state with age during transient Build
     lifecycle: {
       label: "Running job, last seen 25 s ago",
       stale: true,
-      detail: "Buildkite status temporarily unreachable",
+      detail: "MagicKites couldn't read Buildkite status",
     },
   });
 

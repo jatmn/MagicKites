@@ -134,7 +134,7 @@ test("shows >90% attention badge, caps >100% visual bars at 100% while displayin
   expect(poolHtml).toContain("1 × Slim, 1 × Standard");
 });
 
-test("FleetTotals displays partial-fleet counts with unreportingPools badge, em-dash when zero report, and URL-synced period routes", () => {
+test("FleetTotals displays partial-fleet counts with unreportingPools badge, visible reasons when zero report, and URL-synced period routes", () => {
   const partialHtml = renderToStaticMarkup(<FleetTotals
     period="7d"
     onPeriodChange={() => {}}
@@ -174,6 +174,11 @@ test("FleetTotals displays partial-fleet counts with unreportingPools badge, em-
     }}
   />);
   expect(zeroHtml).toContain("2 pools not reporting");
+  expect(zeroHtml).toContain("No current scaling target");
+  expect(zeroHtml).toContain("Job history unavailable");
+  expect(zeroHtml).toContain("Buildkite status unavailable");
+  expect(zeroHtml).not.toContain("—");
+  expect(zeroHtml).not.toContain("metric-track-unknown");
   expect(zeroHtml).toContain('title="No pools could be checked right now."');
 
   // Period query parameter round-trips cleanly through dashboard navigation helpers.
@@ -493,13 +498,13 @@ test("renders real runner lifecycle states, job links, failure reasons, and stal
   expect(tableHtml).toContain("Restarting repeatedly");
   expect(tableHtml).toMatch(/Idle, last seen 4\d s ago/);
   expect(tableHtml).toContain("badge attention stale");
-  expect(tableHtml).toContain("Buildkite temporarily unreachable");
+  expect(tableHtml).toContain("MagicKites couldn&#x27;t read Buildkite agents");
 
   const staleRow = rows.find((row) => row.runner.id === "r-stale")!;
   const staleDetailHtml = renderToStaticMarkup(<RunnerDetail row={staleRow} viewLogs={false} />);
   expect(staleDetailHtml).toMatch(/Idle, last seen 4\d s ago/);
   expect(staleDetailHtml).toContain("badge attention stale");
-  expect(staleDetailHtml).toContain("Buildkite temporarily unreachable");
+  expect(staleDetailHtml).toContain("MagicKites couldn&#x27;t read Buildkite agents");
   expect(staleDetailHtml).toContain("Last checked");
 
   const failedRow = rows.find((row) => row.runner.id === "r-failed")!;
@@ -641,7 +646,7 @@ test("surfaces limit enforcement state in fleet table, pool overview, and pool d
   expect(table).toContain('title="Enforced (cgroup v2) · Measured inside the runner">Enforced</span>');
   expect(table).toContain('title="Enforced (in-container supervisor) · Measured inside the runner">Enforced</span>');
   expect(table).toContain('title="Not enforced (Bunny&#x27;s maximum applies) · Measured inside the runner">Not enforced</span>');
-  expect(table).toContain('title="Runner hasn&#x27;t reported limit enforcement yet">Not checked</span>');
+  expect(table).toContain("Awaiting limit report");
   expect(table.toLowerCase()).not.toContain("ceiling");
 
   const missingRow = rows.find((r) => r.runner.id === "r-p2")!;
@@ -843,14 +848,59 @@ test("FleetTotals & CommandStrip display partial configured-limit coverage, canc
   expect(configuredDetail).toContain("Memory used / limit");
   expect(configuredDetail).toContain("1.5 cores / 2 cores (75%)");
   expect(configuredDetail).toContain("4 GB / 8 GB (50%)");
-  expect(configuredDetail).not.toContain("Bunny pod maximum");
+  expect(configuredDetail).not.toContain("Bunny maximum");
 
   const unconfiguredDetail = renderToStaticMarkup(<RunnerDetail row={rows[1]!} viewLogs={false} />);
   expect(unconfiguredDetail).toContain("CPU used / limit");
   expect(unconfiguredDetail).toContain("Memory used / limit");
-  expect(unconfiguredDetail).toContain("No limit set");
-  expect(unconfiguredDetail).not.toContain("Bunny pod maximum");
-  expect(unconfiguredDetail).not.toContain("<meter");
+  expect(unconfiguredDetail).not.toContain("No limit set");
+  expect(unconfiguredDetail).toContain("Bunny maximum");
+  expect(unconfiguredDetail).toContain("3 cores / 8 cores");
+  expect(unconfiguredDetail).toContain("12 GB / 32 GB");
+});
+
+test("Fleet distinguishes an unreadable Buildkite queue from runner startup and shows recorded data", async () => {
+  const route = createFleetRoutes({
+    authorize: async () => ({ githubUserId: 1, pools: "*" }),
+    readTargetLimit: async () => null,
+    readPools: async () => [{
+      id: "pilot", name: "Pilot", queue: "ci", region: "DE", inFlight: 1, lastObservedAt: 1, queueAgents: null,
+      resourceLimits: { cpuMillis: 2_000, memoryMiB: 8_192 },
+      current: { agentsReadable: false, runners: [{
+        id: "runner", name: "runner-test-01", state: "starting", release: "", recordedRelease: "0.1.0-pilot.4",
+        digest: null, resourceLimits: { cpuMillis: 1_000 },
+        pods: [{
+          id: "pod", region: "DE", firstSeenAt: null, status: "Running", agent: "unknown",
+          cpuCores: null, cpuLimitCores: 8, ramBytes: 0, ramLimitBytes: 32 * 2 ** 30,
+          ephemeralBytes: null, ephemeralLimitBytes: null, egressBytesPerSecond: null,
+          containers: [{ id: "c", name: "runner", ready: true, restarts: 2, exitCode: 137, reason: "OOMKilled", restartObservedAt: 1_800_000_000_000 }],
+        }],
+      }] },
+    }],
+  });
+  const fleet = await (await route(new Request("https://example.invalid/v1/fleet"))).json() as FleetResponse;
+  const strip = renderToStaticMarkup(<CommandStrip data={fleet} />);
+  expect(summarizeFleetHealth(fleet, undefined).label).toBe("Attention");
+  expect(strip).toContain("Buildkite status unavailable");
+  expect(strip).toContain("Waiting for CPU data");
+  expect(strip).toContain("0%");
+  expect(strip).not.toContain("metric-track-unknown");
+  const rows = containerRows(fleet.pools);
+  const table = renderToStaticMarkup(<RunnerTable rows={rows} pools={fleet.pools} completeCoverage open={() => {}}
+    state={initialRunnerTableState} onChange={() => {}} />);
+  const detail = renderToStaticMarkup(<RunnerDetail row={rows[0]!} viewLogs={false} />);
+  for (const html of [table, detail]) {
+    expect(html).toContain("0.1.0-pilot.4");
+    expect(html).toContain("MagicKites couldn&#x27;t read Buildkite agents");
+    expect(html).not.toContain("Connecting to Buildkite");
+    expect(html).toContain("1 core");
+    expect(html).toContain("8 GB");
+    expect(html).toContain("OOMKilled");
+    expect(html).toContain(new Date(1_800_000_000_000).toISOString());
+  }
+  expect(table).not.toContain(">Not checked<");
+  expect(detail).not.toContain("Idle");
+  expect(selectRows(rows, { ...initialRunnerTableState.filter, release: "0.1.0-pilot.4" }, "worker", "ascending")).toHaveLength(1);
 });
 
 test("RemoteBuilderFields renders plain-language no-Docker note, preserves masked credentials, validates endpoints, and clears cleanly", async () => {

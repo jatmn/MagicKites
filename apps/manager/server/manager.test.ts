@@ -580,6 +580,28 @@ test("a manager that loses its lease stops claiming to hold it and keeps the app
   await second.lease.stop();
 });
 
+test("readiness identifies the failed startup stage without returning database errors and clears on recovery", async () => {
+  const failure = Promise.withResolvers<void>();
+  const { lease, parts, send, advance } = await fixture({ log(event) {
+    if (event === "lease-error") failure.resolve();
+  } });
+  const original = parts.store.applyMigrations;
+  parts.store.applyMigrations = () => { throw new Error("private SQL"); };
+  lease.start(() => {});
+  await failure.promise;
+  for (const path of ["/v1/session", "/v1/fleet"]) {
+    const response = await send(path);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: path === "/v1/fleet" ? "fleet-unavailable" : "starting", reason: "startup-migration-failed",
+    });
+  }
+  parts.store.applyMigrations = original;
+  advance(30_000);
+  await lease.step();
+  expect((await send("/v1/session")).status).toBe(401);
+});
+
 test("the startup loop reports incompatible migration history and releases the lease", async () => {
   const { lease, observe, store } = await fixture();
   observe.run("INSERT INTO schema_migrations (version, applied_at) VALUES (2, 1)");
@@ -1038,6 +1060,37 @@ test("applies settled queue status while a later lookup is pending", async () =>
   expect(data.pools[0].runners[0].pods[0].agent.connection).toBe("offline");
   expect(data.totals.connectedAgents).toBe(8);
   expect(data.pools[0].queueAgents).toHaveLength(8);
+});
+
+test("Fleet retains the recorded release during a manager read failure and timestamps observed restart changes", async () => {
+  const { send, lease, observe, providers, advance } = await fixture();
+  await lease.step();
+  seed(observe);
+  observe.run("UPDATE runners SET release_version = '0.1.0-pilot.4', state = 'starting'");
+  observe.run("UPDATE pools SET desired_version = '0.2.0'");
+  providers.agents = async () => { throw new ProviderError("invalid-response"); };
+  const session = await signIn(send);
+  const fleet = async () => (await send("/v1/fleet", { headers: { Cookie: session } })).json();
+  const first = await fleet();
+  expect(first.totals).toMatchObject({ activeRunners: 0, startingRunners: 1, readyPods: 1, busyAgents: null });
+  expect(first.pools[0]).toMatchObject({
+    agentsReadable: false,
+    runners: [{ recordedRelease: "0.1.0-pilot.4", release: "", pods: [{ agent: "unknown" }] }],
+  });
+  advance(10_000);
+  providers.overview = async () => {
+    const data = overview();
+    Object.assign(data.regions[0]!.pods[0]!.containers[0]!, { restarts: 2, reason: "OOMKilled", exitCode: 137 });
+    return data;
+  };
+  const changed = (await fleet()).pools[0];
+  const container = (pool: typeof changed) => pool.runners[0].pods[0].containers[0];
+  expect(container(changed)).toMatchObject({ restarts: 2, restartObservedAt: changed.lastObservedAt, reason: "OOMKilled" });
+  advance(10_000);
+  expect(container((await fleet()).pools[0]).restartObservedAt).toBe(changed.lastObservedAt);
+  advance(10_000);
+  providers.overview = async () => overview();
+  expect(container((await fleet()).pools[0]).restartObservedAt).toBeUndefined();
 });
 
 test("reports a runner's release from its registrations, not the pool's target", async () => {

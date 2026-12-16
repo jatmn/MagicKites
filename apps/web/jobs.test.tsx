@@ -311,7 +311,8 @@ test("PoolCard, PoolDirectory, and RunnerDetail show current job or Idle plus qu
   expect(busyDetailHtml).toContain("App CI #42");
 
   const idleDetailHtml = renderToStaticMarkup(<RunnerDetail row={makeRow(idlePool)} viewLogs={false} />);
-  expect(idleDetailHtml).toContain("Idle — waiting for the next Buildkite job.");
+  expect(idleDetailHtml).toContain("No current job");
+  expect(idleDetailHtml.match(/>Idle</g)).toHaveLength(1);
 });
 
 test("navigation routes and activity formatting support #/jobs, pool query params, shortcuts, and job audit entries", () => {

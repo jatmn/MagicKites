@@ -122,6 +122,8 @@ interface ContainerSnapshot {
   readonly status?: string;
   readonly ready: boolean;
   readonly restarts: number | null;
+  readonly restartObservedAt?: number;
+  readonly reason?: string;
   readonly exitCode: number | null;
 }
 
@@ -174,7 +176,9 @@ interface RunnerSnapshot {
   readonly name: string;
   readonly state: string;
   readonly upgradeRegistrationTimedOut?: true;
+  /** The registration tag is also used by the retirement check. */
   readonly release: string;
+  readonly recordedRelease?: string;
   readonly digest: string | null;
   readonly resourceLimits?: RunnerResourceLimits;
   readonly sizeLabel?: string;
@@ -308,8 +312,9 @@ function projectPod(pod: PodSnapshot, reported: FleetRoutesOptions["reported"]) 
     region: pod.region,
     firstSeenAt: pod.firstSeenAt,
     status: pod.status,
-    containers: pod.containers.map(({ id, name, status, ready, restarts, exitCode }) => ({
+    containers: pod.containers.map(({ id, name, status, ready, restarts, exitCode, restartObservedAt, reason }) => ({
       id, name, ...(status === undefined ? {} : { status }), ready, restarts, exitCode,
+      ...(restartObservedAt !== undefined ? { restartObservedAt } : {}), ...(reason ? { reason } : {}),
     })),
     agent: agent === null || agent === "unknown" ? agent : projectAgent(agent),
     ...(pod.lastKnownAgent ? {
@@ -419,11 +424,11 @@ function projectPool(
   }, podCeiling);
   const { counts, jobsRunningNow } = poolRunnerCounts(pool);
   const jobRecord = periodJobs ? (periodJobs.get(pool.id) ?? { jobsRun: 0, passed: 0, failed: 0, canceled: 0 }) : null;
-  const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, digest, pods, resourceLimits, sizeLabel }: RunnerSnapshot) => {
+  const projectRunner = ({ id, name, state, upgradeRegistrationTimedOut, release, recordedRelease, digest, pods, resourceLimits, sizeLabel }: RunnerSnapshot) => {
     const resolvedSize = sizeLabel ?? deriveSizeLabel(resourceLimits ?? pool.resourceLimits) ?? undefined;
     return {
       id, name, state, ...(upgradeRegistrationTimedOut ? { upgradeRegistrationTimedOut } : {}),
-      release, digest, ...(resourceLimits ? { resourceLimits } : {}),
+      release, ...(recordedRelease ? { recordedRelease } : {}), digest, ...(resourceLimits ? { resourceLimits } : {}),
       ...(resolvedSize ? { sizeLabel: resolvedSize } : {}),
       pods: pods.map((pod) => projectPod(pod, reported)),
     };

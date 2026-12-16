@@ -43,6 +43,7 @@ export interface ManagerAppOptions {
   assets: ReadonlyMap<string, StaticAsset>;
   /** False until this manager has applied or confirmed the schema. */
   ready(): boolean;
+  startupReason?(): string;
   limits: { login: RateLimiter; denied: RateLimiter };
 }
 
@@ -163,14 +164,17 @@ function json(status: number, error: string, headers: HeadersInit = {}, extra: R
   return Response.json({ error, ...extra }, { status, headers });
 }
 
-const startingPageHtml = [
+const startingPageHtml = (failed: boolean) => [
   "<!doctype html>",
   '<html lang="en"><head><meta charset="utf-8">',
   '<meta name="viewport" content="width=device-width,initial-scale=1">',
   '<meta http-equiv="refresh" content="3">',
   "<title>Starting… · MagicKites</title>",
   "<style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;color:#e2e8f0}main{max-width:26rem;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem}p{color:#94a3b8;margin:0}</style>",
-  "</head><body><main><h1>Starting…</h1><p>The manager is connecting to its database. This page will reload automatically.</p></main></body></html>",
+  failed
+    ? "</head><body><main><h1>Startup blocked</h1><p>MagicKites could not connect to its database. Check MagicKites logs."
+    : "</head><body><main><h1>Starting…</h1><p>MagicKites is connecting to its database.",
+  " This page will reload automatically.</p></main></body></html>",
 ].join("");
 
 const startingPageCsp = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
@@ -179,7 +183,7 @@ const startingPageCsp = "default-src 'none'; style-src 'unsafe-inline'; base-uri
  * Fallback HTTP handler served while the manager is opening its database.
  * Answers 503 `starting` for API calls and a small auto-retrying HTML page for browsers.
  */
-export function createStartingHandler(publicUrl: string) {
+export function createStartingHandler(publicUrl: string, databaseFailed = () => false) {
   const origin = new URL(publicUrl);
   return async function fetch(request: Request): Promise<Response> {
     const baseHeaders = {
@@ -193,18 +197,19 @@ export function createStartingHandler(publicUrl: string) {
       return Response.json({ error: "invalid-host" }, { status: 421, headers: baseHeaders });
     }
     const { pathname } = new URL(request.url);
+    const reason = databaseFailed() ? "startup-database-failed" : "starting";
     const isApi = pathname.startsWith("/v1/") || pathname.startsWith("/auth/") || pathname === "/readyz";
     if (isApi) {
       const isFleet = pathname === "/v1/fleet" || pathname === "/v1/pools" ||
         (pathname !== "/v1/pools/plan" && /^\/v1\/pools\/[^/]+$/.test(pathname));
       return Response.json(
-        isFleet ? { error: "fleet-unavailable", reason: "starting" } : { error: "starting", reason: "starting" },
+        isFleet ? { error: "fleet-unavailable", reason } : { error: "starting", reason },
         { status: 503, headers: { ...baseHeaders, "Retry-After": "5" } },
       );
     }
     const wantsHtml = request.method === "GET" || request.method === "HEAD";
     if (wantsHtml) {
-      return new Response(request.method === "HEAD" ? null : startingPageHtml, {
+      return new Response(request.method === "HEAD" ? null : startingPageHtml(reason === "startup-database-failed"), {
         status: 503,
         headers: {
           ...baseHeaders,
@@ -214,7 +219,7 @@ export function createStartingHandler(publicUrl: string) {
         },
       });
     }
-    return Response.json({ error: "starting", reason: "starting" }, {
+    return Response.json({ error: "starting", reason }, {
       status: 503,
       headers: { ...baseHeaders, "Retry-After": "5" },
     });
@@ -331,10 +336,11 @@ export function createManagerApp(options: ManagerAppOptions) {
 
     if (authRoutes.has(path) || isFleet || isOperations || isPolicy || isMetrics || isUsage || isBudget || isQueueEvent || isTelemetry || isActivity || isStream || isRelease || isJobs) {
       if (!options.ready()) {
+        const reason = options.startupReason?.() ?? "starting";
         return {
           response: isFleet
-            ? json(503, "fleet-unavailable", { "Retry-After": "5" }, { reason: "starting" })
-            : json(503, "starting", { "Retry-After": "5" }, { reason: "starting" }),
+            ? json(503, "fleet-unavailable", { "Retry-After": "5" }, { reason })
+            : json(503, "starting", { "Retry-After": "5" }, { reason }),
           cacheable: false,
         };
       }

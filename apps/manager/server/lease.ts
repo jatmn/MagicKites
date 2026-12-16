@@ -36,6 +36,7 @@ export class LeaseKeeper {
   readonly #onSchemaReady?: LeaseKeeperOptions["onSchemaReady"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
+  #startupFailure: "startup-lease-failed" | "startup-migration-failed" | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
   #running: Promise<void> | null = null;
@@ -55,6 +56,10 @@ export class LeaseKeeper {
 
   get schemaReady(): boolean {
     return this.#schemaReady;
+  }
+
+  get startupReason() {
+    return this.#startupFailure ?? (this.#lease ? "startup-migrating" : "startup-waiting-for-lease");
   }
 
   /** The current lease, if this manager still holds it. */
@@ -89,6 +94,7 @@ export class LeaseKeeper {
     if (!this.#schemaReady) {
       if (await this.#store.applyMigrations(claimed)) {
         this.#schemaReady = true;
+        this.#startupFailure = null;
         this.#log?.("schema-ready", { fence: claimed.fence });
         await this.#onSchemaReady?.(claimed);
       } else {
@@ -104,6 +110,9 @@ export class LeaseKeeper {
       this.#timer = null;
       if (this.#stopped) return;
       const run = this.step().catch(async (error: unknown) => {
+        // Before readiness the only operation after a successful claim is migration.
+        // Retain failures while the expired claim is being reacquired.
+        if (!this.#schemaReady) this.#startupFailure = this.#lease ? "startup-migration-failed" : "startup-lease-failed";
         if (error instanceof IncompatibleMigrationHistoryError) {
           this.#stopped = true;
           await this.#release().catch(() => this.#log?.("lease-release-failed"));

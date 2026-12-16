@@ -174,12 +174,14 @@ test("reads overview indicators and keeps missing pod measurements distinct from
           cpuUsageCores: 0,
           ramUsageBytes: null,
           ephemeralStorageUsageBytes: 10,
-          containers: [{ id: "container-a", name: "agent", status: "ready", numberOfRestarts: 0 }],
+          containers: [{ id: "container-a", name: "agent", status: "ready", numberOfRestarts: 2, reason: "OOMKilled", message: "private data" }],
         }],
       }],
     });
   }, async (client) => {
-    expect(await client.getOverview("runner-a")).toMatchObject({
+    const overview = await client.getOverview("runner-a");
+    expect(JSON.stringify(overview)).not.toContain("private data");
+    expect(overview).toMatchObject({
       activeInstances: 1,
       desiredInstances: 1,
       limits: { cpuCores: 8 },
@@ -191,7 +193,7 @@ test("reads overview indicators and keeps missing pod measurements distinct from
           cpuCores: 0,
           ramBytes: null,
           ephemeralStorageBytes: 10,
-          containers: [{ name: "agent", restarts: 0, exitCode: null }],
+          containers: [{ name: "agent", restarts: 2, reason: "OOMKilled", exitCode: null }],
         }],
       }],
     });

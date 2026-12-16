@@ -69,7 +69,7 @@ export const fleetLabels = {
     job: { label: "Current job", tooltip: "The Buildkite job running right now, if any." },
     cpu: { label: "CPU", tooltip: "Live CPU cores in use compared to the runner's CPU limit, from Bunny." },
     memory: { label: "Memory", tooltip: "Live memory in use compared to the runner's memory limit, from Bunny." },
-    version: { label: "Version", tooltip: "Runner image version reported when it connected to Buildkite." },
+    version: { label: "Version", tooltip: "Recorded runner version, or the version reported to Buildkite for older runners." },
   },
 } as const;
 
@@ -128,8 +128,8 @@ export const runnerDetailLabels = {
   dataSentOut: "Data sent out",
   dataSentOutTooltip: "Network traffic leaving the runner (egress).",
   runnerHeading: "Runner",
-  runnerState: "Runner state",
-  status: "Status",
+  runnerState: "Bunny runner status",
+  status: "Bunny service status",
   lastExitCode: "Last exit code",
   lastExitCodeTooltip: "0 means it stopped normally.",
   poolLastChecked: "Pool last checked",

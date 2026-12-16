@@ -762,6 +762,7 @@ export function createManager(parts: ManagerParts) {
     }),
     assets: parts.assets,
     ready: () => lease.schemaReady,
+    startupReason: () => lease.startupReason,
     limits: {
       login: new RateLimiter(30, 60_000, parts.now),
       denied: new RateLimiter(120, 60_000, parts.now),

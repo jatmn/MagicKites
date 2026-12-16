@@ -10,9 +10,9 @@ import { fleetLabels, shellLabels } from "./dashboard-labels.ts";
 import {
   bytes, containerStatusLabel, cores, count, describeProviderAuthIssue, displayAgent, downloadTextFile, formatDuration,
   formatStaleLifecycleLabel, metricFraction, poolLimitEnforcement, poolOverview, resolveRowLifecycle,
-  rowHealthBadges, rowNeedsAttention, runnerConfiguredLimits, runnerLimitEnforcement, runnerSizeLabel,
+  rowHealthBadges, rowNeedsAttention, runnerConfiguredLimits, runnerLimitEnforcement, runnerSizeLabel, runnerVersion,
   runnersToCsv, runnersToJson, safeJobUrl, sameRunnerRow, selectRows, type ContainerRow, type Filters,
-  type FleetResponse, type Job, type LifecycleTone, type LimitEnforcementSummary, type Pool,
+  type FleetResponse, type Job, type LifecycleTone, type Pool,
   type QuickStatusFilter, type RunnerLifecycle, type RunnerState, type SortField,
 } from "./fleet-model.ts";
 import { dashboardHref, fleetPeriods, type FleetPeriod } from "./dashboard-navigation.ts";
@@ -128,7 +128,7 @@ export function MetricTrack({ metric, label, value, limit, format }: {
   format: (n: number | null) => string;
 }) {
   const fraction = metricFraction(value, limit);
-  return fraction === null ? <span className="metric-track metric-track-unknown" aria-hidden="true" />
+  return fraction === null ? null
     : <meter className="metric-track" data-metric={metric} min={0} max={1} value={fraction}
       aria-label={label} aria-valuetext={`${format(value)} of ${format(limit)}`} />;
 }
@@ -155,15 +155,13 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
   period?: FleetPeriod;
   onPeriodChange?: (period: FleetPeriod) => void;
 }) {
-  const dashCount = (value: number | null | undefined) => value == null ? "—" : count(value);
-  const dashCores = (value: number | null | undefined) => value == null ? "—" : cores(value);
-  const dashBytes = (value: number | null | undefined) => value == null ? "—" : bytes(value);
+  const agentCount = (value: number | null | undefined) => value == null ? "Buildkite status unavailable" : count(value);
+  const runnerCount = (value: number | null | undefined) => value == null ? "No pools reporting" : count(value);
   const unreporting = values.unreportingPools ?? Math.max(0, values.totalPools - values.observedPools);
   const zeroReporting = values.totalPools > 0 && values.observedPools === 0;
   const unreportingLabel = unreporting > 0
     ? `${unreporting} ${unreporting === 1 ? "pool" : "pools"} not reporting`
     : null;
-  const activeCount = values.activeRunners ?? values.readyPods;
   const jobsNow = values.jobsRunningNow ?? values.busyAgents;
   const configuredCpu = values.configuredCpuCores ?? null;
   const configuredRam = values.configuredRamBytes ?? null;
@@ -173,12 +171,8 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
     ? cpuUsedForLimit / configuredCpu : null;
   const ramRatio = ramUsedForLimit !== null && configuredRam !== null && configuredRam > 0
     ? ramUsedForLimit / configuredRam : null;
-  const cpuSummary = configuredCpu !== null
-    ? formatUsage(cpuUsedForLimit, configuredCpu, cores)
-    : dashCores(values.cpuCores);
-  const ramSummary = configuredRam !== null
-    ? formatUsage(ramUsedForLimit, configuredRam, bytes)
-    : dashBytes(values.ramBytes);
+  const cpuSummary = cpuUsedForLimit === null ? "Waiting for CPU data" : formatUsage(cpuUsedForLimit, configuredCpu, cores);
+  const ramSummary = ramUsedForLimit === null ? "Waiting for memory data" : formatUsage(ramUsedForLimit, configuredRam, bytes);
   const formatLimitCoverage = (configuredCount?: number, unconfiguredCount?: number): string | null => {
     if (!configuredCount || !unconfiguredCount || unconfiguredCount <= 0) return null;
     const total = configuredCount + unconfiguredCount;
@@ -191,31 +185,31 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
     <TotalCard
       title={fleetSummaryLabels.activeRunners}
       help={fleetLabels.runnersSeenTooltip}
-      value={dashCount(activeCount)}
+      value={runnerCount(values.activeRunners)}
       valueTitle={zeroReporting ? commandStripLabels.noPoolsReportingTooltip : undefined}
       badge={unreportingLabel ? <Badge label={unreportingLabel} tone="attention" /> : undefined}
       details={{
-        [fleetSummaryLabels.targetRunners]: dashCount(values.desiredRunners),
-        [fleetSummaryLabels.busy]: dashCount(values.busyAgents),
-        [fleetSummaryLabels.idle]: dashCount(values.idleAgents),
-        [fleetSummaryLabels.starting]: dashCount(values.startingRunners),
-        [fleetSummaryLabels.shuttingDown]: dashCount(values.drainingRunners),
-        ...(values.pausedAgents !== null && values.pausedAgents !== 0 ? { [fleetSummaryLabels.paused]: dashCount(values.pausedAgents) } : {}),
-        ...(values.unregisteredPods !== null && values.unregisteredPods !== 0 ? { [fleetSummaryLabels.waitingForBuildkite]: dashCount(values.unregisteredPods) } : {}),
+        [fleetSummaryLabels.targetRunners]: values.desiredRunners === null ? "No current scaling target" : count(values.desiredRunners),
+        [fleetSummaryLabels.busy]: agentCount(values.busyAgents),
+        [fleetSummaryLabels.idle]: agentCount(values.idleAgents),
+        [fleetSummaryLabels.starting]: runnerCount(values.startingRunners),
+        [fleetSummaryLabels.shuttingDown]: runnerCount(values.drainingRunners),
+        ...(values.pausedAgents !== null && values.pausedAgents !== 0 ? { [fleetSummaryLabels.paused]: agentCount(values.pausedAgents) } : {}),
+        ...(values.unregisteredPods !== null && values.unregisteredPods !== 0 ? { [fleetSummaryLabels.waitingForBuildkite]: runnerCount(values.unregisteredPods) } : {}),
       }}
     />
     <TotalCard
       title={`${fleetSummaryLabels.jobsRun} (${formatPeriodLabel(period)})`}
       help="Completed Buildkite jobs across your pools in this period."
       headerExtra={onPeriodChange ? <FleetPeriodPicker period={period} onChange={onPeriodChange} /> : undefined}
-      value={dashCount(values.jobsRun)}
+      value={values.jobsRun == null ? "Job history unavailable" : count(values.jobsRun)}
       valueTitle={values.jobsRun == null ? "Completed job count isn't available right now." : undefined}
       details={{
-        [fleetSummaryLabels.jobsRunningNow]: dashCount(jobsNow),
-        ...(values.jobsPassed != null ? { Passed: dashCount(values.jobsPassed) } : {}),
-        ...(values.jobsFailed != null ? { Failed: dashCount(values.jobsFailed) } : {}),
-        ...(values.jobsCanceled != null && values.jobsCanceled > 0 ? { Canceled: dashCount(values.jobsCanceled) } : {}),
-        [fleetSummaryLabels.connectedRunners]: dashCount(values.connectedAgents),
+        [fleetSummaryLabels.jobsRunningNow]: agentCount(jobsNow),
+        ...(values.jobsPassed != null ? { Passed: agentCount(values.jobsPassed) } : {}),
+        ...(values.jobsFailed != null ? { Failed: agentCount(values.jobsFailed) } : {}),
+        ...(values.jobsCanceled != null && values.jobsCanceled > 0 ? { Canceled: agentCount(values.jobsCanceled) } : {}),
+        [fleetSummaryLabels.connectedRunners]: agentCount(values.connectedAgents),
       }}
     />
     <TotalCard
@@ -226,7 +220,8 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
       badge={<LimitAttentionBadge ratio={cpuRatio} metric="cpu" />}
       chart={<MetricTrack metric="cpu" label="Fleet CPU use compared to limit" value={cpuUsedForLimit} limit={configuredCpu} format={cores} />}
       details={{
-        [fleetSummaryLabels.allocated]: configuredCpu !== null ? cores(configuredCpu) : fleetSummaryLabels.noLimitSet,
+        ...(configuredCpu !== null ? { [fleetSummaryLabels.allocated]: cores(configuredCpu) }
+          : { "Bunny maximums": values.cpuLimitCores === null ? "Not reported by Bunny" : cores(values.cpuLimitCores) }),
         ...(cpuCoverage ? { Coverage: cpuCoverage } : {}),
       }}
     />
@@ -238,7 +233,8 @@ export function FleetTotals({ values, period = "24h", onPeriodChange }: {
       badge={<LimitAttentionBadge ratio={ramRatio} metric="ram" />}
       chart={<MetricTrack metric="ram" label="Fleet memory use compared to limit" value={ramUsedForLimit} limit={configuredRam} format={bytes} />}
       details={{
-        [fleetSummaryLabels.allocated]: configuredRam !== null ? bytes(configuredRam) : fleetSummaryLabels.noLimitSet,
+        ...(configuredRam !== null ? { [fleetSummaryLabels.allocated]: bytes(configuredRam) }
+          : { "Bunny maximums": values.ramLimitBytes === null ? "Not reported by Bunny" : bytes(values.ramLimitBytes) }),
         ...(ramCoverage ? { Coverage: ramCoverage } : {}),
       }}
     />
@@ -284,10 +280,11 @@ function JobContent({ agent, lifecycle }: {
 }) {
   if (agent?.job) {
     return <span className="job-cell">
-      <span>{agent.job.label || "Job label unavailable"}</span>
-      {agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
+      <span>{lifecycle?.stale && "Last known: "}{agent.job.label || "Job label unavailable"}</span>
+      {!lifecycle?.stale && agent.job.startedAt !== null && <LiveElapsed since={agent.job.startedAt} />}
     </span>;
   }
+  if (lifecycle?.stale) return "Job status unavailable";
   if (agent?.activity === "busy" || lifecycle?.state === "Running job") return "Job details unavailable";
   if (agent?.activity === "idle" || (lifecycle && lifecycle.state !== "Status unavailable")) return "No current job";
   return "Job status unavailable";
@@ -442,48 +439,56 @@ function configuredMemory(mib: number | undefined) {
 
 export function runnerResourceReadings(row: ContainerRow) {
   const { pod } = row;
-  const configured = runnerConfiguredLimits(row);
-  const cpuRatio = pod.cpuCores !== null && configured.cpuCores !== null && configured.cpuCores > 0
+  const limits = runnerConfiguredLimits(row);
+  const configured = {
+    cpuCores: limits.cpuCores ?? pod.cpuLimitCores ?? row.pool.podCeiling.cpuMillis / 1_000,
+    ramBytes: limits.ramBytes ?? pod.ramLimitBytes ?? row.pool.podCeiling.memoryBytes,
+  };
+  const cpuRatio = pod.cpuCores !== null && configured.cpuCores > 0
     ? pod.cpuCores / configured.cpuCores : null;
-  const ramRatio = pod.ramBytes !== null && configured.ramBytes !== null && configured.ramBytes > 0
+  const ramRatio = pod.ramBytes !== null && configured.ramBytes > 0
     ? pod.ramBytes / configured.ramBytes : null;
   return {
     cpu: {
       used: pod.cpuCores,
       limit: configured.cpuCores,
       ratio: cpuRatio,
-      configured: configuredCpu(row.runner.resourceLimits?.cpuMillis ?? row.pool.resourceLimits?.cpuMillis),
+      podMaximum: limits.cpuCores === null,
+      configured: configuredCpu(configured.cpuCores * 1_000),
     },
     ram: {
       used: pod.ramBytes,
       limit: configured.ramBytes,
       ratio: ramRatio,
-      configured: configuredMemory(row.runner.resourceLimits?.memoryMiB ?? row.pool.resourceLimits?.memoryMiB),
+      podMaximum: limits.ramBytes === null,
+      configured: bytes(configured.ramBytes),
     },
   };
 }
 
-function RunnerResourceReading({ reading, metric, enforcement }: {
-  reading: { used: number | null; limit: number | null; ratio: number | null; configured: string };
+export function RunnerResourceReading({ reading, metric }: {
+  reading: ReturnType<typeof runnerResourceReadings>["cpu"];
   metric: "cpu" | "ram";
-  enforcement?: LimitEnforcementSummary | null;
 }) {
-  const { used, limit, ratio, configured } = reading;
+  const { used, limit, ratio, configured, podMaximum } = reading;
   const format = metric === "cpu" ? cores : bytes;
-  const configuredDetail = enforcement && configured !== "Not set" ? `${configured} · ${enforcement.label}` : configured;
-  const labelText = limit !== null
-    ? formatUsage(used, limit, format)
-    : (used === null ? "—" : format(used));
-  return <div className="runner-metric" title={limit !== null ? `Limit ${configuredDetail}` : "No limit set"}>
+  return <div className="runner-metric" title={`${podMaximum ? "Bunny pod maximum" : "Limit"} ${configured}`}>
     <span className="runner-metric-value">
-      {labelText}
+      {used === null ? `Not reported / ${configured}` : formatUsage(used, limit, format)}
       <LimitAttentionBadge ratio={ratio} metric={metric} />
     </span>
-    {limit !== null
-      ? <MetricTrack metric={metric} label={metric === "cpu" ? "Runner CPU use compared to limit" : "Runner memory use compared to limit"}
-        value={used} limit={limit} format={format} />
-      : <small className="muted">No limit set</small>}
+    {podMaximum && <small className="muted">Bunny maximum</small>}
+    <MetricTrack metric={metric} label={metric === "cpu" ? "Runner CPU use compared to limit" : "Runner memory use compared to limit"}
+      value={used} limit={limit} format={format} />
   </div>;
+}
+
+export function RestartDetail({ container }: { container: ContainerRow["container"] }) {
+  if (!container.restarts) return null;
+  return <small>
+    {container.restartObservedAt !== undefined ? <>Last restart detected <LocalTime value={container.restartObservedAt} /></> : "Restart time unavailable"}
+    {" · "}{container.reason ?? (container.exitCode !== null ? `Exit code ${container.exitCode}` : "Reason unavailable")}
+  </small>;
 }
 
 function SettingsNotice({ open, poolName, children }: { open?: () => void; poolName: string; children: ReactNode }) {
@@ -717,7 +722,6 @@ function AgentState({ row }: { row: ContainerRow }) {
   const { pod, container } = row;
   const lifecycle = resolveRowLifecycle(row);
   const health = rowHealthBadges(row);
-  const enforcement = runnerLimitEnforcement(row);
   const showContainerStatus = pod.id !== "" && !container.ready &&
     lifecycle.state !== "Failed" && lifecycle.state !== "Stopped" &&
     lifecycle.state !== "Pulling image" && lifecycle.state !== "Creating runner" && lifecycle.state !== "Booting";
@@ -725,10 +729,10 @@ function AgentState({ row }: { row: ContainerRow }) {
   return <>
     <div className="state-badges">
       <LifecycleBadge lifecycle={lifecycle} />
-      {enforcement && <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}
       {health.map((badge) => <Badge key={badge.kind} label={badge.label} tone={badge.tone} title={badge.title} />)}
     </div>
     {lifecycle.detail && <small>{lifecycle.detail}</small>}
+    <RestartDetail container={container} />
     {containerLabel && <small title={container.status && container.status !== containerLabel ? container.status : undefined}>{containerLabel}</small>}
   </>;
 }
@@ -749,12 +753,16 @@ const RunnerRow = memo(function RunnerRow({ row, open }: { row: ContainerRow; op
         {row.pod.firstSeenAt !== null && <> · <LiveElapsed since={row.pod.firstSeenAt} prefix="Up" /></>}
       </small>
     </td>
-    <td><span className="runner-size">{size}</span></td>
+    <td>
+      <span className="runner-size">{size === "No limit" ? "Bunny maximum" : size}</span>
+      {enforcement && <small>Limits: {enforcement.status === "unverified" ? "Awaiting limit report"
+        : <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />}</small>}
+    </td>
     <td><AgentState row={row} /></td>
     <td><JobContent agent={shownAgent} lifecycle={lifecycle} /></td>
-    <td><RunnerResourceReading reading={resources.cpu} metric="cpu" enforcement={enforcement} /></td>
-    <td><RunnerResourceReading reading={resources.ram} metric="ram" enforcement={enforcement} /></td>
-    <td>{row.runner.release || <MissingDash reason="Buildkite didn't report a version for this runner" />}</td>
+    <td><RunnerResourceReading reading={resources.cpu} metric="cpu" /></td>
+    <td><RunnerResourceReading reading={resources.ram} metric="ram" /></td>
+    <td>{runnerVersion(row.runner) || "Version not recorded"}</td>
     <td>
       <div className="icon-group icon-group-row">
         <IconButton className="worker-button" icon="info" size="row" hasPopup="dialog" label={`Inspect runner ${row.worker}`}
@@ -827,7 +835,7 @@ export function RunnerTable({ rows, pools, completeCoverage, open, state, onChan
     size: choiceNames(rows.map((row) => runnerSizeLabel(row))),
     region: choiceNames(rows.map((row) => row.pod.region)),
     state: choiceNames(rows.map((row) => row.state)),
-    release: choiceNames(rows.map((row) => row.runner.release).filter(Boolean)),
+    release: choiceNames(rows.map((row) => runnerVersion(row.runner)).filter(Boolean)),
   }), [pools, rows]);
   const activeFilter = useMemo(() => {
     const current = { ...filter };
