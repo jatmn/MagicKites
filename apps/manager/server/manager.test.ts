@@ -6560,6 +6560,9 @@ test("GitHub poll repairs dropped deliveries and revisits jobs behind unchanged 
   cycle++;
   await renewFor(f, 60);
   expect(tags).toEqual([null, null, null, "queued", "in_progress", null]);
+  // The two conditional 304s cost a quarter each. Reading jobs still costs one.
+  expect(f.observe.query("SELECT next_at FROM github_poll_budget").get())
+    .toEqual({ next_at: f.parts.now!() - 60_000 + 1500 });
   await f.post("workflow_job", jobPayload("in_progress", { started_at: "2027-01-15T07:59:00Z", runner_name: "stale" }));
   await f.post("workflow_job", jobPayload("completed", { run_attempt: 1, conclusion: "failure" }));
   expect(rows()).toEqual([
@@ -6675,15 +6678,21 @@ test("GitHub poll follows local pagination and drops in-flight results after a l
   expect(f.observe.query("SELECT last_reconciled_at FROM github_repositories").get()).toEqual({ last_reconciled_at: null });
 });
 
-test("GitHub poll keeps repairing siblings after permission loss and missing job reads without reporting partial success", async () => {
+test("GitHub poll distinguishes a missing job from a repository permission failure", async () => {
   let first = true;
+  let lookups = 0;
   const f = await webhookFixture(async url => {
     if (url.endsWith("/access_tokens")) return pollToken();
     if (url.includes("/team/other/")) return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
     if (url.includes("/runs?")) return Response.json({ workflow_runs: first && url.includes("status=queued") ? [pollRun] : [] });
-    if (url.endsWith("/jobs/123")) return new Response(null, { status: 404 });
+    if (url.endsWith("/jobs/123")) {
+      if (++lookups === 1) return new Response(null, { status: 404 });
+      return Response.json({ ...pollJob, status: "completed", conclusion: "success" });
+    }
     if (url.endsWith("/jobs/124")) return Response.json({ ...pollJob, id: 124, status: "completed", conclusion: "success" });
-    return Response.json({ jobs: [pollJob, { ...pollJob, id: 124 }] });
+    return Response.json({ jobs: [
+      { ...pollJob, status: "in_progress", started_at: arrival }, { ...pollJob, id: 124 },
+    ] });
   });
   f.observe.run("INSERT INTO github_repositories (repository_id,installation_id,full_name,private,enabled) VALUES (1,20,'team/other',1,1)");
   await renewFor(f, 60);
@@ -6692,9 +6701,14 @@ test("GitHub poll keeps repairing siblings after permission loss and missing job
   expect(f.observe.query("SELECT DISTINCT received_at FROM github_jobs").all()).toEqual([{ received_at: firstScan }]);
   first = false;
   await renewFor(f, 60);
-  expect(f.observe.query("SELECT status FROM github_jobs ORDER BY job_id").all()).toEqual([{ status: "queued" }, { status: "completed" }]);
+  expect(f.observe.query("SELECT status FROM github_jobs ORDER BY job_id").all()).toEqual([{ status: "in_progress" }, { status: "completed" }]);
   expect(f.observe.query("SELECT last_reconciled_at FROM github_repositories ORDER BY repository_id").all())
-    .toEqual([{ last_reconciled_at: null }, { last_reconciled_at: firstScan + 60_000 }]);
+    .toEqual([{ last_reconciled_at: null }, { last_reconciled_at: firstScan + 120_000 }]);
+  await renewFor(f, 14 * 60);
+  expect(lookups).toBe(1);
+  await renewFor(f, 60);
+  expect(lookups).toBe(2);
+  expect(f.observe.query("SELECT conclusion FROM github_jobs WHERE job_id = 123").get()).toEqual({ conclusion: "success" });
 });
 
 test("GitHub poll checks overdue jobs before expiry and accepts delayed starts only for local expirations", async () => {
@@ -6717,4 +6731,51 @@ test("GitHub poll checks overdue jobs before expiry and accepts delayed starts o
   expect(rows()[1]).toEqual({ status: "completed", conclusion: "expired" });
   for (const id of [123, 124]) await f.post("workflow_job", jobPayload("in_progress", { id, created_at, started_at }));
   expect(rows()).toEqual([{ status: "completed", conclusion: "cancelled" }, { status: "in_progress", conclusion: null }]);
+});
+
+test("GitHub poll keeps approval waits on idle cadence and wakes for a queued delivery", async () => {
+  let lists = 0;
+  let direct = 0;
+  const waiting = { ...pollJob, status: "waiting", created_at: new Date(1_800_000_000_000 - 2 * 86_400_000).toISOString() };
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) {
+      lists++;
+      return Response.json({ workflow_runs: lists === 1 ? [pollRun] : [] });
+    }
+    if (url.endsWith("/jobs/123")) {
+      direct++;
+      return Response.json(waiting);
+    }
+    return Response.json({ jobs: [waiting] });
+  });
+  await renewFor(f, 120);
+  expect(lists).toBe(4);
+  expect(direct).toBe(1);
+  // Even a takeover scan during the delay skips the direct lookup.
+  await renewFor(f, 60);
+  await f.githubApp.reconcile(f.lease.lease!, true);
+  expect(lists).toBe(6);
+  expect(direct).toBe(1);
+  await renewFor(f, 240);
+  expect(lists).toBe(6);
+  expect(direct).toBe(1);
+  expect(f.observe.query("SELECT status FROM github_jobs").get()).toEqual({ status: "waiting" });
+  await renewFor(f, 60);
+  expect(direct).toBe(2);
+  await f.post("workflow_job", jobPayload("queued", { created_at: arrival }));
+  await renewFor(f, 60);
+  expect(direct).toBe(3);
+});
+
+test("a throttled scan still expires an overdue queue entry", async () => {
+  const f = await webhookFixture(async url => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.includes("/runs?")) return Response.json({ workflow_runs: [pollRun] });
+    return Response.json({ jobs: [{ ...pollJob, created_at: new Date(1_800_000_000_000 - 86_400_000 + 90_000).toISOString() }] });
+  });
+  await renewFor(f, 60);
+  f.observe.run("UPDATE github_repositories SET rate_limited_until = ?", [f.parts.now!() + 120_000]);
+  await renewFor(f, 60);
+  expect(f.observe.query("SELECT conclusion FROM github_jobs").get()).toEqual({ conclusion: "expired" });
 });

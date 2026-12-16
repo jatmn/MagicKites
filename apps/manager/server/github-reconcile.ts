@@ -59,6 +59,11 @@ function pacedFetch(fetch: ProviderFetch, installation: number, batch: (statemen
         throw new Throttled();
       }
     }
+    // Authorized conditional 304s use no primary quota. Retain a quarter
+    // charge to pace even an installation with only unchanged run lists.
+    if (!limited && response.status === 304 && new Headers(init.headers).has("If-None-Match")) {
+      await batch([{ sql: "UPDATE github_poll_budget SET next_at = next_at - 750 WHERE installation_id = $installation", args }]);
+    }
     return response;
   }
   return { request, limited: () => limited };
@@ -102,27 +107,35 @@ export function createGitHubReconciler(options: {
     // A finished run drops off both lists. Absence alone never proves completion.
     const args = { $repo: repository, $installation: installation };
     const [open] = await batch([{
-      sql: `SELECT job_id FROM github_jobs WHERE repository_id = $repo AND installation_id = $installation
-            AND status <> 'completed'`, args,
+      sql: `SELECT job_id, status, received_at FROM github_jobs WHERE repository_id = $repo AND installation_id = $installation
+            AND status <> 'completed' AND (direct_after IS NULL OR direct_after <= {{now}})`, args,
     }]);
-    let missing = false;
     for (const job of open!) {
       const id = Number(job.job_id);
       if (seen.has(id)) continue;
+      // Keep a delayed lookup from postponing a newer webhook transition.
+      const defer = (delay: number): BatchStatement => ({
+        sql: `UPDATE github_jobs SET direct_after = {{now}} + $delay
+              WHERE job_id = $id AND repository_id = $repo AND installation_id = $installation
+                AND status = $status AND received_at = $received`,
+        args: { ...args, $id: id, $status: String(job.status), $received: Number(job.received_at), $delay: delay },
+      });
       try {
-        await batch([save(await reader.job(id))]);
+        const current = await reader.job(id);
+        await batch(current.status === "waiting" && job.status === "waiting"
+          ? [save(current), defer(5 * minute)] : [save(current)]);
       } catch (error) {
         if (!(error instanceof ProviderError) || error.kind !== "not-found") throw error;
-        missing = true; // A deleted run must not prevent us checking later jobs.
+        // Both run lists succeeded. A deleted job should not fail the entire repository.
+        await batch([defer(15 * minute)]);
       }
     }
-    if (missing) throw new ProviderError("not-found", 404);
     await batch([{
       sql: `UPDATE github_repositories SET last_reconciled_at = {{now}}, reconcile_etag = $cache,
               reconcile_after = {{now}} + $interval,
               rate_limited_until = CASE WHEN rate_limited_until > {{now}} THEN rate_limited_until END
             WHERE repository_id = $repo`,
-      args: { $repo: repository, $cache: JSON.stringify(cache), $interval: runs.size || open!.length ? minute : 5 * minute },
+      args: { $repo: repository, $cache: JSON.stringify(cache), $interval: runs.size ? minute : 5 * minute },
     }, {
       sql: `UPDATE github_poll_budget SET strikes = 0 WHERE installation_id = $installation AND NOT EXISTS
             (SELECT 1 FROM github_repositories WHERE installation_id = $installation AND rate_limited_until > {{now}})`,
@@ -142,7 +155,8 @@ export function createGitHubReconciler(options: {
                 AND other.rate_limited_until > {{now}})
               AND ($force OR reconcile_after IS NULL OR reconcile_after <= {{now}} OR EXISTS (
                 SELECT 1 FROM github_jobs j WHERE j.repository_id = r.repository_id AND j.installation_id = r.installation_id
-                AND j.status <> 'completed'))
+                AND j.status <> 'completed' AND j.status <> 'waiting'
+                AND (j.direct_after IS NULL OR j.direct_after <= {{now}})))
             ORDER BY last_reconciled_at, r.repository_id`,
       args: { $force: Number(force) },
     }]);

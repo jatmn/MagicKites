@@ -238,7 +238,7 @@ export function computeAlerts(input: {
       severity: "warning",
       link: "#/settings",
       eventFingerprint: String(facts.githubStale),
-      message: `GitHub job reconciliation is over 15 minutes behind for ${facts.githubStale} enabled ${facts.githubStale === 1 ? "repository" : "repositories"}. Check App access and API limits.`,
+      message: `GitHub job reconciliation is over 15 minutes behind for ${facts.githubStale} enabled ${facts.githubStale === 1 ? "repository" : "repositories"}. Check App access, API limits and the number of enabled repositories per installation.`,
     });
   }
   const startupFailure = input.inventoryStartupFailure;

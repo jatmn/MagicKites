@@ -15,6 +15,7 @@ CREATE TABLE github_poll_budget (
 ) STRICT;
 
 ALTER TABLE github_jobs ADD COLUMN status_at INTEGER;
+ALTER TABLE github_jobs ADD COLUMN direct_after INTEGER;
 UPDATE github_jobs SET status_at = created_at WHERE status IN ('queued', 'waiting');
 CREATE INDEX github_jobs_open ON github_jobs (repository_id, installation_id, job_id) WHERE status <> 'completed';
 CREATE INDEX github_jobs_expiry ON github_jobs (coalesce(created_at, received_at)) WHERE status = 'queued';

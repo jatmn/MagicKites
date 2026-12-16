@@ -41,7 +41,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
               AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
-            received_at = excluded.received_at, status = excluded.status,
+            received_at = excluded.received_at, status = excluded.status, direct_after = NULL,
             conclusion = CASE WHEN conclusion = 'expired' THEN excluded.conclusion ELSE coalesce(excluded.conclusion, conclusion) END,
             status_at = coalesce(excluded.status_at, status_at),
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
@@ -56,6 +56,7 @@ export function recordJob(job: WorkflowJob): BatchStatement {
             AND (status = excluded.status OR status = 'waiting' OR excluded.status = 'completed'
                  OR ((status = 'queued' OR conclusion = 'expired') AND excluded.status = 'in_progress'))
             AND (status <> excluded.status OR status_at IS NOT excluded.status_at OR labels <> excluded.labels
+                 OR (direct_after IS NOT NULL AND excluded.status IN ('queued', 'in_progress'))
                  OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
                  OR runner_name IS NOT coalesce(excluded.runner_name, runner_name)
                  OR (run_attempt IS NULL AND excluded.run_attempt IS NOT NULL)
