@@ -2,6 +2,7 @@ import { poolCapabilities, type PoolScopes } from "./settings.ts";
 /** Pure view-model types and helpers for live running jobs, the waiting queue, and recent failed/canceled jobs. */
 
 export type WaitingReason =
+  | "Waiting in Buildkite"
   | "All runners busy"
   | "Starting a runner"
   | "Pool at its maximum runners"
@@ -55,6 +56,11 @@ export interface WaitingJobView {
   poolName: string | null;
   queue: string | null;
   agentQueryRules: readonly string[];
+  source?: "buildkite" | "github";
+  receiptId?: number;
+  providerOnly?: boolean;
+  priorityEnabled?: boolean;
+  prioritySource?: string;
   priority: number;
   position: number;
   queuedAt: number | null;
@@ -150,6 +156,7 @@ export function waitingReasonTone(reason: WaitingReason): "critical" | "attentio
     case "Over budget":
     case "No pool matches this job's tags":
       return "critical";
+    case "Waiting in Buildkite":
     case "Pool intake paused":
     case "Pool at its maximum runners":
       return "attention";

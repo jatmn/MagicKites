@@ -22,8 +22,8 @@ export function createWorkOrders(options: {
   const { store } = options;
   // Coalesce concurrent polls. Only apply each shared Jobs cache entry once.
   let synced: { snapshot: BuildkiteLiveJobsSnapshot; fence: number; done: Promise<void> } | undefined;
-  async function refresh(lease: LeaseIdentity) {
-    const snapshot = await options.readLiveJobs();
+  async function refresh(lease: LeaseIdentity, live?: BuildkiteLiveJobsSnapshot) {
+    const snapshot = live ?? await options.readLiveJobs();
     if (!snapshot) throw new Error("Buildkite unavailable");
     if (synced?.snapshot === snapshot && synced.fence === lease.fence) return synced.done;
     const done = syncBuildkiteJobs(store, lease, snapshot).catch(error => {

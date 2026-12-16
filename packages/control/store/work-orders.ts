@@ -1,5 +1,5 @@
 import type { BuildkiteLiveJobsSnapshot } from "../../providers/buildkite.ts";
-import { GuardFailedError, leaseGuard, type BatchRunner } from "./batch.ts";
+import { GuardFailedError, guard, leaseGuard, type BatchRunner } from "./batch.ts";
 import type { LeaseIdentity } from "./contracts.ts";
 import { runnerGuard, type RunnerProof } from "./runner-credentials.ts";
 
@@ -53,6 +53,71 @@ const accepting = `coalesce(r.supervisor_paused_at + r.supervisor_pause_minutes 
   AND (SELECT kind FROM operations WHERE pool_id = p.pool_id AND kind IN ('pause-intake', 'resume-intake')
        ORDER BY coalesce(activity_at, finished_at, next_at) DESC, rowid DESC LIMIT 1) IS NOT 'pause-intake'`;
 
+// Use the adapter clock for both the Jobs page and reservation transaction.
+// A receipt ages once, regardless of how many refreshes or retries it sees.
+const waitingQueue = `SELECT *, base_priority + coalesce({{now}} > age_at, 0) AS priority
+                      FROM queue_priorities WHERE state = 'waiting'`;
+const queueOrder = "j.priority DESC, j.order_at, j.order_seq, j.order_offset";
+
+export async function waitingOrders(store: BatchRunner, pools: string[]) {
+  const [jobs] = await store.runBatch([{
+    sql: `SELECT j.*, g.run_id, g.workflow, g.label, r.full_name
+          FROM (${waitingQueue}) j
+          LEFT JOIN github_jobs g ON j.source = 'github' AND g.job_id = j.external_id
+          LEFT JOIN github_repositories r ON r.repository_id = g.repository_id
+          WHERE j.pool_id IN (SELECT value FROM json_each($pools))
+          ORDER BY j.pool_id, ${queueOrder}`,
+    args: { $pools: JSON.stringify(pools) },
+  }]);
+  return jobs!;
+}
+
+export async function moveWaitingOrder(store: BatchRunner, poolId: string, receiptId: number,
+  direction: "up" | "down" | "top", actor: number) {
+  const queue = `SELECT json_group_array(json_array(id, priority, base_priority, order_at, order_seq, order_offset)) AS snapshot
+                 FROM (SELECT * FROM (${waitingQueue}) j WHERE pool_id = $pool AND priority_enabled
+                       ORDER BY ${queueOrder})`;
+  const [rows] = await store.runBatch([{ sql: queue, args: { $pool: poolId } }]);
+  const snapshot = String(rows![0]!.snapshot);
+  const jobs = (JSON.parse(snapshot) as number[][]).map(([id, priority, base, at, seq, offset]) => ({
+    id: id!, priority: priority!, base: base!, at: at!, seq: seq!, offset: offset!,
+  }));
+  const index = jobs.findIndex(job => job.id === receiptId);
+  if (index < 0) return null;
+  const step = direction === "down" ? 1 : -1;
+  const target = direction === "top" ? 0 : index + step;
+  const current = jobs[index]!;
+  if (!jobs[target] || target === index) {
+    return { moved: false, oldPosition: index + 1, newPosition: index + 1, priority: current.priority };
+  }
+
+  // Natural receipts occupy offset zero at their own FIFO position. Insert
+  // beside the target, moving only existing manual offsets away from zero.
+  // Copy the unaged priority and order time together so the two positions
+  // age at the same instant, even if the target already has its increment.
+  const neighbor = jobs[target]!;
+  const side = Math.sign(neighbor.offset) || step;
+  const offset = neighbor.offset + (side === step ? step : 0);
+  const position = { $pool: poolId, $at: neighbor.at, $seq: neighbor.seq, $offset: offset };
+  try {
+    await store.runBatch([
+      guard("queue", `(${queue}) = $snapshot`, { $pool: poolId, $snapshot: snapshot }),
+      { sql: `UPDATE queue_receipts SET manual_offset = manual_offset + $side
+              WHERE manual_pool_id = $pool AND manual_order_at = $at AND manual_order_seq = $seq
+                AND manual_offset * $side >= $offset * $side`,
+        args: { ...position, $side: side } },
+      { sql: `UPDATE queue_receipts SET manual_priority = $base, priority_set_by = $actor, manual_pool_id = $pool,
+                manual_order_at = $at, manual_order_seq = $seq, manual_offset = $offset
+              WHERE id = $id`,
+        args: { ...position, $base: neighbor.base, $actor: actor, $id: receiptId } },
+    ]);
+  } catch (error) {
+    if (error instanceof GuardFailedError && error.guard === "queue") return null;
+    throw error;
+  }
+  return { moved: true, oldPosition: index + 1, newPosition: target + 1, priority: neighbor.priority };
+}
+
 export async function reserveOrder(store: BatchRunner, lease: LeaseIdentity, proof: RunnerProof, backend: string) {
   const claim = crypto.randomUUID();
   const [, , , , rows] = await store.runBatch([
@@ -61,13 +126,12 @@ export async function reserveOrder(store: BatchRunner, lease: LeaseIdentity, pro
     { sql: `INSERT INTO runner_claims (claim_id, runner_id, pool_id, job_id, repository_id, claimed_at, expires_at, jit_runner_name)
             SELECT $claim, r.runner_id, r.pool_id, j.id, j.repository_id, {{now}}, {{now}} + ${startWindow},
               CASE WHEN j.source = 'github' THEN 'mk-' || $claim END
-            FROM runners r JOIN pools p USING (pool_id) JOIN dispatch_queue j USING (pool_id)
+            FROM runners r JOIN pools p USING (pool_id) JOIN (${waitingQueue}) j USING (pool_id)
             WHERE r.runner_id = $runnerId AND p.routing_backend = $backend AND ${accepting}
-              AND j.state = 'waiting'
               AND NOT EXISTS (SELECT 1 FROM queue_receipts q WHERE q.id = j.id AND q.retry_after > {{now}})
               AND NOT EXISTS (
                 SELECT 1 FROM runner_claims WHERE runner_id = r.runner_id AND finished_at IS NULL)
-            ORDER BY j.arrived_at, j.received_seq, j.source, j.external_id LIMIT 1`,
+            ORDER BY ${queueOrder} LIMIT 1`,
       args: { $claim: claim, $runnerId: proof.runnerId, $backend: backend } },
     { sql: `SELECT c.claim_id, c.jit_runner_name, c.repository_id, q.buildkite_id AS external_id,
               CASE WHEN g.unique_label IS NULL THEN g.matched_labels

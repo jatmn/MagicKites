@@ -6971,6 +6971,201 @@ async function dispatchFixture(onJit?: () => void, remove?: (url: string) => Res
   return { ...f, a: await runner("a"), b: await runner("b"), registrations, deletions, labels, postJob };
 }
 
+test("pool priority orders GitHub and Buildkite together in Jobs and supervisor claims", async () => {
+  const f = await dispatchFixture();
+  const edit = await sessionWithCsrf(f.send);
+  const read = async (path: string) => (await f.send(path, { headers: edit({}).headers })).json();
+  const settings = async (fields: object) => {
+    const { routes, revision } = await read(appSettings);
+    return (await f.send(appSettings, edit({ ...routes[0], action: "routing", revision, ...fields }))).status;
+  };
+  expect((await read(appSettings)).routes[0]).toMatchObject({
+    priorityEnabled: false, honorBuildkitePriority: false, priorityAgingMinutes: null,
+  });
+  expect(await settings({ priorityAgingMinutes: -1 })).toBe(400);
+  expect(await settings({ labelSets: [["self-hosted", "magickites-priority-low"]] })).toBe(400);
+  const created_at = new Date(f.parts.now!() - 8000).toISOString();
+  await f.postJob(130, "queued", { created_at, labels: [...f.labels, "magickites-priority-low"] });
+  await f.postJob(126, "queued", { created_at });
+  await f.postJob(140, "queued", { labels: [...f.labels, "MagicKites-priority-high"] });
+  const client = new BuildkiteReadClient({ organization: "org", token: "fixture", fetch: async url =>
+    Response.json(url.searchParams.get("state[]") === "scheduled" ? [{
+      id: agentId, number: 1, pipeline: { slug: "ci" }, jobs: [
+        { id: jobId, state: "scheduled", agent_query_rules: ["queue=ci-linux"], priority: 7, runnable_at: created_at },
+      ],
+    }] : []) });
+  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  f.parts.buildkiteWrite.createQueueAgentToken = async () => "fixture";
+  const providerWrite = mock(async () => { throw new Error("Unexpected provider priority write"); });
+  f.parts.buildkiteWrite.reprioritizeJob = providerWrite;
+  f.advance(6000);
+  const queue = async () => (await read("/v1/jobs?pool=pool-a")).waiting;
+  const ids = async () => (await queue()).map((job: { id: string }) => job.id);
+  const move = async (receiptId: number, direction: string, poolId = "pool-a") =>
+    f.send("/v1/jobs/reorder", edit({ receiptId, direction, poolId }));
+  expect(await ids()).toEqual(["130", "126", jobId, "140"]);
+  const low = (await queue())[0].receiptId;
+  expect((await move(low, "down")).status).toBe(409);
+  expect(await settings({ priorityEnabled: true })).toBe(200);
+  expect(await ids()).toEqual(["140", "126", jobId, "130"]);
+  expect(await settings({ honorBuildkitePriority: true })).toBe(200);
+  expect(await ids()).toEqual([jobId, "140", "126", "130"]);
+  const bk = (await queue())[0].receiptId;
+  expect((await f.send("/v1/jobs/reorder", edit({ jobId, pipelineSlug: "ci", buildNumber: 1, direction: "down" }))).status).toBe(409);
+  expect((await move(low, "top", "pool-b")).status).toBe(409);
+  expect((await move(bk, "down")).status).toBe(200);
+  expect(await ids()).toEqual(["140", jobId, "126", "130"]);
+  expect((await move(low, "up")).status).toBe(200);
+  expect(await ids()).toEqual(["140", jobId, "130", "126"]);
+  expect((await move(low, "top")).status).toBe(200);
+  f.advance(6000);
+  expect(await ids()).toEqual(["130", "140", jobId, "126"]);
+  expect(f.observe.query("SELECT priority_source, priority_set_by FROM routed_jobs WHERE id = ?").get(low))
+    .toEqual({ priority_source: "manual", priority_set_by: 1234 });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toContain("magickites-priority-low");
+  expect((await move(low, "down")).status).toBe(409);
+  expect(providerWrite).not.toHaveBeenCalled();
+});
+
+test("moving one receipt in a FIFO tie preserves ordinary priority for later GitHub arrivals", async () => {
+  const f = await dispatchFixture();
+  f.observe.run("UPDATE pools SET priority_enabled = 1 WHERE pool_id = 'pool-a'");
+  const edit = await sessionWithCsrf(f.send);
+  const queue = async () => (await (await f.send("/v1/jobs?pool=pool-a", { headers: edit({}).headers })).json()).waiting;
+  const ids = async () => (await queue()).map((row: { id: string }) => Number(row.id));
+  for (const id of [101, 102, 103, 104, 105, 106]) await f.postJob(id);
+  const receiptId = (await queue())[5].receiptId;
+  const move = await f.send("/v1/jobs/reorder", edit({ poolId: "pool-a", receiptId, direction: "up" }));
+  expect(move.status).toBe(200);
+  expect(await ids()).toEqual([101, 102, 103, 104, 106, 105]);
+  expect(f.observe.query("SELECT github_id FROM queue_receipts WHERE priority_set_by IS NOT NULL").all())
+    .toEqual([{ github_id: 106 }]);
+  await f.postJob(107, "queued", { labels: [...f.labels, "magickites-priority-high"] });
+  expect(await ids()).toEqual([107, 101, 102, 103, 104, 106, 105]);
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toContain("magickites-priority-high");
+  f.observe.run("UPDATE pools SET priority_enabled = 0 WHERE pool_id = 'pool-a'");
+  expect(await ids()).toEqual([101, 102, 103, 104, 105, 106]);
+});
+
+test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visible outside dispatch", async () => {
+  const f = await dispatchFixture();
+  f.observe.run("UPDATE pools SET routing_backend = 'shared' WHERE pool_id = 'pool-b'");
+  const edit = await sessionWithCsrf(f.send);
+  const client = new BuildkiteReadClient({ organization: "org", token: "fixture", fetch: async url =>
+    Response.json(url.searchParams.get("state[]") === "scheduled" ? [{
+      id: agentId, number: 1, pipeline: { slug: "ci" }, jobs: [
+        { id: jobId, state: "scheduled", agent_query_rules: ["queue=other"], priority: 0, runnable_at: new Date(f.parts.now!()).toISOString() },
+        { id: queueId, state: "scheduled", agent_query_rules: ["queue=ci-linux", "gpu=true"], priority: 9, runnable_at: new Date(f.parts.now!()).toISOString() },
+      ],
+    }] : []) });
+  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  await f.postJob(123);
+  f.advance(6000);
+  const queue = async (path: string) => (await (await f.send("/v1/jobs" + path, { headers: edit({}).headers })).json()).waiting;
+  const all = await queue("");
+  expect(all).toContainEqual(expect.objectContaining({ id: jobId, poolId: "pool-b", receiptId: expect.any(Number) }));
+  const scoped = await queue("?pool=pool-a");
+  expect(scoped.map((row: { id: string }) => row.id)).toEqual(["123", queueId]);
+  expect(scoped[1]).toMatchObject({ source: "buildkite", providerOnly: true, waitingReason: "Waiting in Buildkite" });
+  expect(scoped[1].receiptId).toBeUndefined();
+  expect(f.observe.query("SELECT id FROM queue_receipts WHERE buildkite_id = ?").get(queueId)).toBeNull();
+  expect((await queue("?pool=pool-b")).map((row: { id: string }) => row.id)).toEqual([jobId]);
+});
+
+for (const targetAge of [59_000, 61_000]) {
+  test(`GitHub manual priority stays beside a target aged ${targetAge}ms across both aging thresholds`, async () => {
+    const f = await dispatchFixture();
+    f.observe.run("UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'");
+    const edit = await sessionWithCsrf(f.send);
+    const queue = async () => (await (await f.send("/v1/jobs?pool=pool-a", { headers: edit({}).headers })).json()).waiting;
+    const now = f.parts.now!();
+    const movedAt = now - 57_000;
+    await f.postJob(110, "queued", { created_at: new Date(now - targetAge).toISOString() });
+    await f.postJob(111, "queued", { created_at: new Date(movedAt).toISOString(),
+      labels: [...f.labels, "magickites-priority-low"] });
+    const receiptId = (await queue())[1].receiptId;
+    const move = await f.send("/v1/jobs/reorder", edit({ poolId: "pool-a", receiptId, direction: "up" }));
+    expect(move.status).toBe(200);
+    const check = async (priority: number) => {
+      expect(await queue()).toMatchObject([
+        { id: "111", priority, prioritySource: "manual", queuedAt: movedAt },
+        { id: "110", priority, prioritySource: "default", queuedAt: now - targetAge },
+      ]);
+    };
+    await check(targetAge > 60_000 ? 1 : 0);
+    f.advance(1500);
+    await check(1);
+    f.advance(2000);
+    await check(1);
+    expect((await f.a()).status).toBe(200);
+    expect(f.registrations[0]?.labels).toContain("magickites-priority-low");
+  });
+}
+
+test("GitHub priority ages once, keeps ordinary jobs eligible, and preserves JIT labels", async () => {
+  const f = await dispatchFixture();
+  f.observe.run("UPDATE pools SET priority_enabled = 1, priority_aging_minutes = 1 WHERE pool_id = 'pool-a'");
+  await f.postJob(121, "queued", { labels: [...f.labels, "magickites-priority-low"],
+    created_at: new Date(f.parts.now!() - 180_000).toISOString() });
+  await f.postJob(122);
+  await f.postJob(123, "queued", { labels: [...f.labels, "magickites-priority-high"] });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toContain("magickites-priority-high");
+  expect((await f.b()).status).toBe(200);
+  expect(f.registrations[1]?.labels).toContain("magickites-priority-low");
+});
+
+test("GitHub priority cannot promote a held job or bypass an overlapping hold", async () => {
+  const f = await dispatchFixture();
+  const edit = await sessionWithCsrf(f.send);
+  const read = async (path: string) => (await f.send(path, { headers: edit({}).headers })).json();
+  const { routes, revision } = await read(appSettings);
+  const updated = await f.send(appSettings, edit({ ...routes[0], revision, action: "routing",
+    priorityEnabled: true, forkPolicy: "require-approval" }));
+  expect((await updated.json()).routes[0]).toMatchObject({ priorityEnabled: true, forkPolicy: "require-approval" });
+  const labels = [...f.labels, "magickites-priority-high"];
+  const fields = { run_id: 457, labels };
+  await f.postJob(120, "waiting", fields);
+  const held = async () => (await read(heldPath)).jobs.find((row: { id: number }) => row.id === 120);
+  expect(await held()).toMatchObject({ reason: "github-waiting" });
+  const state = () => f.observe.query("SELECT state, priority, priority_source, policy_result, approved_by FROM routed_jobs WHERE external_id = '120'").get();
+  expect(state()).toMatchObject({ state: "github-waiting", priority: 1, priority_source: "label" });
+  await f.postJob(120, "queued", fields);
+  const pending = await held();
+  expect(pending.reason).toBe("needs-approval");
+  expect(state()).toMatchObject({ state: "approval", policy_result: "needs-approval" });
+  await f.postJob(121, "queued", { labels });
+  expect((await f.send("/v1/jobs/reorder", edit({ poolId: "pool-a", receiptId: pending.receipt, direction: "top" }))).status).toBe(409);
+  expect((await f.a()).status).toBe(204);
+  expect((await f.send(heldPath, edit({ ...pending, action: "approve" }))).status).toBe(200);
+  expect(state()).toEqual({ state: "waiting", priority: 1, priority_source: "label", policy_result: "allowed", approved_by: 1234 });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toContain("magickites-priority-high");
+});
+
+test("priority labels preserve strict GitHub matching, subset holds and the 100-label limit", async () => {
+  const f = await dispatchFixture();
+  f.observe.run(`UPDATE pools SET routing_backend = 'github', org_slug = NULL, cluster_id = NULL, queue_id = NULL,
+      queue_key = NULL, encrypted_agent_token = NULL, strict_fifo = 1, priority_enabled = 1 WHERE pool_id = 'pool-a'`);
+  const labels = Array.from({ length: 98 }, (_, i) => `label-${i}`);
+  f.observe.run("UPDATE pool_label_route_settings SET labels_json = ? WHERE pool_id = 'pool-a'", [JSON.stringify(labels)]);
+  const high = "magickites-priority-high";
+  const unique = "magickites-job-123";
+  await f.postJob(123, "queued", { labels: [...labels, high, unique] });
+  await f.postJob(124, "queued", { labels: [labels[0], high] });
+  expect((await f.a()).status).toBe(204);
+  await f.postJob(124, "completed", { conclusion: "cancelled", completed_at: new Date(f.parts.now!()).toISOString() });
+  expect((await f.a()).status).toBe(200);
+  expect(f.registrations[0]?.labels).toEqual([...labels, high, unique]);
+  labels.push("one-too-many");
+  f.observe.run("UPDATE pool_label_route_settings SET labels_json = ? WHERE pool_id = 'pool-a'", [JSON.stringify(labels)]);
+  await f.postJob(125, "queued", { labels: [...labels, high, "magickites-job-125"] });
+  expect((await f.b()).status).toBe(204);
+  expect(f.registrations).toHaveLength(1);
+});
+
 test("supervisor FIFO claims the earlier shared job, fences both runners and reconciles the actual GitHub start", async () => {
   const f = await dispatchFixture();
   const tokens: Record<string, unknown>[] = [];

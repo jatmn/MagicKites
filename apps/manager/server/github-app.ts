@@ -85,7 +85,7 @@ export function createGitHubApp(options: {
       const changes: BatchStatement[] = [admin];
       if (body.action === "routing") {
         const routing = routeChanges(body);
-        if (!routing) return failure(400, "Check pool order, label sets and allowed repositories.");
+        if (!routing) return failure(400, "Check pool order, label sets, priority and allowed repositories.");
         changes.push(...routing);
       } else if (body.action === "repository") {
         if (!id(body.id) || typeof body.enabled !== "boolean" ||
