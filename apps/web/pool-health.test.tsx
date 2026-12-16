@@ -79,8 +79,10 @@ test("the live directory renders before history, then list and detail link both 
     expect(html).toContain("0 s / 4 s");
     expect(html).toContain("3 passed, 1 failed, 1 canceled");
     expect(html).toContain('fill="var(--error)"');
-    const links = [...html.matchAll(/href="(#\/analytics\/jobs\?pool=a%26b[^"]+)"/g)];
-    expect(links).toHaveLength(2);
+    // Pool detail also links the two wait percentile tiles to the same Jobs view.
+    const links = [...html.matchAll(/<a [^>]*href="(#\/analytics\/jobs\?pool=a%26b[^"]+)"[^>]*>([\s\S]*?)<\/a>/g)];
+    expect(links).toHaveLength(html === detail ? 4 : 2);
+    expect(links.filter(([, , contents]) => contents!.includes("<svg"))).toHaveLength(2);
     for (const [, href] of links) expect(parseDashboardRoute(href!.replaceAll("&amp;", "&")))
       .toEqual({ section: "history", tab: "jobs", poolId: a.poolId, period: "7d" });
   }
