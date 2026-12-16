@@ -1356,7 +1356,6 @@ export function createFleetReader(sources: FleetSources) {
             ? { routingBackend: pool.routingBackend }
             : {}),
           region: pool.region,
-          ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
           ...(pool.runnerResources
             ? {
                 resourceLimits: pool.runnerResources.limits,

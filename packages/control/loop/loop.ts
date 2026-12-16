@@ -44,10 +44,8 @@ import {
   isImageDigestPin,
   planPodScaling,
   planRunnerPacking,
-  resolvePoolReleasePin,
   type PodPackingLimits,
   type PodScalingDecision,
-  type RunnerImageVariantMap,
   type RunnerPackingPlan,
   type RunningPodContainerState,
   type RunningPodState,
@@ -123,8 +121,6 @@ export interface LoopDependencies {
   writesEnabled: boolean;
   /** BK_BUNNY_VERIFIED. Reductions and refreshes retire runners, which needs every retirement pilot check. */
   verified: ReadonlySet<PilotGate>;
-  /** Optional per-variant runner image overrides (`BK_BUNNY_VARIANT_IMAGES_JSON`). */
-  runnerImageVariants?: RunnerImageVariantMap;
   now(): number;
   log?: (event: string, detail?: Record<string, string | number>) => void;
 }
@@ -200,13 +196,6 @@ interface Observed {
 }
 
 const evictedStatusPattern = /evict/i;
-
-function effectiveLoopPoolDigest(
-  pool: LoopPool,
-  variantImages?: RunnerImageVariantMap,
-): string | null {
-  return resolvePoolReleasePin(pool, variantImages);
-}
 
 type BunnyOverview = Awaited<ReturnType<BunnyClient["getOverview"]>>;
 type BunnyApp = Awaited<ReturnType<BunnyClient["getApp"]>>;
@@ -639,10 +628,7 @@ async function observe(
   const driftedRunners: Observed["driftedRunners"] = new Map();
   // A restarted reporter or a lost renewal response can leave only a superseded
   // bootstrap token. Expiry on the store clock is definitive even without pod metrics.
-  const expectedDigest = effectiveLoopPoolDigest(
-    pool,
-    deps.runnerImageVariants,
-  );
+  const expectedDigest = pool.imageDigest;
   if (deps.telemetryUrl && expectedDigest !== null) {
     for (const runner of pool.runners) {
       if (
@@ -1381,7 +1367,7 @@ async function passPool(
     // A pool sized by hand still moves to its new release, one replacement at a time.
     const upgradable =
       !active &&
-      outdatedRunners(pool, observed, deps.runnerImageVariants).length > 0 &&
+      outdatedRunners(pool, observed).length > 0 &&
       deps.writesEnabled &&
       !missingPilotGates(deps.verified).length &&
       observed.activity.complete &&
@@ -1831,7 +1817,7 @@ async function passPool(
           : atSteady.target;
       })();
       const stale =
-        staleUpgrade(active, pool, deps.runnerImageVariants) ||
+        staleUpgrade(active, pool) ||
         (!active.finished &&
           active.initiatorType === "system" &&
           (active.kind === "replace-runner"
@@ -1960,7 +1946,7 @@ async function passPool(
         target,
       };
     } else if (
-      outdatedRunners(pool, observed, deps.runnerImageVariants).length &&
+      outdatedRunners(pool, observed).length &&
       deps.writesEnabled &&
       !missing.length &&
       observed.activity.complete &&
@@ -2262,7 +2248,6 @@ async function stopWithoutPolicy(
 function staleUpgrade(
   active: NonNullable<LoopPool["activeCapacityOperation"]>,
   pool: LoopPool,
-  variantImages?: RunnerImageVariantMap,
 ): boolean {
   if (
     active.finished ||
@@ -2280,7 +2265,7 @@ function staleUpgrade(
     active.step !== "smoke" &&
     recorded.upgrade === true &&
     digest !== undefined &&
-    digest !== effectiveLoopPoolDigest(pool, variantImages)
+    digest !== pool.imageDigest
   );
 }
 
@@ -2446,12 +2431,8 @@ async function replaceUnhealthySidecarRunner(
 }
 
 /** Runners needing a guarded rollout for a release, sidecar or manager domain change. */
-function outdatedRunners(
-  pool: LoopPool,
-  observed?: Observed,
-  variantImages?: RunnerImageVariantMap,
-) {
-  const expectedDigest = effectiveLoopPoolDigest(pool, variantImages);
+function outdatedRunners(pool: LoopPool, observed?: Observed) {
+  const expectedDigest = pool.imageDigest;
   return pool.imageDigest === null
     ? []
     : pool.runners.filter(
@@ -2478,11 +2459,9 @@ async function upgrade(
   fleetOccupied: number,
   now: number,
 ): Promise<PassDecision> {
-  const candidate = outdatedRunners(
-    pool,
-    observed,
-    deps.runnerImageVariants,
-  ).find(({ runnerId }) => observed.idleRunners.has(runnerId));
+  const candidate = outdatedRunners(pool, observed).find(({ runnerId }) =>
+    observed.idleRunners.has(runnerId),
+  );
   if (!candidate)
     return { poolId: pool.poolId, outcome: "upgrade-waiting-for-idle" };
   // Every replacement creates a runner, retiring first or not, so a budget that stops growth stops the upgrade.
@@ -2529,7 +2508,7 @@ async function upgrade(
   if (!room && !retireFirst)
     return { poolId: pool.poolId, outcome: "upgrade-waiting-for-room" };
   // The operation names the release it moves to, so a later release change supersedes it.
-  const targetDigest = effectiveLoopPoolDigest(pool, deps.runnerImageVariants);
+  const targetDigest = pool.imageDigest;
   const submitted = await submit(
     deps,
     lease,

@@ -9,10 +9,7 @@ import { createFleetRoutes } from "../manager/fleet/routes.ts";
 import { createOperationRoutes } from "../manager/server/operations.ts";
 import { createPolicyRoutes } from "../manager/server/policies.ts";
 import { createPool } from "../../packages/control/store/operations.ts";
-import {
-  defaultPodResourceCeiling,
-  RUNNER_IMAGE_VARIANTS,
-} from "../../packages/control/store/runner-resources.ts";
+import { defaultPodResourceCeiling } from "../../packages/control/store/runner-resources.ts";
 import { SqliteControlStore } from "../../packages/control/store/sqlite.ts";
 import {
   bunnyKeyRotationRunbookUrl,
@@ -37,12 +34,10 @@ import {
   type PowerControls,
 } from "./fleet-view.tsx";
 import {
-  ImageVariantSection,
   Override,
   PoolBurstinessCard,
   PoolSettingsHeader,
   refusal,
-  resolveSelectedImageVariant,
   SaveStatus,
   Scaling,
   ScalingLimits,
@@ -50,7 +45,10 @@ import {
   type PoolPowerBridge,
   type PoolPowerSnapshot,
 } from "./pool-settings.tsx";
-import { RunnerConfiguration } from "./pool-configuration.tsx";
+import {
+  RunnerConfiguration,
+  type Configuration,
+} from "./pool-configuration.tsx";
 import { resetQueries } from "./queries.ts";
 import {
   policyFromFields,
@@ -1612,39 +1610,21 @@ test("Runner setup shows the saved GitHub route without queue or token fields", 
   expect(html).not.toContain('name="agentToken"');
 });
 
-test("PoolSettings ImageVariantSection and RunnerConfiguration render all image variants, default to Base, and submit changes", async () => {
-  const pool = await poolRoutes(2);
-  const initialSettings = await pool.settings();
-  expect(initialSettings.imageVariant).toBeUndefined();
-
-  // PoolSettings ImageVariantSection renders all variants and defaults to Base (default).
-  const settingsHtml = renderToStaticMarkup(
-    <ImageVariantSection
-      current={initialSettings}
-      enabled
-      save={async () => {}}
-      status={null}
-    />,
-  );
-  expect(settingsHtml).toContain('name="imageVariant"');
-  expect(settingsHtml).toMatch(
-    /<option value="base" selected="">Base \(default\) — Standard Linux runner image<\/option>/,
-  );
-  for (const variant of RUNNER_IMAGE_VARIANTS) {
-    expect(settingsHtml).toContain(`<option value="${variant.id}"`);
-    expect(settingsHtml).toContain(variant.workload);
-  }
-  expect(settingsHtml).toContain("Save image variant");
-
-  // RunnerConfiguration renders the same variant picker with the pool's saved variant selected.
-  const configHtml = renderToStaticMarkup(
+function renderRunnerSetup(configuration: Partial<Configuration> = {}) {
+  return renderToStaticMarkup(
     <RunnerConfiguration
       poolId="pool-a"
       session={{
         csrfToken: "tok",
         capabilities: {
           installation: [],
-          pool: ["set-runner-resources", "set-runner-name-pattern"],
+          pool: [
+            "set-runner-resources",
+            "set-runner-name-pattern",
+            "set-pool-region",
+            "change-pool-queue",
+            "change-agent-token",
+          ],
         },
       }}
       onSaved={() => {}}
@@ -1659,169 +1639,41 @@ test("PoolSettings ImageVariantSection and RunnerConfiguration render all image 
           clusterId: "cluster",
           queueId: "queue",
           queueKey: "ci-linux",
-          imageVariant: "rust",
+          ...configuration,
         },
       }}
     />,
   );
-  expect(configHtml).toContain('name="imageVariant"');
-  expect(configHtml).toMatch(
-    /<option value="rust" selected="">Rust — Base image with Rust and Cargo preinstalled<\/option>/,
-  );
-  expect(configHtml).toContain(
-    "Rust crates, Cargo builds, Clippy checks, and workspace test suites.",
-  );
+}
 
-  // Submitting an image variant update through PUT /v1/pools/pool-a/configuration persists and appears in GET /settings.
-  const directory = mkdtempSync(join(tmpdir(), "pool-settings-variant-"));
-  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const store = new SqliteControlStore(
-    join(directory, "store.sqlite"),
-    undefined,
-    { synchronous: "OFF" },
-  );
-  cleanup.push(() => store.close());
-  store.applyMigrations(store.claimLease("pool-settings-variant", 60_000)!);
-  await createPool(store, {
-    poolId: "pool-a",
-    orgSlug: "org",
-    clusterId: "cluster",
-    queueId: "queue",
-    queueKey: "ci-linux",
-    region: "DE",
-    registryId: "1",
-    namePattern: "ci-%02d",
-    encryptedAgentToken: new Uint8Array([1]),
-    desiredVersion: "0.2.0",
-    image: {
-      namespace: "jatmn",
-      name: "runner",
-      digest: `sha256:${"b".repeat(64)}`,
-    },
-    adminCeiling: 2,
-    actorId: "1234",
-    now: Date.now(),
-    namePrefix: "ci-",
-  });
-  const operations = createOperationRoutes({
-    readPrincipal: async () => admin,
-    grants,
-    store,
-    writesEnabled: false,
-    verified: new Set(),
-    organization: "org",
-    secrets: undefined as never,
-    listApps: async () => [],
-    preflightAgentToken: undefined as never,
-    queueKey: undefined as never,
-  });
-  const policies = createPolicyRoutes({
-    readPrincipal: async () => admin,
-    grants,
-    store,
-  });
-
-  const update = await operations(
-    put("/v1/pools/pool-a/configuration", { revision: 0, imageVariant: "cpp" }),
-  );
-  expect(update.status).toBe(200);
-  const refreshed = (
-    (await (
-      await policies(
-        new Request("https://example.invalid/v1/pools/pool-a/settings"),
-      )
-    ).json()) as {
-      settings: SettingsView;
-    }
-  ).settings;
-  expect(refreshed.imageVariant).toBe("cpp");
-
-  const updatedHtml = renderToStaticMarkup(
-    <ImageVariantSection
-      current={refreshed}
-      enabled
-      save={async () => {}}
-      status={null}
-    />,
-  );
-  expect(updatedHtml).toMatch(
-    /<option value="cpp" selected="">C\/C\+\+ — Base image with C and C\+\+ compilers and CMake preinstalled<\/option>/,
-  );
-
-  // Concurrent admin revision update resets any stale local draft so saving cannot overwrite the newer server variant.
-  const localDraft = {
-    revision: 1,
-    saved: "cpp" as const,
-    value: "lua" as const,
-  };
+test("Runner setup shows name, region, size and routing first and keeps the rest in one Advanced section", () => {
+  const html = renderRunnerSetup();
+  expect(html).not.toContain('name="imageVariant"');
+  expect(html).not.toContain("Runner image");
+  const advanced = html.indexOf('<details class="advanced-settings"');
+  for (const basic of [
+    'name="namePattern"',
+    'name="region"',
+    "Runner size limits",
+    "Job routing",
+  ]) {
+    expect(html.indexOf(basic)).toBeGreaterThan(-1);
+    expect(html.indexOf(basic)).toBeLessThan(advanced);
+  }
+  for (const extra of [
+    "Add service",
+    "Add persistent volume",
+    'id="runner-configuration-remote-builder-buildkit-host"',
+    "Add limits for one runner",
+  ]) {
+    expect(html.indexOf(extra)).toBeGreaterThan(advanced);
+  }
+  expect(html.match(/<details class="advanced-settings"/g)).toHaveLength(1);
+  // Collapsed unless the pool already uses one of its settings.
+  expect(html).not.toMatch(/<details class="advanced-settings" open=""/);
   expect(
-    resolveSelectedImageVariant(localDraft, {
-      revision: 1,
-      imageVariant: "cpp",
-    }),
-  ).toEqual({
-    saved: "cpp",
-    selected: "lua",
-  });
-  expect(
-    resolveSelectedImageVariant(localDraft, {
-      revision: 2,
-      imageVariant: "rust",
-    }),
-  ).toEqual({
-    saved: "rust",
-    selected: "rust",
-  });
-  expect(
-    resolveSelectedImageVariant(localDraft, {
-      revision: 2,
-      imageVariant: null,
-    }),
-  ).toEqual({
-    saved: "base",
-    selected: "base",
-  });
-
-  // PoolCard surfaces non-default imageVariant as a badge.
-  const route = createFleetRoutes({
-    authorize: async () => ({ githubUserId: 1, pools: "*" }),
-    readTargetLimit: async () => null,
-    readPools: async () => [
-      {
-        id: "pool-rust",
-        revision: 1,
-        name: "Rust Pool",
-        queue: "ci-rust",
-        region: "DE",
-        imageVariant: "rust",
-        inFlight: 0,
-        lastObservedAt: null,
-        queueAgents: [],
-        current: { runners: [] },
-      },
-    ],
-  });
-  const {
-    pools: [rustPool],
-  } = (await (
-    await route(new Request("https://example.invalid/v1/fleet"))
-  ).json()) as FleetResponse;
-  const cardHtml = renderToStaticMarkup(
-    <PoolsPanel
-      pool={rustPool!}
-      status=""
-      actions={{
-        deleting: new Set(),
-        power: {
-          changes: new Map(),
-          gates: undefined,
-          allowed: () => false,
-          change: () => {},
-        },
-      }}
-    />,
-  );
-  expect(cardHtml).toContain("Rust image");
+    renderRunnerSetup({ volumes: [{ name: "cache", sizeGb: 10 }] }),
+  ).toMatch(/<details class="advanced-settings" open=""/);
 });
 
 test("the installation checklist gives exact DNS, HTTPS and OAuth instructions", () => {

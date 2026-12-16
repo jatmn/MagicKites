@@ -6,10 +6,6 @@ import {
   type BatchRow,
   type BatchRunner,
 } from "./batch";
-import {
-  isRunnerImageVariant,
-  type RunnerImageVariantId,
-} from "./runner-resources.ts";
 
 export const fleetStopReason = "fleet-stop";
 export const fleetStopPredicate = `override_kind IS 'stop' AND override_until IS NULL AND stop_reason IS '${fleetStopReason}'`;
@@ -78,7 +74,6 @@ export interface PoolPolicy {
   } | null;
   fleetStop: boolean;
   powerOff: boolean;
-  imageVariant: RunnerImageVariantId | null;
   /** The capacity policy revision that limit and scaling edits must name. */
   policyRevision: number;
   adminCeiling: number | null;
@@ -93,7 +88,7 @@ const int = (value: unknown) =>
 
 const poolPolicySql = `SELECT p.pool_id AS poolId, p.revision, p.schedule_json AS scheduleJson, p.override_kind AS overrideKind,
     p.override_count AS overrideCount, p.override_until AS overrideUntil, (${fleetStopPredicate}) AS fleetStop,
-    p.power_off AS powerOff, p.image_variant AS imageVariant, p.routing_backend AS routingBackend,
+    p.power_off AS powerOff, p.routing_backend AS routingBackend,
     c.revision AS policyRevision, c.admin_ceiling AS adminCeiling, c.operating_maximum AS operatingMaximum,
     c.scaling_json AS scalingJson, c.actor_type || ':' || c.actor_id AS changedBy, c.changed_at AS changedAt
   FROM pools AS p
@@ -133,9 +128,6 @@ function parsePoolPolicy(row: BatchRow): PoolPolicy {
         : null,
     fleetStop: Number(row.fleetStop) === 1,
     powerOff: row.powerOff === 1,
-    imageVariant: isRunnerImageVariant(row.imageVariant)
-      ? row.imageVariant
-      : null,
     policyRevision:
       row.policyRevision === null || row.policyRevision === undefined
         ? 0

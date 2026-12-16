@@ -10,7 +10,6 @@ import {
   type PoolRemoteBuilder,
   type PoolRunnerResources,
   type PoolVolume,
-  type RunnerImageVariantId,
   type RunnerResourceLimits,
   type StoredRunnerLimits,
 } from "../../../packages/control/store/runner-resources.ts";
@@ -238,7 +237,6 @@ export interface PoolSnapshot {
   readonly queue: string;
   readonly routingBackend?: "buildkite" | "github" | "shared";
   readonly region: string;
-  readonly imageVariant?: RunnerImageVariantId;
   readonly resourceLimits?: RunnerResourceLimits;
   readonly runnerResources?: PoolRunnerResources;
   readonly extraContainers?: readonly PoolExtraContainer[];
@@ -620,7 +618,6 @@ function projectPool(
     queue: pool.queue,
     ...(pool.routingBackend ? { routingBackend: pool.routingBackend } : {}),
     region: pool.region,
-    ...(pool.imageVariant ? { imageVariant: pool.imageVariant } : {}),
     podCeiling,
     ...(pool.resourceLimits ? { resourceLimits: pool.resourceLimits } : {}),
     ...(pool.extraContainers?.length

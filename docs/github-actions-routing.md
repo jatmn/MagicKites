@@ -203,7 +203,7 @@ workflow token permissions and keep secrets out of runner settings and logs.
 
 ## Pullfrog on MagicKites
 
-Pin the `pullfrog-runner` image for Node 24 and the GitHub CLI. Follow the
+Pin the `github-actions-runner` image; it has Node 24 and the GitHub CLI. Follow the
 [Pullfrog setup and example workflow](github-actions-mode.md#pullfrog-on-a-managed-github-pool)
 on the default branch. Replace the personal repository placeholder and
 match the light pool labels. The owner can comment `@pullfrog review` on a PR. Consider a

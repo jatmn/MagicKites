@@ -1,9 +1,7 @@
 import {
   bytesPerMiB,
-  DEFAULT_RUNNER_IMAGE_VARIANT,
   estimatePersistentVolumeMonthlyUsd,
   persistentVolumeThroughputMBps,
-  runnerImageVariantDefinition,
 } from "../../packages/control/store/runner-resources.ts";
 import {
   Component,
@@ -866,12 +864,6 @@ export function PoolObservation({
     <span className="pool-badges">
       <RouteBadge pool={pool} />
       <Badge label={status} tone={observed ? undefined : "attention"} />
-      {pool.imageVariant &&
-        pool.imageVariant !== DEFAULT_RUNNER_IMAGE_VARIANT && (
-          <Badge
-            label={`${runnerImageVariantDefinition(pool.imageVariant).name} image`}
-          />
-        )}
       {pool.observationStale && (
         <Badge
           tone="attention"

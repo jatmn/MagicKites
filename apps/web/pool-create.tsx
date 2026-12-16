@@ -41,7 +41,6 @@ import { Icon } from "./icons.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   bytesPerMiB,
-  DEFAULT_RUNNER_IMAGE_VARIANT,
   defaultMaxReplicasPerAppPerRegion,
   defaultPodResourceCeiling,
   ephemeralStorageLimitGiB,
@@ -52,7 +51,6 @@ import {
   type PodResourceCeiling,
   type PoolExtraContainer,
   type PoolVolume,
-  type RunnerImageVariantId,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import type { RoutingBackendId } from "../../packages/control/store/contracts.ts";
@@ -62,7 +60,6 @@ import {
   parseMaxRunnersPerPodText,
   RunnerPackingPreview,
 } from "./runner-packing-preview.tsx";
-import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
 import {
   buildRemoteBuilderPayload,
   emptyRemoteBuilderDraft,
@@ -118,7 +115,6 @@ const fieldLabels = {
   imageName: "Image name",
   tag: "Image version name (tag)",
   digest: "Exact image version (digest)",
-  imageVariant: "Runner image variant",
   runnerSize: "Runner size",
   poolLimitCpu: resourceFieldLabels.cpuLimitCores,
   poolLimitMemory: resourceFieldLabels.memoryLimitMb,
@@ -452,7 +448,6 @@ const generationRefusals = new Map<string, number>([
   ["invalid-body", 400],
   ["invalid-field", 400],
   ["invalid-remote-builder", 400],
-  ["invalid-image-variant", 400],
   ["authentication-required", 401],
   ["forbidden", 403],
   ["agent-token-generation-disabled", 403],
@@ -549,9 +544,6 @@ export function CreatePool({
     name: "",
   });
   const [tag, setTag] = useState("");
-  const [imageVariant, setImageVariant] = useState<RunnerImageVariantId>(
-    DEFAULT_RUNNER_IMAGE_VARIANT,
-  );
   const [repositoryChoices, setRepositoryChoices] = useState<
     BunnyImageRepository[]
   >([]);
@@ -1311,7 +1303,6 @@ export function CreatePool({
           region: trimmedRegion,
           registryId: trimmedRegistry,
           image: { ...imageRepository, tag: trimmedTag, digest: pinnedDigest },
-          imageVariant,
           adminCeiling: maxRunners,
           limits,
           maxRunnersPerPod: parsedGroupCap.value,
@@ -1464,7 +1455,6 @@ export function CreatePool({
     hasAgentToken: Boolean(agentToken.trim()),
     registryLabel,
     imageRepository,
-    imageVariant,
     tag,
     digest: pinnedDigest,
     digestLoading: digestLookup === "loading",
@@ -1918,18 +1908,6 @@ export function CreatePool({
             </label>
           </div>
 
-          <RunnerImageVariantPicker
-            id="create-pool-imageVariant"
-            value={imageVariant}
-            disabled={pending}
-            error={errors.imageVariant}
-            onChange={(nextVariant) => {
-              setDirty(true);
-              setImageVariant(nextVariant);
-              setFieldError("imageVariant", undefined);
-            }}
-          />
-
           <details
             className="advanced-settings"
             open={advancedImageOpen}
@@ -2247,56 +2225,6 @@ export function CreatePool({
               validateField("maxRunnersPerPod", next)
             }
           />
-
-          <details className="advanced-settings">
-            <summary>
-              Extra services &amp; persistent volumes (optional —{" "}
-              {extraContainers.length === 0 && volumes.length === 0
-                ? "runner only by default"
-                : `${extraContainers.length} extra ${extraContainers.length === 1 ? "service" : "services"}, ${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`}
-              )
-            </summary>
-            <div className="advanced-stack">
-              <PoolLayoutFields
-                ceiling={podCeiling}
-                runnerLimits={liveRunnerLimits}
-                extraContainers={extraContainers}
-                volumes={volumes}
-                disabled={pending}
-                onExtraContainersChange={(next) => {
-                  setDirty(true);
-                  setExtraContainers(next);
-                }}
-                onVolumesChange={(next) => {
-                  setDirty(true);
-                  setVolumes(next);
-                }}
-              />
-            </div>
-          </details>
-
-          <details className="advanced-settings">
-            <summary>
-              {remoteBuilderLabels.heading} (optional —{" "}
-              {remoteBuilderDraft.buildkitHost.trim() ||
-              remoteBuilderDraft.dockerHost.trim()
-                ? "configured"
-                : "none by default"}
-              )
-            </summary>
-            <div className="advanced-stack">
-              <RemoteBuilderFields
-                draft={remoteBuilderDraft}
-                disabled={pending}
-                errors={errors}
-                idPrefix="create-pool-remote-builder"
-                onChange={(next) => {
-                  setDirty(true);
-                  setRemoteBuilderDraft(next);
-                }}
-              />
-            </div>
-          </details>
         </fieldset>
 
         <fieldset className="form-group" disabled={pending}>
@@ -2434,6 +2362,59 @@ export function CreatePool({
           )}
         </fieldset>
 
+        <details className="advanced-settings">
+          <summary>
+            Advanced (optional —{" "}
+            {extraContainers.length === 0 &&
+            volumes.length === 0 &&
+            !remoteBuilderDraft.buildkitHost.trim() &&
+            !remoteBuilderDraft.dockerHost.trim()
+              ? "runner only by default"
+              : [
+                  `${extraContainers.length} extra ${extraContainers.length === 1 ? "service" : "services"}`,
+                  `${volumes.length} ${volumes.length === 1 ? "volume" : "volumes"}`,
+                  ...(remoteBuilderDraft.buildkitHost.trim() ||
+                  remoteBuilderDraft.dockerHost.trim()
+                    ? [
+                        `${remoteBuilderLabels.heading.toLowerCase()} configured`,
+                      ]
+                    : []),
+                ].join(", ")}
+            )
+          </summary>
+          <fieldset
+            className="advanced-stack m-0 min-w-0 border-0 p-0"
+            disabled={pending}
+          >
+            <legend className="sr-only">Advanced</legend>
+            <PoolLayoutFields
+              ceiling={podCeiling}
+              runnerLimits={liveRunnerLimits}
+              extraContainers={extraContainers}
+              volumes={volumes}
+              disabled={pending}
+              onExtraContainersChange={(next) => {
+                setDirty(true);
+                setExtraContainers(next);
+              }}
+              onVolumesChange={(next) => {
+                setDirty(true);
+                setVolumes(next);
+              }}
+            />
+            <RemoteBuilderFields
+              draft={remoteBuilderDraft}
+              disabled={pending}
+              errors={errors}
+              idPrefix="create-pool-remote-builder"
+              onChange={(next) => {
+                setDirty(true);
+                setRemoteBuilderDraft(next);
+              }}
+            />
+          </fieldset>
+        </details>
+
         <section className="pool-create-summary" aria-label="Pool summary">
           <div className="pool-create-summary-head">
             <h3>Summary before create</h3>
@@ -2455,10 +2436,6 @@ export function CreatePool({
             <div>
               <dt>Image</dt>
               <dd>{summary.imageText}</dd>
-            </div>
-            <div>
-              <dt>Image variant</dt>
-              <dd>{summary.variantText}</dd>
             </div>
             <div>
               <dt>Exact image version</dt>

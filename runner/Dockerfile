@@ -1,15 +1,20 @@
 # Fallback stage so both build invocations work:
-#   docker buildx build --platform linux/amd64 --target <variant> -f runner/Dockerfile .
-#   docker buildx build --platform linux/amd64 --target <variant> --build-context project=. ./runner
+#   docker buildx build --platform linux/amd64 [--target <target>] -f runner/Dockerfile .
+#   docker buildx build --platform linux/amd64 [--target <target>] --build-context project=. ./runner
 # Passing --build-context project=. overrides this empty stage with the repository root.
 FROM scratch AS project
 
+# Bun toolchain digest is mirrored in runner/versions.env.
+FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun-toolchain
+
+# The shared runner image. Every pool runs it, whatever the repository's language,
+# so it carries the common toolchains. Layers go from least to most frequently
+# changed: apt packages, large pinned downloads, small tools, runner scripts.
 # Base image digest is mirrored in runner/versions.env (checked by smoke and unit tests).
 FROM ghcr.io/buildkite/agent:4.13.0-ubuntu-24.04@sha256:d444fff8f3ed02a6db9ee27051e89994e7b978bc9eeecc94a7fec3403f173553 AS base
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-# Shared baseline utilities baked into every runner variant so jobs never need sudo apt-get.
 # Ubuntu security updates supersede exact apt versions; base image digest is pinned in runner/versions.env.
 # hadolint ignore=DL3008
 RUN set -eu; \
@@ -20,134 +25,50 @@ RUN set -eu; \
         curl \
         ca-certificates \
         python3 \
+        python3-venv \
+        pipx \
         jq \
         zip \
         unzip \
         xz-utils \
         zstd \
-        libatomic1; \
-    rm -rf /var/lib/apt/lists/*
-
-# The upstream image declares /buildkite as a volume. Keep the runner's state
-# and configuration outside it so a runtime mount cannot hide their ownership.
-# Install all static runner files, pinned versions.env, crane, and LICENSE.md in a single layer.
-RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
-    --mount=type=bind,from=project,target=/tmp/project-ctx \
-    set -eu; \
-    if [ -f /tmp/build-ctx/buildkite-agent.cfg ]; then \
-        RUNNER_CTX=/tmp/build-ctx; \
-        LICENSE_FILE=/tmp/project-ctx/LICENSE.md; \
-    else \
-        RUNNER_CTX=/tmp/build-ctx/runner; \
-        LICENSE_FILE=/tmp/build-ctx/LICENSE.md; \
-    fi; \
-    groupadd --gid 10001 buildkite-agent; \
-    useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent; \
-    install -d -m 0750 -o buildkite-agent -g buildkite-agent \
-        /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
-        /var/lib/buildkite-agent/telemetry; \
-    install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks /etc/ssh/ssh_config.d /usr/share/doc/magickites; \
-    install -m 0444 "$RUNNER_CTX/buildkite-agent.cfg" /etc/buildkite-agent/buildkite-agent.cfg; \
-    install -m 0444 "$RUNNER_CTX/versions.env" /etc/buildkite-agent/versions.env; \
-    install -m 0444 "$RUNNER_CTX/github_known_hosts" /etc/ssh/magickites_github_known_hosts; \
-    install -m 0444 "$RUNNER_CTX/github_ssh_config" /etc/ssh/ssh_config.d/50-magickites-github.conf; \
-    install -m 0555 "$RUNNER_CTX/supervisor.py" /usr/local/bin/bunny-runner-supervisor; \
-    install -m 0555 "$RUNNER_CTX/entrypoint.sh" /usr/local/bin/bunny-buildkite-entrypoint; \
-    install -m 0555 "$RUNNER_CTX/github-actions-entrypoint.sh" /usr/local/bin/bunny-github-actions-entrypoint; \
-    install -m 0555 "$RUNNER_CTX/bootstrap.sh" /usr/local/bin/bunny-buildkite-bootstrap; \
-    install -m 0555 "$RUNNER_CTX/supervise-bootstrap.py" /usr/local/bin/bunny-supervise-bootstrap; \
-    install -m 0555 "$RUNNER_CTX/limit-job.py" /usr/local/bin/bunny-limit-job; \
-    install -m 0555 "$RUNNER_CTX/telemetry.sh" /usr/local/bin/bunny-telemetry-reporter; \
-    install -m 0555 "$RUNNER_CTX/telemetry-mark.sh" /usr/local/bin/bunny-telemetry-mark; \
-    install -m 0555 "$RUNNER_CTX/cleanup-job.sh" /usr/local/bin/bunny-cleanup-job; \
-    install -m 0555 "$RUNNER_CTX"/hooks/* /etc/buildkite-agent/hooks/; \
-    install -m 0444 "$LICENSE_FILE" /usr/share/doc/magickites/LICENSE.md; \
-    . /etc/buildkite-agent/versions.env; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -o "$tmp/crane.tar.gz"; \
-    printf '%s  %s\n' "${CRANE_SHA256}" "$tmp/crane.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/crane.tar.gz" -C "$tmp" crane; \
-    install -m 0555 "$tmp/crane" /usr/local/bin/crane; \
-    test "$(crane version)" = "${CRANE_VERSION}"
-
-ARG RUNNER_RELEASE=dev
-LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
-RUN case "$RUNNER_RELEASE" in \
-        ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
-    esac \
-    && printf '%s\n' "$RUNNER_RELEASE" > /etc/buildkite-agent/runner-release \
-    && chmod 0444 /etc/buildkite-agent/runner-release
-
-ENV HOME=/home/buildkite-agent \
-    TMPDIR=/var/lib/buildkite-agent/tmp \
-    BUILDKITE_AGENT_CONFIG=/etc/buildkite-agent/buildkite-agent.cfg \
-    BUILDKITE_CLEAN_CHECKOUT=true
-
-WORKDIR /home/buildkite-agent
-USER buildkite-agent:buildkite-agent
-ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]
-CMD ["start"]
-
-# BuildKit skips these toolchain stages for the default runner target.
-
-# Bun toolchain digest is mirrored in runner/versions.env.
-FROM oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4 AS bun-toolchain
-
-FROM base AS bun-runner
-COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun
-RUN . /etc/buildkite-agent/versions.env && test "$(bun --version)" = "${BUN_VERSION}"
-
-FROM base AS rust-runner
-USER root
-# Ubuntu security updates supersede exact apt versions; Rust/sccache versions are pinned in runner/versions.env.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
+        file \
+        binutils \
+        libatomic1 \
         build-essential \
-        gcc \
         clang \
         lld \
         pkg-config \
-        libssl-dev; \
+        libssl-dev \
+        libzmq3-dev \
+        cmake \
+        ninja-build \
+        lua5.2 \
+        liblua5.2-dev \
+        lua-check \
+        luarocks \
+        shellcheck; \
     rm -rf /var/lib/apt/lists/*; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" -o "$tmp/sccache.tar.gz"; \
-    printf '%s  %s\n' "${SCCACHE_SHA256}" "$tmp/sccache.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/sccache.tar.gz" -C "$tmp"; \
-    install -m 0555 "$tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache
-ENV RUSTUP_HOME=/home/buildkite-agent/.rustup \
-    CARGO_HOME=/home/buildkite-agent/.cargo \
-    PATH="/home/buildkite-agent/.cargo/bin:${PATH}"
-USER buildkite-agent:buildkite-agent
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" -o "$tmp/rustup-init"; \
-    printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" "$tmp/rustup-init" | sha256sum -c -; \
-    chmod 0755 "$tmp/rustup-init"; \
-    "$tmp/rustup-init" -y --no-modify-path --profile minimal \
-        --default-toolchain "${RUST_TOOLCHAIN_VERSION}" \
-        -c clippy -c rustfmt \
-        -t x86_64-unknown-linux-musl -t aarch64-unknown-linux-musl; \
-    rm -rf "${RUSTUP_HOME}/downloads" "${RUSTUP_HOME}/tmp"; \
-    rustc --version | grep -Fq "rustc ${RUST_TOOLCHAIN_VERSION} "; \
-    cargo clippy --version; \
-    rustfmt --version; \
-    sccache --version | grep -Fq "sccache ${SCCACHE_VERSION}"
+    groupadd --gid 10001 buildkite-agent; \
+    useradd --uid 10001 --gid buildkite-agent --create-home --shell /bin/bash buildkite-agent; \
+    install -d -m 0755 -o buildkite-agent -g buildkite-agent /opt/hostedtoolcache
 
-FROM base AS node-runner
+# Large pinned toolchains: Go, Node.js (22, 24 default, 26) with corepack and pnpm, and Bun.
+# The Buildkite agent base image already ships the Docker CLI with Buildx and Compose.
 COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun
-USER root
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
+RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
+    set -eu; \
+    if [ -f /tmp/build-ctx/versions.env ]; then \
+        . /tmp/build-ctx/versions.env; \
+    else \
+        . /tmp/build-ctx/runner/versions.env; \
+    fi; \
     tmp="$(mktemp -d)"; \
     trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o "$tmp/go.tar.gz"; \
+    printf '%s  %s\n' "${GO_SHA256}" "$tmp/go.tar.gz" | sha256sum -c -; \
+    tar -C /usr/local -xzf "$tmp/go.tar.gz"; \
+    rm -f "$tmp/go.tar.gz"; \
     install_node() { \
         major="$1"; version="$2"; sha="$3"; \
         tarball="$tmp/node-v${version}.tar.xz"; \
@@ -172,7 +93,125 @@ RUN set -eu; \
     printf '%s  %s\n' "${PNPM_SHA256}" "$tmp/pnpm.tar.gz" | sha256sum -c -; \
     tar -xzf "$tmp/pnpm.tar.gz" -C "$tmp"; \
     install -m 0555 "$tmp/pnpm" /usr/local/bin/pnpm
-ENV PATH="/opt/node/default/bin:${PATH}"
+
+# Rust through rustup, owned by the runner user so rust-toolchain.toml can fetch
+# other toolchains on demand. Only the pinned default toolchain is baked in.
+ENV RUSTUP_HOME=/home/buildkite-agent/.rustup \
+    CARGO_HOME=/home/buildkite-agent/.cargo
+USER buildkite-agent:buildkite-agent
+RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
+    set -eu; \
+    if [ -f /tmp/build-ctx/versions.env ]; then \
+        . /tmp/build-ctx/versions.env; \
+    else \
+        . /tmp/build-ctx/runner/versions.env; \
+    fi; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    curl -fsSL "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" -o "$tmp/rustup-init"; \
+    printf '%s  %s\n' "${RUSTUP_INIT_SHA256}" "$tmp/rustup-init" | sha256sum -c -; \
+    chmod 0755 "$tmp/rustup-init"; \
+    "$tmp/rustup-init" -y --no-modify-path --profile minimal \
+        --default-toolchain "${RUST_TOOLCHAIN_VERSION}" \
+        -c clippy -c rustfmt \
+        -t x86_64-unknown-linux-musl -t aarch64-unknown-linux-musl; \
+    rm -rf "${RUSTUP_HOME}/downloads" "${RUSTUP_HOME}/tmp" \
+        "${RUSTUP_HOME}"/toolchains/*/share/doc "${RUSTUP_HOME}"/toolchains/*/share/man
+
+# Small pinned tools: gh, sccache, crane, StyLua, actionlint, ruff, and conan.
+USER root
+RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
+    set -eu; \
+    if [ -f /tmp/build-ctx/versions.env ]; then \
+        . /tmp/build-ctx/versions.env; \
+    else \
+        . /tmp/build-ctx/runner/versions.env; \
+    fi; \
+    tmp="$(mktemp -d)"; \
+    trap 'rm -rf "$tmp"' EXIT; \
+    install -d -m 0755 /usr/share/doc/magickites; \
+    archive="gh_${GH_VERSION}_linux_amd64"; \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/$archive.tar.gz" -o "$tmp/gh.tar.gz"; \
+    printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/gh.tar.gz" -C "$tmp" "$archive/bin/gh" "$archive/LICENSE"; \
+    install -m 0555 "$tmp/$archive/bin/gh" /usr/local/bin/gh; \
+    install -m 0444 "$tmp/$archive/LICENSE" /usr/share/doc/magickites/gh-LICENSE; \
+    curl -fsSL "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl.tar.gz" -o "$tmp/sccache.tar.gz"; \
+    printf '%s  %s\n' "${SCCACHE_SHA256}" "$tmp/sccache.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/sccache.tar.gz" -C "$tmp"; \
+    install -m 0555 "$tmp/sccache-v${SCCACHE_VERSION}-x86_64-unknown-linux-musl/sccache" /usr/local/bin/sccache; \
+    curl -fsSL "https://github.com/google/go-containerregistry/releases/download/v${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" -o "$tmp/crane.tar.gz"; \
+    printf '%s  %s\n' "${CRANE_SHA256}" "$tmp/crane.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/crane.tar.gz" -C "$tmp" crane; \
+    install -m 0555 "$tmp/crane" /usr/local/bin/crane; \
+    curl -fsSL "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip" -o "$tmp/stylua.zip"; \
+    printf '%s  %s\n' "${STYLUA_SHA256}" "$tmp/stylua.zip" | sha256sum -c -; \
+    unzip -q "$tmp/stylua.zip" -d "$tmp/stylua"; \
+    install -m 0555 "$tmp/stylua/stylua" /usr/local/bin/stylua; \
+    curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$tmp/actionlint.tar.gz"; \
+    printf '%s  %s\n' "${ACTIONLINT_SHA256}" "$tmp/actionlint.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint; \
+    install -m 0555 "$tmp/actionlint" /usr/local/bin/actionlint; \
+    curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/ruff.tar.gz"; \
+    printf '%s  %s\n' "${RUFF_SHA256}" "$tmp/ruff.tar.gz" | sha256sum -c -; \
+    tar -xzf "$tmp/ruff.tar.gz" -C "$tmp"; \
+    install -m 0555 "$tmp/ruff-x86_64-unknown-linux-gnu/ruff" /usr/local/bin/ruff; \
+    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "conan==${CONAN_VERSION}"; \
+    chmod -R a+rX /opt/pipx; \
+    rm -rf /root/.cache
+
+# The upstream image declares /buildkite as a volume. Keep the runner's state
+# and configuration outside it so a runtime mount cannot hide their ownership.
+# Install all static runner files, pinned versions.env, and LICENSE.md in a single layer.
+RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
+    --mount=type=bind,from=project,target=/tmp/project-ctx \
+    set -eu; \
+    if [ -f /tmp/build-ctx/buildkite-agent.cfg ]; then \
+        RUNNER_CTX=/tmp/build-ctx; \
+        LICENSE_FILE=/tmp/project-ctx/LICENSE.md; \
+    else \
+        RUNNER_CTX=/tmp/build-ctx/runner; \
+        LICENSE_FILE=/tmp/build-ctx/LICENSE.md; \
+    fi; \
+    install -d -m 0750 -o buildkite-agent -g buildkite-agent \
+        /var/lib/buildkite-agent/builds /var/lib/buildkite-agent/plugins /var/lib/buildkite-agent/tmp \
+        /var/lib/buildkite-agent/telemetry; \
+    install -d -m 0755 /etc/buildkite-agent /etc/buildkite-agent/hooks /etc/ssh/ssh_config.d; \
+    install -m 0444 "$RUNNER_CTX/buildkite-agent.cfg" /etc/buildkite-agent/buildkite-agent.cfg; \
+    install -m 0444 "$RUNNER_CTX/versions.env" /etc/buildkite-agent/versions.env; \
+    install -m 0444 "$RUNNER_CTX/github_known_hosts" /etc/ssh/magickites_github_known_hosts; \
+    install -m 0444 "$RUNNER_CTX/github_ssh_config" /etc/ssh/ssh_config.d/50-magickites-github.conf; \
+    install -m 0555 "$RUNNER_CTX/supervisor.py" /usr/local/bin/bunny-runner-supervisor; \
+    install -m 0555 "$RUNNER_CTX/entrypoint.sh" /usr/local/bin/bunny-buildkite-entrypoint; \
+    install -m 0555 "$RUNNER_CTX/github-actions-entrypoint.sh" /usr/local/bin/bunny-github-actions-entrypoint; \
+    install -m 0555 "$RUNNER_CTX/bootstrap.sh" /usr/local/bin/bunny-buildkite-bootstrap; \
+    install -m 0555 "$RUNNER_CTX/supervise-bootstrap.py" /usr/local/bin/bunny-supervise-bootstrap; \
+    install -m 0555 "$RUNNER_CTX/limit-job.py" /usr/local/bin/bunny-limit-job; \
+    install -m 0555 "$RUNNER_CTX/telemetry.sh" /usr/local/bin/bunny-telemetry-reporter; \
+    install -m 0555 "$RUNNER_CTX/telemetry-mark.sh" /usr/local/bin/bunny-telemetry-mark; \
+    install -m 0555 "$RUNNER_CTX/cleanup-job.sh" /usr/local/bin/bunny-cleanup-job; \
+    install -m 0555 "$RUNNER_CTX"/hooks/* /etc/buildkite-agent/hooks/; \
+    install -m 0444 "$LICENSE_FILE" /usr/share/doc/magickites/LICENSE.md
+
+ARG RUNNER_RELEASE=dev
+LABEL org.opencontainers.image.version="${RUNNER_RELEASE}"
+RUN case "$RUNNER_RELEASE" in \
+        ''|*[!a-zA-Z0-9._+-]*) printf '%s\n' 'Invalid RUNNER_RELEASE build argument' >&2; exit 1 ;; \
+    esac \
+    && printf '%s\n' "$RUNNER_RELEASE" > /etc/buildkite-agent/runner-release \
+    && chmod 0444 /etc/buildkite-agent/runner-release
+
+# RUNNER_TOOL_CACHE and AGENT_TOOLSDIRECTORY give GitHub Actions setup-* actions a
+# writable tool cache, so a job can still install the version it asks for.
+ENV HOME=/home/buildkite-agent \
+    TMPDIR=/var/lib/buildkite-agent/tmp \
+    BUILDKITE_AGENT_CONFIG=/etc/buildkite-agent/buildkite-agent.cfg \
+    BUILDKITE_CLEAN_CHECKOUT=true \
+    RUNNER_TOOL_CACHE=/opt/hostedtoolcache \
+    AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache \
+    PATH="/home/buildkite-agent/.cargo/bin:/opt/node/default/bin:/usr/local/go/bin:${PATH}"
+
+WORKDIR /home/buildkite-agent
 USER buildkite-agent:buildkite-agent
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
@@ -182,114 +221,16 @@ RUN set -eu; \
         26) default_node_version="${NODE26_VERSION}" ;; \
         *) printf 'Unsupported NODE_DEFAULT_MAJOR: %s\n' "${NODE_DEFAULT_MAJOR}" >&2; exit 1 ;; \
     esac; \
-    test "$(node22 --version)" = "v${NODE22_VERSION}"; \
-    test "$(node24 --version)" = "v${NODE24_VERSION}"; \
-    test "$(node26 --version)" = "v${NODE26_VERSION}"; \
     test "$(node --version)" = "v${default_node_version}"; \
-    test "$(corepack --version)" = "${COREPACK_VERSION}"; \
-    test "$(pnpm --version)" = "${PNPM_VERSION}"; \
     test "$(bun --version)" = "${BUN_VERSION}"; \
-    python3 --version
+    rustc --version | grep -Fq "rustc ${RUST_TOOLCHAIN_VERSION} "; \
+    go version | grep -Fq "go${GO_VERSION} "; \
+    test "$(crane version)" = "${CRANE_VERSION}"
+ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]
+CMD ["start"]
 
-FROM base AS lua-runner
-USER root
-# Ubuntu security updates supersede exact apt versions; StyLua/actionlint/ruff versions are pinned in runner/versions.env.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        lua5.2 \
-        lua-check; \
-    rm -rf /var/lib/apt/lists/*; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://github.com/JohnnyMorganz/StyLua/releases/download/v${STYLUA_VERSION}/stylua-linux-x86_64.zip" -o "$tmp/stylua.zip"; \
-    printf '%s  %s\n' "${STYLUA_SHA256}" "$tmp/stylua.zip" | sha256sum -c -; \
-    unzip -q "$tmp/stylua.zip" -d "$tmp/stylua"; \
-    install -m 0555 "$tmp/stylua/stylua" /usr/local/bin/stylua; \
-    curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "$tmp/actionlint.tar.gz"; \
-    printf '%s  %s\n' "${ACTIONLINT_SHA256}" "$tmp/actionlint.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp"; \
-    install -m 0555 "$tmp/actionlint" /usr/local/bin/actionlint; \
-    curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/ruff-x86_64-unknown-linux-gnu.tar.gz" -o "$tmp/ruff.tar.gz"; \
-    printf '%s  %s\n' "${RUFF_SHA256}" "$tmp/ruff.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/ruff.tar.gz" -C "$tmp"; \
-    install -m 0555 "$tmp/ruff-x86_64-unknown-linux-gnu/ruff" /usr/local/bin/ruff
-USER buildkite-agent:buildkite-agent
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    lua5.2 -v; \
-    luacheck --version; \
-    stylua --version | grep -Fq "stylua ${STYLUA_VERSION}"; \
-    actionlint -version | grep -Fq "${ACTIONLINT_VERSION}"; \
-    ruff --version | grep -Fq "ruff ${RUFF_VERSION}"
-
-FROM base AS cpp-runner
-USER root
-# Ubuntu security updates supersede exact apt versions; Go/Conan versions are pinned in runner/versions.env.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        build-essential \
-        cmake \
-        ninja-build \
-        gcc \
-        clang \
-        file \
-        binutils \
-        libssl-dev \
-        libzmq3-dev \
-        shellcheck \
-        pipx \
-        python3-venv; \
-    rm -rf /var/lib/apt/lists/*; \
-    PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "conan==${CONAN_VERSION}"; \
-    chmod -R a+rX /opt/pipx; \
-    rm -rf /root/.cache; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -o "$tmp/go.tar.gz"; \
-    printf '%s  %s\n' "${GO_SHA256}" "$tmp/go.tar.gz" | sha256sum -c -; \
-    tar -C /usr/local -xzf "$tmp/go.tar.gz"
-ENV PATH="/usr/local/go/bin:${PATH}"
-USER buildkite-agent:buildkite-agent
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    gcc --version; \
-    clang --version; \
-    cmake --version; \
-    ninja --version; \
-    file --version; \
-    ld --version; \
-    shellcheck --version; \
-    pipx --version; \
-    conan --version | grep -Fq "Conan version ${CONAN_VERSION}"; \
-    go version | grep -Fq "go${GO_VERSION} "
-
-# Optional OpenWrt add-on layer extending cpp-runner.
-FROM cpp-runner AS cpp-openwrt-runner
-USER root
-# Ubuntu security updates supersede exact apt versions; base image digest is pinned in runner/versions.env.
-# hadolint ignore=DL3008
-RUN set -eu; \
-    export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends \
-        gawk \
-        gettext \
-        libncurses-dev \
-        python3-setuptools \
-        wget \
-        zlib1g-dev; \
-    rm -rf /var/lib/apt/lists/*
-USER buildkite-agent:buildkite-agent
-
-# In-pod Docker image builder variant (rootless BuildKit + Docker Buildx remote driver).
+# In-pod Docker image builder from #164 (rootless BuildKit with a pinned Docker CLI and
+# Buildx). Internal build target only: pools never choose it as a toolchain.
 # Starts as root solely to configure /etc/subuid and /etc/subgid and verify subordinate
 # IDs in bunny-builder-entrypoint, then immediately drops to buildkite-agent (uid 10001)
 # for both rootless buildkitd and all Buildkite agent / job processes.
@@ -355,6 +296,8 @@ CMD ["start"]
 
 FROM base AS github-actions-runner
 USER root
+# GitHub Actions runner mode (not a language image): adds the actions/runner listener to
+# the shared image. Pullfrog workflows run here too; the shared image has Node 24 and gh.
 # Ubuntu security updates supersede exact apt versions; GitHub Actions runner version is pinned in runner/versions.env.
 # hadolint ignore=DL3008
 RUN set -eu; \
@@ -387,22 +330,5 @@ USER buildkite-agent:buildkite-agent
 RUN set -eu; \
     . /etc/buildkite-agent/versions.env; \
     test "$("${GITHUB_ACTIONS_RUNNER_DIR}/bin/Runner.Listener" --version)" = "${GITHUB_ACTIONS_RUNNER_VERSION}"
-
-FROM github-actions-runner AS pullfrog-runner
-# Pullfrog bootstraps its CLI with npx. Copy the full pinned Node 24 tree.
-COPY --from=node-runner /opt/node/24 /opt/node/24
-ENV PATH="/opt/node/24/bin:$PATH"
-USER root
-RUN set -eu; \
-    . /etc/buildkite-agent/versions.env; \
-    tmp="$(mktemp -d)"; \
-    trap 'rm -rf "$tmp"' EXIT; \
-    archive="gh_${GH_VERSION}_linux_amd64"; \
-    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/$archive.tar.gz" -o "$tmp/gh.tar.gz"; \
-    printf '%s  %s\n' "$GH_SHA256" "$tmp/gh.tar.gz" | sha256sum -c -; \
-    tar -xzf "$tmp/gh.tar.gz" -C "$tmp" "$archive/bin/gh" "$archive/LICENSE"; \
-    install -m 0555 "$tmp/$archive/bin/gh" /usr/local/bin/gh; \
-    install -m 0444 "$tmp/$archive/LICENSE" /usr/share/doc/magickites/gh-LICENSE
-USER buildkite-agent:buildkite-agent
 
 FROM base AS runner

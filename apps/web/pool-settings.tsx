@@ -50,15 +50,12 @@ import {
 } from "./settings-model.ts";
 import { Button } from "./ui/button.tsx";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
-import {
-  DEFAULT_RUNNER_IMAGE_VARIANT,
-  type PodResourceCeiling,
-  type PoolExtraContainer,
-  type PoolRunnerResources,
-  type RunnerImageVariantId,
+import type {
+  PodResourceCeiling,
+  PoolExtraContainer,
+  PoolRunnerResources,
 } from "../../packages/control/store/runner-resources.ts";
 import { RunnerPackingPreview } from "./runner-packing-preview.tsx";
-import { RunnerImageVariantPicker } from "./runner-image-variant.tsx";
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -67,12 +64,7 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
 const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const heading = "settings-heading";
 type Setting =
-  | "schedule"
-  | "override"
-  | "operating-limit"
-  | "scaling-policy"
-  | "ceiling"
-  | "configuration";
+  "schedule" | "override" | "operating-limit" | "scaling-policy" | "ceiling";
 type Tone = "error" | "warning";
 /** A status line. A save's result shows next to that section's Save button. */
 /**
@@ -120,7 +112,6 @@ const fieldLabels: Record<string, string> = {
   poolIdleMinutes: poolSettingsLabels.waitBeforeScalingDown,
   shutdownQuietMinutes: poolSettingsLabels.waitBeforeShutdown,
   runnerRefreshMinutes: poolSettingsLabels.replaceIdleAfter,
-  imageVariant: "Runner image variant",
 };
 const fieldError = ({ error, field }: { error: string; field: string }) =>
   fieldLabels[field] ? `${fieldLabels[field]}: ${error}` : error;
@@ -1125,101 +1116,6 @@ export function Scaling({
   );
 }
 
-export function resolveSelectedImageVariant(
-  draft: {
-    revision: number;
-    saved: RunnerImageVariantId;
-    value: RunnerImageVariantId;
-  } | null,
-  current: Pick<SettingsView, "revision" | "imageVariant">,
-): { saved: RunnerImageVariantId; selected: RunnerImageVariantId } {
-  const saved: RunnerImageVariantId =
-    current.imageVariant ?? DEFAULT_RUNNER_IMAGE_VARIANT;
-  const selected =
-    draft && draft.revision === current.revision && draft.saved === saved
-      ? draft.value
-      : saved;
-  return { saved, selected };
-}
-
-export function ImageVariantSection({
-  current,
-  enabled,
-  save,
-  status,
-  invalid,
-}: {
-  current: Pick<SettingsView, "revision" | "imageVariant">;
-  enabled: boolean;
-  save: Save;
-  status: ReactNode;
-  invalid?: string | undefined;
-}) {
-  const [draft, setDraft] = useState<{
-    revision: number;
-    saved: RunnerImageVariantId;
-    value: RunnerImageVariantId;
-  } | null>(null);
-  const { saved, selected } = resolveSelectedImageVariant(draft, current);
-  useEffect(() => {
-    setDraft((prev) =>
-      prev && (prev.revision !== current.revision || prev.saved !== saved)
-        ? null
-        : prev,
-    );
-  }, [current.revision, saved]);
-  return (
-    <Section title="Runner image">
-      <p className="muted">
-        Choose which toolchain image new runners start from. Stop the pool and
-        wait for all runners to finish before saving a different variant.
-      </p>
-      <form
-        className="settings-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!enabled || selected === saved) return;
-          void save(
-            "configuration",
-            {
-              imageVariant:
-                selected === DEFAULT_RUNNER_IMAGE_VARIANT ? null : selected,
-            },
-            { revision: current.revision },
-          );
-        }}
-      >
-        <RunnerImageVariantPicker
-          id="pool-settings-imageVariant"
-          value={selected}
-          disabled={!enabled}
-          error={
-            invalid === "imageVariant"
-              ? "Choose a supported runner image variant."
-              : undefined
-          }
-          onChange={(value) =>
-            setDraft({ revision: current.revision, saved, value })
-          }
-        />
-        {enabled && (
-          <div className="form-footer">
-            <ActionButton
-              icon="save"
-              type="submit"
-              variant="default"
-              disabled={selected === saved}
-            >
-              Save image variant
-            </ActionButton>
-            {status}
-          </div>
-        )}
-      </form>
-    </Section>
-  );
-}
-
 /** The status for a refused save, named by field label, shown next to the section's Save button. */
 export async function refusal(
   response: Response,
@@ -1346,7 +1242,7 @@ function PoolSettings({
     () => options?.power?.snapshot() ?? null,
   );
   const [page, setPage] = useState<
-    "Scaling" | "Schedule" | "Capacity" | "Image" | "Routing"
+    "Scaling" | "Schedule" | "Capacity" | "Routing"
   >("Scaling");
   const [routingOpened, setRoutingOpened] = useState(false);
   const [formKey, setFormKey] = useState(0);
@@ -1462,18 +1358,6 @@ function PoolSettings({
         return;
       }
       if (response.status === 409) {
-        const problem = (await response
-          .clone()
-          .json()
-          .catch(() => null)) as { error?: string } | null;
-        if (
-          setting === "configuration" &&
-          problem?.error &&
-          problem.error !== "revision-conflict"
-        ) {
-          setStatus(await refusal(response, setting));
-          return;
-        }
         setStatus({
           text: "The save failed because these settings changed. Reloading…",
           section: setting,
@@ -1657,20 +1541,18 @@ function PoolSettings({
             role="group"
             aria-label="Pool settings sections"
           >
-            {(["Scaling", "Schedule", "Capacity", "Image"] as const).map(
-              (name) => (
-                <Button
-                  key={name}
-                  aria-pressed={page === name}
-                  onClick={() => setPage(name)}
-                >
-                  {name}
-                  {name === "Scaling" && Object.keys(draft).length > 0
-                    ? " •"
-                    : ""}
-                </Button>
-              ),
-            )}
+            {(["Scaling", "Schedule", "Capacity"] as const).map((name) => (
+              <Button
+                key={name}
+                aria-pressed={page === name}
+                onClick={() => setPage(name)}
+              >
+                {name}
+                {name === "Scaling" && Object.keys(draft).length > 0
+                  ? " •"
+                  : ""}
+              </Button>
+            ))}
             {(view.routingBackend === "github" ||
               view.routingBackend === "shared") &&
               isInstallationAdmin(session) && (
@@ -1812,15 +1694,6 @@ function PoolSettings({
                 />
               </Section>
             )}
-          </div>
-          <div hidden={page !== "Image"}>
-            <ImageVariantSection
-              current={view}
-              enabled={can("set-runner-resources")}
-              save={save}
-              status={statusFor("configuration")}
-              invalid={invalid("configuration")}
-            />
           </div>
           {view.history.length > 0 && (
             <details className="dialog-section">

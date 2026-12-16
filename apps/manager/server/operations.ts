@@ -36,12 +36,10 @@ import {
   minimumPodResourceCeiling,
   invalidRunnerLimit,
   maxRunnerSlot,
-  parseRunnerImageVariant,
   planRunnerPacking,
   podPackingLimitsFromCeiling,
   validatePoolResources,
   validateRemoteBuilder,
-  variantImageTag,
   type ContainerReadinessProbe,
   type PodPackingHeadroom,
   type PodResourceCeiling,
@@ -50,7 +48,6 @@ import {
   type PoolRunnerResources,
   type PoolVolume,
   type PoolVolumeMount,
-  type RunnerImageVariantId,
   type RunnerPackingSidecar,
   type RunnerPresetId,
   type RunnerResourceLimits,
@@ -1281,24 +1278,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         : await options.secrets.seal(poolId, agentToken);
 
     const desiredVersion = textField(image, "tag", imageTag);
-    let imageVariant: RunnerImageVariantId | null | undefined;
-    if (Object.hasOwn(body, "imageVariant")) {
-      const parsed = parseRunnerImageVariant(body.imageVariant);
-      if (!parsed.ok)
-        throw new RequestError(
-          400,
-          parsed.code,
-          "imageVariant",
-          parsed.message,
-        );
-      imageVariant = parsed.value;
-      if (
-        imageVariant &&
-        variantImageTag(desiredVersion, imageVariant).length > 128
-      ) {
-        throw new RequestError(400, "invalid-field", "tag");
-      }
-    }
 
     let created: Awaited<ReturnType<typeof createPool>>;
     try {
@@ -1317,7 +1296,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           registryId: textField(body, "registryId", printable),
           namePattern,
           desiredVersion,
-          ...(imageVariant !== undefined ? { imageVariant } : {}),
           image: {
             namespace: textField(image, "namespace", imagePart),
             name: textField(image, "name", imagePart),
@@ -1503,18 +1481,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "set-pool-region", poolId);
       change.region = textField(body, "region", regionPattern, 32);
     }
-    if (Object.hasOwn(body, "imageVariant")) {
-      require(user, "set-runner-resources", poolId);
-      const parsed = parseRunnerImageVariant(body.imageVariant);
-      if (!parsed.ok)
-        throw new RequestError(
-          400,
-          parsed.code,
-          "imageVariant",
-          parsed.message,
-        );
-      change.imageVariant = parsed.value;
-    }
     if (Object.hasOwn(body, "routingBackend")) {
       require(user, "change-pool-queue", poolId);
       require(user, "change-agent-token", poolId);
@@ -1670,7 +1636,6 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       !change.token &&
       !change.routingBackend &&
       !change.runnerResources &&
-      change.imageVariant === undefined &&
       change.extraContainers === undefined &&
       change.volumes === undefined &&
       change.remoteBuilder === undefined

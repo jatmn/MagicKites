@@ -29,11 +29,8 @@ import {
   submissionStateArgs,
   submissionStateSql,
 } from "./contracts";
-import {
-  createPool,
-  readPoolConfiguration,
-  setEmptyPoolConfiguration,
-} from "./operations";
+import { readPoolConfiguration } from "./operations";
+import { readPoolReleases } from "./releases";
 import {
   ControlStoreBusyError,
   parameterNames,
@@ -222,6 +219,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 38, applied_at: 1_100 },
       { version: 39, applied_at: 1_100 },
       { version: 40, applied_at: 1_100 },
+      { version: 41, applied_at: 1_100 },
     ]);
   });
 });
@@ -279,6 +277,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 38, applied_at: 1_000 },
       { version: 39, applied_at: 1_000 },
       { version: 40, applied_at: 1_000 },
+      { version: 41, applied_at: 1_000 },
     ]);
   });
 });
@@ -881,6 +880,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 38, applied_at: 1_000 },
       { version: 39, applied_at: 1_000 },
       { version: 40, applied_at: 1_000 },
+      { version: 41, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -1819,107 +1819,72 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
   });
 });
 
-test("migration 026 adds nullable pools.image_variant, keeps existing pools NULL, enforces valid variants, and audits changes", () => {
+test("migration 041 moves toolchain variant pools onto the shared image and drops pools.image_variant", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000)!;
-    // Apply migrations 1..25 and seed a pre-existing pool without image_variant.
-    for (const migration of migrations.filter((entry) => entry.version <= 25)) {
+    const previous = migrations.filter(({ version }) => version < 41);
+    for (const migration of previous) {
       observe.exec(migration.sql);
-      observe.run(
-        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-        [migration.version, 1_000],
-      );
+      observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
+        migration.version,
+      ]);
     }
     const digest = `sha256:${"a".repeat(64)}`;
+    seedPools(observe);
     observe.run(
-      `
-      INSERT INTO pools (
-        pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
-        name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest
-      ) VALUES ('legacy-pool', 'org', 'cluster-1', 'queue-1', 'ci-legacy', 'DE', '1',
-        'legacy-%02d', X'01', '0.2.0', 'jatmn', 'runner', ?)
-    `,
+      "UPDATE pools SET image_namespace = 'jatmn', image_name = 'runner', image_digest = ?",
+      [digest],
+    );
+    observe.run(
+      "UPDATE pools SET image_variant = 'rust' WHERE pool_id = 'pool-b'",
+    );
+    // A runner the variant tag started, and one already on the shared image.
+    addRunner(observe, "variant", "pool-b", 1, "app-b");
+    observe.run(
+      "UPDATE runners SET release_digest = 'tag:0.1.0-rust', state = 'ready' WHERE runner_id = 'variant'",
+    );
+    addRunner(observe, "shared", "pool-a", 1, "app-a");
+    observe.run(
+      "UPDATE runners SET release_digest = ?, state = 'ready' WHERE runner_id = 'shared'",
       [digest],
     );
 
     expect(first.applyMigrations(lease)).toBe(true);
+    const columns = observe
+      .query<{ name: string }, []>(
+        "SELECT name FROM pragma_table_info('pools')",
+      )
+      .all()
+      .map(({ name }) => name);
+    expect(columns).not.toContain("image_variant");
     expect(
       observe
-        .query("SELECT image_variant FROM pools WHERE pool_id = 'legacy-pool'")
-        .get(),
-    ).toEqual({ image_variant: null });
-    expect(first.listPools(["legacy-pool"])[0]!.imageVariant).toBeUndefined();
+        .query(
+          "SELECT pool_id, desired_version, image_digest FROM pools ORDER BY pool_id",
+        )
+        .all(),
+    ).toEqual([
+      { pool_id: "pool-a", desired_version: "0.1.0", image_digest: digest },
+      { pool_id: "pool-b", desired_version: "0.1.0", image_digest: digest },
+    ]);
+    expect(first.listPools(["pool-b"])[0]).not.toHaveProperty("imageVariant");
+    expect(await readPoolConfiguration(first, "pool-b")).not.toHaveProperty(
+      "imageVariant",
+    );
+    // The variant pool's runner is outdated, so the next upgrade replaces it
+    // with the pool's pinned release of the shared image.
+    const releases = await readPoolReleases(first, ["pool-a", "pool-b"]);
     expect(
-      (await readPoolConfiguration(first, "legacy-pool"))?.imageVariant,
-    ).toBeUndefined();
-
-    // Creating a pool with an explicit variant persists it.
-    expect(
-      await createPool(first, {
-        poolId: "rust-pool",
-        orgSlug: "org",
-        clusterId: "cluster-1",
-        queueId: "queue-2",
-        queueKey: "ci-rust",
-        region: "DE",
-        registryId: "1",
-        namePattern: "rust-%02d",
-        encryptedAgentToken: new Uint8Array([1]),
-        desiredVersion: "0.2.0",
-        imageVariant: "rust",
-        image: { namespace: "jatmn", name: "runner", digest },
-        adminCeiling: 2,
-        actorId: "1234",
-        now: 1_000,
-        namePrefix: "rust-",
-      }),
-    ).toBe("created");
-    expect(first.listPools(["rust-pool"])[0]!.imageVariant).toBe("rust");
-    expect(
-      (await readPoolConfiguration(first, "rust-pool"))?.imageVariant,
-    ).toBe("rust");
-
-    // Updating imageVariant persists and writes an audit operation; resetting to null restores default.
-    expect(
-      await setEmptyPoolConfiguration(first, {
-        poolId: "rust-pool",
-        revision: 0,
-        actor: "1234",
-        now: 2_000,
-        imageVariant: "bun",
-      }),
-    ).toBe("saved");
-    expect(
-      (await readPoolConfiguration(first, "rust-pool"))?.imageVariant,
-    ).toBe("bun");
-    const audit = observe
-      .query(
-        "SELECT target_json FROM operations WHERE pool_id = 'rust-pool' AND kind = 'pool-configuration'",
-      )
-      .get() as { target_json: string };
-    expect(JSON.parse(audit.target_json)).toMatchObject({
-      imageVariant: "bun",
-    });
-
-    expect(
-      await setEmptyPoolConfiguration(first, {
-        poolId: "rust-pool",
-        revision: 1,
-        actor: "1234",
-        now: 3_000,
-        imageVariant: null,
-      }),
-    ).toBe("saved");
-    expect(
-      (await readPoolConfiguration(first, "rust-pool"))?.imageVariant,
-    ).toBeUndefined();
-
-    // SQL CHECK constraint rejects unknown variant IDs.
-    expect(() =>
-      observe.run(
-        "UPDATE pools SET image_variant = 'python' WHERE pool_id = 'rust-pool'",
-      ),
-    ).toThrow();
+      releases.map(({ poolId, digest: pin, runners, outdated }) => ({
+        poolId,
+        pin,
+        runners,
+        outdated,
+      })),
+    ).toEqual([
+      { poolId: "pool-a", pin: digest, runners: 1, outdated: 0 },
+      { poolId: "pool-b", pin: digest, runners: 1, outdated: 1 },
+    ]);
   });
 });
 
@@ -1976,7 +1941,7 @@ test("pool routing rebuild checks foreign keys before commit and preserves exist
     observe.run("UPDATE runners SET pool_id = 'pool-a'");
     expect(first.applyMigrations(lease)).toBe(true);
     expect(read("pools")).toEqual(
-      pools.map((row) => ({
+      pools.map(({ image_variant: _removed, ...row }) => ({
         ...row,
         routing_backend: "buildkite",
         legacy_image_pin: null,

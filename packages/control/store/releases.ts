@@ -5,34 +5,13 @@ import {
   type BatchRunner,
   type BatchStatement,
 } from "./batch";
-import { effectivePoolPinSql, occupyingStates } from "./operations";
-import {
-  isRunnerImageVariant,
-  type RunnerImageVariantId,
-  type VariantPinOverrides,
-} from "./runner-resources.ts";
+import { occupyingStates } from "./operations";
 
 const occupying = occupyingStates.map((state) => `'${state}'`).join(", ");
 
-const targetReplacementPinExpr = effectivePoolPinSql(
-  "pools.image_variant",
-  "$version",
-  "$digest",
-);
 const replacementNeeded = `EXISTS (SELECT 1 FROM runners JOIN pools USING (pool_id)
   WHERE runners.pool_id = $poolId AND runners.deleted_at IS NULL AND runners.state IN (${occupying})
-    AND (${targetReplacementPinExpr}) IS NOT NULL AND runners.release_digest IS NOT (${targetReplacementPinExpr}))`;
-
-const effectiveDigestExpr = effectivePoolPinSql(
-  "p2.image_variant",
-  "p2.desired_version",
-  "p2.image_digest",
-);
-const nextReleasePinExpr = effectivePoolPinSql(
-  "p2.image_variant",
-  "coalesce($version, p2.desired_version)",
-  "$digest",
-);
+    AND $digest IS NOT NULL AND runners.release_digest IS NOT $digest)`;
 
 function poolReleasesSql(
   filterP: string,
@@ -41,7 +20,6 @@ function poolReleasesSql(
   extraOuterSelect = "",
 ): string {
   return `SELECT p.pool_id AS poolId, p.cluster_id AS clusterId, p.revision, p.desired_version AS version, p.image_digest AS digest,
-      p.image_variant AS imageVariant,
       p.image_namespace AS imageNamespace, p.image_name AS imageName, p.registry_id AS registryId,
       r.previous_version AS previousVersion, r.previous_digest AS previousDigest, r.reduced_capacity AS reduced,
       r.actor_id AS actor, r.changed_at AS changedAt,
@@ -53,7 +31,7 @@ function poolReleasesSql(
       LEFT JOIN (
         SELECT rn.pool_id,
           count(*) AS runners,
-          sum(CASE WHEN (${effectiveDigestExpr}) IS NOT NULL AND rn.release_digest IS NOT (${effectiveDigestExpr}) THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
+          sum(CASE WHEN p2.image_digest IS NOT NULL AND rn.release_digest IS NOT p2.image_digest THEN 1 ELSE 0 END) AS outdated${extraRunnerSelect}
         FROM runners AS rn
         JOIN pools AS p2 ON p2.pool_id = rn.pool_id
         WHERE rn.deleted_at IS NULL AND rn.state IN (${occupying})
@@ -76,7 +54,7 @@ const selectedPoolReleasesSql = poolReleasesSql(
 const singlePoolReleaseWithReplacementSql = poolReleasesSql(
   " AND p.pool_id = $poolId",
   " AND rn.pool_id = $poolId",
-  `,\n          max(CASE WHEN (${nextReleasePinExpr}) IS NOT NULL AND rn.release_digest IS NOT (${nextReleasePinExpr}) THEN 1 ELSE 0 END) AS needsReplacement`,
+  `,\n          max(CASE WHEN $digest IS NOT NULL AND rn.release_digest IS NOT $digest THEN 1 ELSE 0 END) AS needsReplacement`,
   ",\n      coalesce(rc.needsReplacement, 0) AS needsReplacement",
 );
 
@@ -87,9 +65,6 @@ function parsePoolRelease(row: BatchRow): PoolRelease {
     revision: Number(row.revision),
     version: String(row.version),
     digest: row.digest === null ? null : String(row.digest),
-    ...(isRunnerImageVariant(row.imageVariant)
-      ? { imageVariant: row.imageVariant }
-      : {}),
     previous:
       typeof row.previousVersion === "string" &&
       typeof row.previousDigest === "string"
@@ -129,7 +104,6 @@ export interface PoolReleaseChange {
 
 function poolReleaseWriteStatements(
   change: PoolReleaseChange,
-  variantPins?: VariantPinOverrides,
 ): BatchStatement[] {
   const args = { $poolId: change.poolId };
   return [
@@ -142,9 +116,7 @@ function poolReleaseWriteStatements(
       ? [
           guard("runner-inventory-changed", `NOT ${replacementNeeded}`, {
             ...args,
-            $version: change.version,
             $digest: change.digest,
-            $variantPins: variantPins ? JSON.stringify(variantPins) : null,
           }),
         ]
       : []),
@@ -196,21 +168,14 @@ export async function setPoolRelease(
 export async function applyPoolRelease(
   store: BatchRunner,
   change: PoolReleaseChange,
-  variantPins?: VariantPinOverrides,
 ): Promise<
   | { status: "saved"; pool: PoolRelease }
   | { status: "revision-conflict" | "runner-inventory-changed" }
 > {
   try {
     const results = await store.runBatch([
-      ...poolReleaseWriteStatements(change, variantPins),
-      {
-        sql: singlePoolReleaseSql,
-        args: {
-          $poolId: change.poolId,
-          $variantPins: variantPins ? JSON.stringify(variantPins) : null,
-        },
-      },
+      ...poolReleaseWriteStatements(change),
+      { sql: singlePoolReleaseSql, args: { $poolId: change.poolId } },
     ]);
     return { status: "saved", pool: parsePoolRelease(results.at(-1)![0]!) };
   } catch (error) {
@@ -232,7 +197,6 @@ export interface PoolRelease {
   revision: number;
   version: string;
   digest: string | null;
-  imageVariant?: RunnerImageVariantId;
   /** The release the last change replaced, for a rollback. */
   previous: { version: string; digest: string } | null;
   reducedCapacity: boolean;
@@ -247,23 +211,16 @@ export interface PoolRelease {
   registryId: string;
 }
 
-/** Read one pool's release state and whether moving to `digest` (and `version`) needs runner replacement in one query. */
+/** Read one pool's release state and whether moving to `digest` needs runner replacement in one query. */
 export async function readPoolReleaseWithReplacement(
   store: BatchRunner,
   poolId: string,
   digest: string,
-  version?: string,
-  variantPins?: VariantPinOverrides,
 ): Promise<{ pool: PoolRelease; needsReplacement: boolean } | null> {
   const [rows] = await store.runBatch([
     {
       sql: singlePoolReleaseWithReplacementSql,
-      args: {
-        $poolId: poolId,
-        $digest: digest,
-        $version: version ?? null,
-        $variantPins: variantPins ? JSON.stringify(variantPins) : null,
-      },
+      args: { $poolId: poolId, $digest: digest },
     },
   ]);
   const row = rows![0];
@@ -277,21 +234,16 @@ export async function readPoolReleaseWithReplacement(
 export async function readPoolReleases(
   store: BatchRunner,
   poolIds: "*" | readonly string[],
-  variantPins?: VariantPinOverrides,
 ): Promise<PoolRelease[]> {
   if (poolIds !== "*" && poolIds.length === 0) return [];
-  const $variantPins = variantPins ? JSON.stringify(variantPins) : null;
   const statement: BatchStatement =
     poolIds === "*"
-      ? { sql: allPoolReleasesSql, args: { $variantPins } }
+      ? { sql: allPoolReleasesSql, args: {} }
       : poolIds.length === 1
-        ? {
-            sql: singlePoolReleaseSql,
-            args: { $poolId: poolIds[0]!, $variantPins },
-          }
+        ? { sql: singlePoolReleaseSql, args: { $poolId: poolIds[0]! } }
         : {
             sql: selectedPoolReleasesSql,
-            args: { $pools: JSON.stringify(poolIds), $variantPins },
+            args: { $pools: JSON.stringify(poolIds) },
           };
   const [rows] = await store.runBatch([statement]);
   return rows!.map(parsePoolRelease);

@@ -5,10 +5,10 @@ import { resolve } from "node:path";
 const repoRoot = resolve(import.meta.dir, "..");
 const versionsPath = resolve(repoRoot, "runner/versions.env");
 const dockerfilePath = resolve(repoRoot, "runner/Dockerfile");
-const smokeScriptPath = resolve(repoRoot, "runner/smoke-variants.sh");
+const smokeScriptPath = resolve(repoRoot, "runner/smoke-image.sh");
 const verifyScriptPath = resolve(repoRoot, "scripts/verify.sh");
 const workflowPath = resolve(repoRoot, ".github/workflows/verify.yml");
-const docsPath = resolve(repoRoot, "docs/runner-variants.md");
+const docsPath = resolve(repoRoot, "docs/runner-image.md");
 
 function parseVersionsEnv(content: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -38,7 +38,8 @@ function parseDockerfileStages(content: string): DockerStage[] {
     const trimmed = rawLine.trim();
     const match = trimmed.match(/^FROM\s+(\S+)\s+AS\s+(\S+)$/i);
     if (match) {
-      current = { from: match[1]!, name: match[2]!, lines: [] };
+      const [, from = "", name = ""] = match;
+      current = { from, name, lines: [] };
       stages.push(current);
     } else if (current) {
       current.lines.push(trimmed);
@@ -114,7 +115,7 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
   }
 });
 
-test("runner/Dockerfile matches versions.env digests and keeps every runner variant non-root", () => {
+test("runner/Dockerfile builds one shared image and keeps every target non-root", () => {
   const versions = parseVersionsEnv(readFileSync(versionsPath, "utf8"));
   const dockerfile = readFileSync(dockerfilePath, "utf8");
   const stages = parseDockerfileStages(dockerfile);
@@ -123,41 +124,75 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
   expect(byName.get("base")?.from).toBe(versions.BUILDKITE_AGENT_IMAGE);
   expect(byName.get("bun-toolchain")?.from).toBe(versions.BUN_TOOLCHAIN_IMAGE);
 
-  const expectedVariants = [
+  // Runner images differ from the shared image only in runner mode, never in language.
+  expect(stages.map((s) => s.name)).toEqual([
+    "project",
+    "bun-toolchain",
     "base",
-    "bun-runner",
-    "rust-runner",
-    "node-runner",
-    "lua-runner",
-    "cpp-runner",
-    "cpp-openwrt-runner",
+    "builder-runner",
     "github-actions-runner",
-    "pullfrog-runner",
     "runner",
-  ];
-  for (const stageName of expectedVariants) {
-    expect(byName.has(stageName), `missing stage ${stageName}`).toBe(true);
+  ]);
+  for (const target of ["builder-runner", "github-actions-runner", "runner"]) {
+    expect(
+      byName.get(target)?.from,
+      `${target} builds on the shared image`,
+    ).toBe("base");
   }
 
-  // Default build without --target must still build the lean runner stage.
+  // Default build without --target builds the shared runner image.
   expect(stages[stages.length - 1]?.name).toBe("runner");
 
-  // base must explicitly set non-root USER and keep ENTRYPOINT intact.
-  const baseUsers = byName
-    .get("base")!
-    .lines.filter((l) => /^USER\s+/i.test(l));
+  const baseLines = byName.get("base")?.lines ?? [];
+  const base = baseLines.join("\n");
+  // Every common toolchain lives in the shared image.
+  for (const tool of [
+    "build-essential",
+    "clang",
+    "lld",
+    "pkg-config",
+    "libssl-dev",
+    "cmake",
+    "ninja-build",
+    "lua5.2",
+    "luarocks",
+    "lua-check",
+    "pipx",
+    "shellcheck",
+    "COPY --from=bun-toolchain /usr/local/bin/bun /usr/local/bin/bun",
+    "go${GO_VERSION}.linux-amd64.tar.gz",
+    "install_node 22",
+    "install_node 24",
+    "install_node 26",
+    "pnpm-linux-x64.tar.gz",
+    "corepack-${COREPACK_VERSION}.tgz",
+    "rustup-init",
+    "-c clippy -c rustfmt",
+    "sccache",
+    "gh_${GH_VERSION}_linux_amd64",
+    "go-containerregistry_Linux_x86_64.tar.gz",
+    "stylua-linux-x86_64.zip",
+    "actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz",
+    "ruff-x86_64-unknown-linux-gnu.tar.gz",
+    "conan==${CONAN_VERSION}",
+    "RUNNER_TOOL_CACHE=/opt/hostedtoolcache",
+  ]) {
+    expect(base, `shared image installs ${tool}`).toContain(tool);
+  }
+  // base explicitly sets non-root USER and keeps ENTRYPOINT intact.
+  const baseUsers = baseLines.filter((l) => /^USER\s+/i.test(l));
   expect(baseUsers[baseUsers.length - 1]).toBe(
     "USER buildkite-agent:buildkite-agent",
   );
-  expect(byName.get("base")!.lines).toContain(
+  expect(baseLines).toContain(
     'ENTRYPOINT ["/usr/local/bin/bunny-buildkite-entrypoint"]',
   );
 
-  // Every downstream variant stage either inherits buildkite-agent without switching
-  // USER or switches back to buildkite-agent:buildkite-agent as its final USER.
-  for (const stageName of expectedVariants.filter((n) => n !== "base")) {
-    const stage = byName.get(stageName)!;
-    const userLines = stage.lines.filter((l) => /^USER\s+/i.test(l));
+  // The GitHub Actions image and the default target end as non-root buildkite-agent
+  // and keep the base ENTRYPOINT. The in-pod builder starts as root by design.
+  for (const stageName of ["github-actions-runner", "runner"]) {
+    const lines = byName.get(stageName)?.lines ?? [];
+    const userLines = lines.filter((l) => /^USER\s+/i.test(l));
     if (userLines.length > 0) {
       expect(
         userLines[userLines.length - 1],
@@ -165,13 +200,13 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
       ).toBe("USER buildkite-agent:buildkite-agent");
     }
     expect(
-      stage.lines.some((l) => /^ENTRYPOINT\s+/i.test(l)),
+      lines.some((l) => /^ENTRYPOINT\s+/i.test(l)),
       `stage ${stageName} must not override base ENTRYPOINT`,
     ).toBe(false);
   }
 });
 
-test("smoke script, verify script, and CI workflow wire runner-variants cleanly", () => {
+test("smoke script, verify script, and CI workflow wire the shared runner image cleanly", () => {
   const ghaEntrypointPath = resolve(
     repoRoot,
     "runner/github-actions-entrypoint.sh",
@@ -188,7 +223,7 @@ test("smoke script, verify script, and CI workflow wire runner-variants cleanly"
   const workflow = Bun.YAML.parse(readFileSync(workflowPath, "utf8")) as {
     jobs: {
       verify?: { outputs?: Record<string, string> };
-      "runner-variants"?: {
+      "runner-image"?: {
         needs?: string | string[];
         permissions?: Record<string, string>;
         steps?: Array<{ uses?: string; run?: string }>;
@@ -199,52 +234,53 @@ test("smoke script, verify script, and CI workflow wire runner-variants cleanly"
   expect(workflow.jobs.verify?.outputs?.runner).toBe(
     "${{ steps.changes.outputs.runner }}",
   );
-  const variantJob = workflow.jobs["runner-variants"];
-  expect(variantJob).toBeDefined();
-  expect(variantJob?.permissions).toEqual({ contents: "read" });
-  const usesCheckout = variantJob?.steps?.find((s) =>
+  const imageJob = workflow.jobs["runner-image"];
+  expect(imageJob).toBeDefined();
+  expect(imageJob?.permissions).toEqual({ contents: "read" });
+  const usesCheckout = imageJob?.steps?.find((s) =>
     s.uses?.startsWith("actions/checkout@"),
   );
   expect(usesCheckout?.uses).toMatch(/^actions\/checkout@[0-9a-f]{40}$/);
-  const runSmoke = variantJob?.steps?.find((s) =>
-    s.run?.includes("scripts/verify.sh runner-variants"),
+  const runSmoke = imageJob?.steps?.find((s) =>
+    s.run?.includes("scripts/verify.sh runner-image"),
   );
   expect(runSmoke).toBeDefined();
 });
 
-test("docs/runner-variants.md reflects every pinned version from runner/versions.env", () => {
+test("docs/runner-image.md reflects every pinned version from runner/versions.env", () => {
   const versions = parseVersionsEnv(readFileSync(versionsPath, "utf8"));
   const docs = readFileSync(docsPath, "utf8");
 
   const documentedVersions = [
-    versions.BUILDKITE_AGENT_VERSION!,
-    versions.CRANE_VERSION!,
-    versions.BUN_VERSION!,
-    versions.RUSTUP_VERSION!,
-    versions.RUST_TOOLCHAIN_VERSION!,
-    versions.SCCACHE_VERSION!,
-    versions.NODE22_VERSION!,
-    versions.NODE24_VERSION!,
-    versions.NODE26_VERSION!,
-    versions.COREPACK_VERSION!,
-    versions.PNPM_VERSION!,
-    versions.STYLUA_VERSION!,
-    versions.ACTIONLINT_VERSION!,
-    versions.RUFF_VERSION!,
-    versions.GO_VERSION!,
-    versions.CONAN_VERSION!,
-    versions.BUILDKIT_VERSION!,
-    versions.ROOTLESSKIT_VERSION!,
-    versions.DOCKER_CLI_VERSION!,
-    versions.DOCKER_BUILDX_VERSION!,
-    versions.GITHUB_ACTIONS_RUNNER_VERSION!,
-    versions.GH_VERSION!,
+    "BUILDKITE_AGENT_VERSION",
+    "CRANE_VERSION",
+    "BUN_VERSION",
+    "RUSTUP_VERSION",
+    "RUST_TOOLCHAIN_VERSION",
+    "SCCACHE_VERSION",
+    "NODE22_VERSION",
+    "NODE24_VERSION",
+    "NODE26_VERSION",
+    "COREPACK_VERSION",
+    "PNPM_VERSION",
+    "STYLUA_VERSION",
+    "ACTIONLINT_VERSION",
+    "RUFF_VERSION",
+    "GO_VERSION",
+    "CONAN_VERSION",
+    "BUILDKIT_VERSION",
+    "ROOTLESSKIT_VERSION",
+    "DOCKER_CLI_VERSION",
+    "DOCKER_BUILDX_VERSION",
+    "GITHUB_ACTIONS_RUNNER_VERSION",
+    "GH_VERSION",
   ];
 
-  for (const ver of documentedVersions) {
+  for (const key of documentedVersions) {
+    const ver = versions[key] ?? `missing ${key}`;
     expect(
       docs,
-      `docs/runner-variants.md should document pinned version ${ver}`,
+      `docs/runner-image.md should document pinned version ${ver}`,
     ).toContain(ver);
   }
 

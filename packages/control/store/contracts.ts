@@ -1,7 +1,6 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
 import {
-  isRunnerImageVariant,
   parseStoredRunnerResources,
   redactExtraContainers,
   redactRemoteBuilder,
@@ -9,7 +8,6 @@ import {
   type PoolRemoteBuilder,
   type PoolRunnerResources,
   type PoolVolume,
-  type RunnerImageVariantId,
   type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
@@ -55,6 +53,7 @@ import migration037 from "../migrations/037.sql" with { type: "text" };
 import migration038 from "../migrations/038.sql" with { type: "text" };
 import migration039 from "../migrations/039.sql" with { type: "text" };
 import migration040 from "../migrations/040.sql" with { type: "text" };
+import migration041 from "../migrations/041.sql" with { type: "text" };
 
 export const migrations = [
   { version: 1, sql: migration001 },
@@ -97,6 +96,7 @@ export const migrations = [
   { version: 38, sql: migration038 },
   { version: 39, sql: migration039 },
   { version: 40, sql: migration040 },
+  { version: 41, sql: migration041 },
 ];
 
 // The lease must exist before a manager can fence the application migrations.
@@ -529,7 +529,6 @@ export interface PoolRecord {
   region: string;
   namePattern: string;
   desiredVersion: string;
-  imageVariant?: RunnerImageVariantId;
   powerOff?: true;
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
@@ -542,13 +541,11 @@ export type PoolRecordRow = Omit<
   PoolRecord,
   | "runners"
   | "powerOff"
-  | "imageVariant"
   | "runnerResources"
   | "extraContainers"
   | "volumes"
   | "remoteBuilder"
 > & {
-  imageVariant: string | null;
   powerOff: number;
   runnerResourcesJson: string | null;
   extraContainersJson: string | null;
@@ -564,7 +561,7 @@ const selectedPool =
 
 export const listPoolsSql = `
   SELECT pool_id AS poolId, revision, routing_backend AS routingBackend, queue_id AS queueId, queue_key AS queueKey, region,
-    name_pattern AS namePattern, desired_version AS desiredVersion, image_variant AS imageVariant,
+    name_pattern AS namePattern, desired_version AS desiredVersion,
     power_off AS powerOff,
     runner_resources_json AS runnerResourcesJson,
     extra_containers_json AS extraContainersJson,
@@ -604,7 +601,6 @@ export function assemblePools(
   const byPool = new Map(
     pools.map(
       ({
-        imageVariant,
         powerOff,
         runnerResourcesJson,
         extraContainersJson,
@@ -615,7 +611,6 @@ export function assemblePools(
         pool.poolId,
         {
           ...pool,
-          ...(isRunnerImageVariant(imageVariant) ? { imageVariant } : {}),
           ...(powerOff === 1 ? { powerOff: true as const } : {}),
           ...(runnerResourcesJson
             ? {
