@@ -11,6 +11,25 @@ Choose the execution mode with `RUNNER_MODE`.
 
 Any unrecognized `RUNNER_MODE` value is rejected immediately with exit code `64`.
 
+## Manager job reconciliation
+
+The manager holding the lease polls repositories enabled in the GitHub App
+settings when it acquires the lease. It checks active repositories about once
+a minute and idle ones every five minutes. No additional environment variables
+are required. Buildkite polling runs independently.
+
+The manager revalidates queued and in-progress run lists and reads each
+attempt's jobs even when the run list is unchanged. It checks outstanding
+jobs individually when they disappear from those lists. Jobs still queued
+after 24 hours expire. Polling uses the same ledger as signed webhooks and
+does not dispatch jobs.
+
+Each installation can burst up to 60 polling requests and then replenishes
+one request per second. GitHub retry and reset times take precedence.
+A fleet warning appears after 15 minutes without a successful scan.
+Check the GitHub App's Actions read permission, selected repositories, and
+API limits. A successful scan clears the warning.
+
 ## `github-actions-runner` image target
 
 The multi-stage [`runner/Dockerfile`](../runner/Dockerfile) includes a

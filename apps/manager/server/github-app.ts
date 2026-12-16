@@ -6,6 +6,7 @@ import { guard, GuardFailedError, type BatchRunner, type BatchStatement } from "
 import { appDirectory, changeApp, inventoryGuard, readApp, revisionGuard, syncInventory } from "../../../packages/control/store/github-app.ts";
 import { completeRun, maxAttempts, nextJob, nextRefresh, pendingWork, receipt, recordJob, refreshPending } from "../../../packages/control/store/github-jobs.ts";
 import { githubAppProvider, type AppConfig, type AppPurpose } from "../../../packages/providers/github-app.ts";
+import { createGitHubReconciler } from "./github-reconcile.ts";
 import { RateLimiter } from "./app.ts";
 
 function id(value: unknown): value is number {
@@ -23,13 +24,17 @@ export function createGitHubApp(options: {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }) {
   const { store, secrets, now } = options;
-  const provider = githubAppProvider((url, init) => (options.fetch ?? fetch)(url.href, init), now);
+  const send = (url: URL, init: RequestInit) => (options.fetch ?? fetch)(url.href, init);
+  const provider = githubAppProvider(send, now);
+  const reconcile = createGitHubReconciler({ store, now, fetch: send, log: options.log,
+    token: (repository, fetch) => repositoryToken(repository, "jobs", githubAppProvider(fetch, now)),
+  });
   const failures = new RateLimiter(30, 60_000, now);
   const open = async (sealed: Uint8Array): Promise<AppConfig> => JSON.parse(await secrets.openGitHubApp(sealed));
   const tokens = new Map<string, Promise<{ token: string; expiresAt: number }>>();
 
   /** Manager only. Check current eligibility before cache use and fence in-flight requests against revocation. */
-  async function repositoryToken(repository: number, purpose: AppPurpose) {
+  async function repositoryToken(repository: number, purpose: AppPurpose, issuer = provider) {
     const app = await readApp(store, repository);
     if (!app || (app.personal && purpose === "org-jit")) throw new Error("GitHub repository unavailable");
     const key = [app.revision, repository, purpose].join(":");
@@ -38,7 +43,7 @@ export function createGitHubApp(options: {
       const cached = await existing;
       if (cached.expiresAt > now() + 60_000) return cached.token;
     }
-    const request = open(app.sealed).then(config => provider.repositoryToken(config, app.installationId, repository, purpose))
+    const request = open(app.sealed).then(config => issuer.repositoryToken(config, app.installationId, repository, purpose))
       .then(async result => {
         await store.runBatch([revisionGuard(app.revision)]);
         return result;
@@ -68,7 +73,9 @@ export function createGitHubApp(options: {
       if (body.action === "repository") {
         if (!id(body.id) || typeof body.enabled !== "boolean") return failure(400, "Check the repository.");
         changes.push({
-          sql: `UPDATE github_repositories SET enabled = $enabled WHERE repository_id = $id
+          sql: `UPDATE github_repositories SET enabled = $enabled, reconcile_etag = NULL, last_reconciled_at = NULL,
+                reconcile_started_at = CASE WHEN $enabled THEN {{now}} END, reconcile_after = NULL
+                WHERE repository_id = $id
                 AND installation_id IN (SELECT installation_id FROM github_installations WHERE suspended_at IS NULL)`,
           args: { $id: body.id, $enabled: Number(body.enabled) },
         }, guard("github-repository", "changes() = 1"));
@@ -252,16 +259,19 @@ export function createGitHubApp(options: {
         const job = payload.workflow_job;
         const repository = payload.repository?.id;
         const createdAt = job?.created_at == null ? null : Date.parse(job.created_at);
+        const timestamp = action === "completed" ? job?.completed_at : action === "in_progress" ? job?.started_at : job?.created_at;
+        const statusAt = timestamp == null ? null : Date.parse(timestamp);
         if ((payload.installation.app_id != null && String(payload.installation.app_id) !== config.appId) ||
           !id(repository) || !id(job?.id) || !id(job.run_id) || (job.run_attempt != null && !id(job.run_attempt)) ||
           !["waiting", "queued", "in_progress", "completed"].includes(action) ||
           (createdAt !== null && (typeof job.created_at !== "string" || !Number.isFinite(createdAt))) ||
+          (statusAt !== null && (typeof timestamp !== "string" || !Number.isFinite(statusAt))) ||
           !Array.isArray(job.labels) || !job.labels.every((label: unknown) => typeof label === "string") ||
           (job.conclusion != null && typeof job.conclusion !== "string") ||
           (job.runner_name != null && typeof job.runner_name !== "string")) return reply(400);
         const result = await store.runBatch([sameApp, ...receipt(delivery, event), recordJob({
           id: job.id, repository, installation, run: job.run_id, attempt: job.run_attempt ?? null,
-          createdAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
+          createdAt, statusAt, labels: job.labels, status: action, conclusion: job.conclusion ?? null, runnerName: job.runner_name ?? null,
         })]);
         if (result.at(-1)![0]?.lookup_at != null) void processPending();
         return reply(204);
@@ -308,5 +318,5 @@ export function createGitHubApp(options: {
       return reply(error instanceof SyntaxError ? 400 : 503);
     }
   }
-  return { settings, events, repositoryToken, processPending, resumePending };
+  return { settings, events, repositoryToken, processPending, resumePending, reconcile };
 }

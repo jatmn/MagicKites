@@ -228,12 +228,12 @@ test.skipIf(!referenceUrl)("runs the control store contract through the official
   // The hosted batch adapter must keep changes() and duplicate rollback local to the receipt transaction.
   const delivery = receipt("delivery-1", "workflow_job");
   const job = {
-    id: 13, repository: 5, installation: 3, run: 9, attempt: 1, createdAt: 1000,
+    id: 13, repository: 5, installation: 3, run: 9, attempt: 1, createdAt: 1000, statusAt: 1000,
     labels: ["linux"], status: "queued", conclusion: null, runnerName: null,
   };
   await first.runBatch([
     { sql: "INSERT INTO github_installations VALUES (3, 'test', 'Organization', NULL)" },
-    { sql: "INSERT INTO github_repositories VALUES (5, 3, 'test/app', 1, 1, NULL)" },
+    { sql: "INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled, fork_policy_override) VALUES (5, 3, 'test/app', 1, 1, NULL)" },
     ...delivery, recordJob(job),
   ]);
   await expect(second.runBatch([...delivery, recordJob({ ...job, status: "completed" })]))

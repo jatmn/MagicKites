@@ -130,3 +130,93 @@ export function githubAppProvider(fetch: ProviderFetch, now: () => number) {
 
   return { inventory, repositoryToken, jobRun };
 }
+
+interface Run {
+  id: number; attempt: number;
+  metadata?: { event: string; actor: string | null; triggeringActor: string | null };
+}
+export interface RunCache { tag: string; runs: Run[] }
+
+function parseRun(value: unknown): Run {
+  const row = value as { id: number; run_attempt: number; event?: string; actor?: { login: string }; triggering_actor?: { login: string } };
+  check(positive(row?.id) && positive(row.run_attempt));
+  const login = (user?: { login: string }) => typeof user?.login === "string" ? user.login : null;
+  return {
+    id: row.id, attempt: row.run_attempt,
+    metadata: typeof row.event === "string" && row.event
+      ? { event: row.event, actor: login(row.actor), triggeringActor: login(row.triggering_actor) } : undefined,
+  };
+}
+
+function parseJob(value: unknown, run?: Run) {
+  const row = value as {
+    id: number; run_id: number; run_attempt: number; labels: string[]; status: string;
+    conclusion?: string; runner_name?: string; created_at: string; started_at?: string; completed_at?: string;
+  };
+  check(positive(row?.id) && positive(row.run_id) && positive(row.run_attempt));
+  check(!run || (row.run_id === run.id && row.run_attempt === run.attempt));
+  check(Array.isArray(row.labels) && row.labels.every(label => typeof label === "string"));
+  check(row.conclusion == null || typeof row.conclusion === "string");
+  check(row.runner_name == null || typeof row.runner_name === "string");
+  const status = ["pending", "requested"].includes(row.status) ? "waiting" : row.status;
+  check(["waiting", "queued", "in_progress", "completed"].includes(status));
+  const timestamp = status === "completed" ? row.completed_at : status === "in_progress" ? row.started_at : row.created_at;
+  const statusAt = timestamp == null ? null : Date.parse(timestamp);
+  const createdAt = Date.parse(row.created_at);
+  check(typeof row.created_at === "string" && Number.isFinite(createdAt));
+  check(statusAt === null || (typeof timestamp === "string" && Number.isFinite(statusAt)));
+  return {
+    id: row.id, run: row.run_id, attempt: row.run_attempt, labels: row.labels, status, statusAt, createdAt,
+    conclusion: row.conclusion ?? null, runnerName: row.runner_name ?? null, metadata: run?.metadata,
+  };
+}
+
+/** A run can gain jobs without changing its own representation. Revalidate only the run lists. */
+export function workflowReader(fetch: ProviderFetch, repository: string, bearer: string) {
+  check(/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(repository));
+  async function get(path: string, tag?: string) {
+    const response = await fetch(new URL(api + "/repos/" + repository + "/actions/" + path), {
+      headers: { ...headers(bearer), ...(tag ? { "If-None-Match": tag } : {}) },
+      signal: AbortSignal.timeout(8000), redirect: "error",
+    });
+    if (!response.ok && !(response.status === 304 && tag)) {
+      await response.body?.cancel();
+      throw new ProviderError(response.status === 404 ? "not-found" : "unavailable", response.status);
+    }
+    return response;
+  }
+
+  async function runs(status: "queued" | "in_progress", cache?: RunCache) {
+    const rows: Run[] = [];
+    for (let page = 1; ; page++) {
+      const response = await get(`runs?status=${status}&per_page=100&page=${page}`, page === 1 ? cache?.tag : undefined);
+      if (response.status === 304) return { rows: cache!.runs, cache };
+      const data = await response.json() as { workflow_runs: unknown[] };
+      check(Array.isArray(data?.workflow_runs));
+      rows.push(...data.workflow_runs.map(parseRun));
+      if (!response.headers.get("Link")?.includes('rel="next"')) {
+        // A first-page validator says nothing about changes on subsequent pages.
+        const tag = page === 1 && response.headers.get("ETag");
+        return { rows, cache: tag ? { tag, runs: rows } : undefined };
+      }
+    }
+  }
+
+  async function* jobs(run: Run) {
+    for (let page = 1; ; page++) {
+      const response = await get(`runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100&page=${page}`);
+      const data = await response.json() as { jobs: unknown[] };
+      check(Array.isArray(data?.jobs));
+      yield data.jobs.map(row => parseJob(row, run));
+      if (!response.headers.get("Link")?.includes('rel="next"')) return;
+    }
+  }
+
+  async function job(id: number) {
+    const row = parseJob(await (await get("jobs/" + id)).json());
+    check(row.id === id);
+    return row;
+  }
+
+  return { runs, jobs, job };
+}

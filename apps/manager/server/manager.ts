@@ -374,6 +374,7 @@ export function createManager(parts: ManagerParts) {
     store: parts.store,
     holderId: parts.holderId,
     log: parts.log,
+    onHeld: (lease, acquired) => { void githubApp.reconcile(lease, acquired); },
     onSchemaReady: async () => {
       try {
         const result = await syncBuiltinRateCard(parts.store, bunnyDefaultRateCard, now());
