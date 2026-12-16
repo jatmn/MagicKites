@@ -265,12 +265,17 @@ start_telemetry() {
 
 case ${RUNNER_MODE:-buildkite} in
     buildkite) ;;
+    supervised)
+        [[ ${1-start} == start && $# -le 1 ]] || fail "supervised mode expects start"
+        [[ -n $supervisor_token ]] || fail "missing MAGICKITES_RUNNER_TOKEN"
+        exec /usr/local/bin/bunny-runner-supervisor <<<"$supervisor_token"
+        ;;
     github-actions)
         if [[ -n $supervisor_token ]]; then start_telemetry; fi
         exec "${BUNNY_GITHUB_ACTIONS_ENTRYPOINT:-/usr/local/bin/bunny-github-actions-entrypoint}" "$@"
         ;;
     *)
-        fail "RUNNER_MODE must be buildkite or github-actions"
+        fail "RUNNER_MODE must be buildkite or github-actions or supervised"
         ;;
 esac
 

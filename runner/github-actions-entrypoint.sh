@@ -197,6 +197,16 @@ else
     fi
 fi
 
+if [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
+    # The listener writes JIT files next to bin/. Keep the image read-only
+    # and dispose of the registration even if run.sh is killed mid-job.
+    job_tmp=${BK_BUNNY_JOB_TMP_DIR:-${BK_BUNNY_TMP_DIR:-/var/lib/buildkite-agent/tmp}/job}
+    mkdir -p -m 0700 -- "$job_tmp"
+    scratch=$(mktemp -d -- "$job_tmp/actions.XXXXXXXX")
+    cp -R --reflink=auto -- "$runner_dir"/{bin,run.sh,run-helper.sh.template} "$scratch/"
+    ln -s -- "$runner_dir/externals" "$scratch/externals"
+    runner_dir=$scratch
+fi
 run_sh="$runner_dir/run.sh"
 if [[ ! -x $run_sh ]]; then
     fail "actions/runner executable not found at $run_sh"
@@ -412,7 +422,8 @@ except (urllib.error.URLError, TimeoutError, OSError) as exc:
 }
 
 run_post_job_cleanup() {
-    if $cleaned_up; then
+    # Supervised orders are cleaned after the wrapper exits, even if it was killed.
+    if $cleaned_up || [[ ${MAGICKITES_SUPERVISED_JOB-} == 1 ]]; then
         return 0
     fi
     cleaned_up=true

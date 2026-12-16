@@ -263,14 +263,19 @@ and provider reads.
 
 New shared runners receive `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID`
 and a 15-minute `MAGICKITES_RUNNER_TOKEN`. One container runs per app because
-replicas would share the same rotating secret. The reporter sends the bearer
-token, `X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` (from
-`BUNNYNET_MC_APPID`) to `POST /v1/runner/telemetry` with the same JSON as
-Buildkite telemetry. It calls `POST /v1/runner/renew` on startup and every
-ten minutes. The plain-text response contains only the replacement token.
-The old token immediately stops working. The reporter receives the bootstrap
-value on standard input. No rotated value is written to the job directory.
-If a restart or a lost renewal response leaves the reporter without the
+replicas would share the same rotating secret. In standalone mode the
+reporter owns this credential. In [supervised mode](../../../docs/supervised-runner.md)
+the supervisor owns it and the reporter passes metrics over private pipes.
+The credential owner receives the bootstrap value on standard input and
+calls `POST /v1/runner/renew` on startup and every ten minutes. The plain-text
+response contains only the replacement token. The old token immediately
+stops working. No rotated value is written to the job directory.
+
+The credential owner sends the bearer token, `X-MagicKites-Runner-Id` and
+`X-MagicKites-App-Id` (from `BUNNYNET_MC_APPID`) to `POST /v1/runner/telemetry`
+with the same JSON as Buildkite telemetry. In supervised mode a refused
+credential stops dispatch, including any running job. If a restart or a
+lost renewal response leaves the runner without the
 current value, the manager detects expiry on the database clock. It replaces
 the idle runner through the same guarded rollout used for domain changes.
 The operation reason is `supervisor-credential-expired`.

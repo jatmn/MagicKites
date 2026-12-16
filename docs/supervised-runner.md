@@ -1,0 +1,101 @@
+# Supervised runner
+
+`RUNNER_MODE=supervised` runs one manager-issued order at a time. The runner
+image supports this opt-in mode. The [dispatcher in #225](https://github.com/jatmn/MagicKites/issues/225)
+must implement the claim and report endpoints before enabling it for
+`github` or `shared` pools. Existing pool launch settings stay unchanged.
+
+## Launch contract
+
+Use the `github-actions-runner` target, which contains both agents, with the
+default `start` command and a single runner per app. Supply the canonical HTTPS
+origin `MAGICKITES_MANAGER_URL`, `MAGICKITES_RUNNER_ID` and the bootstrap
+`MAGICKITES_RUNNER_TOKEN`. Bunny supplies `BUNNYNET_MC_APPID` and
+`BUNNYNET_MC_PODID`. For shared pools also supply `BUILDKITE_AGENT_QUEUE`
+and the usual agent name and resource settings. Omit persistent provider
+credentials, JIT configuration and legacy telemetry secrets.
+
+Run the Linux image as its unprivileged user without `CAP_SYS_PTRACE`.
+Before reading the bootstrap credential, the supervisor makes itself
+[non-dumpable](https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html)
+and registers as a [child subreaper](https://man7.org/linux/man-pages/man2/PR_SET_CHILD_SUBREAPER.2const.html).
+If either operation fails, startup stops before the first renewal or claim.
+
+The supervisor owns [runner credential renewal](../apps/manager/server/README.md).
+It rotates on startup and after ten minutes, including during a job. The
+reporter sends JSON over private pipes and the supervisor posts it to
+`/v1/runner/telemetry`. All requests use the current bearer token,
+`X-MagicKites-Runner-Id` and `X-MagicKites-App-Id` over HTTPS. The runner
+retries initial renewal while the manager records its app ID. A refused
+rotated credential ends dispatch. A lost rotation needs manager replacement
+after expiry. During a job the supervisor checks the reporter on each
+heartbeat. While idle it checks before each poll. If the reporter exits,
+the supervisor restarts it at the next check, with at least five seconds
+between launches.
+
+## Manager protocol for #225
+
+Use JSON POSTs and the existing `work-order:claim` and `work-order:report`
+scopes. Bind each claim to the authenticated runner and pool. Keep claim
+ownership, expiry, provider reconciliation and the decision to reuse a
+container in the manager.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `/v1/runner/claim` | `{"waitSeconds":20}` | HTTP 204 when idle, or HTTP 200 with a run order or `{"action":"drain"}` |
+| `/v1/runner/report` | `{"claimId":"c1","event":"started"}` or the same with `"heartbeat"` every five seconds while running | HTTP 204 to continue, or HTTP 200 with `{"action":"continue"}`, `{"action":"cancel"}` or `{"action":"drain"}` |
+| `/v1/runner/report` | `{"claimId":"c1","event":"finished","exitStatus":0,"cancelled":false,"cleanupOk":true}` | HTTP 204 to allow another claim or HTTP 200 with `{"action":"drain"}` to exit |
+
+Use a unique claim ID of up to 128 ASCII letters, digits, dots, underscores
+or hyphens. Orders have exactly the fields shown. Limit the JSON response
+to 96 KiB. The following examples use placeholders.
+
+```json
+{"action":"run","claimId":"c1","source":"buildkite","jobId":"0f1e2d3c-4b5a-4968-8776-5a4b3c2d1e0f","agentToken":"short-lived-order-token"}
+```
+
+The manager verifies queue eligibility and supplies a short-lived agent
+token for this runner and order. Only that agent launch gets the token in
+its environment. The [Buildkite start command](https://buildkite.com/docs/agent/cli/reference/start)
+uses `--acquire-job <uuid> --reflect-exit-status`. Direct acquisition ignores
+job tags, so the manager must enforce eligibility before claiming.
+
+```json
+{"action":"run","claimId":"c2","source":"github","runnerName":"mk-c2","jitConfig":"ZW5jb2RlZA=="}
+```
+
+Mint a [one-job JIT registration](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+with this name (same alphabet as the claim ID, maximum 64 characters) and
+work folder `/var/lib/buildkite-agent/builds`. Keep all GitHub API credentials
+in the manager. The [pinned listener](https://github.com/actions/runner/blob/v2.339.0/src/Runner.Listener/Runner.cs#L217-L240)
+writes registration files beside its binaries. The wrapper stages a
+disposable listener in job scratch and shares the read-only external tools.
+Match the actual workflow job by runner name in the manager. A start report
+means the wrapper launched. GitHub can select another eligible job.
+
+## Failure and shutdown
+
+An unanswered claim may expire. The runner backs off on network failures,
+rate limits and immediate empty polls. Handle repeated reports idempotently
+and accept a terminal report even after a failed start. A launch failure
+reports 127. A signal exit reports 128 plus the signal number. GitHub status
+is the wrapper exit code. Provider events determine workflow conclusions.
+
+A running job requires a confirmed claim. A refused renewal or report,
+or three failed attempts to renew or report a start or heartbeat, stops
+the agent and retires the container. This prevents continued work after
+the manager may have reassigned a claim. The supervisor still attempts
+cleanup and a final report. If only the finish report fails, the job has
+already exited and the manager must reconcile its outcome.
+
+A drain lets the current agent finish. Cancellation and SIGTERM forward a
+stop, with 30 seconds for the agent and 12 for cleanup within the managed
+60-second termination grace. After the agent exits, the supervisor stops
+its process group and checks `/proc/thread-self/children` for adopted
+helpers, including those in separate sessions. It allows up to two seconds
+to terminate and reap them. Missing process information or survivors make
+cleanup unsuccessful. The supervisor runs `bunny-cleanup-job --post-job`
+and waits for the finish acknowledgement before polling again. A forced
+stop, failed cleanup or unacknowledged finish prevents reuse.
+Only reuse a container across jobs in the same trust boundary. Workspace
+cleanup does not isolate arbitrary code running under the same OS user.

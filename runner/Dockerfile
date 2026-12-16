@@ -47,6 +47,7 @@ RUN --mount=type=bind,source=.,target=/tmp/build-ctx \
     install -m 0444 "$RUNNER_CTX/versions.env" /etc/buildkite-agent/versions.env; \
     install -m 0444 "$RUNNER_CTX/github_known_hosts" /etc/ssh/magickites_github_known_hosts; \
     install -m 0444 "$RUNNER_CTX/github_ssh_config" /etc/ssh/ssh_config.d/50-magickites-github.conf; \
+    install -m 0555 "$RUNNER_CTX/supervisor.py" /usr/local/bin/bunny-runner-supervisor; \
     install -m 0555 "$RUNNER_CTX/entrypoint.sh" /usr/local/bin/bunny-buildkite-entrypoint; \
     install -m 0555 "$RUNNER_CTX/github-actions-entrypoint.sh" /usr/local/bin/bunny-github-actions-entrypoint; \
     install -m 0555 "$RUNNER_CTX/bootstrap.sh" /usr/local/bin/bunny-buildkite-bootstrap; \
