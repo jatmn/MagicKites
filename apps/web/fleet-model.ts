@@ -382,9 +382,9 @@ export function runnerVersion(runner: Runner): string {
   return runner.recordedRelease ?? runner.release;
 }
 
-export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">, fallback = "Bunny maximum"): string {
+export function runnerSizeLabel(row: Pick<ContainerRow, "runner" | "pool">): string {
   const raw = row.runner.sizeLabel ?? deriveSizeLabel(row.runner.resourceLimits ?? row.pool.resourceLimits);
-  return raw ? formatDisplaySizeLabel(raw) : fallback;
+  return raw ? formatDisplaySizeLabel(raw) : "Bunny maximum";
 }
 
 export function runnerConfiguredLimits(row: Pick<ContainerRow, "runner" | "pool">): {
@@ -881,7 +881,7 @@ export function runnersToCsv(rows: readonly ContainerRow[]): string {
       row.worker,
       row.pool.name,
       row.pool.id,
-      runnerSizeLabel(row, "No limit"),
+      runnerSizeLabel(row),
       row.pod.region,
       row.state,
       row.agent?.job?.label ?? "",
@@ -910,7 +910,7 @@ export function runnersToJson(rows: readonly ContainerRow[]): string {
       worker: row.worker,
       poolId: row.pool.id,
       poolName: row.pool.name,
-      size: runnerSizeLabel(row, "No limit"),
+      size: runnerSizeLabel(row),
       region: row.pod.region,
       state: row.state,
       job: row.agent?.job ? {

@@ -87,6 +87,7 @@ export class LeaseKeeper {
       if (this.#stopped) return;
     }
     const claimed = await this.#store.claimLease(this.#holderId, this.#ttlMs);
+    this.#startupFailure = null;
     if (!claimed) return;
     this.#lease = claimed;
     this.#log?.("lease-claimed", { fence: claimed.fence });
@@ -94,7 +95,6 @@ export class LeaseKeeper {
     if (!this.#schemaReady) {
       if (await this.#store.applyMigrations(claimed)) {
         this.#schemaReady = true;
-        this.#startupFailure = null;
         this.#log?.("schema-ready", { fence: claimed.fence });
         await this.#onSchemaReady?.(claimed);
       } else {
@@ -111,7 +111,7 @@ export class LeaseKeeper {
       if (this.#stopped) return;
       const run = this.step().catch(async (error: unknown) => {
         // Before readiness the only operation after a successful claim is migration.
-        // Retain failures while the expired claim is being reacquired.
+        // Keep the failure visible until a claim request succeeds.
         if (!this.#schemaReady) this.#startupFailure = this.#lease ? "startup-migration-failed" : "startup-lease-failed";
         if (error instanceof IncompatibleMigrationHistoryError) {
           this.#stopped = true;

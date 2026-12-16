@@ -596,7 +596,15 @@ test("readiness identifies the failed startup stage without returning database e
       error: path === "/v1/fleet" ? "fleet-unavailable" : "starting", reason: "startup-migration-failed",
     });
   }
-  parts.store.applyMigrations = original;
+  const claim = parts.store.claimLease;
+  parts.store.claimLease = () => null;
+  await lease.step();
+  expect((await (await send("/v1/session")).json()).reason).toBe("startup-waiting-for-lease");
+  parts.store.claimLease = claim;
+  parts.store.applyMigrations = async identity => {
+    expect((await (await send("/v1/session")).json()).reason).toBe("startup-migrating");
+    return original(identity);
+  };
   advance(30_000);
   await lease.step();
   expect((await send("/v1/session")).status).toBe(401);
