@@ -51,6 +51,46 @@ const agentId = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const jobId = "9f8e7d6c-5b4a-4c3d-8e2f-1a0b9c8d7e6f";
 const cleanup: Array<() => unknown> = [];
 
+/** Answer the live jobs GraphQL reads with these scheduled command jobs. */
+function scheduledJobsResponse(
+  init: RequestInit,
+  jobs: {
+    id: string;
+    rules: string[];
+    priority: number;
+    runnableAt: string;
+  }[],
+) {
+  const { query } = JSON.parse(String(init.body)) as { query: string };
+  if (query.includes("LiveJobQueues")) {
+    const node = { id: "ClusterQueue---fixture", uuid: queueId };
+    return Response.json({
+      data: { organization: { cluster: { queues: { edges: [{ node }] } } } },
+    });
+  }
+  const nodes = query.includes("SCHEDULED")
+    ? jobs.map((job) => ({
+        uuid: job.id,
+        state: "SCHEDULED",
+        agentQueryRules: job.rules,
+        priority: { number: job.priority },
+        runnableAt: job.runnableAt,
+        build: { uuid: agentId, number: 1 },
+        pipeline: { slug: "ci" },
+      }))
+    : [];
+  return Response.json({
+    data: {
+      organization: {
+        jobs: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          edges: nodes.map((node) => ({ node })),
+        },
+      },
+    },
+  });
+}
+
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
@@ -12907,27 +12947,16 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
   const client = new BuildkiteReadClient({
     organization: "org",
     token: "fixture",
-    fetch: async (url) =>
-      Response.json(
-        url.searchParams.get("state[]") === "scheduled"
-          ? [
-              {
-                id: agentId,
-                number: 1,
-                pipeline: { slug: "ci" },
-                jobs: [
-                  {
-                    id: jobId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=ci-linux"],
-                    priority: 7,
-                    runnable_at: created_at,
-                  },
-                ],
-              },
-            ]
-          : [],
-      ),
+    fetch: async (_url, init) =>
+      scheduledJobsResponse(init, [
+        {
+          id: jobId,
+
+          rules: ["queue=ci-linux"],
+          priority: 7,
+          runnableAt: created_at,
+        },
+      ]),
   });
   f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
   f.parts.buildkiteWrite.createQueueAgentToken = async () => "fixture";
@@ -12935,7 +12964,7 @@ test("pool priority orders GitHub and Buildkite together in Jobs and supervisor 
     throw new Error("Unexpected provider priority write");
   });
   f.parts.buildkiteWrite.reprioritizeJob = providerWrite;
-  f.advance(6000);
+  f.advance(16_000);
   const queue = async () => (await read("/v1/jobs?pool=pool-a")).waiting;
   const ids = async () => (await queue()).map((job: { id: string }) => job.id);
   const move = async (
@@ -13030,38 +13059,27 @@ test("shared Jobs scopes receipts by pool and keeps tagged Buildkite work visibl
   const client = new BuildkiteReadClient({
     organization: "org",
     token: "fixture",
-    fetch: async (url) =>
-      Response.json(
-        url.searchParams.get("state[]") === "scheduled"
-          ? [
-              {
-                id: agentId,
-                number: 1,
-                pipeline: { slug: "ci" },
-                jobs: [
-                  {
-                    id: jobId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=other"],
-                    priority: 0,
-                    runnable_at: new Date(f.parts.now!()).toISOString(),
-                  },
-                  {
-                    id: queueId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=ci-linux", "gpu=true"],
-                    priority: 9,
-                    runnable_at: new Date(f.parts.now!()).toISOString(),
-                  },
-                ],
-              },
-            ]
-          : [],
-      ),
+    fetch: async (_url, init) =>
+      scheduledJobsResponse(init, [
+        {
+          id: jobId,
+
+          rules: ["queue=other"],
+          priority: 0,
+          runnableAt: new Date(f.parts.now!()).toISOString(),
+        },
+        {
+          id: queueId,
+
+          rules: ["queue=ci-linux", "gpu=true"],
+          priority: 9,
+          runnableAt: new Date(f.parts.now!()).toISOString(),
+        },
+      ]),
   });
   f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
   await f.postJob(123);
-  f.advance(6000);
+  f.advance(16_000);
   const queue = async (path: string) =>
     (
       await (
@@ -13286,33 +13304,22 @@ test("supervisor FIFO claims the earlier shared job, fences both runners and rec
           { status: 201 },
         );
       }
-      return Response.json(
-        url.searchParams.get("state[]") === "scheduled"
-          ? [
-              {
-                id: agentId,
-                number: 1,
-                pipeline: { slug: "ci" },
-                jobs: [
-                  {
-                    id: jobId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=ci-linux"],
-                    priority: -2,
-                    runnable_at: new Date(f.parts.now!() - 8000).toISOString(),
-                  },
-                  {
-                    id: queueId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=ci-linux", "gpu=true"],
-                    priority: 9,
-                    runnable_at: new Date(f.parts.now!() - 9000).toISOString(),
-                  },
-                ],
-              },
-            ]
-          : [],
-      );
+      return scheduledJobsResponse(init, [
+        {
+          id: jobId,
+
+          rules: ["queue=ci-linux"],
+          priority: -2,
+          runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
+        },
+        {
+          id: queueId,
+
+          rules: ["queue=ci-linux", "gpu=true"],
+          priority: 9,
+          runnableAt: new Date(f.parts.now!() - 9000).toISOString(),
+        },
+      ]);
     },
   };
   const read = new BuildkiteReadClient(options);
@@ -13731,6 +13738,65 @@ test("API usage reports only safe quota numbers and counts to installation admin
   ).toBe(403);
 });
 
+test("a Buildkite token without GraphQL access raises one alert at startup, stops polling Buildkite and shows the cause in API usage", async () => {
+  const f = await accessFixture();
+  const headers = f.admin({}).headers;
+  const usage = createApiUsage(f.store, f.parts.now);
+  const requests: string[] = [];
+  const client = new BuildkiteReadClient({
+    meter: usage.client("Buildkite"),
+    organization: "example-org",
+    token: "fixture-secret",
+    fetch: async (url) => {
+      requests.push(url.origin + url.pathname);
+      return Response.json({ message: "fixture-secret" }, { status: 403 });
+    },
+  });
+  f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
+  f.observe
+    .query(
+      `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
+        name_pattern, encrypted_agent_token, desired_version)
+      VALUES ('pool-a', 'org', 'cluster', ?, 'ci-linux', 'DE', 'registry', 'ci-%02d', x'CAFE', '0.1.0')`,
+    )
+    .run(queueId);
+  await f.checkJobsAtStartup();
+  // The pool's cluster queue lookup is refused before any jobs are read.
+  expect(requests).toEqual(["https://graphql.buildkite.com/v1"]);
+  const message =
+    "Couldn't read Buildkite jobs: the manager's API token doesn't have GraphQL access. Enable GraphQL API access on the token.";
+  const jobs = await f.send("/v1/jobs", { headers });
+  expect(jobs.status).toBe(503);
+  expect(await jobs.json()).toEqual({ error: "jobs-unavailable", message });
+  const readAlerts = async () =>
+    (await (await f.send("/v1/alerts", { headers })).json()).alerts.filter(
+      ({ kind }: { kind: string }) => kind === "buildkite-jobs-unavailable",
+    );
+  expect(await readAlerts()).toEqual([
+    expect.objectContaining({
+      message,
+      link: "#/settings/api-usage",
+      technicalDetail: "forbidden · HTTP 403",
+    }),
+  ]);
+  // Polls during the backoff send nothing more to Buildkite.
+  f.advance(60_000);
+  expect((await f.send("/v1/jobs", { headers })).status).toBe(503);
+  expect(await readAlerts()).toHaveLength(1);
+  expect(requests).toHaveLength(1);
+  await usage.flush();
+  const report = await (
+    await f.send("/v1/settings/api-usage?range=1h", { headers })
+  ).json();
+  expect(JSON.stringify(report)).not.toContain("fixture-secret");
+  expect(report.buckets).toMatchObject([
+    { purpose: "jobs", api: "GraphQL", requests: 1, errors: 1 },
+  ]);
+  expect(report.errorCauses).toMatchObject([
+    { purpose: "jobs", api: "GraphQL", cause: "HTTP 403" },
+  ]);
+});
+
 test("supervisor cleanup retires only a missing app's own JIT registration, tolerating an earlier removal", async () => {
   const f = await dispatchFixture(
     undefined,
@@ -13818,27 +13884,16 @@ test("supervisor webhooks wake shared demand and refresh Buildkite jobs even at 
   const client = new BuildkiteReadClient({
     organization: "example-org",
     token: "fixture",
-    fetch: async (url) =>
-      Response.json(
-        url.searchParams.get("state[]") === "scheduled"
-          ? [
-              {
-                id: agentId,
-                number: 1,
-                pipeline: { slug: "ci" },
-                jobs: [
-                  {
-                    id: jobId,
-                    state: "scheduled",
-                    agent_query_rules: ["queue=ci-linux"],
-                    priority: 0,
-                    runnable_at: new Date(f.parts.now!() - 8000).toISOString(),
-                  },
-                ],
-              },
-            ]
-          : [],
-      ),
+    fetch: async (_url, init) =>
+      scheduledJobsResponse(init, [
+        {
+          id: jobId,
+
+          rules: ["queue=ci-linux"],
+          priority: 0,
+          runnableAt: new Date(f.parts.now!() - 8000).toISOString(),
+        },
+      ]),
   });
   f.parts.buildkite.listLiveJobs = client.listLiveJobs.bind(client);
   const timestamp = Math.floor(f.parts.now!() / 1000);

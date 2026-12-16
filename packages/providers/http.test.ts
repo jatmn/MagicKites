@@ -279,3 +279,30 @@ test("does not hang past the drain budget when error-body cancel() never settles
   expect(cancelCalled).toBe(true);
   expect(elapsedMs).toBeLessThan(2_000);
 });
+
+test("reports a safe cause for each failed attempt without provider text", async () => {
+  const causes: (string | undefined)[] = [];
+  const meter = (outcome: string, _headers?: Headers, cause?: string) => {
+    if (outcome === "error") causes.push(cause);
+  };
+  const read = (fetch: () => Promise<Response>) =>
+    readProviderJson({
+      url: new URL("https://provider.example.org/v1"),
+      headers: {},
+      fetch,
+      meter,
+      retry: false,
+    }).catch(() => undefined);
+  await read(async () => new Response("secret detail", { status: 403 }));
+  await read(async () => {
+    throw new TypeError("connect failed to provider.example.org");
+  });
+  await read(async () => new Response("{not json"));
+  await read(async () => Response.json({ errors: [{ message: "secret" }] }));
+  expect(causes).toEqual([
+    "HTTP 403",
+    "No response",
+    "Unreadable response",
+    "GraphQL error",
+  ]);
+});

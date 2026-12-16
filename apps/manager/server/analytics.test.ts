@@ -1468,6 +1468,8 @@ test("pool overview reuses scoped summary waits, preserves missing data and swee
       [1, "draining", "busy"],
       [2, "starting", null],
       [3, "ready", null],
+      // Connected and idle while the stored lifecycle state is still starting.
+      [4, "starting", "idle"],
     ] as const) {
       const slot = from + i * 5 * minute;
       db.run(
@@ -1507,7 +1509,7 @@ test("pool overview reuses scoped summary waits, preserves missing data and swee
       null,
       null,
     ]);
-    expect(values("paused").slice(0, 5)).toEqual([1, 0, 0, null, null]);
+    expect(values("paused").slice(0, 6)).toEqual([1, 0, 0, null, 0, null]);
     expect(data.events).toEqual([
       {
         id: "op:a:1",
@@ -1521,6 +1523,8 @@ test("pool overview reuses scoped summary waits, preserves missing data and swee
     expect(values("busy")[1]).toBe(0);
     expect(values("draining")[1]).toBe(1);
     expect(values("starting")[2]).toBe(1);
+    expect(values("idle")[4]).toBe(1);
+    expect(values("starting")[4]).toBe(0);
     for (const range of ["1h", "24h", "7d", "30d"]) {
       const result = (await (
         await read(`poolOverview=1&range=${range}&pool=a`)

@@ -1613,8 +1613,10 @@ export async function readPoolPeriodJobCounts(
   return parsePoolPeriodJobCounts(rows!);
 }
 
-/** Each runner contributes to exactly one segment. Lifecycle transitions take
- * precedence over work (a shutting-down runner may still be finishing a job). */
+/** Each runner contributes to exactly one segment. Shutting down takes
+ * precedence over work (a draining runner may still be finishing a job). A
+ * sample records activity only for a connected registration, so a runner
+ * whose stored state is still starting counts by its activity once connected. */
 export function buildPoolStateQuery(
   selection: AnalyticsSelection,
   range: AnalyticsRange,
@@ -1624,8 +1626,8 @@ export function buildPoolStateQuery(
   return {
     sql: `WITH observations AS (
       SELECT a.slot, a.observed_at, s.value AS runner,
-        CASE WHEN (${runnerState}) IN ('creating', 'starting') THEN 'starting'
-          WHEN (${runnerState}) IN ('draining', 'deleting') THEN 'draining'
+        CASE WHEN (${runnerState}) IN ('draining', 'deleting') THEN 'draining'
+          WHEN (${runnerState}) IN ('creating', 'starting') THEN coalesce(${workload}, 'starting')
           ELSE ${workload} END AS status
       ${sampleRows}
       WHERE a.slot >= $from / 300000 * 300000 AND a.slot < $to

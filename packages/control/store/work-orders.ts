@@ -1,4 +1,7 @@
-import type { BuildkiteLiveJobsSnapshot } from "../../providers/buildkite.ts";
+import type {
+  BuildkiteLiveJobsSnapshot,
+  LiveJobQueue,
+} from "../../providers/buildkite.ts";
 import {
   GuardFailedError,
   guard,
@@ -13,6 +16,19 @@ const registrationRetry = 30_000;
 // The listener can spend its first minute waiting for GitHub to assign work.
 // Allow another minute for the event or reconciliation to confirm the match.
 const githubStartGrace = 120_000;
+
+/** The cluster queues of unarchived Buildkite and shared pools. */
+export async function readLiveJobQueues(
+  store: BatchRunner,
+): Promise<LiveJobQueue[]> {
+  const [rows] = await store.runBatch([
+    {
+      sql: `SELECT DISTINCT lower(cluster_id) AS clusterId, lower(queue_id) AS queueId FROM pools
+      WHERE archived_at IS NULL AND cluster_id IS NOT NULL AND queue_id IS NOT NULL`,
+    },
+  ]);
+  return rows as unknown as LiveJobQueue[];
+}
 
 /** A single provider snapshot serves every shared pool. Never acquire a job
  * with an extra tag constraint or infer a pool from an ambiguous queue key. */

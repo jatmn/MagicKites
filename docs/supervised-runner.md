@@ -45,7 +45,7 @@ includes Buildkite jobs from the Jobs page’s live snapshot. Use a dedicated
 queue key. The manager considers scheduled commands with that queue alone
 or an empty list of rules for the default queue. An ambiguous queue or an
 extra agent tag constraint prevents direct acquisition. The Buildkite API
-token needs `read_builds` and `write_clusters` to read jobs and create
+token needs GraphQL access and `write_clusters` to read jobs and create
 [queue-restricted tokens](https://buildkite.com/docs/apis/rest-api/clusters/agent-tokens).
 The manager gives each order its own token expiring in five minutes.
 

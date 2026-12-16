@@ -30,7 +30,7 @@ import {
 } from "../../../packages/control/store/budget.ts";
 import type { BunnyClient } from "../../../packages/providers/bunny.ts";
 import type { ProviderFailure } from "../../../packages/providers/http.ts";
-import type { PoolQueueAlertSummary } from "./jobs.ts";
+import { describeLiveJobsFailure, type PoolQueueAlertSummary } from "./jobs.ts";
 import { isBunnyReadyStatus, withFleetDeadline } from "./observe.ts";
 import {
   defaultPodResourceCeiling,
@@ -66,6 +66,8 @@ export interface ActivityRoutesOptions {
   ): Promise<ReadonlyMap<string, PoolQueueAlertSummary>>;
   bunny: Pick<BunnyClient, "getLogs">;
   inventoryStartupFailure?: () => ProviderFailure | null;
+  /** A Buildkite live jobs read failure that needs an operator. */
+  buildkiteJobsFailure?: () => ProviderFailure | null;
   statisticsPermissionMissing?: () => boolean;
   collectionFailures?(): CollectionFailures;
   now?: () => number;
@@ -268,6 +270,7 @@ export function computeAlerts(input: {
   podCeiling?: PodResourceCeiling;
   queueSummaries?: ReadonlyMap<string, PoolQueueAlertSummary>;
   inventoryStartupFailure?: ProviderFailure | null;
+  buildkiteJobsFailure?: ProviderFailure | null;
   statisticsPermissionMissing?: boolean;
   collectionFailures?: CollectionFailures;
   now: number;
@@ -341,6 +344,21 @@ export function computeAlerts(input: {
       ...(technicalDetail ? { technicalDetail } : {}),
       eventFingerprint: `${kind}:${status ?? ""}:${providerCode ?? ""}`,
       message: `MagicKites couldn't list your Bunny apps: ${cause}`,
+    });
+  }
+  const jobsFailure = input.buildkiteJobsFailure;
+  if (jobsFailure) {
+    const { kind, status } = jobsFailure;
+    alerts.push({
+      key: "buildkite-jobs-unavailable",
+      kind: "buildkite-jobs-unavailable",
+      severity: "warning",
+      link: "#/settings/api-usage",
+      technicalDetail: [kind, status !== undefined ? `HTTP ${status}` : null]
+        .filter(Boolean)
+        .join(" · "),
+      eventFingerprint: `${kind}:${status ?? ""}`,
+      message: describeLiveJobsFailure(jobsFailure),
     });
   }
   const metricsForbidden = new Set(input.collectionFailures?.metricsForbidden);
@@ -927,11 +945,15 @@ function setBounded<V>(
 
 function alertsStateSignature(
   startupFailure: ProviderFailure | null | undefined,
+  jobsFailure: ProviderFailure | null | undefined,
   statisticsPermissionMissing: boolean,
   collectionFailures: CollectionFailures | undefined,
 ): string {
   const startup = startupFailure
     ? `${startupFailure.kind}:${startupFailure.status ?? ""}:${startupFailure.providerCode ?? ""}`
+    : "";
+  const jobs = jobsFailure
+    ? `${jobsFailure.kind}:${jobsFailure.status ?? ""}`
     : "";
   const metrics = collectionFailures?.metrics.length
     ? [...collectionFailures.metrics].sort().join(",")
@@ -945,7 +967,7 @@ function alertsStateSignature(
   const costsForbidden = collectionFailures?.costsForbidden?.length
     ? [...collectionFailures.costsForbidden].sort().join(",")
     : "";
-  return `${startup}|${statisticsPermissionMissing ? 1 : 0}|${metrics}|${costs}|${metricsForbidden}|${costsForbidden}`;
+  return `${startup}|${jobs}|${statisticsPermissionMissing ? 1 : 0}|${metrics}|${costs}|${metricsForbidden}|${costsForbidden}`;
 }
 
 /**
@@ -1045,11 +1067,13 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
           : undefined;
     const startupFailure =
       poolIds === "*" ? options.inventoryStartupFailure?.() : null;
+    const jobsFailure =
+      poolIds === "*" ? options.buildkiteJobsFailure?.() : null;
     const statisticsPermissionMissing =
       poolIds === "*"
         ? Boolean(options.statisticsPermissionMissing?.())
         : false;
-    const cacheKey = `${scopeKey}#${alertsStateSignature(startupFailure, statisticsPermissionMissing, collectionFailures)}`;
+    const cacheKey = `${scopeKey}#${alertsStateSignature(startupFailure, jobsFailure, statisticsPermissionMissing, collectionFailures)}`;
     const cached = alertsCache.get(cacheKey);
     if (cached && time < cached.expiresAt) return Promise.resolve(cached.value);
     const pending = alertsInFlight.get(cacheKey);
@@ -1096,6 +1120,9 @@ export function createActivityRoutes(options: ActivityRoutesOptions) {
         ...(collectionFailures !== undefined ? { collectionFailures } : {}),
         ...(startupFailure !== undefined
           ? { inventoryStartupFailure: startupFailure }
+          : {}),
+        ...(jobsFailure !== undefined
+          ? { buildkiteJobsFailure: jobsFailure }
           : {}),
         ...(statisticsPermissionMissing !== undefined
           ? { statisticsPermissionMissing }

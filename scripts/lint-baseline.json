@@ -790,8 +790,8 @@
       "eslint(no-await-in-loop)": 7,
       "eslint(no-control-regex)": 1,
       "eslint(no-shadow)": 3,
-      "typescript(no-non-null-assertion)": 3,
-      "unicorn(consistent-function-scoping)": 3
+      "typescript(no-non-null-assertion)": 2,
+      "unicorn(consistent-function-scoping)": 2
     },
     "packages/providers/bunny.test.ts": {
       "typescript(no-non-null-assertion)": 7
@@ -1278,7 +1278,7 @@
         "bare-placeholder": 1,
         "missing-page-header": 1,
         "raw-control:button": 1,
-        "raw-paragraph": 13,
+        "raw-paragraph": 12,
         "raw-text-child": 7
       },
       "apps/web/pool-routing.tsx": {

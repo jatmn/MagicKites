@@ -169,14 +169,28 @@ Require the intended pipeline, trusted branch and queue in the secret policy.
    where possible because the key can read and delete every app. Check
    **Settings → Bunny API key permissions** for missing or excessive access.
    [Rotate the key](#rotating-a-bunny-scoped-api-key) to change permissions.
-4. Create a Buildkite API access token for the chosen organization. Use
-   `read_agents` for registration reads and GraphQL access for busy and paused
-   state. Agent pause and resume use `write_agents`. Enable `read_clusters`
-   for setup discovery and queue changes. Optional token generation needs
-   `write_clusters`, a Buildkite user allowed to manage agent tokens on the
-   cluster, and Buildkite queue restrictions enabled. Set `BUILDKITE_ORG` and
+4. Create a Buildkite API access token for the chosen organization with:
+   - **GraphQL API access**, for busy and paused agent state and for live
+     jobs on the Jobs page, queue summaries and shared pool job discovery.
+     Live jobs come only from the pools' cluster queues.
+   - `read_agents` for registration reads and `write_agents` for agent pause
+     and resume.
+   - `read_clusters` for setup discovery and queue changes.
+   - `write_clusters` for agent tokens that **Create pool** generates and that
+     shared pools issue for each job. It also needs a Buildkite user allowed
+     to manage agent tokens on the cluster, and Buildkite queue restrictions
+     enabled. Optional when pools use manually created agent tokens and no
+     shared pools.
+   - `write_builds` for cancel, retry and priority actions on the Jobs page.
+     Optional.
+
+   Live jobs don't need `read_builds`. When the token can't use GraphQL or
+   read the organization, the dashboard raises one alert naming the missing
+   access. **Settings → API usage** shows the HTTP status of requests
+   Buildkite refuses. Set `BUILDKITE_ORG` and
    `BUILDKITE_API_TOKEN` on the manager at deployment. The dashboard uses that
    organization and does not ask operators to enter its API access token. [Buildkite API access tokens](https://buildkite.com/docs/apis/managing-api-tokens)
+
 5. Put the planned manager variables in a private local file. This command
    creates the file and generates separate 32-byte base64url keys. Keep the
    existing keys when using an existing deployment. In particular, keep the

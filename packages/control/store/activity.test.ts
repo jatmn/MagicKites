@@ -598,3 +598,47 @@ test("API usage compacts a full month once across the minute and hour boundary",
   ]);
   expect(counts).toEqual([{ minutes: 1500, hours: 695 }]);
 });
+
+test("API usage keeps each error cause's latest time across managers and drops it after 30 days", async () => {
+  const f = await fixture(0);
+  const read = (range: "1h" | "24h" | "30d") =>
+    readApiUsage(f.store, f.now, range, { sql: "SELECT 1" });
+  const one = createApiUsage(f.store, () => f.now);
+  const two = createApiUsage(f.store, () => f.now);
+  const jobs = one.client("Buildkite")("jobs", "GraphQL");
+  jobs("error", undefined, "HTTP 403");
+  jobs("success");
+  one.client("Bunny")("fleet")("error", undefined, "No response");
+  await one.flush();
+  f.advance(60_000);
+  two.client("Buildkite")("jobs", "GraphQL")("error", undefined, "HTTP 403");
+  await two.flush();
+  // An older replay from the first manager must not move the time back.
+  await one.flush();
+  expect((await read("1h")).errorCauses).toEqual([
+    {
+      provider: "Buildkite",
+      api: "GraphQL",
+      purpose: "jobs",
+      cause: "HTTP 403",
+      lastAt: f.now,
+    },
+    {
+      provider: "Bunny",
+      api: "REST",
+      purpose: "fleet",
+      cause: "No response",
+      lastAt: f.now - 60_000,
+    },
+  ]);
+  f.advance(2 * 3_600_000);
+  expect((await read("1h")).errorCauses).toEqual([]);
+  expect((await read("24h")).errorCauses).toHaveLength(2);
+  f.advance(31 * 86_400_000);
+  one.client("Bunny")("fleet")("success");
+  await one.flush();
+  const [rows] = await f.store.runBatch([
+    { sql: "SELECT count(*) AS n FROM api_error_causes" },
+  ]);
+  expect(rows).toEqual([{ n: 0 }]);
+});

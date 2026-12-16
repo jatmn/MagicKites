@@ -58,6 +58,7 @@ import {
 } from "../../../packages/control/store/contracts.ts";
 import type { BatchStatement } from "../../../packages/control/store/batch.ts";
 import { listActiveRunnerApps } from "../../../packages/control/store/loop.ts";
+import { readLiveJobQueues } from "../../../packages/control/store/work-orders.ts";
 import { SecretBox } from "../../../packages/control/engine/secrets.ts";
 import {
   missingBunnyPermissions,
@@ -1353,7 +1354,13 @@ export function createManager(parts: ManagerParts) {
   async function checkInventoryAtStartup(): Promise<void> {
     await runPermissionProbe({ isStartup: true });
   }
+
+  /** Read live jobs once so missing Buildkite access raises its alert at startup. */
+  async function checkJobsAtStartup(): Promise<void> {
+    await jobs.readLiveJobs().catch(() => null);
+  }
   const jobs = createJobsRoutes({
+    liveJobQueues: () => readLiveJobQueues(parts.store),
     approvalGuard: access.approvalGuard,
     onJobDecision: () => loop.wake(),
     readPrincipal: (request) => auth.readPrincipal(request),
@@ -1397,6 +1404,7 @@ export function createManager(parts: ManagerParts) {
     bunny: parts.bunny,
     now,
     inventoryStartupFailure: () => inventoryStartupFailure,
+    buildkiteJobsFailure: () => jobs.liveJobsAlert(),
     statisticsPermissionMissing: () =>
       bunnyPermissions?.missingPermissions.includes("Statistics") ?? false,
     collectionFailures: () => loop.collectionFailures(),
@@ -1547,6 +1555,7 @@ export function createManager(parts: ManagerParts) {
     loop,
     releaseWatcher,
     checkInventoryAtStartup,
+    checkJobsAtStartup,
     githubApp,
   };
 }

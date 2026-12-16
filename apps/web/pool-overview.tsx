@@ -54,14 +54,7 @@ const PoolActivity = memo(function PoolActivity({
           />
         </Suspense>
       )}
-      {runners ? (
-        <p>
-          Bars show average runner counts. Starting and shutting down take
-          priority over job activity.
-        </p>
-      ) : (
-        <p>No complete runner observations in this period.</p>
-      )}
+      {!runners && <p>No complete runner observations in this period.</p>}
       {waiting ? (
         <p>
           The line shows peak waiting jobs from completed jobs with recorded

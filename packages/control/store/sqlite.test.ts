@@ -220,6 +220,7 @@ test("only the current fence applies the schema and records each migration once"
       { version: 39, applied_at: 1_100 },
       { version: 40, applied_at: 1_100 },
       { version: 41, applied_at: 1_100 },
+      { version: 42, applied_at: 1_100 },
     ]);
   });
 });
@@ -278,6 +279,7 @@ test("rolls back partial DDL and migration history when schema application fails
       { version: 39, applied_at: 1_000 },
       { version: 40, applied_at: 1_000 },
       { version: 41, applied_at: 1_000 },
+      { version: 42, applied_at: 1_000 },
     ]);
   });
 });
@@ -881,6 +883,7 @@ test("upgrades a version 1 store in place and keeps its rows", () => {
       { version: 39, applied_at: 1_000 },
       { version: 40, applied_at: 1_000 },
       { version: 41, applied_at: 1_000 },
+      { version: 42, applied_at: 1_000 },
     ]);
     expect(
       observe
@@ -1819,10 +1822,10 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
   });
 });
 
-test("migration 041 moves toolchain variant pools onto the shared image and drops pools.image_variant", () => {
+test("migration 042 moves toolchain variant pools onto the shared image and drops pools.image_variant", () => {
   return withStore(async ({ first, observe }) => {
     const lease = first.claimLease("manager", 10_000)!;
-    const previous = migrations.filter(({ version }) => version < 41);
+    const previous = migrations.filter(({ version }) => version < 42);
     for (const migration of previous) {
       observe.exec(migration.sql);
       observe.run("INSERT INTO schema_migrations VALUES (?, 1000)", [
