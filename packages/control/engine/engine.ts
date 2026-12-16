@@ -431,7 +431,7 @@ export function allPodContainersReady(
   });
 }
 
-// Preserve the existing engine import for callers during the routing refactor.
+// Keep the pre-refactor named export from this module.
 export { matchesRunnerRegistration } from "../routing/backend.ts";
 
 export interface Spare {
