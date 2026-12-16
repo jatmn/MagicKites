@@ -114,10 +114,7 @@ COPY . .
 RUN --mount=type=secret,id=github_token \
     --mount=type=tmpfs,target=/run/git-tmp,mode=0700 \
     GIT_CONFIG_GLOBAL=/run/git-tmp/gitconfig \
-    sh -eu -c '
-      git config --global url."https://x-access-token:$(cat /run/secrets/github_token)@github.com/".insteadOf "https://github.com/"
-      go build -o /out/app ./cmd/app
-    '
+    sh -eu -c 'git config --global url."https://x-access-token:$(cat /run/secrets/github_token)@github.com/".insteadOf "https://github.com/" && go build -o /out/app ./cmd/app'
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/app /app
