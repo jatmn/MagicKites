@@ -275,11 +275,76 @@ verify_manager() {
     [[ "$output" == true ]]
 }
 
+cleanup_control_store() {
+    local name owned failed=0
+    for name in "${sqld_containers[@]:-}"; do
+        [[ -n "$name" ]] || continue
+        owned=$(docker container inspect --format '{{index .Config.Labels "org.buildkite-magic-containers.verify"}}' "$name" 2>/dev/null) || owned=
+        if [[ "$owned" == "$run_id" ]]; then
+            docker container rm --force --volumes "$name" > /dev/null || failed=1
+        fi
+    done
+    if [[ -n "${scratch:-}" && -d "$scratch" ]]; then
+        rmdir -- "$scratch" || failed=1
+    fi
+    if (( failed )); then exit 1; fi
+}
+
+start_sqld_reference() {
+    local container_name=$1
+    local image=$2
+    local label=$3
+    local addr i
+    docker run --detach --rm --publish 127.0.0.1:0:8080 --name "$container_name" --label "$label" "$image" > /dev/null
+    addr=$(docker port "$container_name" 8080/tcp | head -n1)
+    if [[ -z "$addr" ]]; then
+        printf 'Could not determine loopback address for %s.\n' "$container_name" >&2
+        return 1
+    fi
+    for (( i = 0; i < 60; i++ )); do
+        if curl --silent --fail "http://${addr}/health" > /dev/null 2>&1; then
+            printf '%s\n' "$addr"
+            return 0
+        fi
+        sleep 0.25
+    done
+    printf 'Timed out waiting for %s at http://%s/health.\n' "$container_name" "$addr" >&2
+    docker logs "$container_name" >&2 || true
+    return 1
+}
+
+verify_control_store() {
+    # Matches the libSQL server (SQLite 3.45.1) engine used by Bunny Database.
+    local sqld_image='ghcr.io/tursodatabase/libsql-server:v0.24.32@sha256:dedf5273da945d90f3b85fe367ed8f821349117ac2c488bf43c4a6bf9f2123e0'
+    local expected_sqlite_version='3.45.1'
+    scratch=$(mktemp -d)
+    run_id=${scratch##*/}
+    local label="org.buildkite-magic-containers.verify=$run_id"
+    sqld_containers=("bk-bunny-sqld-fresh-$run_id" "bk-bunny-sqld-upgrade-$run_id")
+    trap cleanup_control_store EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    local fresh_addr upgrade_addr
+    fresh_addr=$(start_sqld_reference "${sqld_containers[0]}" "$sqld_image" "$label")
+    upgrade_addr=$(start_sqld_reference "${sqld_containers[1]}" "$sqld_image" "$label")
+
+    (
+        cd -- packages/control/store
+        bun install --frozen-lockfile --prefer-offline > /dev/null
+        CONTROL_STORE_REFERENCE_URL="http://${fresh_addr}" \
+        CONTROL_STORE_UPGRADE_REFERENCE_URL="http://${upgrade_addr}" \
+        CONTROL_STORE_EXPECTED_SQLITE_VERSION="${expected_sqlite_version}" \
+            bun test bunny.integration.test.ts
+    )
+}
+
 case "${1-}" in
     packages) verify_packages ;;
+    control-store) verify_control_store ;;
     runner) verify_runner ;;
     runner-variants) shift; bash runner/smoke-variants.sh "$@" ;;
     builder) bash runner/smoke-builder.sh ;;
     manager) verify_manager ;;
-    *) printf 'Usage: %s {packages|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s {packages|control-store|runner|runner-variants|builder|manager}\n' "$0" >&2; exit 2 ;;
 esac

@@ -42,10 +42,12 @@ jobs:
             base=
           fi
           packages=false
+          control_store=false
           runner=false
           manager=false
           if [[ -z "$base" ]]; then
             packages=true
+            control_store=true
             runner=true
             manager=true
           else
@@ -55,16 +57,26 @@ jobs:
               case "$path" in
                 LICENSE.md|scripts/verify.sh|.github/workflows/verify.yml)
                   packages=true
+                  control_store=true
                   runner=true
                   manager=true
                   ;;
                 *.md) ;;
+                packages/control/store/*.test.ts)
+                  packages=true
+                  control_store=true
+                  ;;
                 *.test.ts|*.test.tsx|*.test.mjs)
                   packages=true
                   ;;
                 runner/*|scripts/verify-runner-oom.sh|tests/fixtures/builder/*)
                   packages=true
                   runner=true
+                  ;;
+                packages/control/migrations/*|packages/control/store/*)
+                  packages=true
+                  control_store=true
+                  manager=true
                   ;;
                 apps/*|packages/*)
                   packages=true
@@ -77,6 +89,7 @@ jobs:
             done < <(git diff --no-renames --name-only -z "$base" HEAD)
             if (( ! changed )); then
               packages=true
+              control_store=true
               runner=true
               manager=true
             fi
@@ -85,13 +98,14 @@ jobs:
           [[ -f apps/manager/Dockerfile ]] || manager=false
           {
             echo "packages=$packages"
+            echo "control_store=$control_store"
             echo "runner=$runner"
             echo "manager=$manager"
           } >> "$GITHUB_OUTPUT"
-          if [[ "$packages" == false && "$runner" == false && "$manager" == false ]]; then
+          if [[ "$packages" == false && "$control_store" == false && "$runner" == false && "$manager" == false ]]; then
             echo 'Only documentation changed; package and image checks skipped.' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "Checks enabled — packages: $packages, runner: $runner, manager: $manager" >> "$GITHUB_STEP_SUMMARY"
+            echo "Checks enabled — packages: $packages, control_store: $control_store, runner: $runner, manager: $manager" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.changes.outputs.packages == 'true'
@@ -151,6 +165,9 @@ jobs:
             if (( status != 0 )); then failed=1; fi
           done
           exit "$failed"
+      - name: Run Bunny control store reference tests (libSQL / SQLite 3.45.1)
+        if: steps.changes.outputs.control_store == 'true'
+        run: bash scripts/verify.sh control-store
 
   runner-variants:
     needs: verify

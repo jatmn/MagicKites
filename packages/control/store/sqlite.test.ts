@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readAnalyticsValues } from "./analytics";
+import { recordObservation } from "./loop";
 import { readAllPodMinutes, readPodMinutes, recordPodMinutes, type PodMinuteRow } from "./metrics";
 import { recordJobResources } from "./telemetry";
 import {
@@ -907,6 +908,7 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
     `);
     insertRunner.run("r-slim", 1, "ci-1", "app-1", "k1", JSON.stringify({ cpuMillis: 1_000, memoryMiB: 5_120 }));
     insertRunner.run("r-std", 2, "ci-2", "app-2", "k2", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }));
+    insertRunner.run("r-std-2", 8, "ci-8", "app-8", "k8", JSON.stringify({ cpuMillis: 2_000, memoryMiB: 8_192 }));
     insertRunner.run("r-large", 3, "ci-3", "app-3", "k3", JSON.stringify({ cpuMillis: 4_000, memoryMiB: 16_384 }));
     insertRunner.run("r-xl", 4, "ci-4", "app-4", "k4", JSON.stringify({ cpuMillis: 8_000, memoryMiB: 32_768 }));
     insertRunner.run("r-custom", 5, "ci-5", "app-5", "k5", JSON.stringify({ cpuMillis: 1_250, memoryMiB: 512 }));
@@ -924,10 +926,18 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       INSERT INTO analytics_samples (pool_id, slot, observed_at, region, runners_json)
       VALUES
         ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
+        ('pool-a', ?, ?, 'DE', ?),
         ('pool-a', ?, ?, 'DE', ?)
     `, [
-      slot, slot + 10_000, JSON.stringify([{ id: "r-std", state: "ready" }]),
-      slot + 300_000, slot + 310_000, JSON.stringify([{ id: "r-null", state: "ready" }]),
+      slot, slot + 10_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }]),
+      slot + 300_000, slot + 310_000, JSON.stringify([{ runnerId: "r-null", activity: "idle", state: "ready" }]),
+      slot + 600_000, slot + 610_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-std-2", activity: "busy", state: "ready" }]),
+      slot + 900_000, slot + 910_000, JSON.stringify([{ runnerId: "r-slim", activity: "idle", state: "ready" }, { runnerId: "r-std", activity: "busy", state: "ready" }]),
+      slot + 1_200_000, slot + 1_210_000, JSON.stringify([{ runnerId: "r-std", activity: "idle", state: "ready" }, { runnerId: "r-null", activity: "busy", state: "ready" }]),
+      slot + 1_500_000, slot + 1_510_000, "[]",
     ]);
 
     // Now apply migration 024 via the normal migration path.
@@ -942,6 +952,7 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
       { id: "r-custom", label: "Custom · 1.25 vCPU / 512 MiB" },
       { id: "r-legacy-cores", label: "Custom · 3 vCPU / 6 GiB" },
       { id: "r-null", label: null },
+      { id: "r-std-2", label: "Standard · 2 vCPU / 8 GiB" },
     ]);
 
     const jobLabels = observe.query("SELECT job_id AS id, size_label AS label FROM analytics_jobs ORDER BY job_id").all();
@@ -954,7 +965,52 @@ test("migration 024 backfills size_label on runners, analytics_jobs, and analyti
     expect(sampleLabels).toEqual([
       { slot, label: "Standard · 2 vCPU / 8 GiB" },
       { slot: slot + 300_000, label: null },
+      { slot: slot + 600_000, label: "Standard · 2 vCPU / 8 GiB" },
+      { slot: slot + 900_000, label: null },
+      { slot: slot + 1_200_000, label: null },
+      { slot: slot + 1_500_000, label: null },
     ]);
+
+    // Sample-backed analytics resolve each runner's own size across single, multi-runner,
+    // mixed-size, and mixed labelled+unlabelled samples (never mislabeling r-null as Standard).
+    const sampleRunnersBySize = await readAnalyticsValues(
+      first,
+      { pools: "*", group: "size", filters: {} },
+      { from: slot, to: slot + 1_800_000, bucketMilliseconds: 300_000, readTier: "five-minute", native: true, now: slot + 1_800_000 },
+      "runners",
+    );
+    expect(
+      sampleRunnersBySize
+        .map(({ id, at, value }) => [id, at, value])
+        .sort((a, b) => Number(a[1]) - Number(b[1]) || String(a[0]).localeCompare(String(b[0]))),
+    ).toEqual([
+      ["Standard · 2 vCPU / 8 GiB", slot, 1],
+      ["Unknown", slot + 300_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 600_000, 2],
+      ["Slim · 1 vCPU / 5 GiB", slot + 900_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 900_000, 1],
+      ["Standard · 2 vCPU / 8 GiB", slot + 1_200_000, 1],
+      ["Unknown", slot + 1_200_000, 1],
+      ["Unknown", slot + 1_500_000, 0],
+    ]);
+
+    // Live recordObservation obeys the same invariant: a mixed labelled + unlabelled sample keeps size_label NULL.
+    await recordObservation(first, lease, {
+      poolId: "pool-a",
+      activity: { generation: 1, state: "active", observedAt: slot + 1_810_000, idleSince: null },
+      snapshot: {},
+      runners: [],
+      analytics: {
+        region: "DE",
+        runners: [
+          { runnerId: "r-std", activity: "idle", region: "DE", state: "ready", sizeLabel: "Standard · 2 vCPU / 8 GiB" },
+          { runnerId: "r-null", activity: "busy", region: "DE", state: "ready", sizeLabel: null },
+        ],
+      },
+    });
+    expect(
+      observe.query("SELECT size_label AS label FROM analytics_samples WHERE slot = ?").get(slot + 1_800_000),
+    ).toEqual({ label: null });
 
     // Analytics & usage queries report NULL historical size_label as 'Unknown' (never 'Default').
     const analyticsSizes = await readAnalyticsValues(
