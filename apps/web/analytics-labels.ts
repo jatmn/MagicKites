@@ -96,7 +96,7 @@ export const metricDisplay: Record<AnalyticsMetric, LabelSpec> = {
   },
   ephemeralStorageBytes: {
     label: analyticsMetrics.ephemeralStorageBytes.label,
-    tooltip: "Scratch disk used by jobs (checkout, build files, caches); wiped when the runner stops (ephemeral storage).",
+    tooltip: "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
   },
   outboundBytes: {
     label: analyticsMetrics.outboundBytes.label,
@@ -317,7 +317,7 @@ export const analyticsKpiLabels = {
   },
   runnerDisk: {
     label: "Runner disk (temporary)",
-    tooltip: "Scratch disk used by jobs (checkout, build files, caches); wiped when the runner stops (ephemeral storage).",
+    tooltip: "Scratch disk used by jobs (ephemeral storage, 10 GB per container, wiped when the runner stops). Bunny reports a single per-pod figure, not the sum of all containers in a multi-container pod.",
   },
   activeRegions: {
     label: "Active regions",

@@ -323,7 +323,10 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
       [runnerDetailLabels.memoryLimit, ram.limit !== null ? ram.configured : "No limit set"],
       ...(enforcement
         ? [["Limit enforcement", <Badge label={enforcement.label} tone={enforcement.tone} title={enforcement.title} />] as SectionEntry] : []),
-      [runnerDetailLabels.tempDiskUsedLimit, formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes), runnerDetailLabels.tempDiskTooltip],
+      [runnerDetailLabels.tempDiskUsedLimit, <>
+        {formatUsage(pod.ephemeralBytes, pod.ephemeralLimitBytes, bytes)}
+        {pod.containers.length > 1 && <>{" "}<small className="muted">(Bunny figure — not the sum of all services)</small></>}
+      </>, runnerDetailLabels.tempDiskTooltip],
       [runnerDetailLabels.dataSentOut, pod.egressBytesPerSecond === null ? <MissingDash reason="Not reported by Bunny" /> : `${bytes(pod.egressBytesPerSecond)}/s`, runnerDetailLabels.dataSentOutTooltip],
     ]),
     section(runnerDetailLabels.runnerHeading, [
@@ -362,7 +365,7 @@ export function RunnerDetail({ row, viewLogs, liveJob }: { row: ContainerRow; vi
       ...(pod.reported.postCleanupBytes !== undefined && pod.reported.postCleanupBytes !== null
         ? [["Post-cleanup disk", bytes(pod.reported.postCleanupBytes)] as SectionEntry] : []),
       ...(pod.reported.ephemeralUsedBytes !== undefined && pod.reported.ephemeralUsedBytes !== null
-        ? [["Temporary disk (runner)", bytes(pod.reported.ephemeralUsedBytes), runnerDetailLabels.tempDiskTooltip] as SectionEntry] : []),
+        ? [["Temporary disk (runner)", bytes(pod.reported.ephemeralUsedBytes), runnerDetailLabels.runnerTempDiskTooltip] as SectionEntry] : []),
       [runnerDetailLabels.leftRunning, pod.reported.leftovers.length ? pod.reported.leftovers.join(", ") : "Nothing"],
     ])] : []),
   ];

@@ -18,7 +18,7 @@ append_bunny_tag() {
 }
 
 configure_start() {
-    local argument variable tags spawn=1 cpu_spawn_cap runner_release=
+    local argument variable tags runner_release=
     local -a missing=()
     local tag_list='^[a-zA-Z0-9_.-]+(=[^=,[:cntrl:]]+)?(,[a-zA-Z0-9_.-]+(=[^=,[:cntrl:]]+)?)*$'
     local reserved='(^|,)(queue|bunny-app-id|bunny-pod-id|bunny-region|runner-release)(=|,|$)'
@@ -26,8 +26,11 @@ configure_start() {
     for argument in "$@"; do
         case $argument in
             -h|--help) return 1 ;;
-            --queue|--queue=*|--tags|--tags=*|--spawn|--spawn=*|--spawn-per-cpu|--spawn-per-cpu=*|--spawn-with-priority|--spawn-with-priority=*)
-                fail "configure queue and tags through the runner environment; the runner starts one agent per pod"
+            --queue|--queue=*|--tags|--tags=*)
+                fail "configure queue and tags through the runner environment; each container runs one agent"
+                ;;
+            --spawn|--spawn=*|--spawn-per-cpu|--spawn-per-cpu=*|--spawn-with-priority|--spawn-with-priority=*)
+                fail "multiple agents per container are not supported; each container runs one agent (BUILDKITE_AGENT_SPAWN=1)"
                 ;;
         esac
     done
@@ -77,13 +80,17 @@ configure_start() {
     export BUILDKITE_AGENT_TAGS="$tags"
     validate_resource_limit "${BK_BUNNY_JOB_CPU_MILLIS-}" "CPU limit in millicores"
     validate_resource_limit "${BK_BUNNY_JOB_MEMORY_MIB-}" "memory limit in MiB"
-    if [[ -n ${BK_BUNNY_JOB_CPU_MILLIS-} ]]; then
-        cpu_spawn_cap=$((BK_BUNNY_JOB_CPU_MILLIS / 1000))
-        (( cpu_spawn_cap >= 1 )) || cpu_spawn_cap=1
-        # One registration per pod keeps fleet attribution and drain safe.
-        (( spawn <= cpu_spawn_cap )) || spawn=$cpu_spawn_cap
+    # All processes in a container share its 10 GiB ephemeral disk; enforce one agent per container.
+    if [[ -n ${BUILDKITE_AGENT_SPAWN-} && ${BUILDKITE_AGENT_SPAWN} != 1 ]]; then
+        fail "BUILDKITE_AGENT_SPAWN must be 1; each container runs one agent because all processes in a container share its 10 GiB ephemeral disk"
     fi
-    export BUILDKITE_AGENT_SPAWN="$spawn"
+    if [[ -n ${BUILDKITE_AGENT_SPAWN_PER_CPU-} ]]; then
+        fail "BUILDKITE_AGENT_SPAWN_PER_CPU is not supported; each container runs one agent"
+    fi
+    if [[ -n ${BUILDKITE_AGENT_SPAWN_WITH_PRIORITY-} ]]; then
+        fail "BUILDKITE_AGENT_SPAWN_WITH_PRIORITY is not supported; each container runs one agent"
+    fi
+    export BUILDKITE_AGENT_SPAWN=1
     unset BUILDKITE_AGENT_SPAWN_PER_CPU BUILDKITE_AGENT_SPAWN_WITH_PRIORITY
 }
 

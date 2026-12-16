@@ -559,9 +559,10 @@ and records pod evictions distinctly in Activity and Analytics. See the
 [Postgres sidecar recipe and storage guidance](quickstart.md#multi-container-sidecars-postgres-on-localhost-and-storage-guidance).
 
 Use a runner image that supports these settings. The manager passes them as
-container environment variables. The image bounds spawn to whole CPU cores
-with a minimum of one and retains a maximum of one agent per pod for reliable
-registration and drain. With writable cgroup v2 controllers, the bundled native
+container environment variables. The image enforces one agent per container
+(rejecting `BUILDKITE_AGENT_SPAWN` values other than `1`, `--spawn*` CLI flags,
+and spawn-per-CPU/priority variables) for reliable registration, drain, and
+10 GiB per-container disk isolation. With writable cgroup v2 controllers, the bundled native
 bootstrap joins a Linux cgroup v2 with the configured CPU bandwidth and memory
 limits before starting checkout, hooks, or job commands, while the agent and
 reporter run in a separate cgroup under the pod's own maximum. When cgroup v2
@@ -580,8 +581,9 @@ without overriding pipeline variables and without setting `RLIMIT_AS`. Memory
 accounting reads `Pss` from `/proc/<pid>/smaps_rollup` with an `RssAnon`
 fallback so shared library pages are not double-counted across workers. Under
 the in-container supervisor, `/proc/meminfo` still shows Bunny's pod maximum,
-container filesystem writes remain bounded by Bunny's pod ephemeral storage
-limit, and processes daemonized after a job's bootstrap exits are no longer
+each container's writable filesystem remains bounded by Bunny's 10 GiB
+per-container ephemeral disk limit (while Bunny's overview API reports a single
+per-pod disk figure), and processes daemonized after a job's bootstrap exits are no longer
 tracked once the supervisor returns. Telemetry reads
 throttling from the job cgroup once the latest job reports attachment to its
 CPU quota, reads per-job peak memory, OOM kills, CPU throttling, and enforcement

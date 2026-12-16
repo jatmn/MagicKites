@@ -1,7 +1,7 @@
 /// <reference path="./sql.d.ts" />
 import { Buffer } from "node:buffer";
 import {
-  redactExtraContainers,
+  parseStoredRunnerResources, redactExtraContainers,
   type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate } from "./policy.ts";
@@ -464,7 +464,7 @@ export function assemblePools(
 ): PoolRecord[] {
   const byPool = new Map(pools.map(({ powerOff, runnerResourcesJson, extraContainersJson, volumesJson, ...pool }) => [pool.poolId, {
     ...pool, ...(powerOff === 1 ? { powerOff: true as const } : {}),
-    ...(runnerResourcesJson ? { runnerResources: JSON.parse(runnerResourcesJson) as PoolRunnerResources } : {}),
+    ...(runnerResourcesJson ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
     ...(extraContainersJson ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
     ...(volumesJson ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
     runners: [] as RunnerRecord[],

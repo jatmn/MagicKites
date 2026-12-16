@@ -13,10 +13,12 @@ import {
   type PoolVolume,
   type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
+import { resourceFieldLabels } from "./dashboard-labels.ts";
 import { imageDigestPath, digestPattern } from "./pool-create-model.ts";
 import { read } from "./queries.ts";
 import { formatCores, formatMemoryMiB, RUNNER_LAYOUT_TEMPLATES } from "./runner-presets.ts";
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
+import { InfoTip } from "./ui/info-tip.tsx";
 
 function parseEnvLines(text: string): Record<string, string> | undefined {
   const entries: Record<string, string> = {};
@@ -167,9 +169,9 @@ export function PoolLayoutFields({
           </dd>
         </div>
         <div>
-          <dt>Temporary disk</dt>
+          <dt>Temporary disk <InfoTip text={resourceFieldLabels.tempDiskTooltip} /></dt>
           <dd>
-            {headroom.ephemeralPerContainerGiB} GB per service (fixed, wiped when the runner stops; smaller than GitHub&apos;s 14 GB default)
+            {headroom.ephemeralPerContainerGiB} GB per service (fixed, wiped when the runner stops; sidecars do not use the runner&apos;s 10 GB)
           </dd>
         </div>
         <div>

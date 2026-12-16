@@ -619,6 +619,7 @@ export function computeAlerts(input: {
         const ratio = pod.ephemeralBytes / pod.ephemeralLimitBytes;
         const pct = Math.round(ratio * 100);
         const critical = ratio >= ephemeralStorageCriticalRatio;
+        const scopeNote = pod.containers.length > 1 ? " (Bunny figure — not the sum of all services)" : "";
         alerts.push({
           key: stableAlertKey(["storage-high", pool.id, pod.id]),
           kind: "storage-high",
@@ -626,8 +627,8 @@ export function computeAlerts(input: {
           ...where,
           eventFingerprint: critical ? "storage-critical" : "storage-high",
           message: critical
-            ? `${runner.name} has used ${pct}% of its temporary disk (90% or more); pause and replace it soon.`
-            : `${runner.name} has used over 80% (${pct}%) of its temporary disk.`,
+            ? `${runner.name} has used ${pct}% of its temporary disk${scopeNote} (90% or more); pause and replace it soon.`
+            : `${runner.name} has used over 80% (${pct}%) of its temporary disk${scopeNote}.`,
         });
       }
       if (settled && agentsReadable && pod.agentAmbiguous) {

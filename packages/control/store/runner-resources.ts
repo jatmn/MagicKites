@@ -250,6 +250,34 @@ export function invalidRunnerLimit(
   }
 }
 
+/**
+ * Parse stored `runner_resources_json` while stripping any legacy multi-agent
+ * spawn fields so existing pool rows remain readable after enforcing one agent
+ * per container.
+ */
+export function parseStoredRunnerResources(raw: string): PoolRunnerResources {
+  const parsed = JSON.parse(raw) as {
+    limits?: Record<string, unknown>;
+    overrides?: Array<Record<string, unknown>>;
+  };
+  const pickLimits = (source: Record<string, unknown> | undefined): RunnerResourceLimits => {
+    const out: RunnerResourceLimits = {};
+    if (typeof source?.cpuMillis === "number") out.cpuMillis = source.cpuMillis;
+    if (typeof source?.memoryMiB === "number") out.memoryMiB = source.memoryMiB;
+    return out;
+  };
+  const overrides: RunnerResourceOverride[] = Array.isArray(parsed?.overrides)
+    ? parsed.overrides
+      .filter((entry): entry is Record<string, unknown> & { slot: number } =>
+        typeof entry === "object" && entry !== null && typeof entry.slot === "number")
+      .map((entry) => ({ slot: entry.slot, ...pickLimits(entry) }))
+    : [];
+  return {
+    limits: pickLimits(parsed?.limits),
+    overrides,
+  };
+}
+
 export function resolveRunnerLimits(resources: PoolRunnerResources | undefined, slot: number): RunnerResourceLimits {
   const override = resources?.overrides.find((entry) => entry.slot === slot);
   const cpuMillis = override?.cpuMillis ?? resources?.limits.cpuMillis;
@@ -462,6 +490,15 @@ export function validatePodLayout(
               field: `${prefix}.environment`,
               code: "invalid-container-env",
               message: `Extra service "${container.name || index + 1}" has an invalid environment variable "${key}".`,
+            });
+            break;
+          }
+          if ((key === "BUILDKITE_AGENT_SPAWN" && value !== "" && value !== "1") ||
+              ((key === "BUILDKITE_AGENT_SPAWN_PER_CPU" || key === "BUILDKITE_AGENT_SPAWN_WITH_PRIORITY") && value !== "")) {
+            issues.push({
+              field: `${prefix}.environment`,
+              code: "invalid-container-spawn",
+              message: `Extra service "${container.name || index + 1}" cannot run multiple Buildkite agents per service (each service runs at most one agent).`,
             });
             break;
           }

@@ -182,8 +182,7 @@ test("forwards an exact name and appends Bunny and release tags", () => {
     ...credentials,
     BUILDKITE_AGENT_NAME: "ci-linux-01",
     BUILDKITE_AGENT_TAGS: "trusted,pilot-runner=one",
-    BUILDKITE_AGENT_SPAWN: "3",
-    BUILDKITE_AGENT_SPAWN_PER_CPU: "2",
+    BUILDKITE_AGENT_SPAWN: "1",
     BUNNYNET_MC_APPID: "123",
     BUNNYNET_MC_PODID: "pod-1",
     BUNNYNET_MC_REGION: "de",
@@ -198,6 +197,34 @@ test("forwards an exact name and appends Bunny and release tags", () => {
     "arg=start",
     "arg=--debug",
   ]);
+});
+
+test.each(["2", "3", "8", "0", "-1", "many"])("rejects BUILDKITE_AGENT_SPAWN=%s to enforce one agent per container", (spawn) => {
+  const result = run(["start"], { ...credentials, BUILDKITE_AGENT_SPAWN: spawn });
+  expect(result.code).toBe(64);
+  expect(result.out).toBe("");
+  expect(result.error).toContain("BUILDKITE_AGENT_SPAWN must be 1");
+  expect(result.error).toContain("10 GiB ephemeral disk");
+  expect(result.error).not.toContain(credentials.BUILDKITE_AGENT_TOKEN);
+});
+
+test("rejects multi-agent spawn env vars and CLI flags", () => {
+  const perCpu = run(["start"], { ...credentials, BUILDKITE_AGENT_SPAWN_PER_CPU: "2" });
+  expect(perCpu.code).toBe(64);
+  expect(perCpu.out).toBe("");
+  expect(perCpu.error).toContain("BUILDKITE_AGENT_SPAWN_PER_CPU is not supported");
+
+  const withPriority = run(["start"], { ...credentials, BUILDKITE_AGENT_SPAWN_WITH_PRIORITY: "true" });
+  expect(withPriority.code).toBe(64);
+  expect(withPriority.out).toBe("");
+  expect(withPriority.error).toContain("BUILDKITE_AGENT_SPAWN_WITH_PRIORITY is not supported");
+
+  for (const args of [["start", "--spawn=2"], ["start", "--spawn", "2"], ["start", "--spawn-per-cpu=2"], ["start", "--spawn-with-priority"]]) {
+    const cli = run(args, credentials);
+    expect(cli.code).toBe(64);
+    expect(cli.out).toBe("");
+    expect(cli.error).toContain("multiple agents per container are not supported");
+  }
 });
 
 test("defaults the name and works without Bunny metadata", () => {
@@ -263,8 +290,8 @@ test("starts the telemetry reporter only when the manager set it up, and keeps t
   expect(readFileSync(log, "utf8")).toBe("token=fixture-telemetry-token\n");
 });
 
-test.each(["1", "500", "1000", "3999"])("keeps one agent per pod within a CPU limit of %s millicores and uses supervisor when cgroup v2 is unavailable", (cpu) => {
-  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: cpu, BUILDKITE_AGENT_SPAWN: "8", TEST_PRINT_BOOTSTRAP: "1" });
+test.each(["1", "500", "1000", "3999"])("keeps one agent per container within a CPU limit of %s millicores and uses supervisor when cgroup v2 is unavailable", (cpu) => {
+  const result = run(["start"], { ...credentials, BK_BUNNY_JOB_CPU_MILLIS: cpu, TEST_PRINT_BOOTSTRAP: "1" });
   expect(result.code).toBe(0);
   expect(result.out).toContain("spawn=1\n");
   expect(result.out).toContain("limit-enforcement=supervisor\n");

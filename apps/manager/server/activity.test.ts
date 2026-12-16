@@ -127,6 +127,45 @@ test("distinguishes pod-evicted, unready extra containers, 80%/90% storage sever
   expect(alerts).toContainEqual(expect.objectContaining({ kind: "storage-high", severity: "critical", podId: "pod-evicted" }));
   expect(alerts).toContainEqual(expect.objectContaining({ kind: "storage-high", severity: "warning", podId: "pod-warn-disk" }));
   expect(alerts).toContainEqual(expect.objectContaining({ kind: "container-unhealthy", severity: "critical", podId: "pod-sidecar-down" }));
+
+  // Multi-service pods clearly qualify Bunny's single per-pod disk figure in 80%/90% alerts.
+  const multiServiceAlerts = computeAlerts({
+    pools: [
+      pool([
+        pod({
+          id: "pod-multi-warn",
+          ephemeralBytes: 85,
+          containers: [
+            { id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null },
+            { id: "c2", name: "postgres", ready: true, restarts: 0, exitCode: null },
+          ],
+        }),
+        pod({
+          id: "pod-multi-crit",
+          ephemeralBytes: 92,
+          containers: [
+            { id: "c1", name: "runner", ready: true, restarts: 0, exitCode: null },
+            { id: "c2", name: "redis", ready: true, restarts: 0, exitCode: null },
+          ],
+        }),
+      ]),
+    ],
+    facts: healthy,
+    budgets: [],
+    now,
+  });
+  expect(multiServiceAlerts).toContainEqual(expect.objectContaining({
+    kind: "storage-high",
+    severity: "warning",
+    podId: "pod-multi-warn",
+    message: "ci-01 has used over 80% (85%) of its temporary disk (Bunny figure — not the sum of all services).",
+  }));
+  expect(multiServiceAlerts).toContainEqual(expect.objectContaining({
+    kind: "storage-high",
+    severity: "critical",
+    podId: "pod-multi-crit",
+    message: "ci-01 has used 92% of its temporary disk (Bunny figure — not the sum of all services) (90% or more); pause and replace it soon.",
+  }));
 });
 
 test("a pod claimed by two registrations is flagged as ambiguous, not as having no agent", () => {
