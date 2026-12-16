@@ -25,6 +25,7 @@ import {
 import { JobsPanel } from "./jobs.tsx";
 import { CreatePool } from "./pool-create.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
 import { PoolBurstinessCard, Scaling } from "./pool-settings.tsx";
 import { PoolTokenWarnings } from "./pool-token-warnings.tsx";
 import { checkProblem, describeRolloutSafety, managerNotice, registryNotice } from "./releases-model.ts";
@@ -249,6 +250,8 @@ test("no displayed Analytics, Dashboard, Navigation, Error, Alert, or CSV label 
     describeOperationCode("container-unhealthy-rate-limited")!,
     describeOperationCode("container-digest-mismatch")!,
     describeOperationCode("container-env-unreadable")!,
+    describeOperationCode("invalid-remote-builder")!,
+    describeOperationCode("remote-builder-credentials-unreadable")!,
     describeOperationCode("unmapped-engine-reason")!,
     describeOperationCode("custom-pod-drain-code")!,
     describeActivity({
@@ -417,6 +420,15 @@ test("rendered dashboard components and CSV exports contain zero banned jargon (
       volumes: [{ name: "cache", sizeGb: 10, runnerMountPath: "/cache" }],
       onExtraContainersChange: () => {},
       onVolumesChange: () => {},
+    }))],
+    ["RemoteBuilderFields", renderToStaticMarkup(createElement(RemoteBuilderFields, {
+      draft: {
+        dockerHost: "tcp://builder.internal:2376",
+        buildkitHost: "tls://buildkit.internal:1234",
+        keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
+        credentialRows: [{ id: 1, key: "BUILDKIT_TLS_CERT", value: "" }],
+      },
+      onChange: () => {},
     }))],
     ["PoolTokenWarnings", renderToStaticMarkup(createElement(PoolTokenWarnings, {
       warnings: ["legacy-token-missing-scopes", "agent-token-org-mismatch", "agent-token-queue-mismatch"],

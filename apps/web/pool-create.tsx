@@ -2,7 +2,7 @@ import {
   useEffect, useRef, useState,
   type ChangeEvent, type ComponentProps, type FocusEvent, type FormEvent, type KeyboardEvent,
 } from "react";
-import { poolSettingsLabels, resourceFieldLabels } from "./dashboard-labels.ts";
+import { poolSettingsLabels, remoteBuilderLabels, resourceFieldLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog, type OpenDialogOptions } from "./dialog-view.tsx";
 import type { AgentTokenPreflight, BuildkiteClusterChoice, BuildkiteQueueChoice } from "../../packages/providers/buildkite.ts";
 import type { BunnyImageRepository, BunnyRegionChoice, BunnyRegistryChoice } from "../../packages/providers/bunny.ts";
@@ -18,6 +18,10 @@ import {
   type PodResourceCeiling, type PoolExtraContainer, type PoolVolume, type RunnerResourceLimits,
 } from "../../packages/control/store/runner-resources.ts";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import {
+  buildRemoteBuilderPayload, emptyRemoteBuilderDraft, RemoteBuilderFields,
+  validateRemoteBuilderDraft, type RemoteBuilderDraft,
+} from "./remote-builder-fields.tsx";
 import {
   computeResourceEnvelope, defaultMemoryMiBForCpu, firstAvailablePreset, formatCores, formatMemoryMiB,
   parseCpuCores, runnerSizePresets,
@@ -248,7 +252,7 @@ export function SearchablePicker({
 
 // Only these status and error pairs establish that the manager did not mint.
 const generationRefusals = new Map<string, number>([
-  ["invalid-body", 400], ["invalid-field", 400], ["authentication-required", 401], ["forbidden", 403],
+  ["invalid-body", 400], ["invalid-field", 400], ["invalid-remote-builder", 400], ["authentication-required", 401], ["forbidden", 403],
   ["agent-token-generation-disabled", 403], ["pool-exists", 409], ["pool-creation-in-progress", 409],
   ["name-pattern-overlaps", 409], ["name-pattern-app-conflict", 409], ["queue-key-mismatch", 409],
   ["json-required", 415], ["queue-in-use", 422], ["agent-token-creation-refused", 422],
@@ -323,6 +327,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const [customMemory, setCustomMemory] = useState("");
   const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
   const [volumes, setVolumes] = useState<PoolVolume[]>([]);
+  const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
   const [adminCeiling, setAdminCeiling] = useState("2");
   const [initialPolicy, setInitialPolicy] = useState(true);
   const [scalingMode, setScalingMode] = useState("queue");
@@ -744,6 +749,12 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
       setStatus(layoutIssues[0]!.message);
       return;
     }
+    const remoteBuilderIssues = validateRemoteBuilderDraft(remoteBuilderDraft);
+    if (remoteBuilderIssues.length > 0) {
+      setStatus(remoteBuilderIssues[0]!.message);
+      return;
+    }
+    const remoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
 
     let scalingPolicy: Record<string, unknown> | undefined;
     if (initialPolicy) {
@@ -790,6 +801,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
         limits,
         extraContainers,
         volumes,
+        remoteBuilder,
         scalingPolicy,
       }));
       if (!active()) return;
@@ -1315,6 +1327,23 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
               disabled={pending}
               onExtraContainersChange={(next) => { setDirty(true); setExtraContainers(next); }}
               onVolumesChange={(next) => { setDirty(true); setVolumes(next); }}
+            />
+          </div>
+        </details>
+
+        <details className="advanced-settings">
+          <summary>
+            {remoteBuilderLabels.heading} (optional — {remoteBuilderDraft.buildkitHost.trim() || remoteBuilderDraft.dockerHost.trim()
+              ? "configured"
+              : "none by default"})
+          </summary>
+          <div className="advanced-stack">
+            <RemoteBuilderFields
+              draft={remoteBuilderDraft}
+              disabled={pending}
+              errors={errors}
+              idPrefix="create-pool-remote-builder"
+              onChange={(next) => { setDirty(true); setRemoteBuilderDraft(next); }}
             />
           </div>
         </details>

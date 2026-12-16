@@ -11,8 +11,10 @@ import {
   minimumPodResourceCeiling,
   parseStoredRunnerResources,
   redactExtraContainers,
+  redactRemoteBuilder,
   validatePodLayout,
   validatePoolResources,
+  validateRemoteBuilder,
   type PoolExtraContainer,
 } from "./runner-resources.ts";
 
@@ -204,4 +206,101 @@ test("validatePodLayout rejects multi-agent Buildkite spawn env vars on extra co
   expect(validatePodLayout({
     extraContainers: [postgresSidecar({ environment: { BUILDKITE_AGENT_SPAWN: "1" } })],
   })).toEqual([]);
+});
+
+test("validateRemoteBuilder accepts valid endpoints and allowlisted credentials", () => {
+  expect(validateRemoteBuilder(undefined)).toEqual([]);
+  expect(validateRemoteBuilder(null)).toEqual([]);
+  expect(validateRemoteBuilder({
+    dockerHost: "tcp://builder.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentials: {
+      BUILDKIT_TLS_CA: "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----",
+      BUILDKIT_TLS_CERT: "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+      BUILDKIT_TLS_KEY: "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+      DOCKER_TLS_VERIFY: "1",
+    },
+  })).toEqual([]);
+  expect(validateRemoteBuilder({ dockerHost: "tcp://10.0.0.5:2376" })).toEqual([]);
+  expect(validateRemoteBuilder({ dockerHost: "tcp://[::1]:2376" })).toEqual([]);
+  expect(validateRemoteBuilder({ dockerHost: "ssh://builder@builder.internal:22" })).toEqual([]);
+  expect(validateRemoteBuilder({ dockerHost: "ssh://builder.internal" })).toEqual([]);
+});
+
+test("validateRemoteBuilder rejects malformed endpoints, embedded credentials, control chars, shell metachars, and disallowed credential keys", () => {
+  const badEndpoints = [
+    "",
+    "   ",
+    "tcp://builder.internal:2376 ",
+    " tcp://builder.internal:2376",
+    "unix:///var/run/docker.sock",
+    "kube-pod://buildkit-0",
+    "kube-pod://buildkit-0?namespace=ci&context=prod",
+    "http://builder.internal:1234",
+    "https://builder.internal:1234",
+    "tcp://builder.internal",
+    "tls://builder.internal:0",
+    "tls://builder.internal:70000",
+    "tcp://user:pass@builder.internal:1234",
+    "tls://user@builder.internal:1234",
+    "ssh://user:pass@builder.internal:22",
+    "ssh://:pass@builder.internal:22",
+    "ssh://user:@builder.internal:22",
+    "tcp://builder.internal:1234/path",
+    "tcp://builder.internal:1234?foo=bar",
+    "tcp://builder.internal:1234#frag",
+    "tcp://builder.internal:1234\nINJECT=1",
+    "tcp://builder.internal:1234;whoami",
+    "tcp://$(whoami):1234",
+    "tcp://`id`:1234",
+    "tcp://1.2.3.999:1234",
+  ];
+  for (const endpoint of badEndpoints) {
+    expect(validateRemoteBuilder({ buildkitHost: endpoint }), `should reject buildkitHost=${JSON.stringify(endpoint)}`).toContainEqual(
+      expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.buildkitHost" }),
+    );
+  }
+  expect(validateRemoteBuilder({ dockerHost: "kube-pod://buildkit-0" })).toContainEqual(
+    expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.dockerHost" }),
+  );
+
+  for (const disallowedKey of ["BUILDKITE_AGENT_TOKEN", "PATH", "LD_PRELOAD", "DOCKER_HOST", "BUILDKIT_HOST", "BK_BUNNY_TELEMETRY_TOKEN", "UNKNOWN_KEY"]) {
+    expect(validateRemoteBuilder({
+      buildkitHost: "tls://buildkit.internal:1234",
+      credentials: { [disallowedKey]: "value" },
+    }), `should reject credential key ${disallowedKey}`).toContainEqual(
+      expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.credentials" }),
+    );
+  }
+
+  // Credentials without any endpoint are rejected.
+  expect(validateRemoteBuilder({
+    credentials: { BUILDKIT_AUTH_TOKEN: "secret-token" },
+  })).toContainEqual(
+    expect.objectContaining({ code: "invalid-remote-builder", field: "remoteBuilder.buildkitHost" }),
+  );
+});
+
+test("redactRemoteBuilder strips plaintext credentials and ciphertexts while exposing keys and credentialsConfigured", () => {
+  const redacted = redactRemoteBuilder({
+    dockerHost: "tcp://builder.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentials: { BUILDKIT_TLS_KEY: "super-secret-private-key" },
+    keepCredentialKeys: ["BUILDKIT_TLS_CA"],
+    sealedCredentials: "v1:ciphertext-data",
+  });
+  expect(redacted).toEqual({
+    dockerHost: "tcp://builder.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentialsConfigured: true,
+    credentialKeys: ["BUILDKIT_TLS_CA", "BUILDKIT_TLS_KEY"],
+  });
+  expect(JSON.stringify(redacted)).not.toContain("super-secret-private-key");
+  expect(JSON.stringify(redacted)).not.toContain("v1:ciphertext-data");
+
+  expect(redactRemoteBuilder({ buildkitHost: "tls://buildkit.internal:1234" })).toEqual({
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentialsConfigured: false,
+  });
+  expect(redactRemoteBuilder({})).toBeUndefined();
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AgentTokenPreflight } from "../../packages/providers/buildkite.ts";
-import { fleetLabels, resourceFieldLabels } from "./dashboard-labels.ts";
+import { fleetLabels, remoteBuilderLabels, resourceFieldLabels } from "./dashboard-labels.ts";
 import { DialogHeading, openDialog } from "./dialog-view.tsx";
 import { readJson } from "./queries.ts";
 import { send, type EditorSession } from "./settings.ts";
@@ -10,10 +10,14 @@ import {
 import { ActionButton, IconButton } from "./ui/icon-button.tsx";
 import {
   maxRunnerSlot, validatePoolResources,
-  type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources, type PoolVolume,
+  type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume,
   type RunnerResourceLimits, type RunnerResourceOverride,
 } from "../../packages/control/store/runner-resources.ts";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import {
+  buildRemoteBuilderPayload, emptyRemoteBuilderDraft, remoteBuilderDraftFromConfig,
+  RemoteBuilderFields, validateRemoteBuilderDraft, type RemoteBuilderDraft,
+} from "./remote-builder-fields.tsx";
 import { readResourceLimits, ResourceLimitFields, type LimitError } from "./runner-resource-fields.tsx";
 
 interface Configuration {
@@ -26,6 +30,7 @@ interface Configuration {
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
+  remoteBuilder?: PoolRemoteBuilder;
 }
 
 const heading = "pool-configuration-heading";
@@ -33,6 +38,10 @@ const reviewFields = "Review the highlighted fields.";
 const fieldLabels: Record<string, string> = {
   namePattern: "runner name template", region: "region", clusterId: "Buildkite cluster",
   queueId: "Buildkite queue", queueKey: "queue name", agentToken: "Buildkite agent token",
+  "remoteBuilder.dockerHost": "Docker builder endpoint",
+  "remoteBuilder.buildkitHost": "BuildKit builder endpoint",
+  "remoteBuilder.credentials": "builder credentials",
+  "remoteBuilder.keepCredentialKeys": "saved builder credentials",
 };
 
 function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
@@ -43,6 +52,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
   const [poolLimits, setPoolLimits] = useState<RunnerResourceLimits>({});
   const [extraContainers, setExtraContainers] = useState<PoolExtraContainer[]>([]);
   const [volumes, setVolumes] = useState<PoolVolume[]>([]);
+  const [remoteBuilderDraft, setRemoteBuilderDraft] = useState<RemoteBuilderDraft>(() => emptyRemoteBuilderDraft());
   const current = loaded?.configuration;
   const [overrideRows, setOverrideRows] = useState<{ key: number; initial?: RunnerResourceOverride }[]>([]);
   const nextRow = useRef(0);
@@ -70,6 +80,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         ...(entry.environmentKeys?.length ? { keepEnvironmentKeys: [...entry.environmentKeys] } : {}),
       })));
       setVolumes(data.configuration.volumes ?? []);
+      setRemoteBuilderDraft(remoteBuilderDraftFromConfig(data.configuration.remoteBuilder));
       setOverrideRows((data.configuration.runnerResources?.overrides ?? []).map((initial, key) => ({ key, initial })));
       nextRow.current = data.configuration.runnerResources?.overrides.length ?? 0;
       setStatus("");
@@ -142,6 +153,15 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
         if (JSON.stringify(volumes) !== JSON.stringify(current.volumes ?? [])) {
           change.volumes = volumes;
         }
+        const initialRemoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraftFromConfig(current.remoteBuilder));
+        const nextRemoteBuilder = buildRemoteBuilderPayload(remoteBuilderDraft);
+        const remoteBuilderIssues = validateRemoteBuilderDraft(remoteBuilderDraft);
+        if (remoteBuilderIssues.length > 0) {
+          throw Object.assign(new Error(remoteBuilderIssues[0]!.message), { field: remoteBuilderIssues[0]!.field });
+        }
+        if (JSON.stringify(nextRemoteBuilder) !== JSON.stringify(initialRemoteBuilder)) {
+          change.remoteBuilder = nextRemoteBuilder;
+        }
       } catch (error) {
         const { message, field } = error as LimitError;
         if (field) setErrors({ [field]: message });
@@ -199,7 +219,7 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
     }
   }
 
-  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources" | "extraContainers" | "volumes">, allowed: boolean, resetConfirm = false) {
+  function input(label: string, name: keyof Omit<Configuration, "revision" | "runnerResources" | "extraContainers" | "volumes" | "remoteBuilder">, allowed: boolean, resetConfirm = false) {
     const error = errors[name];
     return <label className="field">{label}
       <input name={name} defaultValue={current?.[name]} disabled={!allowed} required autoComplete="off"
@@ -292,6 +312,16 @@ function RunnerConfiguration({ poolId, session, onSaved, active, dismiss }: {
           markFormDirty();
           setOverrideRows((rows) => [...rows, { key: nextRow.current++ }]);
         }}>Add limits for one runner</ActionButton>
+      </fieldset>}
+      {can("set-runner-resources") && <fieldset className="form-group" disabled={pending}>
+        <legend>{remoteBuilderLabels.heading} (optional)</legend>
+        <RemoteBuilderFields
+          draft={remoteBuilderDraft}
+          disabled={pending}
+          errors={errors}
+          idPrefix="runner-configuration-remote-builder"
+          onChange={(next) => { markFormDirty(); setRemoteBuilderDraft(next); }}
+        />
       </fieldset>}
       <fieldset className="form-group" disabled={pending}>
         <legend>Buildkite queue</legend>

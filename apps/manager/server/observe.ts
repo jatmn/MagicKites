@@ -851,6 +851,7 @@ export function createFleetReader(sources: FleetSources) {
         ...(pool.runnerResources ? { resourceLimits: pool.runnerResources.limits, runnerResources: pool.runnerResources } : {}),
         ...(pool.extraContainers?.length ? { extraContainers: pool.extraContainers } : {}),
         ...(pool.volumes?.length ? { volumes: pool.volumes } : {}),
+        ...(pool.remoteBuilder ? { remoteBuilder: pool.remoteBuilder } : {}),
         inFlight: pool.runners.filter((runner) => liveStates.has(runner.state)).length,
         power: { off: pool.powerOff === true, remaining: pool.runners.length },
         lastObservedAt,

@@ -18,6 +18,7 @@ import { Icon, iconPaths, type IconName } from "./icons.tsx";
 import type { JobsResponse, JobsSession, PoolQueueSummaryView } from "./jobs-model.ts";
 import { JobsPanel } from "./jobs.tsx";
 import { PoolLayoutFields } from "./pool-layout-fields.tsx";
+import { RemoteBuilderFields } from "./remote-builder-fields.tsx";
 import { Override, Scaling, Schedule } from "./pool-settings.tsx";
 import { ReleaseDetails } from "./releases.tsx";
 import type { ReleasesView } from "./releases-model.ts";
@@ -647,6 +648,17 @@ function renderAllDashboardViews(): Array<[string, string]> {
         volumes={[{ name: "cache", sizeGb: 10 }]}
         onExtraContainersChange={() => {}}
         onVolumesChange={() => {}}
+      />,
+    )],
+    ["RemoteBuilderFields", renderToStaticMarkup(
+      <RemoteBuilderFields
+        draft={{
+          dockerHost: "tcp://builder.internal:2376",
+          buildkitHost: "tls://buildkit.internal:1234",
+          keepCredentialKeys: ["BUILDKIT_TLS_KEY"],
+          credentialRows: [{ id: 1, key: "BUILDKIT_AUTH_TOKEN", value: "tok" }],
+        }}
+        onChange={() => {}}
       />,
     )],
     ["RunnerDetail", renderToStaticMarkup(<RunnerDetail row={rows[0]!} viewLogs />)],

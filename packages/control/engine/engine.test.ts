@@ -3542,3 +3542,93 @@ test("multi-container pool unseals sidecar env for createRunnerApp, gates on exp
   f.advanceTime(15_000);
   expect((await advance(f.deps, op2)).outcome).toBe("container-digest-mismatch");
 });
+
+test("remote builder pool unseals credentials bound to pool ID and injects DOCKER_HOST, BUILDKIT_HOST, and credentials into createRunnerApp", async () => {
+  const f = await fixture();
+  const secrets = new SecretBox(Buffer.alloc(32, 9).toString("base64url"));
+  f.deps.openRemoteBuilderCredentials = (poolId, sealed) => secrets.openRemoteBuilderCredentials(poolId, sealed);
+
+  const tlsKey = "-----BEGIN PRIVATE KEY-----\nSECRET-KEY-BODY\n-----END PRIVATE KEY-----";
+  const tlsCert = "-----BEGIN CERTIFICATE-----\nCERT-BODY\n-----END CERTIFICATE-----";
+  const sealedCredentials = await secrets.sealRemoteBuilderCredentials("pool-a", {
+    BUILDKIT_TLS_CERT: tlsCert,
+    BUILDKIT_TLS_KEY: tlsKey,
+    DOCKER_TLS_VERIFY: "1",
+  });
+  // Ciphertext is bound to pool-a via AAD and cannot be opened for another pool.
+  await expect(secrets.openRemoteBuilderCredentials("pool-b", sealedCredentials)).rejects.toThrow();
+
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    remoteBuilder: {
+      dockerHost: "tcp://docker-builder.internal:2376",
+      buildkitHost: "tls://buildkit.internal:1234",
+      sealedCredentials,
+      credentialKeys: ["BUILDKIT_TLS_CERT", "BUILDKIT_TLS_KEY", "DOCKER_TLS_VERIFY"],
+    },
+  })).toBe("saved");
+
+  // listPools exposes redacted remote builder only (never ciphertext or plaintext secrets).
+  const listed = f.store.listPools(["pool-a"])[0]!;
+  expect(listed.remoteBuilder).toEqual({
+    dockerHost: "tcp://docker-builder.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentialsConfigured: true,
+    credentialKeys: ["BUILDKIT_TLS_CERT", "BUILDKIT_TLS_KEY", "DOCKER_TLS_VERIFY"],
+  });
+  expect(JSON.stringify(listed)).not.toContain("SECRET-KEY-BODY");
+  expect(JSON.stringify(listed)).not.toContain("v1:");
+
+  const op = await f.submit("pool-a", "scale", { runners: 1 });
+  expect((await advance(f.deps, op)).outcome).toBe("created");
+  expect(f.calls.create).toHaveLength(1);
+  expect(f.calls.create[0]!.environment).toMatchObject({
+    DOCKER_HOST: "tcp://docker-builder.internal:2376",
+    BUILDKIT_HOST: "tls://buildkit.internal:1234",
+    BUILDKIT_TLS_CERT: tlsCert,
+    BUILDKIT_TLS_KEY: tlsKey,
+    DOCKER_TLS_VERIFY: "1",
+    BUILDKITE_AGENT_QUEUE: "queue-pool-a",
+    BUILDKITE_AGENT_NAME: "pool-a-01",
+  });
+});
+
+test("remote builder blocks createRunnerApp when credentials are unreadable or contain disallowed keys", async () => {
+  const f = await fixture();
+  const secrets = new SecretBox(Buffer.alloc(32, 11).toString("base64url"));
+  f.deps.openRemoteBuilderCredentials = (poolId, sealed) => secrets.openRemoteBuilderCredentials(poolId, sealed);
+
+  // Ciphertext sealed for a different pool fails AAD verification before any Bunny call.
+  const wrongPoolSealed = await secrets.sealRemoteBuilderCredentials("other-pool", { BUILDKIT_AUTH_TOKEN: "tok" });
+  expect(await setEmptyPoolConfiguration(f.store, {
+    poolId: "pool-a",
+    revision: f.store.listPools(["pool-a"])[0]!.revision,
+    actor: "fixture-actor",
+    now: f.now,
+    remoteBuilder: {
+      buildkitHost: "tls://buildkit.internal:1234",
+      sealedCredentials: wrongPoolSealed,
+      credentialKeys: ["BUILDKIT_AUTH_TOKEN"],
+    },
+  })).toBe("saved");
+
+  const op1 = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await advance(f.deps, op1)).toEqual({ nextAt: null, outcome: "remote-builder-credentials-unreadable" });
+  expect(f.calls.create).toEqual([]);
+
+  // Even if a tampered DB row sealed a reserved var like BUILDKITE_AGENT_TOKEN or PATH, engine refuses to dispatch.
+  const tamperedSealed = await secrets.sealRemoteBuilderCredentials("pool-a", { PATH: "/evil" });
+  f.observe.run("UPDATE pools SET remote_builder_json = ? WHERE pool_id = 'pool-a'", [
+    JSON.stringify({
+      buildkitHost: "tls://buildkit.internal:1234",
+      sealedCredentials: tamperedSealed,
+      credentialKeys: ["BUILDKIT_AUTH_TOKEN"],
+    }),
+  ]);
+  const op2 = await f.submit("pool-a", "scale", { runners: 1 });
+  expect(await advance(f.deps, op2)).toEqual({ nextAt: null, outcome: "invalid-remote-builder" });
+  expect(f.calls.create).toEqual([]);
+});

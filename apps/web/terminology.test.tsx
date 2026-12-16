@@ -211,6 +211,7 @@ test("operator documentation prose avoids ceiling wording and defines the limits
     "docs/managed-deployment.md",
     "docs/provider-capabilities.md",
     "docs/quickstart.md",
+    "docs/remote-builder.md",
     "docs/runner-limits.md",
     "apps/web/README.md",
     "apps/manager/server/README.md",

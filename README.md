@@ -19,8 +19,10 @@ resources before enabling writes on your installation.
 [Provider capability record](docs/provider-capabilities.md) · [GitHub releases](https://github.com/jatmn/MagicKites/releases)
 
 Use the runner for trusted shell workloads. Jobs share the agent's container
-and writable directories. Builds that require a local Docker daemon, Compose,
-or Testcontainers need a different queue or a remote service. See the
+and writable directories. Bunny runners have no local Docker daemon; configure a
+[remote BuildKit builder](docs/remote-builder.md) for container image builds (or
+route Compose, Testcontainers, Windows, macOS, `arm64`, GPU, and > 8 vCPU /
+> 32 GiB jobs to non-Bunny queues). See the
 [Bunny runner limits guide](docs/runner-limits.md) for measured disk, `/tmp`,
 memory, gVisor, and sizing guidance.
 
@@ -64,7 +66,7 @@ bash scripts/verify.sh runner-variants
 bash scripts/verify.sh manager
 ```
 
-- [Runner source](runner/), [toolchain runner variants](docs/runner-variants.md), [Bunny runner limits](docs/runner-limits.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
+- [Runner source](runner/), [toolchain runner variants](docs/runner-variants.md), [Bunny runner limits](docs/runner-limits.md), [remote BuildKit builder & supported matrix](docs/remote-builder.md), and [smoke pipeline](examples/smoke/.buildkite/pipeline.yml)
 - [Manager configuration and API](apps/manager/server/README.md), [Bunny scoped API key permissions and rotation](docs/managed-deployment.md#rotating-a-bunny-scoped-api-key), and [dashboard](apps/web/README.md)
 - [Release asset tooling](tools/README.md) and [deployment templates](templates/)
 

@@ -630,6 +630,10 @@ function PoolCard({ pool, actions, queueSummary, period = "24h" }: {
       {pool.volumes?.length ? <Stat label="Persistent volumes">
         {pool.volumes.reduce((sum, entry) => sum + entry.sizeGb, 0)} GB ({pool.volumes.length} {pool.volumes.length === 1 ? "volume" : "volumes"} · ${estimatePersistentVolumeMonthlyUsd(pool.volumes).toFixed(2)}/mo per runner · {persistentVolumeThroughputMBps} MB/s)
       </Stat> : null}
+      {(pool.remoteBuilder?.buildkitHost || pool.remoteBuilder?.dockerHost) ? <Stat label="Remote image builder">
+        {[pool.remoteBuilder.buildkitHost, pool.remoteBuilder.dockerHost].filter(Boolean).join(" · ")}
+        {pool.remoteBuilder.credentialsConfigured ? " (credentials saved)" : ""}
+      </Stat> : null}
       <Stat label={fleetLabels.lastChecked}><LocalTime value={pool.lastObservedAt} /></Stat>
     </dl>
     {pool.podLimitsExceeded?.length ? <div className="notice policy-notice" data-tone="error" role="alert">

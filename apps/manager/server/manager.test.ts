@@ -4926,3 +4926,183 @@ test("isolates period job count query failures so GET /v1/fleet still succeeds w
     event: "fleet-period-jobs-unavailable",
   }));
 });
+
+test("remote builder validates endpoints and credential keys, seals at rest, preserves on edit, clears cleanly, and injects env into createRunnerApp", async () => {
+  const logged: Array<{ event: string; detail?: Record<string, string | number> }> = [];
+  const f = await fixture({
+    grants: "1234:admin:*",
+    writes: true,
+    log: (event, detail) => logged.push({ event, detail }),
+    setupFetch: async (url) => {
+      if (url.pathname.endsWith("/mc/limits")) {
+        return Response.json({ maxCpuMilliCoresPerPod: 8_000, maxMemoryBytesPerPod: 32 * 2 ** 30 });
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+  const capturedCreateRequests: Array<Parameters<typeof f.parts.bunnyWrite.createRunnerApp>[0]> = [];
+  const origCreate = f.parts.bunnyWrite.createRunnerApp;
+  f.parts.bunnyWrite.createRunnerApp = async (request) => {
+    capturedCreateRequests.push(request);
+    return origCreate(request);
+  };
+
+  await f.lease.step();
+  seed(f.observe);
+  // Seed valid encrypted agent token, pinned image, non-overlapping name pattern, and capacity policies so pool-b can scale up via pump.
+  const box = new SecretBox(f.parts.config.secretsKey);
+  const sealedToken = await box.seal("pool-b", "bk-agent-secret-token");
+  f.observe.run(
+    `UPDATE pools
+       SET encrypted_agent_token = ?, name_pattern = 'bk-%02d',
+           image_namespace = 'jatmn', image_name = 'runner', image_digest = ?
+     WHERE pool_id = 'pool-b'`,
+    [sealedToken, `sha256:${"a".repeat(64)}`],
+  );
+  f.observe.run(
+    `INSERT INTO capacity_policy (scope_kind, scope_id, revision, application_quota, admin_ceiling, actor_type, actor_id, changed_at)
+     VALUES ('fleet', '*', 1, 10, 10, 'github', '1234', 1000)`,
+  );
+  f.observe.run(
+    `INSERT INTO capacity_policy (scope_kind, scope_id, revision, admin_ceiling, operating_maximum, actor_type, actor_id, changed_at)
+     VALUES ('pool', 'pool-b', 1, 2, 2, 'github', '1234', 1000)`,
+  );
+
+  const write = await sessionWithCsrf(f.send);
+  const headers = { Cookie: write(null).headers.Cookie };
+  const config = "/v1/pools/pool-b/configuration";
+
+  // Reject malformed endpoints, embedded credentials, control chars, shell metachars, and disallowed env keys with 400 invalid-remote-builder.
+  for (const badPayload of [
+    { buildkitHost: "tcp://user:pass@buildkit.internal:1234" },
+    { dockerHost: "   " },
+    { buildkitHost: "unix:///var/run/docker.sock" },
+    { buildkitHost: "tls://buildkit.internal:1234\nFOO=bar" },
+    { buildkitHost: "tls://buildkit.internal:1234;whoami" },
+    { buildkitHost: "tls://buildkit.internal:1234", credentials: { BUILDKITE_AGENT_TOKEN: "override" } },
+    { buildkitHost: "tls://buildkit.internal:1234", credentials: { PATH: "/tmp/evil" } },
+    { buildkitHost: "tls://buildkit.internal:1234", credentials: { LD_PRELOAD: "/tmp/evil.so" } },
+    { buildkitHost: "tls://buildkit.internal:1234", credentials: { DOCKER_HOST: "tcp://evil:2375" } },
+    { credentials: { BUILDKIT_AUTH_TOKEN: "no-endpoint" } },
+  ]) {
+    const res = await f.send(config, write({ revision: 0, remoteBuilder: badPayload }, "PUT"));
+    expect(res.status, `should reject ${JSON.stringify(badPayload)}`).toBe(400);
+    expect(await res.json()).toMatchObject({ error: "invalid-remote-builder" });
+  }
+
+  // Save valid remote builder with write-only credentials.
+  const secretKey = "-----BEGIN PRIVATE KEY-----\nTOP-SECRET-BUILDKIT-KEY-42\n-----END PRIVATE KEY-----";
+  const secretCert = "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-42\n-----END CERTIFICATE-----";
+  const saveRes = await f.send(config, write({
+    revision: 0,
+    remoteBuilder: {
+      dockerHost: "tcp://docker-builder.internal:2376",
+      buildkitHost: "tls://buildkit.internal:1234",
+      credentials: {
+        BUILDKIT_TLS_KEY: secretKey,
+        BUILDKIT_TLS_CERT: secretCert,
+        DOCKER_TLS_VERIFY: "1",
+      },
+    },
+  }, "PUT"));
+  expect(saveRes.status).toBe(200);
+  const saveText = await saveRes.text();
+  expect(saveText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(saveText).not.toContain("BUILDKIT-CLIENT-CERT-42");
+  expect(saveText).not.toContain("v1:");
+  expect(JSON.parse(saveText)).toMatchObject({
+    configuration: {
+      revision: 1,
+      remoteBuilder: {
+        dockerHost: "tcp://docker-builder.internal:2376",
+        buildkitHost: "tls://buildkit.internal:1234",
+        credentialsConfigured: true,
+        credentialKeys: ["BUILDKIT_TLS_CERT", "BUILDKIT_TLS_KEY", "DOCKER_TLS_VERIFY"],
+      },
+    },
+  });
+
+  // Raw DB column remote_builder_json stores sealed ciphertext and NEVER plaintext credentials.
+  const rawRow = f.observe.query("SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string };
+  expect(rawRow.json).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(rawRow.json).not.toContain("BUILDKIT-CLIENT-CERT-42");
+  const storedBuilder = JSON.parse(rawRow.json) as { sealedCredentials?: string; credentials?: unknown };
+  expect(storedBuilder.credentials).toBeUndefined();
+  expect(storedBuilder.sealedCredentials).toMatch(/^v1:/);
+
+  // Audit operations.target_json, GET configuration, GET /v1/fleet, and logs NEVER leak plaintext or ciphertext.
+  const auditRows = f.observe.query("SELECT target_json AS json FROM operations WHERE pool_id = 'pool-b' AND kind = 'pool-configuration'").all() as Array<{ json: string }>;
+  for (const row of auditRows) {
+    expect(row.json).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+    expect(row.json).not.toContain("v1:");
+  }
+  const getConfigText = await (await f.send(config, { headers })).text();
+  expect(getConfigText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(getConfigText).not.toContain("v1:");
+  const fleetText = await (await f.send("/v1/fleet", { headers })).text();
+  expect(fleetText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(fleetText).not.toContain("v1:");
+  expect(JSON.parse(fleetText).pools.find((p: { id: string }) => p.id === "pool-b").remoteBuilder).toEqual({
+    dockerHost: "tcp://docker-builder.internal:2376",
+    buildkitHost: "tls://buildkit.internal:1234",
+    credentialsConfigured: true,
+    credentialKeys: ["BUILDKIT_TLS_CERT", "BUILDKIT_TLS_KEY", "DOCKER_TLS_VERIFY"],
+  });
+
+  // Unrelated pool edit (region only) preserves existing remote_builder_json untouched.
+  const regionRes = await f.send(config, write({ revision: 1, region: "NY" }, "PUT"));
+  expect(regionRes.status).toBe(200);
+  const afterRegion = f.observe.query("SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string };
+  expect(afterRegion.json).toBe(rawRow.json);
+
+  // Editing remoteBuilder with keepCredentialKeys preserves existing encrypted key while rotating cert and updating endpoint.
+  const rotatedCert = "-----BEGIN CERTIFICATE-----\nBUILDKIT-CLIENT-CERT-ROTATED\n-----END CERTIFICATE-----";
+  const editRes = await f.send(config, write({
+    revision: 2,
+    remoteBuilder: {
+      dockerHost: "tcp://docker-builder-v2.internal:2376",
+      buildkitHost: "tls://buildkit-v2.internal:1234",
+      keepCredentialKeys: ["BUILDKIT_TLS_KEY", "DOCKER_TLS_VERIFY"],
+      credentials: { BUILDKIT_TLS_CERT: rotatedCert },
+    },
+  }, "PUT"));
+  expect(editRes.status).toBe(200);
+  const editText = await editRes.text();
+  expect(editText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(editText).not.toContain("BUILDKIT-CLIENT-CERT-ROTATED");
+
+  // Scale pool-b to 1 runner via manager API + pump and confirm createRunnerApp receives DOCKER_HOST, BUILDKIT_HOST, and decrypted credentials.
+  const scaleRes = await f.send("/v1/pools/pool-b/operations", {
+    ...write({ action: "scale", runners: 1, revision: 3 }, "POST"),
+    headers: { ...write({ action: "scale", runners: 1, revision: 3 }, "POST").headers, "Idempotency-Key": "remote-builder-scale-0001" },
+  });
+  expect(scaleRes.status).toBe(202);
+  await f.pump.pass();
+  f.pump.stop();
+  expect(capturedCreateRequests).toHaveLength(1);
+  expect(capturedCreateRequests[0]!.environment).toMatchObject({
+    DOCKER_HOST: "tcp://docker-builder-v2.internal:2376",
+    BUILDKIT_HOST: "tls://buildkit-v2.internal:1234",
+    BUILDKIT_TLS_KEY: secretKey,
+    BUILDKIT_TLS_CERT: rotatedCert,
+    DOCKER_TLS_VERIFY: "1",
+    BUILDKITE_AGENT_TOKEN: "bk-agent-secret-token",
+    BUILDKITE_AGENT_QUEUE: "ci-linux",
+  });
+
+  // Logs never contain plaintext builder credentials.
+  const logText = JSON.stringify(logged);
+  expect(logText).not.toContain("TOP-SECRET-BUILDKIT-KEY-42");
+  expect(logText).not.toContain("BUILDKIT-CLIENT-CERT-ROTATED");
+
+  // Clear remote builder cleanly on an empty pool (after removing test runner & operation).
+  f.observe.run("DELETE FROM runners WHERE pool_id = 'pool-b'");
+  f.observe.run("UPDATE operations SET phase = 'done', finished_at = 2000, provider_effect_uncertain = 0 WHERE pool_id = 'pool-b'");
+  const currentRev = (f.observe.query("SELECT revision FROM pools WHERE pool_id = 'pool-b'").get() as { revision: number }).revision;
+  const clearRes = await f.send(config, write({ revision: currentRev, remoteBuilder: null }, "PUT"));
+  expect(clearRes.status).toBe(200);
+  const clearedCfg = await clearRes.json();
+  expect(clearedCfg.configuration.remoteBuilder).toBeUndefined();
+  const clearedRow = f.observe.query("SELECT remote_builder_json AS json FROM pools WHERE pool_id = 'pool-b'").get() as { json: string | null };
+  expect(clearedRow.json).toBeNull();
+});

@@ -1,8 +1,8 @@
 import { guard, GuardFailedError, leaseGuard, type BatchRow, type BatchRunner, type BatchStatement } from "./batch";
 import type { LeaseIdentity } from "./contracts";
 import {
-  deriveSizeLabel, parseStoredRunnerResources, redactExtraContainers,
-  type PoolExtraContainer, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
+  deriveSizeLabel, parseStoredRunnerResources, redactExtraContainers, redactRemoteBuilder,
+  type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources, type PoolVolume, type RunnerResourceLimits,
 } from "./runner-resources.ts";
 import { fleetStopPredicate, queueAssignmentGuard } from "./policy.ts";
 import { confirmAfterMs, missingAppRevision, rewindPodRollups } from "./metrics.ts";
@@ -92,6 +92,7 @@ export interface EnginePool {
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
+  remoteBuilder?: PoolRemoteBuilder;
   image: { namespace: string; name: string; digest: string } | null;
 }
 
@@ -231,7 +232,8 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
           ) AS operationRunnerAppMissing,
           desired_version AS desiredVersion, image_namespace AS imageNamespace, image_name AS imageName,
           image_digest AS imageDigest, power_off AS powerOff, runner_resources_json AS runnerResourcesJson,
-          extra_containers_json AS extraContainersJson, volumes_json AS volumesJson
+          extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
+          remote_builder_json AS remoteBuilderJson
         FROM pools JOIN operations ON operations.pool_id = pools.pool_id WHERE operations.id = $id`,
       args,
     },
@@ -283,6 +285,7 @@ export async function loadEngineState(store: BatchRunner, operationId: string): 
       ...(typeof pool.runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(pool.runnerResourcesJson) } : {}),
       ...(typeof pool.extraContainersJson === "string" ? { extraContainers: JSON.parse(pool.extraContainersJson) as PoolExtraContainer[] } : {}),
       ...(typeof pool.volumesJson === "string" ? { volumes: JSON.parse(pool.volumesJson) as PoolVolume[] } : {}),
+      ...(typeof pool.remoteBuilderJson === "string" ? { remoteBuilder: JSON.parse(pool.remoteBuilderJson) as PoolRemoteBuilder } : {}),
       image: imageParts.every((part) => typeof part === "string")
         ? { namespace: text(pool.imageNamespace), name: text(pool.imageName), digest: text(pool.imageDigest) }
         : null,
@@ -726,6 +729,7 @@ export interface NewPool {
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
+  remoteBuilder?: PoolRemoteBuilder;
   /** An initial scaling policy, already validated against the ceiling. */
   scalingJson?: string;
   actorId: string;
@@ -798,9 +802,9 @@ export async function createPool(
       {
         sql: `INSERT INTO pools (pool_id, org_slug, cluster_id, queue_id, queue_key, region, registry_id,
             name_pattern, encrypted_agent_token, desired_version, image_namespace, image_name, image_digest,
-            runner_resources_json, extra_containers_json, volumes_json)
+            runner_resources_json, extra_containers_json, volumes_json, remote_builder_json)
           VALUES ($poolId, $org, $cluster, $queueId, $queueKey, $region, $registry, $pattern, $token,
-            $version, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes)`,
+            $version, $namespace, $name, $digest, $runnerResources, $extraContainers, $volumes, $remoteBuilder)`,
         args: {
           ...args, $org: pool.orgSlug, $cluster: pool.clusterId, $queueId: pool.queueId,
           $queueKey: pool.queueKey, $region: pool.region, $registry: pool.registryId,
@@ -809,6 +813,7 @@ export async function createPool(
           $runnerResources: pool.runnerResources ? JSON.stringify(pool.runnerResources) : null,
           $extraContainers: pool.extraContainers?.length ? JSON.stringify(pool.extraContainers) : null,
           $volumes: pool.volumes?.length ? JSON.stringify(pool.volumes) : null,
+          $remoteBuilder: pool.remoteBuilder ? JSON.stringify(pool.remoteBuilder) : null,
         },
       },
       {
@@ -839,19 +844,21 @@ export async function readPoolConfiguration(store: BatchRunner, poolId: string) 
   const [rows] = await store.runBatch([{
     sql: `SELECT revision, cluster_id AS clusterId, queue_id AS queueId, queue_key AS queueKey,
       name_pattern AS namePattern, region, runner_resources_json AS runnerResourcesJson,
-      extra_containers_json AS extraContainersJson, volumes_json AS volumesJson
+      extra_containers_json AS extraContainersJson, volumes_json AS volumesJson,
+      remote_builder_json AS remoteBuilderJson
       FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
     args: { $poolId: poolId },
   }]);
   const row = rows![0];
   if (!row) return null;
-  const { revision, runnerResourcesJson, extraContainersJson, volumesJson, ...configuration } = row;
+  const { revision, runnerResourcesJson, extraContainersJson, volumesJson, remoteBuilderJson, ...configuration } = row;
   return {
     ...configuration, revision: integer(revision),
     clusterId: text(configuration.clusterId), queueId: text(configuration.queueId), queueKey: text(configuration.queueKey),
     ...(typeof runnerResourcesJson === "string" ? { runnerResources: parseStoredRunnerResources(runnerResourcesJson) } : {}),
     ...(typeof extraContainersJson === "string" ? { extraContainers: redactExtraContainers(JSON.parse(extraContainersJson) as PoolExtraContainer[]) } : {}),
     ...(typeof volumesJson === "string" ? { volumes: JSON.parse(volumesJson) as PoolVolume[] } : {}),
+    ...(typeof remoteBuilderJson === "string" ? { remoteBuilder: redactRemoteBuilder(JSON.parse(remoteBuilderJson) as PoolRemoteBuilder) } : {}),
   };
 }
 
@@ -863,6 +870,16 @@ export async function readStoredExtraContainers(store: BatchRunner, poolId: stri
   }]);
   const raw = rows![0]?.extraContainersJson;
   return typeof raw === "string" ? JSON.parse(raw) as PoolExtraContainer[] : undefined;
+}
+
+/** Read the raw stored remote builder config (including sealedCredentials ciphertext) for server-side merge on PUT. */
+export async function readStoredRemoteBuilder(store: BatchRunner, poolId: string): Promise<PoolRemoteBuilder | undefined> {
+  const [rows] = await store.runBatch([{
+    sql: `SELECT remote_builder_json AS remoteBuilderJson FROM pools WHERE pool_id = $poolId AND archived_at IS NULL`,
+    args: { $poolId: poolId },
+  }]);
+  const raw = rows![0]?.remoteBuilderJson;
+  return typeof raw === "string" ? JSON.parse(raw) as PoolRemoteBuilder : undefined;
 }
 
 export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
@@ -877,6 +894,7 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
   runnerResources?: PoolRunnerResources;
   extraContainers?: PoolExtraContainer[];
   volumes?: PoolVolume[];
+  remoteBuilder?: PoolRemoteBuilder | null;
 }, verifyName?: (pattern: string) => Promise<void>): Promise<"saved" | "not-found" | "revision-conflict" | "pool-not-empty" | "operation-active" | "prefix-overlap" | "queue-in-use"> {
   const args = { $poolId: change.poolId };
   const auditId = crypto.randomUUID();
@@ -908,7 +926,8 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           queue_key = coalesce($queueKey, queue_key), encrypted_agent_token = coalesce($token, encrypted_agent_token),
           region = coalesce($region, region), runner_resources_json = coalesce($runnerResources, runner_resources_json),
           extra_containers_json = CASE WHEN $setExtraContainers = 1 THEN $extraContainers ELSE extra_containers_json END,
-          volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END
+          volumes_json = CASE WHEN $setVolumes = 1 THEN $volumes ELSE volumes_json END,
+          remote_builder_json = CASE WHEN $setRemoteBuilder = 1 THEN $remoteBuilder ELSE remote_builder_json END
           WHERE pool_id = $poolId`,
         args: { ...args, $pattern: change.name?.pattern ?? null, $cluster: change.queue?.clusterId ?? null,
           $queue: change.queue?.queueId ?? null, $queueKey: change.queue?.queueKey ?? null,
@@ -917,7 +936,9 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
           $setExtraContainers: change.extraContainers !== undefined ? 1 : 0,
           $extraContainers: change.extraContainers?.length ? JSON.stringify(change.extraContainers) : null,
           $setVolumes: change.volumes !== undefined ? 1 : 0,
-          $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null },
+          $volumes: change.volumes?.length ? JSON.stringify(change.volumes) : null,
+          $setRemoteBuilder: change.remoteBuilder !== undefined ? 1 : 0,
+          $remoteBuilder: change.remoteBuilder ? JSON.stringify(change.remoteBuilder) : null },
       },
       {
         sql: `INSERT INTO operations (id, pool_id, request_key, request_hash, expected_revision, kind,
@@ -927,6 +948,9 @@ export async function setEmptyPoolConfiguration(store: BatchRunner, change: {
         args: { ...args, $id: auditId, $revision: change.revision, $actor: change.actor, $now: change.now,
           $target: JSON.stringify({ namePattern: change.name?.pattern, queue: change.queue, region: change.region,
             runnerResources: change.runnerResources, extraContainers: redactExtraContainers(change.extraContainers), volumes: change.volumes,
+            ...(change.remoteBuilder !== undefined
+              ? { remoteBuilder: change.remoteBuilder === null ? null : redactRemoteBuilder(change.remoteBuilder) }
+              : {}),
             tokenRotated: !!change.token }) },
       },
     ]);
@@ -953,7 +977,7 @@ export async function archivePool(
         AND (finished_at IS NULL OR provider_effect_uncertain = 1))`, args),
       {
         sql: `UPDATE pools SET archived_at = $now, archived_by = $actor, revision = revision + 1,
-          encrypted_agent_token = X'00' WHERE pool_id = $poolId`,
+          encrypted_agent_token = X'00', remote_builder_json = NULL WHERE pool_id = $poolId`,
         args: { ...args, $now: now, $actor: actorId },
       },
     ]);

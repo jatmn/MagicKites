@@ -9,8 +9,8 @@ import { ProviderError, ProviderWriteError } from "../../../packages/providers/h
 import type { AgentTokenPreflight, BuildkitePoolQueue, BuildkiteReadClient, BuildkiteWriteClient } from "../../../packages/providers/buildkite.ts";
 import type { BunnyClient, BunnyPermissionsReport } from "../../../packages/providers/bunny.ts";
 import {
-  minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot, validatePoolResources,
-  type ContainerReadinessProbe, type PodResourceCeiling, type PoolExtraContainer, type PoolRunnerResources,
+  isRemoteBuilderEmpty, minimumPodResourceCeiling, invalidRunnerLimit, maxRunnerSlot, validatePoolResources, validateRemoteBuilder,
+  type ContainerReadinessProbe, type PodResourceCeiling, type PoolExtraContainer, type PoolRemoteBuilder, type PoolRunnerResources,
   type PoolVolume, type PoolVolumeMount, type RunnerResourceLimits,
 } from "../../../packages/control/store/runner-resources.ts";
 import type { BatchRunner } from "../../../packages/control/store/batch.ts";
@@ -25,6 +25,7 @@ import {
   readPoolCapacity,
   readPoolConfiguration,
   readStoredExtraContainers,
+  readStoredRemoteBuilder,
   readOperationView,
   setEmptyPoolConfiguration,
   setFleetCapacity,
@@ -280,6 +281,52 @@ function parseExtraContainers(input: unknown): PoolExtraContainer[] {
   });
 }
 
+function parseRemoteBuilder(input: unknown): PoolRemoteBuilder | null {
+  if (input === null) return null;
+  if (typeof input !== "object" || Array.isArray(input)) {
+    throw new RequestError(400, "invalid-remote-builder", "remoteBuilder", "Remote image builder settings must be an object or null.");
+  }
+  const raw = input as Record<string, unknown>;
+  const parsed: PoolRemoteBuilder = {};
+  if (Object.hasOwn(raw, "dockerHost") && raw.dockerHost !== undefined) {
+    if (typeof raw.dockerHost !== "string") {
+      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.dockerHost", "DOCKER_HOST must be a string.");
+    }
+    parsed.dockerHost = raw.dockerHost;
+  }
+  if (Object.hasOwn(raw, "buildkitHost") && raw.buildkitHost !== undefined) {
+    if (typeof raw.buildkitHost !== "string") {
+      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.buildkitHost", "BUILDKIT_HOST must be a string.");
+    }
+    parsed.buildkitHost = raw.buildkitHost;
+  }
+  if (Object.hasOwn(raw, "credentials") && raw.credentials !== undefined) {
+    if (typeof raw.credentials !== "object" || raw.credentials === null || Array.isArray(raw.credentials)) {
+      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.credentials", "Builder credentials must be a map of variable names to string values.");
+    }
+    const creds: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw.credentials as Record<string, unknown>)) {
+      if (typeof value !== "string") {
+        throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.credentials", `Credential "${key}" must be a string.`);
+      }
+      creds[key] = value;
+    }
+    if (Object.keys(creds).length > 0) parsed.credentials = creds;
+  }
+  if (Object.hasOwn(raw, "keepCredentialKeys") && raw.keepCredentialKeys !== undefined) {
+    if (!Array.isArray(raw.keepCredentialKeys) || raw.keepCredentialKeys.some((entry) => typeof entry !== "string")) {
+      throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys", "keepCredentialKeys must be a list of credential variable names.");
+    }
+    const kept = [...new Set(raw.keepCredentialKeys)];
+    if (kept.length > 0) parsed.keepCredentialKeys = kept;
+  }
+  const issues = validateRemoteBuilder(parsed);
+  if (issues.length > 0) {
+    throw new RequestError(400, "invalid-remote-builder", issues[0]!.field, issues[0]!.message);
+  }
+  return isRemoteBuilderEmpty(parsed) ? null : parsed;
+}
+
 function assertValidPoolLayout(
   input: { runnerResources?: PoolRunnerResources; extraContainers?: readonly PoolExtraContainer[]; volumes?: readonly PoolVolume[] },
   ceiling: PodResourceCeiling,
@@ -436,6 +483,65 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     }));
   }
 
+  async function sealRemoteBuilderForPool(
+    poolId: string,
+    builder: PoolRemoteBuilder | null,
+    existingStored?: PoolRemoteBuilder,
+  ): Promise<PoolRemoteBuilder | null> {
+    if (builder === null) return null;
+    const {
+      credentials,
+      keepCredentialKeys,
+      credentialKeys: _ignoredKeys,
+      credentialsConfigured: _ignoredConfigured,
+      sealedCredentials: _ignoredSealed,
+      ...endpoints
+    } = builder;
+    const merged: Record<string, string> = {};
+    if (keepCredentialKeys?.length) {
+      if (!existingStored) {
+        throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys",
+          "No saved builder credentials exist to keep.");
+      }
+      let priorCredentials: Record<string, string> = {};
+      if (existingStored.sealedCredentials) {
+        try {
+          priorCredentials = await options.secrets.openRemoteBuilderCredentials(poolId, existingStored.sealedCredentials);
+        } catch {
+          throw new RequestError(500, "remote-builder-credentials-unreadable");
+        }
+      } else if (existingStored.credentials) {
+        priorCredentials = existingStored.credentials;
+      }
+      for (const key of keepCredentialKeys) {
+        if (!Object.hasOwn(priorCredentials, key)) {
+          throw new RequestError(400, "invalid-remote-builder", "remoteBuilder.keepCredentialKeys",
+            `Saved builder credential "${key}" was not found.`);
+        }
+        merged[key] = priorCredentials[key]!;
+      }
+    }
+    if (credentials) {
+      for (const [key, value] of Object.entries(credentials)) {
+        merged[key] = value;
+      }
+    }
+    const keys = Object.keys(merged).sort();
+    const base: PoolRemoteBuilder = {
+      ...(endpoints.dockerHost ? { dockerHost: endpoints.dockerHost } : {}),
+      ...(endpoints.buildkitHost ? { buildkitHost: endpoints.buildkitHost } : {}),
+    };
+    if (keys.length === 0) {
+      return base.dockerHost || base.buildkitHost ? base : null;
+    }
+    const sealedCredentials = await options.secrets.sealRemoteBuilderCredentials(poolId, merged);
+    return {
+      ...base,
+      sealedCredentials,
+      credentialKeys: keys,
+    };
+  }
+
   async function verifyNamePattern(pattern: string, deadline: number, signal: AbortSignal): Promise<void> {
     const unavailable = new RequestError(503, "app-inventory-unavailable", "namePattern");
     const remaining = deadline - performance.now();
@@ -580,6 +686,10 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const sealedExtraContainers = extraContainers?.length
       ? await sealExtraContainersForPool(poolId, extraContainers)
       : extraContainers;
+    const parsedRemoteBuilder = Object.hasOwn(body, "remoteBuilder") ? parseRemoteBuilder(body.remoteBuilder) : undefined;
+    const sealedRemoteBuilder = parsedRemoteBuilder !== undefined
+      ? await sealRemoteBuilderForPool(poolId, parsedRemoteBuilder)
+      : undefined;
     const adminCeiling = count(body, "adminCeiling", 1, 1_000);
     let scalingJson: string | undefined;
     if (Object.hasOwn(body, "scalingPolicy")) {
@@ -632,6 +742,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         runnerResources,
         extraContainers: sealedExtraContainers,
         volumes,
+        ...(sealedRemoteBuilder ? { remoteBuilder: sealedRemoteBuilder } : {}),
         scalingJson,
         actorId: String(user.githubUserId),
         now: now(),
@@ -753,6 +864,20 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
         change.extraContainers = await sealExtraContainersForPool(poolId, change.extraContainers, existingStored);
       }
     }
+    if (Object.hasOwn(body, "remoteBuilder")) {
+      require(user, "set-runner-resources", poolId);
+      const parsed = parseRemoteBuilder(body.remoteBuilder);
+      const current = loadedConfiguration ?? await readPoolConfiguration(options.store, poolId);
+      if (!current) throw new RequestError(404, "not-found");
+      if (current.revision !== revision) throw new RequestError(409, "revision-conflict");
+      loadedConfiguration = current;
+      if (parsed === null) {
+        change.remoteBuilder = null;
+      } else {
+        const existingStored = await readStoredRemoteBuilder(options.store, poolId);
+        change.remoteBuilder = await sealRemoteBuilderForPool(poolId, parsed, existingStored);
+      }
+    }
     let agentTokenPreflight: AgentTokenPreflight | undefined;
     if (change.queue || Object.hasOwn(body, "agentToken")) {
       require(user, "change-agent-token", poolId);
@@ -773,7 +898,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       }
     }
     if (!change.name && !change.region && !change.token && !change.runnerResources &&
-        change.extraContainers === undefined && change.volumes === undefined) {
+        change.extraContainers === undefined && change.volumes === undefined && change.remoteBuilder === undefined) {
       throw new RequestError(400, "empty-configuration-change");
     }
     const result = await setEmptyPoolConfiguration(options.store, change,
