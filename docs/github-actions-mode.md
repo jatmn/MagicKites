@@ -21,8 +21,9 @@ are required. Buildkite polling runs independently.
 The manager revalidates queued and in-progress run lists and reads each
 attempt's jobs even when the run list is unchanged. It checks outstanding
 jobs individually when they disappear from those lists. Jobs still queued
-after 24 hours expire. Polling uses the same ledger as signed webhooks and
-does not dispatch jobs.
+after 24 hours expire after the recovery pass. A late start can correct
+a local expiry. A confirmed completion stays terminal. Polling uses the
+same ledger as signed webhooks and does not dispatch jobs.
 
 Each installation can burst up to 60 polling requests and then replenishes
 one request per second. GitHub retry and reset times take precedence.

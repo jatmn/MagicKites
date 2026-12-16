@@ -117,7 +117,7 @@ export function createGitHubReconciler(options: {
       }
     }
     if (missing) throw new ProviderError("not-found", 404);
-    await batch([expire, {
+    await batch([{
       sql: `UPDATE github_repositories SET last_reconciled_at = {{now}}, reconcile_etag = $cache,
               reconcile_after = {{now}} + $interval,
               rate_limited_until = CASE WHEN rate_limited_until > {{now}} THEN rate_limited_until END
@@ -132,7 +132,7 @@ export function createGitHubReconciler(options: {
   }
 
   async function poll(lease: LeaseIdentity, force: boolean) {
-    const [, , , rows] = await options.store.runBatch([leaseGuard(lease), expire, {
+    const [, , rows] = await options.store.runBatch([leaseGuard(lease), {
       sql: `UPDATE github_repositories SET reconcile_started_at = {{now}} WHERE enabled = 1 AND reconcile_started_at IS NULL`,
     }, {
       sql: `SELECT r.repository_id, r.installation_id, full_name, reconcile_etag, revision
@@ -167,6 +167,9 @@ export function createGitHubReconciler(options: {
       }
     }
     await Promise.all(Array.from({ length: Math.min(4, groups.size) }, work));
+    // Give outstanding jobs a final direct lookup before local expiry removes
+    // them from the open set. A throttled installation must still age out.
+    await options.store.runBatch([leaseGuard(lease), expire]);
   }
 
   let next = 0;

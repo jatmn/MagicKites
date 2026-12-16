@@ -41,7 +41,8 @@ export function recordJob(job: WorkflowJob): BatchStatement {
               AND run_id = $run AND run_attempt = $attempt AND event IS NOT NULL LIMIT 1)
           WHERE r.repository_id = $repository AND r.installation_id = $installation AND enabled = 1 AND suspended_at IS NULL
           ON CONFLICT(job_id) DO UPDATE SET
-            received_at = excluded.received_at, status = excluded.status, conclusion = coalesce(excluded.conclusion, conclusion),
+            received_at = excluded.received_at, status = excluded.status,
+            conclusion = CASE WHEN conclusion = 'expired' THEN excluded.conclusion ELSE coalesce(excluded.conclusion, conclusion) END,
             status_at = coalesce(excluded.status_at, status_at),
             event = coalesce(excluded.event, event), actor = coalesce(excluded.actor, actor),
             triggering_actor = coalesce(excluded.triggering_actor, triggering_actor),
@@ -51,9 +52,9 @@ export function recordJob(job: WorkflowJob): BatchStatement {
           WHERE repository_id = excluded.repository_id AND installation_id = excluded.installation_id
             AND run_id = excluded.run_id AND (run_attempt IS NULL OR excluded.run_attempt IS NULL OR run_attempt = excluded.run_attempt)
             AND (status_at IS NULL OR excluded.status_at >= status_at
-                 OR (excluded.status_at IS NULL AND status <> excluded.status))
+                 OR (excluded.status_at IS NULL AND (status <> excluded.status OR conclusion = 'expired')))
             AND (status = excluded.status OR status = 'waiting' OR excluded.status = 'completed'
-                 OR (status = 'queued' AND excluded.status = 'in_progress'))
+                 OR ((status = 'queued' OR conclusion = 'expired') AND excluded.status = 'in_progress'))
             AND (status <> excluded.status OR status_at IS NOT excluded.status_at OR labels <> excluded.labels
                  OR conclusion IS NOT coalesce(excluded.conclusion, conclusion)
                  OR runner_name IS NOT coalesce(excluded.runner_name, runner_name)
