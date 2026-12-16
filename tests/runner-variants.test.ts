@@ -92,6 +92,8 @@ test("runner/versions.env pins every base digest, toolchain version, and SHA256 
     "DOCKER_BUILDX_SHA256",
     "GITHUB_ACTIONS_RUNNER_VERSION",
     "GITHUB_ACTIONS_RUNNER_SHA256",
+    "GH_VERSION",
+    "GH_SHA256",
   ];
 
   for (const key of requiredKeys) {
@@ -126,6 +128,7 @@ test("runner/Dockerfile matches versions.env digests and keeps every runner vari
     "cpp-runner",
     "cpp-openwrt-runner",
     "github-actions-runner",
+    "pullfrog-runner",
     "runner",
   ];
   for (const stageName of expectedVariants) {
@@ -212,6 +215,7 @@ test("docs/runner-variants.md reflects every pinned version from runner/versions
     versions.DOCKER_CLI_VERSION!,
     versions.DOCKER_BUILDX_VERSION!,
     versions.GITHUB_ACTIONS_RUNNER_VERSION!,
+    versions.GH_VERSION!,
   ];
 
   for (const ver of documentedVersions) {
