@@ -410,14 +410,20 @@ export function createManager(parts: ManagerParts) {
     ];
   }
 
-  function logMissingBunnyPermissions(missing: readonly string[]) {
-    if (missing.length === 0) return;
-    parts.log?.("bunny-permissions-missing", {
-      level: "warn",
-      missing: missing.join(","),
-      runbook: bunnyRotationRunbookPath,
-      message: `Bunny API key is missing ${missing.join(", ")} permission. Rotate the scoped key: ${bunnyRotationRunbookPath}`,
-    });
+  function logMissingBunnyPermissions(missing: BunnyPermissionsReport["missingPermissions"]) {
+    const zoneGuide = "docs/bunny-api-key.md#optional-custom-domain-keys";
+    function warn(key: string, permissions: readonly string[], runbook: string) {
+      parts.log?.("bunny-permissions-missing", {
+        level: "warn",
+        missing: permissions.join(","),
+        runbook,
+        message: `${key} is missing ${permissions.join(", ")}. Check the resource selection and permissions. See ${runbook}`,
+      });
+    }
+    const manager = missing.filter(p => p === "Read" || p === "Statistics");
+    if (manager.length) warn("BUNNY_API_KEY", manager, bunnyRotationRunbookPath);
+    if (missing.includes("DnsZone.Read")) warn("BUNNY_DNS_API_KEY", ["DnsZone.Read"], zoneGuide);
+    if (missing.includes("PullZone.Read")) warn("BUNNY_PULLZONE_API_KEY", ["PullZone.Read"], zoneGuide);
   }
 
   function updatePermissionFromLive(
@@ -662,11 +668,13 @@ export function createManager(parts: ManagerParts) {
         checks: mergedChecks,
         missingPermissions: missing,
       };
-      const excessive = mergedChecks.filter((check) => check.status === "over-broad");
-      if (excessive.length > 0) {
+      const excessiveIds = (checks: readonly BunnyPermissionCheck[]) =>
+        checks.filter(check => check.status === "over-broad").map(check => check.id).join(",");
+      const excessive = excessiveIds(mergedChecks);
+      if (excessive && excessive !== excessiveIds(bunnyPermissions?.checks ?? [])) {
         parts.log?.("bunny-permissions-over-broad", {
           level: "warn",
-          checks: excessive.map((check) => check.id).join(","),
+          checks: excessive,
           runbook: "docs/bunny-api-key.md",
           message: "Bunny key is broader than MagicKites needs",
         });

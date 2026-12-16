@@ -173,7 +173,7 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
   onRecheck?: () => void;
 }) {
   const missing = report.missingPermissions;
-  const zoneMissing = missing.includes("DnsZone.Read") || missing.includes("PullZone.Read");
+  const managerMissing = missing.filter(p => p === "Read" || p === "Statistics");
   const overBroad = report.checks.some((check) => check.status === "over-broad");
   const hasUnavailable = report.checks.some((check) => check.status === "unavailable");
   const hasSkipped = report.checks.some((check) => check.status === "skipped");
@@ -202,15 +202,20 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
         Review the required scopes and replace the affected key →
       </a>
     </p>}
-    {missing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
-      Bunny API key is missing required Bunny permission{missing.length === 1 ? "" : "s"}:{" "}
-      <strong>{missing.join(", ")}</strong>.
+    {managerMissing.length > 0 && <p className="notice !mb-0" data-tone="warning" role="alert">
+      Manager key <code>BUNNY_API_KEY</code> is missing <strong>{managerMissing.join(", ")}</strong>.
       {missing.includes("Statistics") && " CPU, memory, and cost readings are turned off until the key is replaced."}
       {missing.includes("Read") && " Listing runners requires Read access."}
-      {zoneMissing && " Check the selected zone and its key."}
-      {" "}Bunny API key permissions can't be edited after creation.{" "}
-      <a href={zoneMissing ? bunnyKeyGuideUrl : bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Replace the Bunny API key →</a>
+      {" "}<a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Replace this key →</a>
     </p>}
+    {(["DnsZone.Read", "PullZone.Read"] as const).map(permission => missing.includes(permission) &&
+      <p key={permission} className="notice !mb-0" data-tone="warning" role="alert">
+        <code>{permission === "DnsZone.Read" ? "BUNNY_DNS_API_KEY" : "BUNNY_PULLZONE_API_KEY"}</code>{" "}
+        is missing <strong>{permission}</strong> for the selected zone.{" "}
+        <a href={bunnyKeyGuideUrl + "#optional-custom-domain-keys"} target="_blank" rel="noreferrer">
+          Check the zone and its key →
+        </a>
+      </p>)}
     {error && <p className="notice !mb-0" data-tone="error" role="status">{error}</p>}
     <dl className="stat-tiles">
       {report.checks.map((check) => {
@@ -228,7 +233,7 @@ export function BunnyPermissionsHealth({ report, checking = false, error = "", o
     </dl>
     <p className="muted text-xs">
       Manager key requires Create, Read, Delete and Statistics for all Bunny apps with Global Allow off. Create and Delete are never tested.{" "}
-      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Key replacement guide →</a>
+      <a href={bunnyKeyRotationRunbookUrl} target="_blank" rel="noreferrer">Manager key replacement guide →</a>
     </p>
   </section>;
 }

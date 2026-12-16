@@ -622,6 +622,22 @@ test("BunnyPermissionsHealth renders all checks, warning banner with runbook lin
   expect(missingHtml).toContain("Re-check permissions");
   expect(missingHtml.toLowerCase()).not.toContain("ceiling");
 
+  const zoneOnly = renderToStaticMarkup(<BunnyPermissionsHealth report={{
+    ...missingStats, checks: [], missingPermissions: ["DnsZone.Read", "PullZone.Read"],
+  }} />);
+  expect(zoneOnly).toContain("BUNNY_DNS_API_KEY");
+  expect(zoneOnly).toContain("BUNNY_PULLZONE_API_KEY");
+  expect(zoneOnly).toContain("docs/bunny-api-key.md#optional-custom-domain-keys");
+  expect(zoneOnly).not.toContain("Replace the Bunny API key");
+  const mixed = renderToStaticMarkup(<BunnyPermissionsHealth report={{
+    ...missingStats, missingPermissions: ["Statistics", "PullZone.Read"],
+  }} />);
+  expect(mixed).toContain("BUNNY_API_KEY");
+  expect(mixed).toContain("BUNNY_PULLZONE_API_KEY");
+  expect(mixed).not.toContain("BUNNY_DNS_API_KEY");
+  expect(mixed).toContain(bunnyKeyRotationRunbookUrl);
+  expect(mixed).toContain("docs/bunny-api-key.md#optional-custom-domain-keys");
+
   const tooBroad = renderToStaticMarkup(<BunnyPermissionsHealth report={{
     ...missingStats, missingPermissions: [], checks: [
       { id: "listPullZones", label: "Manager key · pull zones", permission: "No access", status: "over-broad" },
