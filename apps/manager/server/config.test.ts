@@ -59,6 +59,16 @@ test("reads the manager template's environment with the default port and asset d
   expect(readConfig(environment).verified.size).toBe(0);
 });
 
+test("only a deployment without Buildkite settings can omit both credentials", () => {
+  const direct = { ...environment, BUILDKITE_ORG: undefined, BUILDKITE_API_TOKEN: undefined };
+  expect(readConfig(direct).buildkiteOrg).toBeFalsy();
+  expect(failure({ BUILDKITE_ORG: " " }).missing).toEqual(["BUILDKITE_ORG"]);
+  expect(failure({ BUILDKITE_API_TOKEN: undefined }).missing).toEqual(["BUILDKITE_API_TOKEN"]);
+  for (const settings of [{ BK_BUNNY_WEBHOOK_SECRET: "3d29bf7182ce406af195e2da847cb563" }, { BK_BUNNY_UPGRADE_SMOKE_PIPELINE: "smoke" }]) {
+    expect(failure({ ...direct, ...settings }).missing).toEqual(["BUILDKITE_API_TOKEN", "BUILDKITE_ORG"]);
+  }
+});
+
 test("the optional webhook token rejects short and repetitive values without echoing them", () => {
   expect(readConfig(environment).webhookSecret).toBeUndefined();
   const token = "3d29bf7182ce406af195e2da847cb563";

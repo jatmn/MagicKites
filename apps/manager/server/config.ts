@@ -59,8 +59,6 @@ const required = [
   "SECRETS_KEY",
   "BK_BUNNY_GRANTS",
   "BUNNY_API_KEY",
-  "BUILDKITE_API_TOKEN",
-  "BUILDKITE_ORG",
   "BUNNY_DATABASE_URL",
   "BUNNY_DATABASE_AUTH_TOKEN",
   "BK_BUNNY_WRITES",
@@ -120,9 +118,14 @@ const printable = /^[\x21-\x7e]+$/;
 
 export function readConfig(environment: Record<string, string | undefined>): ManagerConfig {
   const value = (name: string) => environment[name]?.trim() ?? "";
-  const missing = required.filter((name) => name === "BK_BUNNY_GRANTS"
+  const missing: string[] = required.filter((name) => name === "BK_BUNNY_GRANTS"
     ? environment[name] === undefined
     : value(name) === "");
+  if (value("BUILDKITE_API_TOKEN") || value("BUILDKITE_ORG") ||
+      value("BK_BUNNY_WEBHOOK_SECRET") || value("BK_BUNNY_UPGRADE_SMOKE_PIPELINE")) {
+    if (!value("BUILDKITE_API_TOKEN")) missing.push("BUILDKITE_API_TOKEN");
+    if (!value("BUILDKITE_ORG")) missing.push("BUILDKITE_ORG");
+  }
   const invalid: string[] = [];
   const check = (name: string, valid: (value: string) => boolean) => {
     if (value(name) !== "" && !valid(value(name))) invalid.push(name);

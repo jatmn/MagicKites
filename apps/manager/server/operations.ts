@@ -417,6 +417,12 @@ function parseAction(body: Record<string, unknown>): Action {
  * for its server-resolved scope before reading or writing anything else.
  */
 export function createOperationRoutes(options: OperationRoutesOptions) {
+  function requireProvider(route: RoutingBackendId) {
+    if (route !== "github" && !options.organization) {
+      throw new RequestError(409, "buildkite-not-configured", "routingBackend",
+        "Configure BUILDKITE_ORG and BUILDKITE_API_TOKEN before using Buildkite or shared routing.");
+    }
+  }
   const now = options.now ?? Date.now;
   const readPodCeiling = options.readPodCeiling ?? (async () => minimumPodResourceCeiling);
   const maxReplicasPerAppPerRegion = options.maxReplicasPerAppPerRegion ?? defaultMaxReplicasPerAppPerRegion;
@@ -640,6 +646,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
           readPodCeiling(),
         ]);
         return reply({
+          ...(!options.organization ? { buildkiteConfigured: false } : {}),
           clusters,
           registries,
           regions,
@@ -700,6 +707,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
     const namePattern = textField(body, "namePattern", namePatternChars, 64);
     if (!validNamePattern(namePattern)) throw new RequestError(400, "invalid-field", "namePattern");
     const route = body.routingBackend === undefined ? "buildkite" : routingBackend(body.routingBackend);
+    requireProvider(route);
     let githubRouting;
     if (body.githubRouting !== undefined) {
       const admin = await options.adminGuard?.(user.githubUserId);
@@ -913,6 +921,7 @@ export function createOperationRoutes(options: OperationRoutesOptions) {
       require(user, "change-pool-queue", poolId);
       require(user, "change-agent-token", poolId);
       change.routingBackend = routingBackend(body.routingBackend);
+      requireProvider(change.routingBackend);
     }
     if (Object.hasOwn(body, "queue")) {
       require(user, "change-pool-queue", poolId);

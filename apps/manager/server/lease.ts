@@ -20,6 +20,8 @@ export interface LeaseKeeperOptions {
   log?: (event: string, detail?: Record<string, string | number>) => void;
   /** Signal background work after each successful claim or renewal. Never delay the next renewal. */
   onHeld?: (lease: ManagerLease, acquired: boolean) => void;
+  /** Check stored routes after migrations and on each takeover, before serving work. */
+  routingReady?: () => Promise<boolean>;
   /** Called once right after migrations finish and schemaReady becomes true. */
   onSchemaReady?: (lease: ManagerLease) => void | Promise<void>;
 }
@@ -35,17 +37,18 @@ export class LeaseKeeper {
   readonly #ttlMs: number;
   readonly #intervalMs: number;
   readonly #log?: LeaseKeeperOptions["log"];
+  readonly #routingReady?: LeaseKeeperOptions["routingReady"];
   readonly #onHeld?: LeaseKeeperOptions["onHeld"];
   readonly #onSchemaReady?: LeaseKeeperOptions["onSchemaReady"];
   #lease: ManagerLease | null = null;
   #schemaReady = false;
-  #startupFailure: "startup-lease-failed" | "startup-migration-failed" | null = null;
+  #startupFailure: "startup-lease-failed" | "startup-migration-failed" | "buildkite-configuration-required" | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stopped = false;
   #running: Promise<void> | null = null;
   #releasing: Promise<void> | null = null;
 
-  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady, onHeld }: LeaseKeeperOptions) {
+  constructor({ store, holderId, ttlMs = 30_000, intervalMs = 10_000, log, onSchemaReady, onHeld, routingReady }: LeaseKeeperOptions) {
     if (!holderId.trim() || !(intervalMs > 0 && intervalMs * 2 < ttlMs)) {
       throw new RangeError("The lease must outlive two renewal intervals");
     }
@@ -56,6 +59,7 @@ export class LeaseKeeper {
     this.#log = log;
     this.#onSchemaReady = onSchemaReady;
     this.#onHeld = onHeld;
+    this.#routingReady = routingReady;
   }
 
   get schemaReady(): boolean {
@@ -94,18 +98,25 @@ export class LeaseKeeper {
     const claimed = await this.#store.claimLease(this.#holderId, this.#ttlMs);
     this.#startupFailure = null;
     if (!claimed) return;
+    if (this.#routingReady) this.#schemaReady = false;
     this.#lease = claimed;
     this.#log?.("lease-claimed", { fence: claimed.fence });
     if (this.#stopped) return;
     if (!this.#schemaReady) {
-      if (await this.#store.applyMigrations(claimed)) {
-        this.#schemaReady = true;
-        this.#log?.("schema-ready", { fence: claimed.fence });
-        await this.#onSchemaReady?.(claimed);
-      } else {
+      if (!await this.#store.applyMigrations(claimed)) {
         if (this.#lease === claimed) this.#lease = null;
         this.#log?.("lease-lost", { fence: claimed.fence });
+        return;
       }
+      if (this.#routingReady && !await this.#routingReady()) {
+        this.#startupFailure = "buildkite-configuration-required";
+        this.#log?.(this.#startupFailure, { level: "error" });
+        await this.#release();
+        return;
+      }
+      this.#schemaReady = true;
+      this.#log?.("schema-ready", { fence: claimed.fence });
+      await this.#onSchemaReady?.(claimed);
     }
     if (!this.#stopped && this.#lease === claimed && this.#schemaReady) this.#onHeld?.(claimed, true);
   }

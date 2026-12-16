@@ -89,6 +89,16 @@ test("groups Bunny regions by geography with city, country and code and avoids b
   expect(describeBunnyRegionCode("LA", sampleChoices.regions)).toBe("Los Angeles, US (LA)");
 });
 
+test("CreatePool selects GitHub Actions without queue fields when Buildkite is not configured", () => {
+  const html = renderToStaticMarkup(
+    <CreatePool dialog={fakeDialog} session={session} refresh={() => {}} active={() => true} dismiss={() => {}}
+      initialChoices={{ ...sampleChoices, buildkiteConfigured: false, clusters: null, canGenerateAgentToken: false }} />,
+  );
+  expect(html).toContain('<option value="github" selected="">GitHub Actions</option>');
+  expect(html).not.toContain('name="clusterId"');
+  expect(html).not.toContain('name="agentToken"');
+});
+
 test("CreatePool renders picker-driven dropdowns, grouped regions, Slim GitHub-matched default size, disabled unavailable presets, summary, and zero ceiling wording", () => {
   const html = renderToStaticMarkup(
     <CreatePool

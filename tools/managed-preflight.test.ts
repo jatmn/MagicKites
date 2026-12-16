@@ -79,6 +79,21 @@ async function run(fake: ReturnType<typeof fakeProvider>, env = environment, opt
   return { code, output };
 }
 
+test("GitHub-only preflight checks Bunny without Buildkite options or requests", async () => {
+  const direct = { ...environment, BUILDKITE_API_TOKEN: "", BUILDKITE_ORG: "", BUILDKITE_PREFLIGHT_REPOSITORY_TOKEN: "" };
+  const options = args.slice(4, -2);
+  const fake = fakeProvider();
+  expect((await run(fake, direct, args)).code).toBe(64);
+  expect((await run(fake, environment, options)).code).toBe(64);
+  expect(fake.calls).toHaveLength(0);
+  const result = await run(fake, direct, options);
+  expect(result.code).toBe(0);
+  expect(result.output).not.toContain("Buildkite");
+  expect(fake.calls.map(({ url }) => url.pathname).sort()).toEqual([
+    "/mc/apps", "/mc/regions", "/mc/registries/config-suggestions", "/mc/registries/config-suggestions", "/v2/pipeline",
+  ].sort());
+});
+
 test("verifies managed setup through the actual read clients without provisioning anything", async () => {
   const fake = fakeProvider();
   const { code, output } = await run(fake);

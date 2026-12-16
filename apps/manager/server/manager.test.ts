@@ -23,7 +23,7 @@ import { ReleaseCheckError } from "../../../packages/providers/releases.ts";
 import { readAlertFacts } from "../../../packages/control/store/activity.ts";
 import { computeAlerts } from "./activity.ts";
 import { loadAssets } from "./app.ts";
-import { createManager, type ManagerParts } from "./manager.ts";
+import { buildkiteProviders, createManager, type ManagerParts } from "./manager.ts";
 import { pilotGates, type PilotGate } from "../../../packages/control/engine/engine.ts";
 
 const publicUrl = "https://ci-admin.example.test";
@@ -60,6 +60,7 @@ function registration(overrides: Record<string, unknown> = {}) {
 }
 
 async function fixture(options: {
+  githubOnly?: boolean;
   grants?: string;
   identity?: { id: number; login: string };
   extraHosts?: string[];
@@ -231,6 +232,10 @@ async function fixture(options: {
       return Response.json(id ? { id, login: `account-${id}` } : options.identity ?? { id: 1234, login: "octo" });
     },
   };
+  if (options.githubOnly) {
+    parts.config.buildkiteOrg = "";
+    Object.assign(parts, buildkiteProviders({ buildkiteOrg: "", buildkiteApiToken: "" }, createApiUsage(store).client("Buildkite")));
+  }
   const manager = createManager(parts);
   cleanup.push(() => manager.lease.stop(), () => manager.loop.stop());
   // The CDN connects over HTTP and forwards the public Host header.
@@ -6389,8 +6394,9 @@ test("GitHub App settings discover selected repositories, isolate token permissi
   expect(JSON.stringify(logs)).not.toMatch(/PRIVATE KEY|fixture-webhook|fixture-installation|private-provider-detail/);
 });
 
-async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"], grants?: string, dispatch = false) {
-  const f = await fixture({ grants, log, writes: dispatch, runnerHttpsProxyIps: dispatch ? ["203.0.113.1"] : [], webhookSecret: "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
+async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: ManagerParts["log"], grants?: string, dispatch = false, githubOnly = false) {
+  const f = await fixture({ grants, log, githubOnly, writes: dispatch, runnerHttpsProxyIps: dispatch ? ["203.0.113.1"] : [],
+    webhookSecret: githubOnly ? undefined : "buildkite-fixture", githubAppFetch: fetch, extraHosts: ["alias.example.test"] });
   await f.lease.step();
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const config = {
@@ -6410,6 +6416,89 @@ async function webhookFixture(fetch?: ManagerParts["githubFetch"], log?: Manager
   };
   return { ...f, post };
 }
+
+test("a GitHub-only manager refuses existing Buildkite and shared pools before serving work", async () => {
+  const f = await fixture({ githubOnly: true, writes: true });
+  const lease = f.store.claimLease("setup", 30_000)!;
+  f.store.applyMigrations(lease);
+  seed(f.observe);
+  f.store.releaseLease(lease);
+  for (const route of ["buildkite", "shared"]) {
+    f.observe.run("UPDATE pools SET routing_backend = ?", [route]);
+    await f.lease.step();
+    expect(f.lease.lease).toBeNull();
+    expect(await (await f.send("/v1/fleet")).json()).toMatchObject({ reason: "buildkite-configuration-required" });
+  }
+});
+
+test("a GitHub-only manager scales from zero and dispatches jobs for two repositories including a private user repo", async () => {
+  const registrations: string[] = [];
+  const f = await webhookFixture(async (url, init) => {
+    if (url.endsWith("/access_tokens")) return pollToken();
+    if (url.endsWith("/runs/456/attempts/2")) return Response.json({ id: 456, run_attempt: 2, event: "push", actor: { login: "dev" } });
+    if (url.endsWith("/collaborators/dev")) return new Response(null, { status: 204 });
+    if (url.endsWith("/generate-jitconfig")) {
+      registrations.push(new URL(url).pathname);
+      return Response.json({ runner: { id: registrations.length, name: JSON.parse(String(init.body)).name },
+        encoded_jit_config: "YWJj" }, { status: 201 });
+    }
+    throw new Error("Unexpected GitHub request");
+  }, undefined, "1234:admin:*", true, true);
+  cleanup.push(() => f.pump.stop());
+  await f.loop.stop();
+  f.observe.run("INSERT INTO github_installations VALUES (10, 'dev', 'User', NULL)");
+  f.observe.run("INSERT INTO github_repositories (repository_id, installation_id, full_name, private, enabled) VALUES (1, 10, 'dev/private', 1, 1)");
+  const write = await sessionWithCsrf(f.send);
+  const read = async (path: string) => (await f.send(path, { headers: write({}).headers })).json();
+  expect((await f.send("/v1/policies/fleet", write({ applicationQuota: 10, fleetCeiling: 4, revision: 0 }, "PUT"))).status).toBe(200);
+  expect(await read("/v1/setup/pool-options")).toMatchObject({ buildkiteConfigured: false, clusters: null, canGenerateAgentToken: false });
+  for (const routingBackend of [undefined, "shared"]) {
+    const result = await f.send("/v1/pools", write({ ...newPool, routingBackend }));
+    expect(await result.json()).toMatchObject({ error: "buildkite-not-configured" });
+  }
+  const { clusterId, queueId, queueKey, agentToken, ...pool } = newPool;
+  expect((await f.send("/v1/pools", write({ ...pool, routingBackend: "github", scalingPolicy: queueScaling }))).status).toBe(201);
+  const change = await f.send("/v1/pools/pool-c/configuration", write({ revision: 0, routingBackend: "shared",
+    queue: { clusterId, queueId, queueKey }, agentToken, confirmedQueueToken: true }, "PUT"));
+  expect(await change.json()).toMatchObject({ error: "buildkite-not-configured" });
+  const post = async (id: number, action = "queued", fields = {}) => {
+    const payload = jobPayload(action, { id, labels: ["self-hosted", "Linux", "x64", "MagicKites"],
+      created_at: new Date(f.parts.now!()).toISOString(), ...fields });
+    if (id === 124) Object.assign(payload, { installation: { id: 10 }, repository: { id: 1, full_name: "dev/private" } });
+    expect((await f.post("workflow_job", payload)).status).toBe(204);
+    await f.githubApp.processPending();
+  };
+  await post(123);
+  await post(124);
+  expect((await read("/v1/jobs")).waiting).toMatchObject([{ repository: "team/app" }, { repository: "dev/private" }]);
+  await f.loop.pass();
+  await f.pump.pass();
+  const { environment } = f.createdRequests[0]!;
+  expect(environment).toMatchObject({ RUNNER_MODE: "supervised", MAGICKITES_MANAGER_URL: publicUrl });
+  expect(environment).not.toHaveProperty("BUILDKITE_AGENT_TOKEN");
+  expect(environment).not.toHaveProperty("BUILDKITE_AGENT_QUEUE");
+  const headers = {
+    Authorization: "Bearer " + environment.MAGICKITES_RUNNER_TOKEN, "X-Forwarded-Proto": "https", "Content-Type": "application/json",
+    "X-MagicKites-Runner-Id": environment.MAGICKITES_RUNNER_ID!, "X-MagicKites-App-Id": "app-1",
+  };
+  const runner = (path: string, body = {}) => f.send("/v1/runner/" + path, { headers, method: "POST", body: JSON.stringify(body) });
+  const renewed = await runner("renew");
+  expect(renewed.status).toBe(200);
+  headers.Authorization = "Bearer " + await renewed.text();
+  f.advance(10_000);
+  await f.pump.pass();
+  for (const id of [123, 124]) {
+    const result = await runner("claim", { waitSeconds: 0 });
+    expect(result.status).toBe(200);
+    const order = await result.json();
+    expect(order).toMatchObject({ source: "github", jitConfig: "YWJj" });
+    await post(id, "in_progress", { runner_name: order.runnerName });
+    expect((await read("/v1/jobs")).running).toMatchObject([{ id: String(id), source: "github" }]);
+    await post(id, "completed", { runner_name: order.runnerName, conclusion: "success" });
+    expect((await runner("report", { claimId: order.claimId, event: "finished", cleanupOk: true, exitStatus: 0, cancelled: false })).status).toBe(204);
+  }
+  expect(registrations).toEqual(["/repos/team/app/actions/runners/generate-jitconfig", "/repos/dev/private/actions/runners/generate-jitconfig"]);
+});
 
 test("GitHub webhook admission enforces the event list, size, delivery ID and separate signature budgets", async () => {
   const f = await webhookFixture();

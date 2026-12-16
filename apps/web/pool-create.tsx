@@ -60,6 +60,7 @@ type DigestLookupState = LookupState | "too-long";
 type ImagePin = { identity: string; digest: string; source: "bunny" | "manual" };
 
 export interface SetupOptions {
+  buildkiteConfigured?: boolean;
   clusters: BuildkiteClusterChoice[] | null;
   registries: BunnyRegistryChoice[] | null;
   regions: BunnyRegionChoice[] | null;
@@ -292,7 +293,8 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
   const podCeiling = choices === undefined
     ? defaultPodResourceCeiling
     : (choices?.podCeiling ?? minimumPodResourceCeiling);
-  const [routingBackend, setRoutingBackend] = useState<RoutingBackendId>("buildkite");
+  const [selectedRoute, setRoutingBackend] = useState<RoutingBackendId>("buildkite");
+  const routingBackend = choices?.buildkiteConfigured === false ? "github" : selectedRoute;
   const needsQueue = routingBackend !== "github";
   const editRouting = routingBackend !== "buildkite" && isInstallationAdmin(session);
   const [queues, setQueues] = useState<BuildkiteQueueChoice[] | null>();
@@ -1005,7 +1007,7 @@ export function CreatePool({ dialog, session, refresh, active, dismiss, initialC
     >
       <fieldset className="form-group" disabled={pending}>
         <legend>1. Job routing</legend>
-        <PoolRouting value={routingBackend} onChange={(next) => {
+        <PoolRouting value={routingBackend} disabled={choices?.buildkiteConfigured === false} onChange={(next) => {
           setDirty(true);
           setRoutingBackend(next);
           setStatus("");
