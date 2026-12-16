@@ -1531,6 +1531,9 @@ export function CreatePool({
           ) {
             const { name, validationMessage } = target;
             if (name === "digest") setAdvancedImageOpen(true);
+            // A collapsed section hides its fields, so open it to show the error.
+            const section = target.closest("details");
+            if (section) section.open = true;
             setErrors((previous) => ({
               ...previous,
               [name]: validationMessage,

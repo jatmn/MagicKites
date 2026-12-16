@@ -129,6 +129,16 @@ RUN set -eu; \
 USER buildkite-agent:buildkite-agent
 ```
 
+## Image size
+
+The shared image is about 3.5 GiB uncompressed (`github-actions-runner` about
+3.9 GiB), against about 0.8 GiB for the old default image, so a new runner has
+more to pull. Pull time on Bunny has not been measured. Whether read-only
+image layers count toward Bunny's 10 GiB writable disk cap is still
+[an open check](runner-limits.md#2-bake-toolchains-and-static-inputs-into-the-runner-image).
+Run a representative job on a live pool before moving disk-heavy workloads to
+it.
+
 ## Why packages stay baked in instead of `sudo apt-get`
 
 Runner containers always execute job steps as the unprivileged

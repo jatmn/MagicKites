@@ -11,8 +11,7 @@ For GitHub or shared pools, build and publish
 [`github-actions-runner`](github-actions-mode.md#github-actions-runner-image-target).
 It also runs [Pullfrog](github-actions-mode.md#pullfrog-on-a-managed-github-pool)
 workflows, which need Node 24 and the GitHub CLI. Pin the image’s
-Linux AMD64 digest in the pool before enabling writes. Keep the base image
-selection unless an override also includes both agents. The manager preserves your
+Linux AMD64 digest in the pool before enabling writes. The manager preserves your
 registry and pin. The supervised entrypoint checks for the Actions listener
 before renewing its bootstrap credential. Configure the canonical HTTPS
 manager URL and [trusted proxy addresses](managed-deployment.md#troubleshoot-runner-telemetry)
